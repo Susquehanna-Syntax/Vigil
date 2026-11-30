@@ -8,6 +8,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.utils.timezone import now as _now
 
 from apps.hosts.models import Host, TagRowSyncMixin
 from vigil.scoping import SiteScopedManager
@@ -50,16 +51,35 @@ class OSImage(models.Model):
     # without the operator re-finding the URL.
     source_url = models.URLField(blank=True, default="", max_length=1000)
     bytes_downloaded = models.BigIntegerField(default=0)
+    #: When a download or import last showed signs of life: set on entering
+    #: DOWNLOADING or IMPORTING and on every progress write. The stall sweep
+    #: (fetcher.sweep_stalled_images) fails a row that stops moving, which is
+    #: what a worker restart mid-job looks like from here.
+    progress_at = models.DateTimeField(null=True, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True,
                                    on_delete=models.SET_NULL,
                                    related_name="os_images")
     created_at = models.DateTimeField(auto_now_add=True)
+
+    IN_PROGRESS = (Status.DOWNLOADING, Status.IMPORTING)
 
     class Meta:
         ordering = ["os_family", "-version"]
 
     def __str__(self):
         return f"{self.name} ({self.architecture})"
+
+    def save(self, *args, **kwargs):
+        # Every way a row enters DOWNLOADING or IMPORTING goes through save(),
+        # so stamping here covers new pulls, uploads and in-place retries
+        # without each caller remembering to.
+        if self.status in self.IN_PROGRESS:
+            update_fields = kwargs.get("update_fields")
+            if update_fields is None or "status" in update_fields:
+                self.progress_at = _now()
+                if update_fields is not None:
+                    kwargs["update_fields"] = {*update_fields, "progress_at"}
+        super().save(*args, **kwargs)
 
 
 class InstallProfile(TagRowSyncMixin, models.Model):

@@ -296,6 +296,9 @@ MEDIA_ROOT = BASE_DIR / "media"
 # rather than browsers, and should sit on a volume an operator can size
 # independently of the rest of the app's uploads.
 VIGIL_IMAGE_ROOT = os.environ.get("VIGIL_IMAGE_ROOT", "/var/lib/vigil/images")
+#: Minutes an OS image download or import may go without progress before the
+#: stall sweep fails it (reprovision.sweep_stalled_images).
+VIGIL_IMAGE_STALL_MINUTES = int(os.environ.get("VIGIL_IMAGE_STALL_MINUTES", "60"))
 #: Where the nightly backup writes its archives (apps/instance/backup.py): a
 #: volume of its own, mounted only into the worker.
 VIGIL_BACKUP_DIR = os.environ.get("VIGIL_BACKUP_DIR", "/var/lib/vigil/backups")
@@ -541,6 +544,13 @@ CELERY_BEAT_SCHEDULE = {
     "reprovision-deadline-sweep": {
         "task": "reprovision.sweep_deadlines",
         "schedule": 60.0,  # every 60s — a stuck rebuild should surface fast
+    },
+    "reprovision-stalled-image-sweep": {
+        "task": "reprovision.sweep_stalled_images",
+        # Every 5 minutes. A download or import that stops writing progress for
+        # VIGIL_IMAGE_STALL_MINUTES (a worker restarted mid-job) is failed so
+        # the library stops showing it as in progress.
+        "schedule": 300.0,
     },
     "expire-alert-acknowledgements": {
         "task": "alerts.expire_acknowledgements",
