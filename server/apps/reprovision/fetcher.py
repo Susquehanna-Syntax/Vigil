@@ -21,10 +21,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
 import requests
+from django.conf import settings
+from django.db.models import Q
+from django.utils.timezone import now
 
 from .fetch_guard import check_url
 from .images import image_root, import_iso
@@ -207,10 +211,59 @@ def download_and_import(image_id) -> None:
                     # bar needs it to actually move rather than jump at
                     # the end.
                     OSImage.objects.filter(pk=image.pk).update(
-                        bytes_downloaded=written)
+                        bytes_downloaded=written, progress_at=now())
 
         verify_and_import(image, temp, digest.hexdigest(), written)
     except Exception as exc:  # noqa: BLE001 — a bad fetch must not take the worker down
         logger.exception("Image fetch failed for %s", image_id)
         if image is not None:
             fail_image(image, str(exc), temp)
+
+
+#: Default minutes without progress before a download or import is failed.
+STALL_MINUTES_DEFAULT = 60
+
+
+def sweep_stalled_images() -> int:
+    """Fail images stuck in DOWNLOADING or IMPORTING. Returns how many moved.
+
+    The fetch and import tasks record their own failures, but only while they
+    are running. A worker that restarts mid-job (a deploy, an OOM kill, the
+    host rebooting) loses the task outright, and the row used to sit at
+    DOWNLOADING or IMPORTING forever, looking exactly like a job still in
+    progress. A download writes progress about every MiB, so a row whose
+    ``progress_at`` (or, for rows from before that field, ``created_at``) is
+    older than ``VIGIL_IMAGE_STALL_MINUTES`` is not coming back.
+
+    The move is one conditional UPDATE per row, so a worker that finishes at
+    the same moment wins: its READY or FAILED write changes the status and
+    the sweep's filter no longer matches.
+    """
+    minutes = int(getattr(settings, "VIGIL_IMAGE_STALL_MINUTES",
+                          STALL_MINUTES_DEFAULT))
+    cutoff = now() - timedelta(minutes=minutes)
+    stale = OSImage.objects.filter(status__in=OSImage.IN_PROGRESS).filter(
+        Q(progress_at__lt=cutoff)
+        | Q(progress_at__isnull=True, created_at__lt=cutoff))
+    reason = (f"Stopped: no progress for {minutes} minutes. The worker was "
+              f"probably restarted mid-job. Pull or upload the image again "
+              f"to retry.")
+    moved = 0
+    for image in stale.only("pk", "status"):
+        updated = OSImage.objects.filter(
+            pk=image.pk, status__in=OSImage.IN_PROGRESS).filter(
+            Q(progress_at__lt=cutoff)
+            | Q(progress_at__isnull=True, created_at__lt=cutoff)
+        ).update(status=OSImage.Status.FAILED, import_error=reason)
+        if not updated:
+            continue
+        moved += 1
+        logger.warning("Image %s failed: %s", image.pk, reason)
+        root = image_root()
+        for name in (f".download-{image.pk}.iso", f".upload-{image.pk}.iso"):
+            try:
+                (root / name).unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Image %s: could not remove %s (%s)",
+                               image.pk, name, exc)
+    return moved
