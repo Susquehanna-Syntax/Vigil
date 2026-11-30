@@ -30,3 +30,10 @@ def fetch_image(image_id: str) -> None:
     from .fetcher import download_and_import
 
     download_and_import(image_id)
+
+
+@shared_task(name="reprovision.sweep_stalled_images")
+@scoping.system_job(reason="background job: OS images belong to no site")
+def sweep_stalled_images() -> int:
+    from .fetcher import sweep_stalled_images as sweep
+    return sweep()

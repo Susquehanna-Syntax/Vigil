@@ -76,6 +76,10 @@ ISO** — storage stays at roughly one copy, and the digest is the record that
 the bytes were what they claimed to be. A failed import lands on `failed` with
 the reason shown, and can never be selected for a rebuild.
 
+A download or import that stops making progress for `VIGIL_IMAGE_STALL_MINUTES`
+(default 60) is moved to `failed` by a sweep every five minutes. That is what a
+worker restarted mid-job looks like; pull or upload the image again to retry.
+
 Supported families: Ubuntu (subiquity autoinstall), Debian (preseed), and the
 RHEL family — Rocky, Alma, RHEL, Fedora (kickstart). Windows is planned for a
 later release.
