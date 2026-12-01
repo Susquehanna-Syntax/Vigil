@@ -69,6 +69,23 @@ mode: managed
 allow_reprovision: false
 
 
+# ── File actions and user-writable directories ───────────────────────────────
+#
+# write_file, create_directory, delete_path, copy_file, move_file and
+# set_permissions run as root. They refuse a path that goes through a symbolic
+# link, and a path inside a directory someone other than root can write — a
+# home directory, /tmp, a group-writable share — because whoever can write that
+# directory decides where such a path ends up.
+#
+# Set true on a host whose tasks really do manage files in those places. This
+# relaxes the directory check only; symlinked paths stay refused. It is read
+# from this file alone: nothing the dashboard or the server sends can turn it
+# on, and leaving it false costs nothing on a host that keeps its files under
+# root-owned paths.
+
+# file_actions_allow_user_dirs: false
+
+
 # ── Live sessions (2026.15) ──────────────────────────────────────────────────
 #
 # Live sessions (2026.15). Off by default, and only this file can turn them on —

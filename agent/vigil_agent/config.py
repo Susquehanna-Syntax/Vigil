@@ -189,6 +189,14 @@ class AgentConfig:
     # Permit this machine to be remotely wiped and reinstalled. NOT implied
     # by full_control — see REPROVISION_ACTIONS above.
     allow_reprovision: bool = False
+    # Let the file actions (write_file, create_directory, delete_path,
+    # copy_file, move_file, set_permissions) act on a path inside a directory
+    # a non-root user can change — a home directory, /tmp, a group-writable
+    # share. Those actions run as root, and whoever can write such a directory
+    # decides where the path leads, so it is closed unless this host opts out
+    # of that check here. Only a real `true` in this file turns it on; nothing
+    # the server sends can. Symlinked paths stay refused whatever this says.
+    file_actions_allow_user_dirs: bool = False
     # Live sessions (QA-57). Off unless *this file* says otherwise; the server
     # can ask for a session but can never make one possible. Monitor mode is
     # monitoring only, and ignores both flags whatever they are set to.
@@ -440,6 +448,14 @@ def load_config(path: Path | None = None) -> AgentConfig:
 
     mode = raw.get("mode", "managed")
     allow_reprovision = bool(raw.get("allow_reprovision", False))
+    # The file-action path opt-out is deliberately stricter than the line
+    # above: only a real `true` turns it on. A quoted "true" or a 1 says the
+    # operator did not mean it precisely, and these actions write as root.
+    allow_user_dirs = raw.get("file_actions_allow_user_dirs") is True
+    if "file_actions_allow_user_dirs" in raw and not isinstance(
+            raw["file_actions_allow_user_dirs"], bool):
+        logger.warning("Ignoring file_actions_allow_user_dirs=%r: this must be the "
+                       "boolean true or false", raw["file_actions_allow_user_dirs"])
     # Only a real `true` turns a session kind on: a quoted "false" is a string,
     # and a truthy string must not open a shell on this machine.
     allow_remote_shell = raw.get("allow_remote_shell") is True
@@ -494,6 +510,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
         agent_token=agent_token,
         mode=mode,
         allow_reprovision=allow_reprovision,
+        file_actions_allow_user_dirs=allow_user_dirs,
         allow_remote_shell=allow_remote_shell,
         allow_remote_desktop=allow_remote_desktop,
         poller=poller,
