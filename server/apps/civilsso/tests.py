@@ -1,15 +1,18 @@
 """Civil SSO client tests — hermetic: the "Civil" here is a locally minted
 keypair and hand-forged tokens; no network anywhere."""
 
+import json
 import time
 import uuid
+from unittest import mock
 
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 
+from apps.civilsso import client
 from apps.civilsso.models import CachedCivilKey, CivilIdentity
 
 KEY = Ed25519PrivateKey.generate()
@@ -21,8 +24,9 @@ PUBLIC_PEM = KEY.public_key().public_bytes(
 ).decode()
 
 
-def forge(sub=None, aud="vigil", iss="civil", exp_delta=60, username="alice",
-          key=PRIVATE_PEM, **extra):
+def forge(
+    sub=None, aud="vigil", iss="civil", exp_delta=60, username="alice",
+    key=PRIVATE_PEM, drop=(), **extra):
     now = int(time.time())
     claims = {
         "iss": iss, "aud": aud, "sub": sub or str(uuid.uuid4()),
@@ -30,6 +34,8 @@ def forge(sub=None, aud="vigil", iss="civil", exp_delta=60, username="alice",
         "name": "Alice Q Example", "orgs": [],
         "iat": now, "exp": now + exp_delta, **extra,
     }
+    for claim in drop:
+        claims.pop(claim, None)
     return jwt.encode(claims, key, algorithm="EdDSA")
 
 
@@ -41,10 +47,12 @@ class CallbackTests(TestCase):
         # admin exists; SSO tests exercise post-setup behavior.
         get_user_model().objects.create_superuser("setup-admin", password="x")
 
-    def _start_state(self):
-        # login_start would set this; seed the session directly.
+    def _start_state(self, state="st4te"):
+        # login_start would set this; seed the session directly. The second
+        # sign-in of a test uses a fresh state, as it does in a real browser.
         session = self.client.session
-        session["civilsso_state"] = "st4te"
+        session["civilsso_state"] = state
+        session.pop("login_pending", None)
         session.save()
 
     def test_valid_token_provisions_and_logs_in(self):
@@ -65,8 +73,9 @@ class CallbackTests(TestCase):
         sub = str(uuid.uuid4())
         for _ in range(2):
             self._start_state()
+            # The two visits hand in different tokens, as two sign-ins do.
             self.client.get("/accounts/civil/callback",
-                            {"token": forge(sub=sub), "state": "st4te"})
+                            {"token": forge(sub=sub, jti=str(uuid.uuid4())), "state": "st4te"})
         self.assertEqual(CivilIdentity.objects.count(), 1)
         self.assertEqual(get_user_model().objects.exclude(username="setup-admin").count(), 1)
 
@@ -115,6 +124,197 @@ class CallbackTests(TestCase):
                                {"token": forge(sub=sub), "state": "st4te"})
         self.assertIn("/login/", resp["Location"])
         self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_token_without_exp_is_rejected(self):
+        self._start_state()
+        resp = self.client.get("/accounts/civil/callback",
+                               {"token": forge(drop=("exp",)), "state": "st4te"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_token_without_iat_is_rejected(self):
+        self._start_state()
+        resp = self.client.get("/accounts/civil/callback",
+                               {"token": forge(drop=("iat",)), "state": "st4te"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_long_lived_token_is_rejected(self):
+        self._start_state()
+        resp = self.client.get("/accounts/civil/callback",
+                               {"token": forge(exp_delta=3600), "state": "st4te"})
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_token_from_the_future_is_rejected(self):
+        self._start_state()
+        token = forge(iat=int(time.time()) + 600, exp_delta=900)
+        resp = self.client.get("/accounts/civil/callback", {"token": token, "state": "st4te"})
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_token_cannot_be_used_twice(self):
+        self._start_state()
+        token = forge()
+        self.client.get("/accounts/civil/callback", {"token": token, "state": "st4te"})
+        self.assertIn("login_pending", self.client.session)
+        self._start_state("second")
+        resp = self.client.get("/accounts/civil/callback", {"token": token, "state": "second"})
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("login_pending", self.client.session)
+
+    def test_respelled_token_is_still_a_repeat(self):
+        # PyJWT accepts the signature segment with base64 padding added; that
+        # spelling of an already accepted token must count as the same token.
+        self._start_state()
+        token = forge()
+        self.client.get("/accounts/civil/callback", {"token": token, "state": "st4te"})
+        self.assertIn("login_pending", self.client.session)
+        self._start_state("second")
+        resp = self.client.get("/accounts/civil/callback",
+                               {"token": token + "==", "state": "second"})
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("login_pending", self.client.session)
+
+    def test_second_browser_is_refused_the_same_token(self):
+        self._start_state()
+        token = forge()
+        self.client.get("/accounts/civil/callback", {"token": token, "state": "st4te"})
+        self.assertIn("login_pending", self.client.session)
+
+        other = Client()
+        session = other.session
+        session["civilsso_state"] = "st4te"
+        session.save()
+        resp = other.get("/accounts/civil/callback", {"token": token, "state": "st4te"})
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("login_pending", other.session)
+
+    def test_same_jti_twice_is_refused(self):
+        jti = str(uuid.uuid4())
+        first = forge(jti=jti)
+        self._start_state()
+        resp = self.client.get("/accounts/civil/callback", {"token": first, "state": "st4te"})
+        self.assertEqual(resp.status_code, 302)
+
+        second = forge(jti=jti)
+        self._start_state("second")
+        resp = self.client.get("/accounts/civil/callback", {"token": second, "state": "second"})
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("login_pending", self.client.session)
+
+    def test_state_claim_must_match(self):
+        self._start_state()
+        resp = self.client.get("/accounts/civil/callback",
+                               {"token": forge(state="other"), "state": "st4te"})
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("login_pending", self.client.session)
+
+        self._start_state()
+        resp = self.client.get("/accounts/civil/callback",
+                               {"token": forge(state="st4te"), "state": "st4te"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("login_pending", self.client.session)
+
+    @override_settings(CIVIL_REQUIRE_TOKEN_STATE=True)
+    def test_state_claim_required_when_configured(self):
+        self._start_state()
+        resp = self.client.get("/accounts/civil/callback", {"token": forge(), "state": "st4te"})
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+        self.assertNotIn("login_pending", self.client.session)
+
+        self._start_state()
+        resp = self.client.get("/accounts/civil/callback",
+                               {"token": forge(state="st4te"), "state": "st4te"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("login_pending", self.client.session)
+
+    def test_callback_is_not_cached_or_leaked(self):
+        self._start_state()
+        ok = self.client.get("/accounts/civil/callback", {"token": forge(), "state": "st4te"})
+        self.assertEqual(ok.status_code, 302)
+        self.assertEqual(ok["Cache-Control"], "no-store")
+        self.assertEqual(ok["Referrer-Policy"], "no-referrer")
+
+        self._start_state()
+        bad = self.client.get("/accounts/civil/callback", {"token": "not.a.jwt", "state": "st4te"})
+        self.assertEqual(bad["Location"], "/login/?civil=failed")
+        self.assertEqual(bad["Cache-Control"], "no-store")
+        self.assertEqual(bad["Referrer-Policy"], "no-referrer")
+
+
+@override_settings(CIVIL_URL="http://civil.test", CIVIL_APP_SLUG="vigil")
+class ClientChecksTests(TestCase):
+    """The same checks, at the client boundary: one accepted token per call."""
+
+    def setUp(self):
+        CachedCivilKey.store(PUBLIC_PEM, "http://civil.test/api/v1/pubkey/")
+
+    def test_a_token_is_accepted_once(self):
+        token = forge(state="st4te")
+        self.assertIsNotNone(client.verify_sso_token(token, "st4te"))
+        self.assertIsNone(client.verify_sso_token(token, "st4te"))
+
+    def test_a_state_claim_needs_the_browser_state(self):
+        self.assertIsNone(client.verify_sso_token(forge(state="st4te")))
+
+
+@override_settings(CIVIL_URL="http://civil.test")
+class KeyFetchTests(TestCase):
+    """The public key signs every handoff token, so it must never arrive over a
+    channel an on-path attacker can answer. urlopen is patched to prove *when*
+    it is attempted — the fetch itself never happens in these tests."""
+
+    class _Reader:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self) -> bytes:
+            return self._body
+
+    def _serve_pem(self) -> mock.MagicMock:
+        """A transport serving PUBLIC_PEM; returned so tests can assert on it."""
+        body = json.dumps({"public_key_pem": PUBLIC_PEM}).encode()
+        return mock.MagicMock(return_value=self._Reader(body))
+
+    @override_settings(CIVIL_URL="http://civil.example")
+    def test_http_key_fetch_is_refused(self):
+        urlopen = self._serve_pem()
+        with mock.patch("apps.civilsso.client.urllib.request.urlopen", urlopen):
+            self.assertEqual(client.get_public_key(force_fetch=True), "")
+        urlopen.assert_not_called()
+
+    @override_settings(CIVIL_URL="https://civil.example")
+    def test_https_key_fetch_is_allowed(self):
+        urlopen = self._serve_pem()
+        with mock.patch("apps.civilsso.client.urllib.request.urlopen", urlopen):
+            pem = client.get_public_key(force_fetch=True)
+        urlopen.assert_called_once()
+        self.assertEqual(pem, PUBLIC_PEM)
+
+    @override_settings(CIVIL_URL="http://127.0.0.1:8001")
+    def test_loopback_http_is_allowed_for_development(self):
+        urlopen = self._serve_pem()
+        with mock.patch("apps.civilsso.client.urllib.request.urlopen", urlopen):
+            pem = client.get_public_key(force_fetch=True)
+        urlopen.assert_called_once()
+        self.assertEqual(pem, PUBLIC_PEM)
+
+    @override_settings(CIVIL_URL="http://10.0.0.53:8001")
+    def test_plain_http_on_a_lan_host_is_refused(self):
+        urlopen = self._serve_pem()
+        with mock.patch("apps.civilsso.client.urllib.request.urlopen", urlopen):
+            pem = client.get_public_key(force_fetch=True)
+        urlopen.assert_not_called()
+        self.assertEqual(pem, "")
 
 
 class DisabledTests(TestCase):

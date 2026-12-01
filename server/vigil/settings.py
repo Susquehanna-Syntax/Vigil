@@ -160,6 +160,10 @@ VIGIL_LICENSE_REFRESH = os.environ.get("VIGIL_LICENSE_REFRESH", "true").strip().
 # ---------------------------------------------------------------------------
 CIVIL_URL = os.environ.get("CIVIL_URL", "")
 CIVIL_APP_SLUG = os.environ.get("CIVIL_APP_SLUG", "vigil")
+#: Turn on once Civil carries a state claim in its handoff tokens; then a token
+#: without one is refused.
+CIVIL_REQUIRE_TOKEN_STATE = os.environ.get(
+    "CIVIL_REQUIRE_TOKEN_STATE", "false").lower() in ("1", "true", "yes")
 
 # AI suggestion call timeout — local BYO endpoints can be slow (cold loads).
 VIGIL_AI_TIMEOUT_SECONDS = int(os.environ.get("VIGIL_AI_TIMEOUT_SECONDS", "300"))

@@ -52,6 +52,17 @@ class CachedCivilKey(models.Model):
         cls.objects.create(public_key_pem=pem, fetched_from=source)
 
 
+class UsedCivilToken(models.Model):
+    """A Civil handoff token that has already signed someone in. Kept until it
+    would have expired anyway, so a token is accepted once."""
+
+    digest = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    def __str__(self) -> str:
+        return self.digest[:12]
+
+
 class CivilConfig(models.Model):
     """UI-configurable Civil connection — one row.
 

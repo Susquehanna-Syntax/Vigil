@@ -52,12 +52,12 @@ def callback(request):
 
     def fail(reason: str):
         logger.warning("Civil SSO failed: %s", reason)
-        return redirect("/login/?civil=failed")
+        return _no_trace(redirect("/login/?civil=failed"))
 
     state = request.session.pop(_STATE_SESSION_KEY, None)
     if not state or state != request.GET.get("state", ""):
         return fail("state mismatch")
-    claims = client.verify_sso_token(request.GET.get("token", ""))
+    claims = client.verify_sso_token(request.GET.get("token", ""), state)
     if claims is None:
         return fail("token rejected")
 
@@ -73,7 +73,16 @@ def callback(request):
     # Civil vouches for the password; the second factor is still Vigil's own.
     from apps.accounts.login_mfa import begin
     nxt = request.session.pop(_NEXT_SESSION_KEY, "") or "/"
-    return begin(request, user, nxt, backend="django.contrib.auth.backends.ModelBackend")
+    return _no_trace(
+        begin(request, user, nxt, backend="django.contrib.auth.backends.ModelBackend"))
+
+
+def _no_trace(response):
+    """A callback response follows a token-bearing URL and carries a fresh
+    session id: no cache stores it, no referer carries the token on."""
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 def _provision_user(claims: dict):
