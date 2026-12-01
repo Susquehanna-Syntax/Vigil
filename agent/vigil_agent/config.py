@@ -439,9 +439,19 @@ def load_config(path: Path | None = None) -> AgentConfig:
         logger.info("Generated new agent token")
 
     mode = raw.get("mode", "managed")
-    allow_reprovision = bool(raw.get("allow_reprovision", False))
-    # Only a real `true` turns a session kind on: a quoted "false" is a string,
-    # and a truthy string must not open a shell on this machine.
+    # Only a real `true` turns an opt-in on: a quoted "false" is a string, and
+    # a truthy string must not open a shell on this machine or wipe this host.
+    # allow_reprovision used bool() and so armed a host on a templated
+    # `allow_reprovision: "false"`; an unusable value now stays off and says so,
+    # rather than refusing to start and taking the agent offline on upgrade.
+    raw_reprovision = raw.get("allow_reprovision", False)
+    allow_reprovision = raw_reprovision is True
+    if not isinstance(raw_reprovision, bool):
+        logger.warning(
+            "allow_reprovision must be true or false (unquoted); got %r — "
+            "reprovisioning stays off",
+            raw_reprovision,
+        )
     allow_remote_shell = raw.get("allow_remote_shell") is True
     allow_remote_desktop = raw.get("allow_remote_desktop") is True
     poller = raw.get("poller") is True

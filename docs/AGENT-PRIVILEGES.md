@@ -216,8 +216,10 @@ allow_reprovision: true
 mode: managed          # or full_control — never monitor
 ```
 
-Both are required. `reprovision_preflight` is read-only and is a normal
-allowlist entry.
+Both are required, and `allow_reprovision` must be an unquoted `true`. A quoted
+`"true"` is a string rather than a boolean, so the agent leaves reprovisioning
+off and logs a warning.
+`reprovision_preflight` is read-only and is a normal allowlist entry.
 
 ## Code signing on Windows
 

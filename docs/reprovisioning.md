@@ -148,6 +148,11 @@ allow_reprovision: false
 `allow_reprovision` and nothing else — not mode, not the allowlist. The
 authority to wipe a machine lives on that machine.
 
+The flag is read strictly: only an unquoted `true` arms it. A quoted `"true"`
+(or a templated `"false"`, which YAML reads as a truthy string) is not a
+boolean, so the agent keeps reprovisioning off and logs a warning rather than
+acting on a value it cannot trust.
+
 The install one-liner can set it at enrolment time, so adoption is a flag, not
 a chore. The read-only `reprovision_preflight` probe is **not** covered by the
 carve-out — it changes nothing, so it behaves as an ordinary low-risk

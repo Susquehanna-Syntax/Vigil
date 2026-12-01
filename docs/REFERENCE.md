@@ -957,8 +957,13 @@ and reinstalling the machine — is not granted by `full_control`** and cannot b
 allowlisted. It requires its own flag:
 
 ```yaml
-allow_reprovision: true   # default false, everywhere
+allow_reprovision: true   # default false, everywhere; must be unquoted
 ```
+
+Write it as an unquoted `true`/`false`. A quoted `"false"` — a common result of
+templating the file — is a string rather than a boolean, so the agent leaves
+reprovisioning off and says so in its log. That is deliberate: the flag grants a
+wipe, so it acts only on a value the agent can read as a clear yes.
 
 The authority to destroy a machine lives on that machine, so a compromised
 Vigil server cannot order a fleet to rebuild itself.
