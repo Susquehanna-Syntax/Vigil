@@ -142,11 +142,11 @@ A task handed out at check-in (`HostsTaskSerializer`):
 | `host_id` | string | The host this task was created for; a v2 signature binds it to the receiving agent instead. |
 | `action` | string | Action name from the server's action registry. |
 | `params` | object | Action parameters. |
-| `nonce` | string | Unique per task. Makes a signed payload unrepeatable: replaying an old task is a signature failure. |
+| `nonce` | string | Unique per task, and covered by the signature. The agent remembers every nonce it has accepted or refused until the task could no longer pass its TTL check (measured from the later of its own clock and `dispatched_at`), and refuses a task whose nonce it has seen. |
 | `signature` | string | Base64 Ed25519 over the canonical payload — section 4. An agent rejects a task whose signature does not verify with its pinned key. |
 | `sig_v` | integer, optional | `2`, and only for an agent that advertised `signed_v2`. Its absence on a v2-advertising agent means the envelope was not signed as v2 — reject it. |
 | `ttl_seconds` | integer | How long the task may sit before the agent must refuse it. |
-| `dispatched_at` | date-time | When the signed payload went on the wire. Current agents time the TTL from this, so a task that waited days for a schedule window is still processable. |
+| `dispatched_at` | date-time | When the signed payload went on the wire. Current agents time the TTL from this, so a task that waited days for a schedule window is still processable. Agents refuse a dispatch time more than 10 minutes ahead of their own clock. |
 | `created_at` | date-time | Kept for agents predating `dispatched_at`; do not use it as a freshness proof. |
 
 ## 4. Signing
