@@ -25,7 +25,7 @@ from .spec import SpecError, _deploy_params, parse_and_validate, resolve_inputs
 logger = logging.getLogger(__name__)
 
 # Terminal failure states: the task ran (or was given up on) and did not
-# succeed. SKIPPED and COMPLETED are non-failure terminals.
+# succeed. SKIPPED, COMPLETED and NOT_APPLICABLE are non-failure terminals.
 FAILURE_STATES = (
     Task.State.FAILED,
     Task.State.EXPIRED,
@@ -34,6 +34,7 @@ FAILURE_STATES = (
 TERMINAL_STATES = (
     Task.State.COMPLETED,
     Task.State.SKIPPED,
+    Task.State.NOT_APPLICABLE,
 ) + FAILURE_STATES
 
 
@@ -439,9 +440,11 @@ def _dispatch_wave(rollout: PatchRollout, spec: dict) -> int:
 
 
 def _wave_stats(rollout: PatchRollout) -> dict:
-    """total / reported / failed over the tasks dispatched for the
-    *current* wave only (all its runs — a resumed wave keeps its history).
-    Earlier waves' results must not bleed into this wave's failure gate."""
+    """total / reported / not_applicable / failed over the tasks dispatched
+    for the *current* wave only (all its runs — a resumed wave keeps its
+    history). Earlier waves' results must not bleed into this wave's failure
+    gate. A host is not-applicable when every task on it was not applicable —
+    same reading as ``summary.run_outcome``: neither a pass nor a failure."""
     # Counted per host, not per task: a playbook rollout gives each host a
     # chain of tasks, and a host has reported only when its whole chain is
     # done — and failed if any task in it failed.
@@ -454,8 +457,16 @@ def _wave_stats(rollout: PatchRollout) -> dict:
         per_host.setdefault(host_id, set()).add(state)
     total = len(per_host)
     reported = sum(1 for states in per_host.values() if states <= set(TERMINAL_STATES))
+    not_applicable = sum(
+        1 for states in per_host.values() if states == {Task.State.NOT_APPLICABLE}
+    )
     failed = sum(1 for states in per_host.values() if states & set(FAILURE_STATES))
-    return {"total": total, "reported": reported, "failed": failed}
+    return {
+        "total": total,
+        "reported": reported,
+        "not_applicable": not_applicable,
+        "failed": failed,
+    }
 
 
 def evaluate_rollout(rollout: PatchRollout) -> None:
@@ -498,7 +509,9 @@ def _evaluate_locked(rollout: PatchRollout) -> None:
         return
 
     # 4. + 5. Failure gate, over completed (terminal) tasks only.
-    total = stats["reported"]
+    # Not-applicable hosts are left out of the denominator — they were never
+    # candidates for this playbook, the same reading as summary.run_outcome.
+    total = stats["reported"] - stats["not_applicable"]
     failed = stats["failed"]
     pct = (failed * 100) / total if total else 0.0
     if total >= rollout.min_results_before_halt and pct > rollout.failure_threshold_pct:

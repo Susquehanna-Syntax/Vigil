@@ -250,6 +250,45 @@ class FailureGateTests(TestCase):
         self.assertEqual(rollout.state, PatchRollout.State.HALTED)
         self.assertIn("2/3", rollout.halted_reason)
 
+    def test_not_applicable_host_lets_the_wave_finish(self):
+        # Issue #110: a host reporting not_applicable is done, not pending —
+        # the wave must finish instead of waiting on it forever.
+        broad = make_wave("Broad", 2, ["role:web"], validation_hours=0)
+        make_host("web-1", ["role:web"])
+        rollout, _hosts = self._wave_with_hosts(2)
+        set_task_states(
+            self._all_tasks(rollout), [Task.State.COMPLETED, Task.State.NOT_APPLICABLE]
+        )
+        evaluate_rollout(rollout)
+        rollout.refresh_from_db()
+        self.assertEqual(rollout.state, PatchRollout.State.RUNNING)
+        self.assertEqual(rollout.current_wave_id, broad.id)
+
+    def test_all_not_applicable_wave_proceeds(self):
+        broad = make_wave("Broad", 2, ["role:web"], validation_hours=0)
+        make_host("web-1", ["role:web"])
+        rollout, _hosts = self._wave_with_hosts(3)
+        set_task_states(self._all_tasks(rollout), [Task.State.NOT_APPLICABLE] * 3)
+        evaluate_rollout(rollout)
+        rollout.refresh_from_db()
+        self.assertEqual(rollout.state, PatchRollout.State.RUNNING)
+        self.assertEqual(rollout.current_wave_id, broad.id)
+
+    def test_not_applicable_is_not_in_the_failure_denominator(self):
+        # 1 failure out of 3 hosts that could apply -> 33.3% > 10% -> halted.
+        # Counting the not-applicable hosts would give 1/10 = 10% and proceed.
+        rollout, _hosts = self._wave_with_hosts(10, threshold=10, minimum=3)
+        set_task_states(
+            self._all_tasks(rollout),
+            [Task.State.FAILED, Task.State.COMPLETED, Task.State.COMPLETED]
+            + [Task.State.NOT_APPLICABLE] * 7,
+        )
+        evaluate_rollout(rollout)
+        rollout.refresh_from_db()
+        self.assertEqual(rollout.state, PatchRollout.State.HALTED)
+        self.assertIn("1/3", rollout.halted_reason)
+        self.assertIn("33.3%", rollout.halted_reason)
+
 
 class SoakAndCompletionTests(TestCase):
     def setUp(self):
