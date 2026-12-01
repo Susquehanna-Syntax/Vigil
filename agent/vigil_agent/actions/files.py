@@ -3,11 +3,11 @@
 Moved out of executor.py (which was 1,664 lines). Every path is resolved and
 validated before it touches the filesystem: ``_validate_path`` refuses the
 pseudo-filesystems, ``_validate_write_path`` additionally refuses the sensitive
-files and the agent's own data directory (so a copy or a move destination gets
-the same protection as a write), and ``_validate_delete_path`` refuses the
-paths whose loss makes a host unbootable. None of these handlers shell out, so
-only the plain executor helpers are imported here; executor re-exports every
-name defined in this module.
+files and the agent's own data directory, config file and scripts directory (so
+a copy or a move destination gets the same protection as a write), and
+``_validate_delete_path`` refuses the paths whose loss makes a host unbootable.
+None of these handlers shell out, so only the plain executor helpers are
+imported here; executor re-exports every name defined in this module.
 """
 
 from __future__ import annotations
