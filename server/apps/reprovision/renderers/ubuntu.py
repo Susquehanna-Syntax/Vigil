@@ -1,3 +1,5 @@
+from apps.hosts.hostnames import safe_hostname
+
 from .base import Renderer, enrolment_script, merged_packages, password_hash
 
 
@@ -61,7 +63,7 @@ class UbuntuRenderer(Renderer):
             "      match:\n"
             f"        path: {p.disk_target}\n"
             "  identity:\n"
-            f"    hostname: {job.host.hostname}\n"
+            f"    hostname: {safe_hostname(job.host)}\n"
             f"    username: {p.admin_username}\n"
             f'    password: "{password_hash(p)}"\n'
             "  ssh:\n"
@@ -76,7 +78,7 @@ class UbuntuRenderer(Renderer):
         return {
             "user-data": self._append_raw(body, job),
             "meta-data": (f"instance-id: vigil-{job.id}\n"
-                          f"local-hostname: {job.host.hostname}\n"),
+                          f"local-hostname: {safe_hostname(job.host)}\n"),
         }
 
     def kernel_cmdline(self, job, base_url: str, answer_token: str) -> str:
