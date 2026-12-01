@@ -23,8 +23,8 @@ risk: standard
 #   window:
 #     start_hour: 8      # 0-23
 #     start_minute: 0    # 0-59 (default 0)
-#     end_hour: 17       # inclusive through end_hour:59
-#     end_minute: 0      # 0-59 (default 0)
+#     end_hour: 17       # inclusive; end_minute 0 runs through :59
+#     end_minute: 0      # 0-59 (default 0); non-zero ends exactly then
 #     days: [mon, tue, wed, thu, fri]
 
 # Optional: retry on failure

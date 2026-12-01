@@ -75,8 +75,16 @@ class CompileTests(TestCase):
     def test_window_schedule(self):
         p = UpdatePolicy(cron_minute="30", cron_hour="22", cron_dow="0,6", window_hours=4)
         self.assertEqual(window_schedule(p), {"window": {
-            "start_hour": 22, "start_minute": 30, "end_hour": 1, "end_minute": 30,
+            "start_hour": 22, "start_minute": 30, "end_hour": 2, "end_minute": 29,
             "days": [5, 6]}})
+        # A whole-hour window spells its last minute as "through :59", which
+        # the schedule shape writes as end_minute 0.
+        self.assertEqual(window_schedule(
+            UpdatePolicy(cron_minute="0", cron_hour="23", window_hours=4)), {"window": {
+                "start_hour": 23, "start_minute": 0, "end_hour": 2, "end_minute": 0}})
+        self.assertEqual(window_schedule(
+            UpdatePolicy(cron_minute="1", cron_hour="23", window_hours=4)), {"window": {
+                "start_hour": 23, "start_minute": 1, "end_hour": 2, "end_minute": 59}})
         self.assertIsNone(window_schedule(UpdatePolicy(cron_hour="*/2", cron_minute="0")))
         self.assertIsNone(window_schedule(UpdatePolicy(cron_hour="2", cron_minute="0",
                                                        window_hours=24)))

@@ -60,9 +60,16 @@ def window_schedule(policy: UpdatePolicy) -> dict | None:
     hour, minute = int(policy.cron_hour), int(policy.cron_minute)
     if hour > 23 or minute > 59:
         return None
+    last = (hour * 60 + minute + policy.window_hours * 60 - 1) % (24 * 60)
+    end_hour, end_minute = divmod(last, 60)
+    if end_minute == 59:
+        end_minute = 0          # "through :59" is spelled end_minute 0
+    elif end_minute == 0:
+        # An exact :00 end cannot be spelled (0 means through :59); end a
+        # minute early instead of nearly an hour late.
+        end_hour, end_minute = (end_hour - 1) % 24, 59
     window = {"start_hour": hour, "start_minute": minute,
-              "end_hour": (hour + policy.window_hours - 1) % 24,
-              "end_minute": minute}
+              "end_hour": end_hour, "end_minute": end_minute}
     if policy.cron_dow != "*":
         parts = policy.cron_dow.split(",")
         if not all(_PLAIN_INT.match(p) and int(p) <= 7 for p in parts):
