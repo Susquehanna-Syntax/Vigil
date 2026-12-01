@@ -189,15 +189,24 @@ class InstallTreeTests(TestCase):
             name="U", os_family=OSImage.Family.UBUNTU, version="24.04",
             architecture="x86_64", sha256="f" * 64,
             status=OSImage.Status.READY, tree_path=str(tree))
+        self.profile = InstallProfile.objects.create(
+            name="std", image=self.image, disk_target="/dev/sda",
+            admin_username="v")
+        self.host = Host.objects.create(
+            hostname="h1", agent_token="tok-h1", status=Host.Status.ONLINE)
+        self.job = RebuildJob.objects.create(
+            host=self.host, image=self.image, profile=self.profile,
+            state=S.REBOOTING, deadline=now() + timedelta(minutes=60))
+        self.answer, self.enroll = jobs.mint_tokens(self.job)
 
     def test_serves_a_file_from_the_tree(self):
         resp = self.client.get(
-            f"/reprovision/tree/{self.image.id}/casper/filesystem.squashfs")
+            f"/reprovision/tree/{self.answer}/casper/filesystem.squashfs")
         self.assertEqual(resp.status_code, 200)
 
     def test_traversal_out_of_the_tree_is_refused(self):
         resp = self.client.get(
-            f"/reprovision/tree/{self.image.id}/../secret.txt")
+            f"/reprovision/tree/{self.answer}/../secret.txt")
         self.assertEqual(resp.status_code, 404)
 
     def test_a_symlink_out_of_the_tree_is_not_followed(self):
@@ -206,23 +215,70 @@ class InstallTreeTests(TestCase):
         from pathlib import Path
         tree = Path(self.image.tree_path)
         (tree / "casper" / "leak").symlink_to(Path(self.tmp.name) / "secret.txt")
-        resp = self.client.get(f"/reprovision/tree/{self.image.id}/casper/leak")
+        resp = self.client.get(f"/reprovision/tree/{self.answer}/casper/leak")
         self.assertEqual(resp.status_code, 404)
 
     def test_a_symlink_inside_the_tree_still_serves(self):
         from pathlib import Path
         tree = Path(self.image.tree_path)
         (tree / "alias").symlink_to(tree / "casper")
-        resp = self.client.get(f"/reprovision/tree/{self.image.id}/alias/filesystem.squashfs")
+        resp = self.client.get(f"/reprovision/tree/{self.answer}/alias/filesystem.squashfs")
         self.assertEqual(resp.status_code, 200)
 
     def test_unready_image_is_not_served(self):
         self.image.status = OSImage.Status.IMPORTING
         self.image.save(update_fields=["status"])
         resp = self.client.get(
+            f"/reprovision/tree/{self.answer}/casper/filesystem.squashfs")
+        self.assertEqual(resp.status_code, 404)
+
+    def test_unknown_token_404s(self):
+        resp = self.client.get(f"/reprovision/tree/{uuid.uuid4()}/x")
+        self.assertEqual(resp.status_code, 404)
+
+    def test_the_image_id_is_not_a_key(self):
+        # The old URL keyed on the image id; knowing it must not open the tree.
+        resp = self.client.get(
             f"/reprovision/tree/{self.image.id}/casper/filesystem.squashfs")
         self.assertEqual(resp.status_code, 404)
 
-    def test_unknown_image_404s(self):
-        resp = self.client.get(f"/reprovision/tree/{uuid.uuid4()}/x")
+    def test_served_while_installing(self):
+        self.job.state = S.INSTALLING
+        self.job.save(update_fields=["state"])
+        resp = self.client.get(
+            f"/reprovision/tree/{self.answer}/casper/filesystem.squashfs")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_not_served_before_the_reboot(self):
+        self.job.state = S.STAGED
+        self.job.save(update_fields=["state"])
+        resp = self.client.get(
+            f"/reprovision/tree/{self.answer}/casper/filesystem.squashfs")
         self.assertEqual(resp.status_code, 404)
+
+    def test_not_served_once_terminal(self):
+        self.job.state = S.COMPLETED
+        self.job.save(update_fields=["state"])
+        resp = self.client.get(
+            f"/reprovision/tree/{self.answer}/casper/filesystem.squashfs")
+        self.assertEqual(resp.status_code, 404)
+
+    def test_pinned_ip_is_enforced(self):
+        self.job.answer_fetch_ip = "10.9.9.9"
+        self.job.save(update_fields=["answer_fetch_ip"])
+        resp = self.client.get(
+            f"/reprovision/tree/{self.answer}/casper/filesystem.squashfs")
+        self.assertEqual(resp.status_code, 404)
+        resp = self.client.get(
+            f"/reprovision/tree/{self.answer}/casper/filesystem.squashfs",
+            REMOTE_ADDR="10.9.9.9")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_a_tree_fetch_does_not_advance_or_pin(self):
+        # The installer may fetch the tree before or after the kickstart; only
+        # the answer fetch moves the job forward or pins the address.
+        self.client.get(f"/reprovision/tree/{self.answer}/casper/filesystem.squashfs")
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.state, S.REBOOTING)
+        self.assertIsNone(self.job.answer_fetch_ip)
+

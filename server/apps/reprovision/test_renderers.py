@@ -111,8 +111,9 @@ class ContractTests(TestCase):
     def test_rhel_cmdline_points_at_the_install_tree(self):
         job = build_job("rhel")
         cmdline = get_renderer("rhel").kernel_cmdline(job, BASE_URL, ANSWER_TOKEN)
-        self.assertIn(f"inst.repo={BASE_URL}/reprovision/tree/{job.image.id}/",
+        self.assertIn(f"inst.repo={BASE_URL}/reprovision/tree/{ANSWER_TOKEN}/",
                       cmdline)
+        self.assertNotIn(str(job.image.id), cmdline)
 
     def test_unknown_family_raises(self):
         with self.assertRaises(KeyError):
