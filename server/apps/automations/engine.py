@@ -24,10 +24,11 @@ def _build_for(automation, why: list | None = None):
     definition, unknown playbook, a step that no longer validates).
 
     Returns ``(kind, built, risk)``: for a task automation ``built`` is
-    ``(params, risk, expires_at)`` — one signed task per host; for a playbook
-    automation it is the list from ``build_playbook_steps`` — one chain per
-    host. Either way each task keeps its own branches, relevant: block and
-    step ids. When it returns None, the reason is appended to *why*.
+    ``(params, risk, expires_at, schedule_kwargs)`` — one signed task per
+    host; for a playbook automation it is the list from
+    ``build_playbook_steps`` — one chain per host. Either way each task keeps
+    its own branches, relevant: block and step ids. When it returns None, the
+    reason is appended to *why*.
     """
     def nothing(reason: str):
         if why is not None:
@@ -36,7 +37,8 @@ def _build_for(automation, why: list | None = None):
 
     from apps.playbooks.models import Playbook
     from apps.tasks.dispatch import (build_playbook_steps, highest_risk,
-                                     resolve_task_spec, task_params)
+                                     resolve_task_spec, task_params,
+                                     task_schedule)
 
     try:
         if automation.action_kind == automation.ActionKind.PLAYBOOK:
@@ -63,7 +65,7 @@ def _build_for(automation, why: list | None = None):
                                  inputs=automation.inputs or {},
                                  params_override=automation.params_override or {})
         params, risk, expires_at = task_params(spec)
-        return "task", (params, risk, expires_at), risk
+        return "task", (params, risk, expires_at, task_schedule(spec)), risk
     except Exception as exc:  # noqa: BLE001 — a broken target must not break the trigger
         logger.warning("automation %s: could not build its task: %s", automation.pk, exc)
         return nothing(f"It could not be built: {exc}")
@@ -224,7 +226,7 @@ def _run_automation(automation, event_host, nothing, narrow_to, why) -> int:
                 create_chain(run, host, built, requested_by=automation.created_by,
                              label=f"automation: {automation.name} → {label}")
             else:
-                params, task_risk, expires_at = built
+                params, task_risk, expires_at, sched = built
                 Task.objects.create(
                     host=host,
                     run=run,
@@ -236,6 +238,7 @@ def _run_automation(automation, event_host, nothing, narrow_to, why) -> int:
                     state=Task.State.PENDING,
                     expires_at=expires_at,
                     nonce=secrets.token_hex(32),
+                    **sched,
                 )
             created += 1
         if created:

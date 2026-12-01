@@ -72,6 +72,26 @@ def resolve_task_spec(
     return spec
 
 
+def task_schedule(spec: dict) -> dict:
+    """The schedule window and retry policy a Task row carries from its task
+    definition, as ``Task.objects.create`` keyword arguments. Every dispatch
+    path uses this, so the window an operator set in the definition is honoured
+    and its failed step retries however the task was started - by hand, by a
+    playbook, by an automation or by a policy (#112).
+
+    ``schedule`` is the snapshot of the definition's schedule block; the agent
+    holds a task with no ``window:`` outside it. ``max_retries`` and
+    ``retry_delay_seconds`` come from ``on_failure.retry``. Both default to "no
+    window, no retries" when the spec carries neither.
+    """
+    retry = (spec.get("on_failure") or {}).get("retry") or {}
+    return {
+        "schedule": spec.get("schedule") or {},
+        "max_retries": int(retry.get("attempts", 0) or 0),
+        "retry_delay_seconds": int(retry.get("delay_seconds", 0) or 0),
+    }
+
+
 def task_params(
     spec: dict, now: datetime | None = None
 ) -> tuple[dict, str, datetime | None]:
@@ -132,7 +152,9 @@ def build_playbook_steps(playbook, *, user, inputs: dict | None = None) -> list[
     auto-enrolment passes — means "nobody is here to fill anything in", which
     works only when every required input has a default.
 
-    Returns ``[(playbook_step, params, risk, expires_at), …]`` in order.
+    Returns ``[(playbook_step, params, risk, expires_at, schedule_kwargs), …]``
+    in order, where ``schedule_kwargs`` is the step definition's own schedule
+    window and retry policy (see :func:`task_schedule`).
     Raises (``SpecError`` / ``PlaybookExpandError`` / ``PlaybookInputError``)
     if any step cannot be built, so a caller never writes half a chain.
     """
@@ -150,7 +172,7 @@ def build_playbook_steps(playbook, *, user, inputs: dict | None = None) -> list[
                                      inputs=step_inputs(step, values),
                                      params_override=step.params_override)
             params, risk, expires_at = task_params(spec)
-            built.append((step, params, risk, expires_at))
+            built.append((step, params, risk, expires_at, task_schedule(spec)))
     return built
 
 
@@ -179,7 +201,7 @@ def create_chain(run, host, built, *, requested_by, label: str) -> list:
                        "color": step.color, "outcome": step.outcome,
                        "on_not_applicable": step.on_not_applicable,
                        "on_failure": step.on_failure}
-                      for step, _params, risk, _expires in built],
+                      for step, _params, risk, _expires, _sched in built],
         }
         run.save(update_fields=["flow_snapshot"])
     # A go to (QA-36) is a task of its own in the chain, resolved by the
@@ -214,7 +236,7 @@ def create_chain(run, host, built, *, requested_by, label: str) -> list:
                 nonce=secrets.token_hex(32),
             )
             continue
-        step, params, risk, expires_at = node["built"]
+        step, params, risk, expires_at, sched = node["built"]
         guard, branch = guards.get(step.step_id, ("", ""))
         tasks.append(Task.objects.create(
             host=host,
@@ -233,6 +255,7 @@ def create_chain(run, host, built, *, requested_by, label: str) -> list:
             branch=branch,
             guard=guard,
             nonce=secrets.token_hex(32),
+            **sched,
         ))
     if tasks:
         _release_next(run, host)
@@ -241,6 +264,6 @@ def create_chain(run, host, built, *, requested_by, label: str) -> list:
 
 def highest_risk(built) -> str:
     risk = "low"
-    for _step, _params, step_risk, _expires in built:
+    for _step, _params, step_risk, _expires, _sched in built:
         risk = _max_risk(risk, step_risk)
     return risk

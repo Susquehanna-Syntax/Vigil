@@ -86,7 +86,7 @@ def definition_deploy(request, definition_id):
     # The one way a definition becomes a signed task (apps/tasks/dispatch.py):
     # use: copied in, inputs resolved, inline playbooks expanded.
     from apps.playbooks.expansion import PlaybookExpandError, including_from
-    from ..dispatch import resolve_task_spec, task_params
+    from ..dispatch import resolve_task_spec, task_params, task_schedule
 
     # Includes may pull in a site's playbook only when every target is in that
     # site: its admins edit those steps (S1 04e).
@@ -192,11 +192,7 @@ def definition_deploy(request, definition_id):
     except (SpecError, PlaybookExpandError) as exc:
         return Response({"error": str(exc)}, status=400)
     steps_payload = params["steps"]
-
-    schedule_snapshot = spec.get("schedule") or {}
-    retry_cfg = (spec.get("on_failure") or {}).get("retry") or {}
-    max_retries = int(retry_cfg.get("attempts", 0))
-    retry_delay = int(retry_cfg.get("delay_seconds", 0))
+    sched = task_schedule(spec)
 
     # The high-risk hold. CLAUDE.md's risk tiers say "high-risk (2FA + 60s
     # delay)" and apps/playbooks/models.py repeats it, but nothing ever set
@@ -244,9 +240,7 @@ def definition_deploy(request, definition_id):
                 not_before=hold_until,
                 expires_at=expires_at,
                 nonce=secrets.token_hex(32),
-                schedule=schedule_snapshot,
-                max_retries=max_retries,
-                retry_delay_seconds=retry_delay,
+                **sched,
             )
 
     text_steps = _hunt_text_step_ids(steps_payload)

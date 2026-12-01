@@ -30,7 +30,7 @@ def window_end(policy, started=None):
 
 def dispatch_to_hosts(policy, definition, hosts, *, user, started=None) -> TaskRun | None:
     """One signed task per host, grouped under a run, expiring at window end."""
-    from apps.tasks.dispatch import resolve_task_spec, task_params
+    from apps.tasks.dispatch import resolve_task_spec, task_params, task_schedule
 
     if not hosts:
         return None
@@ -39,6 +39,7 @@ def dispatch_to_hosts(policy, definition, hosts, *, user, started=None) -> TaskR
     with including_from(owning_site_id(policy)):
         spec = resolve_task_spec(definition, user=user)
     params, risk, expires_at = task_params(spec)
+    sched = task_schedule(spec)
     closes = window_end(policy, started)
     expires_at = min(expires_at, closes) if expires_at else closes
     with transaction.atomic():
@@ -57,6 +58,7 @@ def dispatch_to_hosts(policy, definition, hosts, *, user, started=None) -> TaskR
                 step_label=definition.name, action="_script", params=params,
                 risk_level=risk, state=Task.State.PENDING, expires_at=expires_at,
                 nonce=secrets.token_hex(32),
+                **sched,
             )
     return run
 
