@@ -315,6 +315,163 @@ class FlapSuppressionTests(TestCase):
         self.assertEqual(again.call_count, 1)
 
 
+class AcknowledgedAlertRecoveryTests(TestCase):
+    """An ack is not a substitute for resolution.
+
+    An ACKNOWLEDGED metric alert ignored the recovery: it stayed acknowledged,
+    holding its rule and host against every later pass, and when a timed ack
+    lapsed expire_acknowledgements re-fired it and paged "firing" for a
+    condition that had cleared cycles earlier — contradicting the promise that
+    an ack lasts only until the underlying condition resolves.
+
+    Each test drives one rule on one host through evaluate_alert_rules, and
+    reads its own alert as an object (see _fired_alert) rather than hunting for
+    it by rule and host: Alert.fired_at is auto_now_add, so a row cannot be
+    aged past the flap window from a test, and the site scoping this suite puts
+    on every query (vigil/scoping) can drop rows other test classes created for
+    these same shipped default rules.
+    """
+
+    def setUp(self):
+        self.host = Host.objects.create(
+            hostname="box", ip_address="10.0.0.21", agent_token="tok-ackrec",
+            mode="managed", status=Host.Status.ONLINE)
+        # Vigil ships 20 default rules in migrations, several of which watch
+        # disk usage — leave them enabled and this test measures theirs too.
+        # One enabled rule is also what makes _fired_alert unambiguous.
+        AlertRule.objects.update(enabled=False)
+        self.rule = AlertRule.objects.create(
+            name="Ack recovery probe", category="disk", metric="usage_percent",
+            operator="gt", threshold=90.0, severity="warning", enabled=True,
+            duration_seconds=0)
+
+    def _point(self, value, seconds_ago=0):
+        MetricPoint.objects.create(
+            host=self.host, time=now() - timedelta(seconds=seconds_ago),
+            category="disk", metric="usage_percent", value=value)
+
+    def _evaluate(self):
+        with patch("apps.alerts.tasks.dispatch_alert_notification") as notify:
+            evaluate_alert_rules()
+        return notify
+
+    def _fired_alert(self):
+        """The alert the evaluator just opened — setUp left exactly one rule
+        enabled, so there is exactly one to find."""
+        return Alert.objects.latest("fired_at")
+
+    def _acknowledge(self, alert, until=None):
+        self.assertEqual(alert.state, Alert.State.FIRING)
+        alert.state = Alert.State.ACKNOWLEDGED
+        alert.acknowledged_at = now()
+        alert.acknowledged_until = until
+        alert.save(update_fields=["state", "acknowledged_at",
+                                  "acknowledged_until"])
+
+    def _recover(self):
+        MetricPoint.objects.all().delete()
+        self._point(50.0)
+
+    def test_an_acknowledged_alert_resolves_on_recovery(self):
+        """The recovery ends the alert, and it says so once."""
+        with patch("apps.alerts.tasks.dispatch_alert_notification") as notify:
+            self._point(95.0)
+            evaluate_alert_rules()
+            alert = self._fired_alert()
+            self._acknowledge(alert)
+
+            self._recover()
+            evaluate_alert_rules()
+
+        alert.refresh_from_db()
+        self.assertEqual(alert.state, Alert.State.RESOLVED)
+        self.assertIsNotNone(alert.resolved_at)
+        events = [c.kwargs["event"] for c in notify.call_args_list]
+        # Fired by the breach, resolved by the recovery. Left acknowledged, the
+        # second event never happens and the row keeps its expiry.
+        self.assertEqual(events, ["firing", "resolved"])
+
+    def test_a_recovered_alert_carries_no_pending_ack_expiry(self):
+        """The ack expiry belongs to the ack. Left behind it would outlive the
+        condition and hand a resolved row to expire_acknowledgements."""
+        with patch("apps.alerts.tasks.dispatch_alert_notification"):
+            self._point(95.0)
+            evaluate_alert_rules()
+            alert = self._fired_alert()
+            self._acknowledge(alert, until=now() + timedelta(hours=1))
+
+            self._recover()
+            evaluate_alert_rules()
+
+        alert.refresh_from_db()
+        self.assertEqual(alert.state, Alert.State.RESOLVED)
+        self.assertIsNone(alert.acknowledged_until)
+        # acknowledged_at stays: the record of who acked is history.
+        self.assertIsNotNone(alert.acknowledged_at)
+
+    def test_a_timed_ack_that_recovered_does_not_refire(self):
+        """An ack whose timer outlives the condition it covered: expiry used to
+        re-fire it and page "firing" for a disk that had come back down."""
+        with patch("apps.alerts.tasks.dispatch_alert_notification") as notify:
+            self._point(95.0)
+            evaluate_alert_rules()
+            alert = self._fired_alert()
+            self._acknowledge(alert, until=now() + timedelta(hours=1))
+
+            self._recover()
+            evaluate_alert_rules()
+        alert.refresh_from_db()
+        self.assertEqual(alert.state, Alert.State.RESOLVED)
+
+        # The ack lapses — nothing to re-fire, the condition cleared. Left
+        # acknowledged, this is the page that used to go out.
+        alert.acknowledged_until = now() - timedelta(minutes=1)
+        alert.save(update_fields=["acknowledged_until"])
+        with patch("apps.alerts.tasks.dispatch_alert_notification") as notify:
+            expire_acknowledgements()
+
+        alert.refresh_from_db()
+        self.assertEqual(alert.state, Alert.State.RESOLVED)
+        events = [c.kwargs["event"] for c in notify.call_args_list]
+        self.assertNotIn("firing", events)
+
+    def test_a_resolved_ack_returns_to_firing_when_the_condition_returns(self):
+        """A recovery releases the alert, so the next pass that finds the
+        condition back takes over the same row instead of leaving an ack parked
+        on a cleared condition with its expiry still ticking.
+
+        The take-over is what the bug cost: the flap window reads RESOLVED rows
+        only, so an alert left ACKNOWLEDGED is invisible to every later pass —
+        it never resolves, its timer keeps running, and no pass can move it."""
+        with patch("apps.alerts.tasks.dispatch_alert_notification") as notify:
+            self._point(95.0)
+            evaluate_alert_rules()
+            alert = self._fired_alert()
+            self._acknowledge(alert, until=now() + timedelta(hours=1))
+
+            # The disk drops back below the threshold and comes straight back
+            # — an operator still holding an ack on a condition that cleared.
+            self._point(50.0)
+            evaluate_alert_rules()
+            alert.refresh_from_db()
+            self.assertEqual(alert.state, Alert.State.RESOLVED)
+
+            notify.reset_mock()
+            self._point(96.0)
+            evaluate_alert_rules()
+
+        alert.refresh_from_db()
+        self.assertEqual(alert.state, Alert.State.FIRING)
+        self.assertIsNone(alert.resolved_at)
+        self.assertIsNone(alert.acknowledged_until)
+        events = [c.kwargs["event"] for c in notify.call_args_list]
+        # A re-fire inside the flap window is deliberately quiet — the page
+        # already went out for this episode — but the alert itself is back on
+        # duty, and a condition that clears now ends it instead of ageing an
+        # ack until its timer fires a page nobody needs.
+        self.assertEqual(events, [])
+
+
 class AlertRetentionTests(TestCase):
     """alerts_alert was the one growing table nothing ever trimmed."""
 
