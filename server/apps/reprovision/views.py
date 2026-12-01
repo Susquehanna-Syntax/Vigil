@@ -562,25 +562,43 @@ def profile_detail(request, profile_id):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def profile_preview(request, profile_id):
-    """Render the answer file for a host, with the enrolment token redacted.
+    """Render the answer file for a host, with the enrolment token and the
+    admin password hash redacted.
 
     Lets an operator see exactly what the installer will read before they
-    commit to wiping anything.
+    commit to wiping anything. It is the rebuild ceremony's dry run, so it
+    asks for the rebuild capability: the render also replays `raw_append`
+    verbatim, and anyone able to edit the profile could otherwise read back
+    whatever they wanted through a viewer's session.
+
+    The enrolment token never exists yet — this is a preview, no job is
+    created — so it is replaced with a placeholder at render time. The
+    password hash does exist, stored encrypted on the profile, and comes back
+    out of the renderer, so it is substituted afterwards.
     """
     from apps.hosts.models import Host
 
     from .renderers import get_renderer
+    from .renderers.base import password_hash
 
     profile = get_object_or_404(InstallProfile, pk=profile_id)
     host = get_object_or_404(Host, pk=request.data.get("host"))
     if not _may(request.user, host, "view"):
         return Response({"error": "Not found"}, status=404)
+    if not _may(request.user, host, "rebuild"):
+        return Response(
+            {"error": "Previewing an answer file needs rebuild permission"},
+            status=403)
 
     preview_job = RebuildJob(host=host, image=profile.image, profile=profile,
                              deadline=now() + timedelta(minutes=60))
     rendered = get_renderer(profile.image.os_family).render(
         preview_job, request.build_absolute_uri("/").rstrip("/"),
         "<enrolment-token-redacted>")
+    secret = password_hash(profile)
+    if secret and secret != "*":
+        rendered = {name: body.replace(secret, "<admin-password-hash-redacted>")
+                    for name, body in rendered.items()}
     return Response({"files": rendered})
 
 

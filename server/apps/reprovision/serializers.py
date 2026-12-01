@@ -1,8 +1,20 @@
+import re
+
 from rest_framework import serializers
 
 from apps.agentprofiles.models import AgentProfile
 
 from .models import InstallProfile, OSImage, RebuildJob
+
+#: What a newly supplied admin password has to look like: a crypt hash —
+#: `$6$salt$…`, the output of `mkpasswd -m sha-512` — and never a plain
+#: password. The answer file needs a hash; plaintext typed into the box used
+#: to be stored, decrypted at render time, and written out verbatim.
+#: `\A`/`\Z` rather than `^`/`$`, and fullmatch rather than search: DRF trims
+#: ASCII whitespace before this runs, so `" $6$salt$abc"` is already clean on
+#: arrival, and what is left to refuse is anything that is not exactly one
+#: hash — a trailing `"\nfoo"` included, which `$` alone would let through.
+_CRYPT_HASH = re.compile(r"\A\$(?:1|5|6|y|gy|7|2[abxy])\$[./A-Za-z0-9$=,]+\Z")
 
 
 class OSImageSerializer(serializers.ModelSerializer):
@@ -38,6 +50,12 @@ class InstallProfileSerializer(serializers.ModelSerializer):
         keys = attrs.get("ssh_authorized_keys", getattr(
             self.instance, "ssh_authorized_keys", "")) or ""
         password = attrs.get("admin_password") or ""
+        if password and not _CRYPT_HASH.fullmatch(password):
+            # Only a newly supplied value: what is already stored was written
+            # before this rule existed and is never re-validated on edit.
+            raise serializers.ValidationError(
+                "admin_password must be a crypt hash (for example from "
+                "mkpasswd -m sha-512), not a plain password.")
         if self.instance is not None and not password:
             from apps.hosts.crypto import decrypt_secret
             password = decrypt_secret(self.instance.admin_password_encrypted)
