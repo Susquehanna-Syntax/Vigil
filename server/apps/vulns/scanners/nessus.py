@@ -262,33 +262,25 @@ class NessusScanner(Scanner):
                     summary.scanner_scan_id = scan_id
                     summary.save(update_fields=["last_scan_at", "scanner_scan_id", "synced_at"])
                 else:
-                    # The per-host findings call failed. Nessus's own host
-                    # counts are raw per-CVE tallies — not fix-grouped, not
-                    # escalated, and blind to every other scanner — so they
-                    # must not overwrite the summary: that would erase the
-                    # Trivy/Vigil findings rolled up into it and re-score the
-                    # host on a formula nothing else uses. Recompute from the
-                    # findings we do have; when we have none at all (a first
-                    # sync whose per-host call failed) the scan's counts are
-                    # still the best available data.
-                    if VulnFinding.objects.filter(host=vigil_host).exists():
-                        summary = recompute_summary(vigil_host)
-                    else:
-                        summary.critical = h.get("critical", 0)
-                        summary.high = h.get("high", 0)
-                        summary.medium = h.get("medium", 0)
-                        summary.low = h.get("low", 0)
-                        summary.info = h.get("info", 0)
-                        summary.score = compute_score(
-                            summary.critical, summary.high, summary.medium, summary.low,
-                        )
-                        summary.save(update_fields=[
-                            "critical", "high", "medium", "low", "info", "score",
-                            "synced_at",
-                        ])
+                    # Aggregate fallback — the per-host findings call
+                    # failed, so the scan's own counts are the best data
+                    # we have. Persist them (and a score derived from
+                    # them) in full; update_fields must include the
+                    # counts or this whole branch writes nothing.
+                    summary.critical = h.get("critical", 0)
+                    summary.high = h.get("high", 0)
+                    summary.medium = h.get("medium", 0)
+                    summary.low = h.get("low", 0)
+                    summary.info = h.get("info", 0)
+                    summary.score = compute_score(
+                        summary.critical, summary.high, summary.medium, summary.low,
+                    )
                     summary.last_scan_at = scan_time
                     summary.scanner_scan_id = scan_id
-                    summary.save(update_fields=["last_scan_at", "scanner_scan_id", "synced_at"])
+                    summary.save(update_fields=[
+                        "critical", "high", "medium", "low", "info", "score",
+                        "last_scan_at", "scanner_scan_id", "synced_at",
+                    ])
                 updated += 1
 
                 _handle_vuln_alert(vigil_host, summary, prev_critical, prev_high)
