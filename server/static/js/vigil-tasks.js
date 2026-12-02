@@ -103,11 +103,11 @@ function loadEditorTemplate(id) {
 /** @typedef {{op: string, items: RelevantNode[]} | {probe: {type?: string|null, params: Record<string, unknown>}}} RelevantNode */
 /** A step as the editor renders it — an `actions` entry or a `flow` one; a flow
  *  step carries its condition (`when`) and what it declares (`outputs`). */
-/** @typedef {{type?: string, label?: string|null, id?: string, when?: string|null, outputs?: string[]|null, script_sha256?: string|null}} EditorAction */
+/** @typedef {{type?: string, label?: string|null, id?: string, when?: string|null, outputs?: string[]|null, script_sha256?: string|null, script_sha256_legacy?: string|null}} EditorAction */
 /** A `flow` entry the editor's preview draws: a branch (`if`/`then`/`else`), a
  *  task pulled in by name (`use`), or a plain step. One shape per kind, and
  *  _flowNodeHtml tests for them in that order. */
-/** @typedef {{type?: string, label?: string|null, id?: string, when?: string|null, outputs?: string[]|null, script_sha256?: string|null, use?: string, if?: string, then?: object[], else?: object[]}} FlowNode */
+/** @typedef {{type?: string, label?: string|null, id?: string, when?: string|null, outputs?: string[]|null, script_sha256?: string|null, script_sha256_legacy?: string|null, use?: string, if?: string, then?: object[], else?: object[]}} FlowNode */
 /** The editor's preview of one parsed document. `inputs` are the questions the
  *  deploy form asks, and a container step carries `params`, whose values are
  *  whatever YAML put there — this page escapes them all before drawing them. */
@@ -347,7 +347,7 @@ function renderEditorPreview(spec) {
     : '';
   const hasInlineScript = spec.actions.some(a => a.script_sha256);
   const scriptNote = hasInlineScript
-    ? `<div class="preview-script-note">${escHtml(t('Managed hosts run an inline script only if its hash is approved on the host (vigil-agent allow-script). Editing the script changes the hash.'))}</div>`
+    ? `<div class="preview-script-note">${escHtml(t('Managed hosts run an inline script only if its hash is approved on the host (vigil-agent allow-script). The hash covers the shell as well as the body, so changing either one needs a fresh approval.'))}</div>`
     : '';
   el.innerHTML = `
     <div class="preview-heading">${escHtml(spec.name)}</div>
@@ -396,8 +396,10 @@ function _previewStepHtml(a, i, taskRisk) {
         <div class="preview-step-action">${escHtml(a.type)}${Object.keys(a.params || {}).length ? ' · ' + Object.entries(a.params).map(([k, v]) => k === 'script' ? escHtml(t('script={n} lines', { n: String(v).replace(/\n+$/, '').split('\n').length })) : `${escHtml(String(k))}=${escHtml(String(v))}`).join(' ') : ''}</div>
         ${a.when ? `<div class="preview-step-outputs">${escHtml(t('runs only when:'))} ${escHtml(a.when)}</div>` : ''}
         ${(a.outputs || []).length ? `<div class="preview-step-outputs">${escHtml(t('outputs:'))} ${a.outputs.map(o => escHtml(o)).join(', ')}</div>` : ''}
-        ${a.script_sha256 ? `<div class="preview-step-hash"><span class="mono">${escHtml(a.script_sha256)}</span>
+        ${a.script_sha256 ? `<div class="preview-step-hash">${a.script_sha256_legacy ? `${escHtml(t('Agents 2027.1+:'))} ` : ''}<span class="mono">${escHtml(a.script_sha256)}</span>
           <button type="button" class="btn btn-xs" data-copy-hash="${escAttr(a.script_sha256)}">${escHtml(t('Copy'))}</button></div>` : ''}
+        ${a.script_sha256_legacy ? `<div class="preview-step-hash">${escHtml(t('Older agents:'))} <span class="mono">${escHtml(a.script_sha256_legacy)}</span>
+          <button type="button" class="btn btn-xs" data-copy-hash="${escAttr(a.script_sha256_legacy)}">${escHtml(t('Copy'))}</button></div>` : ''}
       </div>
     </div>`;
 }

@@ -333,7 +333,12 @@ def parse_and_validate(yaml_source: str) -> dict[str, Any]:
             "branch": entry.get("branch"),
         })
         if action_type == "execute_script" and "script" in params:
-            parsed_actions[-1]["script_sha256"] = script_hash(params["script"])
+            # The hash the host owner approves names the shell too (see
+            # scripthash.py); `shell:` is required, so it is always there.
+            # 2026.x agents only know the body-only form, so show that too.
+            parsed_actions[-1]["script_sha256"] = script_hash(
+                params["script"], str(params["shell"]))
+            parsed_actions[-1]["script_sha256_legacy"] = legacy_hash(params["script"])
 
         derived_risk_level = max(derived_risk_level, _RISK_ORDER[spec["risk"]])
 

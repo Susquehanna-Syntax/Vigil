@@ -250,6 +250,7 @@ class TasksParsedSpecActionSerializer(serializers.Serializer):
                                    help_text="Dot path of the branch this step is in; null at top level.")
     # execute_script only: what the agent must have to run the body verbatim.
     script_sha256 = serializers.CharField(required=False)
+    script_sha256_legacy = serializers.CharField(required=False)
 
 
 class TasksParsedSpecSerializer(serializers.Serializer):

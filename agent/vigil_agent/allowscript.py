@@ -1,5 +1,11 @@
 """`vigil-agent allow-script` — approve, list and revoke inline-script hashes.
 
+The hash is the shell-bound one (`script_hash`): a body approved for one shell
+is not an approval to run it under another. Pass `--shell` with a FILE to write
+that form; without it the CLI writes the older body-only hash, which is
+deprecated: 2027.1 agents accept it for any shell with a warning, and a later
+release refuses it.
+
 Local only, by design: a signed task that could add hashes would let the
 server approve its own code, which is full_control again.
 """
@@ -18,6 +24,7 @@ from .scripthash import normalise, script_hash
 
 _HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _KEY = "allowed_script_hashes"
+_SHELLS = ("bash", "sh", "powershell", "pwsh")
 
 #: Must match the systemd unit name install.sh writes.
 _SYSTEMD_UNIT = "vigil-agent"
@@ -203,6 +210,10 @@ def main(argv: list[str], config_path: Path | None) -> int:
     parser.add_argument("file", nargs="?", help="Script file to hash and approve")
     parser.add_argument("--hash", help="Hash to approve (sha256:<hex>)")
     parser.add_argument("--remove", help="Hash to revoke (sha256:<hex>)")
+    parser.add_argument("--shell", choices=_SHELLS, default="",
+                        help="Bind FILE's hash to the shell the task runs it "
+                             "under: the form the task editor shows. Without "
+                             "it FILE is hashed body-only, a deprecated form")
     parser.add_argument("--list", action="store_true", help="List approved hashes")
     parser.add_argument("--no-restart", action="store_true",
                         help="Do not restart the agent after editing")
@@ -234,8 +245,15 @@ def main(argv: list[str], config_path: Path | None) -> int:
         except (OSError, UnicodeDecodeError) as e:
             print(f"error: cannot read {args.file}: {e}", file=sys.stderr)
             return 2
-        target = script_hash(body)
+        # Without --shell the file is hashed body-only, the deprecated legacy
+        # form. With it, the shell binds into the hash like the editor's does.
+        target = script_hash(body, args.shell or "")
         print(target)
+        if args.shell:
+            print(f"shell: {args.shell}")
+        else:
+            print("warning: body-only hash (deprecated; a future release "
+                  "refuses it). Pass --shell to bind the shell.", file=sys.stderr)
         print(f"normalised lines: {len(normalise(body).splitlines())}")
         op = "add"
     elif args.hash is not None:
