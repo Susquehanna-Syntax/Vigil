@@ -733,23 +733,24 @@ function yamlToHtml(src) {
   }).join('\n');
 }
 
-/* ── Theme (Dark / Paper / River / Ink, or System) ──────────────────────
+/* ── Theme (Dark / Light / Paper / River / Ink, or System) ──────────────
  *
- * The four themes of the SQSY design language. Paper is stored as "light",
- * so a browser that chose light before M12 lands on Paper. Two controls drive
- * the same preference: the sidebar icon, which steps through the four, and
- * the Appearance card in Settings, which also offers "System" — Dark or Paper
+ * The five themes of the SQSY design language. Paper is stored as "light",
+ * so a browser that chose light before M12 lands on Paper; Light is stored as
+ * "classic" and is the conventional white-on-grey option. Two controls drive
+ * the same preference: the sidebar icon, which steps through the five, and
+ * the Appearance card in Settings, which also offers "System" — Dark or Light
  * with the OS. "System" is stored as the word, not as the colour it resolved
  * to, so the page keeps tracking the OS afterwards.
  *
  * The identical resolution runs inline in base.html before first paint; a
  * mismatch between the two shows up as a flash of the wrong theme. */
-const THEMES = ['dark', 'light', 'river', 'ink'];
-const THEME_LABELS = { dark: t('Dark'), light: t('Paper'), river: t('River'), ink: t('Ink') };
+const THEMES = ['dark', 'classic', 'light', 'river', 'ink'];
+const THEME_LABELS = { dark: t('Dark'), classic: t('Light'), light: t('Paper'), river: t('River'), ink: t('Ink') };
 const _MQ_DARK = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
 function _systemTheme() {
-  return _MQ_DARK && _MQ_DARK.matches ? 'dark' : 'light';
+  return _MQ_DARK && _MQ_DARK.matches ? 'dark' : 'classic';
 }
 function _storedTheme() {
   try {
@@ -761,8 +762,9 @@ function _storedTheme() {
 function _applyThemeIcon(theme) {
   const sun = document.getElementById('theme-icon-sun');
   const moon = document.getElementById('theme-icon-moon');
-  if (sun) sun.style.display = theme === 'light' ? 'block' : 'none';
-  if (moon) moon.style.display = theme === 'light' ? 'none' : 'block';
+  /* Sun for the two light themes, moon for the three dark ones. */
+  if (sun) sun.style.display = (theme === 'light' || theme === 'classic') ? 'block' : 'none';
+  if (moon) moon.style.display = (theme === 'light' || theme === 'classic') ? 'none' : 'block';
   const toggle = document.getElementById('theme-toggle');
   // _sidebarLabels() shows the tip up to its colon, so the label reads "Theme".
   if (toggle) toggle.dataset.tip = t('Theme: {name}', { name: THEME_LABELS[theme] || THEME_LABELS.dark });
