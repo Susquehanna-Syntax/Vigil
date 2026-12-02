@@ -45,8 +45,8 @@
       var t = localStorage.getItem('vigil-theme') || 'dark';
       if (t === 'system') {
         t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
-          ? 'dark' : 'light';
-      } else if (t !== 'light' && t !== 'river' && t !== 'ink') {
+          ? 'dark' : 'classic';
+      } else if (t !== 'classic' && t !== 'light' && t !== 'river' && t !== 'ink') {
         t = 'dark';
       }
       document.documentElement.setAttribute('data-theme', t);

@@ -66,9 +66,9 @@ class TokensCssWiringTests(SimpleTestCase):
         self.assertNotIn(":root {", vigil)
         self.assertNotIn("--bg:", vigil)
 
-    def test_tokens_css_defines_the_ground_in_all_four_themes(self):
+    def test_tokens_css_defines_the_ground_in_all_five_themes(self):
         tokens = (CSS_DIR / "tokens.css").read_text(encoding="utf-8")
-        for selector in (":root", ':root[data-theme="light"]',
+        for selector in (":root", ':root[data-theme="classic"]', ':root[data-theme="light"]',
                          ':root[data-theme="ink"]', ':root[data-theme="river"]'):
             start = tokens.index(selector + " {")
             block = tokens[start:tokens.index("}", start)]
