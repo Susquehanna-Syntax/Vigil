@@ -607,6 +607,21 @@ def skip_validation(rollout: PatchRollout, user=None) -> None:
     evaluate_rollout(rollout)
 
 
+def _reset_for_retry(task: Task) -> None:
+    """Wipe a terminal task's dispatch trail so it can be run again."""
+    task.nonce = secrets.token_hex(32)
+    task.signature = ""
+    task.dispatched_at = None
+    task.completed_at = None
+    task.not_before = None
+    prior = (task.result_output or "").rstrip()
+    task.result_output = f"{prior}\n[rolled back for retry after resume]".strip()
+    task.save(update_fields=[
+        "state", "nonce", "signature", "dispatched_at", "completed_at",
+        "not_before", "result_output",
+    ])
+
+
 def resume_rollout(rollout: PatchRollout, user=None) -> None:
     """Clear a halt and restart the current wave.
 
@@ -614,30 +629,58 @@ def resume_rollout(rollout: PatchRollout, user=None) -> None:
     fresh nonces so the agents retry them; tasks that were dispatched but
     never reported are left alone (the expiry sweep handles those). The
     gate re-evaluates over the whole wave on the next tick.
+
+    A playbook wave gives each host a chain of per-step tasks, and one failure
+    rejects every step after it (issue #116). Retrying only the head — which is
+    all a task rollout has — left those rejections behind: once the retry
+    succeeded there was nothing BLOCKED to release, the host still counted as
+    failed, and the gate halted again. So on a chain the first failed step goes
+    back to pending and every failed step after it back to blocked; steps that
+    completed were run and are not run twice. When the retry finishes, the
+    normal chain walk (``_advance_run_sequence``) releases the next step and
+    judges its branch guard. A task rollout retries its one task per host, as
+    before.
     """
     if rollout.state != PatchRollout.State.HALTED:
         raise ValueError("rollout is not halted")
     if rollout.current_wave is None:
         raise ValueError("rollout has no current wave to resume")
 
-    bad = (
-        Task.objects.filter(
-            run__rollout=rollout, run__wave=rollout.current_wave, step_order=0
-        )
-        .filter(state__in=FAILURE_STATES)
-    )
-    for task in bad:
-        task.state = Task.State.PENDING
-        task.nonce = secrets.token_hex(32)
-        task.signature = ""
-        task.dispatched_at = None
-        task.completed_at = None
-        prior = (task.result_output or "").rstrip()
-        task.result_output = f"{prior}\n[rolled back for retry after resume]".strip()
-        task.save(update_fields=[
-            "state", "nonce", "signature", "dispatched_at", "completed_at",
-            "result_output",
-        ])
+    wave_tasks = list(Task.objects.filter(
+        run__rollout=rollout, run__wave=rollout.current_wave))
+    # One host's tasks in chain order. A task rollout has exactly one per host;
+    # a playbook rollout chains several, and only one run can be in flight on a
+    # wave. UUID primary keys are not comparable, so the host id goes through
+    # str() to keep the sort total.
+    wave_tasks.sort(key=lambda t: (str(t.host_id), t.step_order))
+    chains: list[list[Task]] = []
+    for task in wave_tasks:
+        if not chains or (task.run_id, task.host_id) != (
+                chains[-1][0].run_id, chains[-1][0].host_id):
+            chains.append([])
+        chains[-1].append(task)
+
+    for chain in chains:
+        if not any(t.state in FAILURE_STATES for t in chain):
+            continue
+        # A host mid-flight on its chain (a step dispatched or executing) has
+        # work still in motion and is left alone: that result ends the chain one
+        # way or the other, which is what stopped it here.
+        if any(t.state in (Task.State.DISPATCHED, Task.State.EXECUTING)
+               for t in chain):
+            continue
+        # What an agent runs again: the first failed step. Steps before it
+        # that completed were run and are not run a second time.
+        retry = next(i for i, t in enumerate(chain) if t.state in FAILURE_STATES)
+        for index, task in enumerate(chain):
+            if task.state not in FAILURE_STATES:
+                continue
+            # Only that step goes back to pending. Every later one is blocked
+            # again; the chain walk releases them one at a time as the retry
+            # and its successors finish. (Releasing here would put a second
+            # step of the same chain in flight beside the retry.)
+            task.state = Task.State.PENDING if index == retry else Task.State.BLOCKED
+            _reset_for_retry(task)
 
     rollout.state = PatchRollout.State.RUNNING
     rollout.halted_reason = ""
