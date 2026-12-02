@@ -120,6 +120,14 @@ def source(name: str) -> str:
     return "db" if name in _rows() else "default"
 
 
+def server_zone():
+    """VIGIL_TIMEZONE as a ZoneInfo; UTC when the name is unknown or unset."""
+    try:
+        return zoneinfo.ZoneInfo(str(setting("VIGIL_TIMEZONE") or "UTC"))
+    except (ValueError, zoneinfo.ZoneInfoNotFoundError):
+        return zoneinfo.ZoneInfo("UTC")
+
+
 # ---------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------
@@ -212,13 +220,38 @@ def write(name: str, raw, user=None) -> None:
         defaults={"value": text, "value_encrypted": b"", "updated_by": user},
     )
     invalidate()
+    _after_change(name)
 
 
 def clear(name: str) -> None:
     """Remove the stored row so *name* falls back to env or code default."""
     from .models import InstanceSetting
+    had_row = InstanceSetting.objects.filter(key=name).exists()
     InstanceSetting.objects.filter(key=name).delete()
     invalidate()
+    # Only a stored row that went away is a change; clearing an unset name is a
+    # no-op, and must not re-sync beat for the environment or default value.
+    if had_row:
+        _after_change(name)
+
+
+def _after_change(name: str) -> None:
+    """A cron hour means an hour in VIGIL_TIMEZONE, so beat's rows move with it."""
+    if name != "VIGIL_TIMEZONE":
+        return
+    from apps.automations.models import Automation
+    from apps.automations.tasks import sync_periodic_task as sync_automation
+    from apps.policies.models import UpdatePolicy
+    from apps.policies.tasks import sync_periodic_task as sync_policy
+    from vigil import scoping
+
+    # The setting is install-wide, so every site's rows are re-synced, not
+    # just the ones the reader of this request can see.
+    with scoping.system(reason="setting change: beat re-syncs on every site"):
+        for policy in UpdatePolicy.objects.all():
+            sync_policy(policy)
+        for automation in Automation.objects.filter(trigger=Automation.Trigger.SCHEDULE):
+            sync_automation(automation)
 
 
 # ---------------------------------------------------------------------------

@@ -6,6 +6,8 @@ import logging
 from celery import shared_task
 from vigil import scoping
 
+from apps.instance.config import server_zone
+
 logger = logging.getLogger("vigil.policies")
 
 
@@ -40,7 +42,7 @@ def sync_periodic_task(policy) -> None:
         return
     schedule, _ = CrontabSchedule.objects.get_or_create(
         minute=policy.cron_minute, hour=policy.cron_hour, day_of_month="*",
-        month_of_year="*", day_of_week=policy.cron_dow)
+        month_of_year="*", day_of_week=policy.cron_dow, timezone=server_zone())
     PeriodicTask.objects.update_or_create(
         name=task_name(policy),
         defaults=dict(crontab=schedule, interval=None,
