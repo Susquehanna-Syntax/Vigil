@@ -24,7 +24,9 @@ badge escalates with the score, so `-150` reads visually worse than
 Findings are counted per fix group, not per CVE (M9): a package with a
 hundred CVEs and one fixed version is one finding at its worst severity, and
 a CVE reported by two scanners still counts once — see
-:func:`_dedup_open_findings`.
+:func:`_dedup_open_findings`. A group counts as excepted only when *every*
+member does, so an exception on one CVE cannot stand in for an unaccepted one
+that shares the same fix.
 
 The score that is stored on ``VulnSummary`` is the *escalated* one: each
 finding's base weight is multiplied by its distance from its due date
@@ -149,19 +151,54 @@ def _finding_deduction(
     else:
         days = finding.days_remaining
     return deduction_for(finding.severity, days_remaining=days,
-                         is_excepted=finding.is_excepted)
+                         is_excepted=is_excepted_row(finding))
 
 
-def reduce_group(members: list) -> object:
+def is_excepted_row(finding) -> bool:
+    """The scorer's excepted verdict for one row: a fix group's representative
+    answers for its whole group (``excepted_group``, from :func:`reduce_group`);
+    a row that never went through it answers for itself."""
+    group_verdict = getattr(finding, "excepted_group", None)
+    if group_verdict is not None:
+        return group_verdict
+    return finding.is_excepted
+
+
+def member_is_excepted(finding, excepted_ids=None) -> bool:
+    """Whether one group member is under an active exception. The migration path
+    passes ``excepted_ids``: frozen models have no ``is_excepted`` to ask."""
+    if excepted_ids is not None:
+        return finding.id in excepted_ids
+    return finding.is_excepted
+
+
+def group_is_excepted(members: list, excepted_ids=None) -> bool:
+    """Whether a fix group is excepted: only when *every* member is.
+
+    A group is represented by one row, so an exception on one CVE cannot stand
+    in for an unaccepted one that shares the fix — otherwise which member was
+    picked decided both the deduction and the overdue count."""
+    if not members:
+        return False
+    return all(member_is_excepted(m, excepted_ids) for m in members)
+
+
+def reduce_group(members: list, excepted_ids=None):
     """One row standing for a fix group: the worst severity, the soonest due
     date. Two separate reductions — they can come from different rows, and
     keeping only the worst row would let a later date launder an overdue
-    finding out of the score. Works on frozen models too (the migrations)."""
+    finding out of the score. Works on frozen models too (the migrations).
+
+    The exception is neither of them: a group counts as excepted only when
+    *every* member does (:func:`group_is_excepted`). Its verdict rides on the
+    non-field ``excepted_group``, which is what the scorer reads; the row keeps
+    its own ``exception`` for the findings API to show."""
     worst = max(members, key=lambda f: SEVERITY_RANK.get(f.severity, -1))
     dated = [m for m in members if m.due_date is not None]
     soonest = min(dated, key=lambda f: f.due_date) if dated else None
     if soonest is not None and soonest is not worst:
         worst.due_date = soonest.due_date
+    worst.excepted_group = group_is_excepted(members, excepted_ids)
     return worst
 
 
@@ -185,9 +222,9 @@ def _dedup_open_findings(host: "Host") -> list["VulnFinding"]:
 
     deduped: list[VulnFinding] = []
     for members in groups:
-        # The two attributes come from different rows; the soonest date is
-        # spliced onto the worst row in memory. The exception is
-        # finding-specific and stays with the row it belongs to.
+        # The attributes come from different rows; the soonest date is spliced
+        # onto the worst row in memory, and so is the group's excepted verdict
+        # — an exception belongs to a CVE, not to whichever row represents it.
         deduped.append(reduce_group(members))
     return deduped
 
@@ -228,7 +265,7 @@ def recompute_summary(host: "Host") -> "VulnSummary":
     overdue_count = 0
     due_soon_count = 0
     for finding in deduped:
-        if finding.is_excepted or finding.due_date is None:
+        if is_excepted_row(finding) or finding.due_date is None:
             # Excepted findings count toward neither — an accepted risk is
             # a policy decision, not a deadline.
             continue
