@@ -221,6 +221,26 @@ def settings_access(user, page) -> str:
     return SETTINGS_ACCESS[page]
 
 
+#: What an account below administrator can use on each settings page: its own
+#: profile and second factor, and the Branding and License cards every signed-in
+#: account may read. Every other page's endpoints refuse it (IsAdmin).
+_BELOW_ADMIN_ACCESS = {"account": "full", "branding": "greyed", "license": "greyed"}
+
+
+def settings_visibility(user, page) -> str:
+    """What the settings UI is told about *page* for *user*.
+
+    settings_access stays the enforcement answer and says "full" to everyone
+    who is not a site admin, leaving the endpoints' own role checks to refuse
+    them. That is the wrong thing to show a viewer or an operator, so below
+    administrator this answers what those endpoints actually allow."""
+    if role_of(user) in (Role.ADMIN, OWNER):
+        return settings_access(user, page)
+    if page not in SETTINGS_ACCESS:
+        raise KeyError(f"unknown settings page {page!r}")
+    return _BELOW_ADMIN_ACCESS.get(page, "hidden")
+
+
 def SettingsPage(page):
     """A DRF permission for an endpoint behind settings page *page*: greyed
     lets a site admin read, hidden refuses them outright. Use alongside the
