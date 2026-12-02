@@ -1,11 +1,13 @@
 """The Firewall tab's endpoints. Writes are 2FA-gated and guarded; reads are
 not, so the tab can render before anyone has typed a code."""
 import secrets
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils.timezone import now
 
+from apps.accounts.models import Role, UserProfile
 from apps.hosts.models import Host, HostFirewall
 from apps.tasks.models import Task
 
@@ -61,11 +63,57 @@ class FirewallApiTests(TestCase):
         self.assertTrue(Task.objects.filter(
             host=self.host, action="list_firewall_rules").exists())
 
+    def test_the_operator_capability_alone_does_not_allow_a_refresh(self):
+        # hosts:firewall is the write capability; a refresh goes through the
+        # task pipeline, so it asks for tasks:run (apps/tasks/authz.py).
+        self._matrix_operator(tasks=False)
+        r = self.client.post(f"/api/v1/hosts/{self.host.id}/firewall/refresh/")
+        self.assertEqual(r.status_code, 403, r.content)
+        self.assertFalse(Task.objects.filter(
+            host=self.host, action="list_firewall_rules").exists())
+
+    def test_an_operator_may_refresh(self):
+        self._matrix_operator(tasks=True)
+        r = self.client.post(f"/api/v1/hosts/{self.host.id}/firewall/refresh/")
+        self.assertEqual(r.status_code, 202, r.content)
+        self.assertTrue(Task.objects.filter(
+            host=self.host, action="list_firewall_rules").exists())
+
+    def _matrix_operator(self, *, tasks: bool):
+        """Log in as an operator of the host's site whose matrix holds only
+        ``hosts:view`` (visible, not able to queue); *tasks* adds ``tasks:run``."""
+        from apps_business.sites.models import (
+            HostSiteAssignment,
+            Site,
+            SiteCapability,
+            UserSiteRole,
+        )
+
+        site = Site.objects.create(name="East", slug=f"east-{uuid4().hex[:8]}")
+        HostSiteAssignment.objects.create(host=self.host, site=site)
+        operator = get_user_model().objects.create_user(f"fw-op-{uuid4().hex[:8]}",
+                                                        password="x")
+        row = UserSiteRole.objects.create(user=operator, site=site, role=Role.OPERATOR)
+        SiteCapability.objects.create(user_site_role=row, app="hosts", verb="view")
+        if tasks:
+            SiteCapability.objects.create(user_site_role=row, app="tasks", verb="run")
+        self.client.force_login(operator)
+
     def test_refresh_does_not_stack_duplicate_reads(self):
         self.client.post(f"/api/v1/hosts/{self.host.id}/firewall/refresh/")
         self.client.post(f"/api/v1/hosts/{self.host.id}/firewall/refresh/")
         self.assertEqual(Task.objects.filter(
             host=self.host, action="list_firewall_rules").count(), 1)
+
+    def test_a_viewer_is_refused_a_refresh(self):
+        # Queueing needs tasks:run (SEC-1); a bare profile is a viewer.
+        viewer = get_user_model().objects.create_user("fw-viewer", password="x")
+        UserProfile.objects.create(user=viewer, role=Role.VIEWER)
+        self.client.force_login(viewer)
+        r = self.client.post(f"/api/v1/hosts/{self.host.id}/firewall/refresh/")
+        self.assertEqual(r.status_code, 403, r.content)
+        self.assertFalse(Task.objects.filter(
+            host=self.host, action="list_firewall_rules").exists())
 
     def test_apply_requires_totp(self):
         self._snapshot()

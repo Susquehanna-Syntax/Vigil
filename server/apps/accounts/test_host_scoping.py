@@ -140,7 +140,10 @@ class PerHostRoleMatrixTests(TestCase):
         # Deliberately open: neither changes anything durable, and a viewer
         # asking "refresh and look again" is a support workflow, not a risk.
         ("POST",  "poll/",              "allow", "allow", "allow"),
-        ("POST",  "firewall/refresh/",  "allow", "allow", "allow"),
+        # Queues a read task. It changes nothing on the host, but queuing a
+        # task at all needs tasks:run, which a viewer never holds — the same
+        # check the deploy endpoints make (apps/tasks/authz.py).
+        ("POST",  "firewall/refresh/",  "allow", "allow", "deny"),
     )
 
     def setUp(self):
@@ -196,3 +199,9 @@ class PerHostRoleMatrixTests(TestCase):
         profile.save()
         resp = self._call(self.users["viewer"], "POST", "update-agent/")
         self.assertEqual(resp.status_code, 403)
+
+    def test_a_viewer_queues_nothing_on_a_host(self):
+        from apps.tasks.models import Task
+
+        self._call(self.users["viewer"], "POST", "firewall/refresh/")
+        self.assertFalse(Task.objects.filter(host=self.host).exists())
