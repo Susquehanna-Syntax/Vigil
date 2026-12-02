@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib  # noqa: F401 - tests patch executor.hashlib
 import json  # noqa: F401 - tests patch executor.json
 import logging
-import os  # noqa: F401 - tests patch executor.os (platform branch, uname, chmod)
+import os  # tests patch executor.os (platform branch, uname, chmod)
 import re
 import shlex  # noqa: F401 - tests patch executor.shlex
 import shutil
@@ -87,7 +87,9 @@ def _validate_name(value: str, label: str) -> str:
 
 def _validate_path(path_str: str, label: str = "path") -> Path:
     """Resolve and validate a filesystem path. Rejects pseudo-filesystems."""
-    if not path_str:
+    # A blank or whitespace-only parameter resolves to its base directory
+    # rather than a file in it — for scripts_dir that is the whole directory.
+    if not path_str or not path_str.strip():
         raise ValueError(f"{label} is required")
     path = Path(path_str).resolve()
     path_s = str(path)
@@ -95,6 +97,37 @@ def _validate_path(path_str: str, label: str = "path") -> Path:
         if path_s.startswith(prefix):
             raise ValueError(f"{label} in blocked pseudo-filesystem: {path_s}")
     return path
+
+
+def _is_under(path_s: str, base: Path) -> bool:
+    """True when path_s is *base* itself or something inside it. The caller
+    resolves both sides, so a symlinked or relative parameter matches like the
+    file it names does."""
+    # base.resolve() on a missing directory stops at the nearest existing
+    # ancestor and returns that prefix unchanged, so the comparison below is
+    # still against the full base path.
+    # normcase: Windows paths compare case-insensitively.
+    path_s = os.path.normcase(path_s)
+    base_s = os.path.normcase(str(base.resolve()))
+    return path_s == base_s or path_s.startswith(base_s + os.sep)
+
+
+def _protected_agent_target(path: Path, config: AgentConfig) -> str | None:
+    """Name the agent-owned location *path* sits on, or None.
+
+    agent.yml holds mode, server_public_key and the action allowlist, and a
+    script in scripts_dir runs once its hash is approved, so a file action
+    landing on either one picks what later tasks may do. Like data_dir, both
+    are written by an operator on the host and not by the server.
+    """
+    resolved = str(path.resolve())
+    if _is_under(resolved, config.scripts_dir):
+        return "scripts directory"
+    config_path = config.config_path
+    if config_path is not None and (
+            os.path.normcase(resolved) == os.path.normcase(str(Path(config_path).resolve()))):
+        return "configuration file"
+    return None
 
 
 def _validate_write_path(path_str: str, config: AgentConfig) -> Path:
@@ -107,6 +140,9 @@ def _validate_write_path(path_str: str, config: AgentConfig) -> Path:
     data_dir_s = str(config.data_dir.resolve())
     if path_s == data_dir_s or path_s.startswith(data_dir_s + "/"):
         raise ValueError(f"Refusing to write inside agent data directory")
+    protected = _protected_agent_target(path, config)
+    if protected:
+        raise ValueError(f"Refusing to write the agent's own {protected}: {path_s}")
     return path
 
 
