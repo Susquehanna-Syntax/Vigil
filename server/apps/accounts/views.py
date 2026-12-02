@@ -602,8 +602,8 @@ def settings_access_index(request):
     """Each settings page and how this user may use it (S1 04h): the
     settings UI hides and greys panes from this, and the server enforces the
     same map (permissions.SETTINGS_ACCESS)."""
-    from .permissions import SETTINGS_ACCESS, settings_access
-    return Response({page: settings_access(request.user, page) for page in SETTINGS_ACCESS})
+    from .permissions import SETTINGS_ACCESS, settings_visibility
+    return Response({page: settings_visibility(request.user, page) for page in SETTINGS_ACCESS})
 
 
 @extend_schema(methods=["GET"], responses={
