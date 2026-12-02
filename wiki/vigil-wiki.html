@@ -2164,6 +2164,7 @@ actions:
 
       <h3>The Patching tab</h3>
       <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
+      <p class="prose">A pending Linux package says which version would install but not whether it is a security update, so with <em>Security updates only</em> Vigil does not list those packages as drift; switch the policy to <em>All updates</em> to have them counted. The step still installs the security updates the host's own manager reports.</p>
       <p class="prose">A restart follows the policy: <em>in the window</em> when an update asks for one, <em>ask the user</em> (they can postpone a few times), or <em>never</em>. A restart is high risk, so the policy must be allowed to restart unattended — a checkbox that asks for your TOTP code, as automations do. Until then, a run refuses and says why.</p>
 
       <h3>Approve each change</h3>
@@ -2229,7 +2230,7 @@ actions:
       <h3>Limits</h3>
       <ul class="prose">
         <li>Updates with no KB (some Defender definition updates) cannot be named in a KB list, so with a deferral they wait until it is turned off.</li>
-        <li>Linux update severity is not known, so Linux drift counts any outdated package even when the policy installs security updates only.</li>
+        <li>A Linux update carries no security marker, so with <em>Security updates only</em> Vigil cannot tell which pending Linux packages the run would install, and lists none of them as drift; switch the policy to <em>All updates</em> to have outdated Linux packages counted.</li>
         <li>Approved changes in approve mode go out all at once with the window's expiry, not wave by wave.</li>
       </ul>
     </section>

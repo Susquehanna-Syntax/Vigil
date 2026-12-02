@@ -89,6 +89,18 @@ def patch_steps(policy, at=None) -> list[dict]:
     return steps
 
 
+def linux_is_drift(policy) -> bool:
+    """Whether the policy's Linux setting is one drift can be reported against.
+
+    A pending Linux row carries no security marker, so under ``security`` it
+    cannot say what the security-only step would install — reporting those
+    rows left a host drifted every window however often it ran. They count
+    only when the step installs everything; until a security flag exists on
+    the row this is as close as the two halves agree.
+    """
+    return policy.linux_updates == policy.LinuxUpdates.ALL
+
+
 def patch_changes(policy, host_ids, at=None) -> dict:
     """``{host_id: [change, …]}`` for pending updates this policy would install."""
     if not policy.patch_enabled or not host_ids:
@@ -97,6 +109,7 @@ def patch_changes(policy, host_ids, at=None) -> dict:
     include = set(include) if include is not None else None
     skip = declined()
     wanted = {c.lower() for c in policy.windows_classifications or []}
+    linux = linux_is_drift(policy)
     out: dict = {}
     for row in PendingUpdate.objects.filter(host_id__in=host_ids).order_by("key"):
         if row.kind == WINDOWS:
@@ -108,8 +121,10 @@ def patch_changes(policy, host_ids, at=None) -> dict:
                 continue
             change = {"update": row.key, "kind": "windows", "title": row.title,
                       "action": "install_update", "severity": row.severity}
-        else:
+        elif linux:
             change = {"update": row.key, "kind": "linux", "title": row.title,
                       "action": "install_update", "want": row.version}
+        else:
+            continue
         out.setdefault(str(row.host_id), []).append(change)
     return out
