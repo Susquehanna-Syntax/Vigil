@@ -58,6 +58,20 @@ def expire_stale_tasks() -> str:
         )
         if task.run_id:
             pending_runs[task.run_id] = task.run
+            # Same as the DISPATCHED branch below: a step whose stays_open
+            # elapsed never unblocks what follows it, and a run with a
+            # BLOCKED step in it can never finalize. The retry /
+            # on_failure: continue paths are not applied here — those belong
+            # to a reported result, and an unreported hunt is the same dead
+            # end for the host chain either way.
+            Task.objects.filter(
+                run=task.run, host=task.host, state=Task.State.BLOCKED,
+                step_order__gt=task.step_order,
+            ).update(
+                state=Task.State.REJECTED,
+                result_output=f"Aborted: step {task.step_order} did not report",
+                completed_at=current,
+            )
 
     for run in pending_runs.values():
         _finalize_run_if_done(run)
