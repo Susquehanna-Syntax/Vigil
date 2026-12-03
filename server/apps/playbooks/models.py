@@ -25,6 +25,8 @@ from apps.hosts.models import TagRowSyncMixin
 from vigil.locks import advisory_lock
 from vigil.scoping import SiteScopedManager
 
+_UNREAD = object()  # "not read yet": an empty set of tag ids is a real answer
+
 
 class Playbook(TagRowSyncMixin, models.Model):
 
@@ -107,6 +109,20 @@ class Playbook(TagRowSyncMixin, models.Model):
     def __str__(self) -> str:
         return f"playbook:{self.name}"
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        # The save just re-synced the target rows; read them afresh next time.
+        self.__dict__.pop("_target_tag_ids", None)
+
+    def target_tag_ids(self) -> set:
+        """This playbook's target tag row ids, read once per instance, so a
+        reconcile pass asks the database once per playbook, not once per host."""
+        ids = self.__dict__.get("_target_tag_ids", _UNREAD)
+        if ids is _UNREAD:
+            ids = self.__dict__["_target_tag_ids"] = set(
+                self.target_tag_rows.values_list("id", flat=True))
+        return ids
+
     def has_completed_on(self, host) -> bool:
         """True when *host* already carries this playbook's completion tag.
 
@@ -149,10 +165,12 @@ class Playbook(TagRowSyncMixin, models.Model):
         # Compare row ids rather than strings. The row key already encodes the
         # comparison — lowercase, whitespace preserved — so this matches
         # exactly what the string version matched.
-        wanted = set(self.target_tag_rows.values_list("id", flat=True))
+        # ``wanted`` is cached per playbook, and .all() reads the host's rows
+        # from hosts_awaiting()'s prefetch instead of querying per host.
+        wanted = self.target_tag_ids()
         if not wanted:
             return False
-        return bool(wanted & set(host.tag_rows.values_list("id", flat=True)))
+        return any(tag.id in wanted for tag in host.tag_rows.all())
 
 
 class PlaybookStep(models.Model):
