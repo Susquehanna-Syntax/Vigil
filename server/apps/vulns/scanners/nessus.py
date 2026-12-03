@@ -192,47 +192,29 @@ class NessusScanner(Scanner):
         updated = 0
         errors = 0
 
-        for scan in completed:
-            scan_id = scan["id"]
-            try:
-                detail_resp = requests.get(
-                    f"{base_url}/scans/{scan_id}",
-                    headers=headers,
-                    verify=verify_ssl,
-                    timeout=30,
-                )
-                detail_resp.raise_for_status()
-                data = detail_resp.json()
-            except Exception as exc:
-                logger.warning("Nessus: scan %s detail failed: %s", scan_id, exc)
+        # Every completed scan's detail is fetched up front and applied
+        # oldest-first, so the newest scan covering a host is the one that
+        # reconciles it (issue #111).
+        details = self._completed_details(base_url, headers, verify_ssl, completed)
+
+        # What this install already applied, so no scan is applied twice.
+        applied = self._applied_pairs()
+        # Hosts with a scan applied this cycle: every later scan of the host
+        # must be applied after it, even one already stamped, or an untracked
+        # older scan (one started inside Nessus, re-applied every cycle) has
+        # the last word.
+        reapplying = set()
+
+        for sort_key, scan_id, data in details:
+            if data is None:
                 errors += 1
                 continue
-
-            scan_info = data.get("info") or {}
-            scan_end_ts = scan_info.get("scan_end")
             scan_time = (
-                datetime.fromtimestamp(scan_end_ts, tz=timezone.utc)
-                if scan_end_ts
-                else None
+                datetime.fromtimestamp(sort_key, tz=timezone.utc) if sort_key else None
             )
+            scan_key = str(scan_id)
 
-            for h in data.get("hosts") or []:
-                host_ip = h.get("hostname", "")
-                nessus_host_id = h.get("host_id")
-                if not host_ip:
-                    continue
-
-                # Match to Vigil Host by IP first, then exact hostname —
-                # Nessus's "hostname" field carries either the IP or the
-                # DNS name it scanned. A substring match here would pair
-                # IP 10.0.0.1 with hostname web-10.0.0.10, so it must be
-                # exact.
-                vigil_host = Host.objects.filter(ip_address=host_ip).first()
-                if not vigil_host:
-                    vigil_host = Host.objects.filter(hostname__iexact=host_ip).first()
-                if not vigil_host:
-                    continue
-
+            for vigil_host, nessus_host_id, h in self._scan_hosts(data, applied, scan_key, reapplying):
                 try:
                     summary = VulnSummary.objects.get(host=vigil_host)
                     prev_critical = summary.critical
@@ -261,12 +243,15 @@ class NessusScanner(Scanner):
                     summary.last_scan_at = scan_time
                     summary.scanner_scan_id = scan_id
                     summary.save(update_fields=["last_scan_at", "scanner_scan_id", "synced_at"])
+                    self._record_applied(scan_key, vigil_host)
                 else:
                     # Aggregate fallback — the per-host findings call
                     # failed, so the scan's own counts are the best data
                     # we have. Persist them (and a score derived from
                     # them) in full; update_fields must include the
-                    # counts or this whole branch writes nothing.
+                    # counts or this whole branch writes nothing. Nothing is
+                    # recorded as applied: no findings were reconciled, and a
+                    # stamp would stop the next cycle retrying this host.
                     summary.critical = h.get("critical", 0)
                     summary.high = h.get("high", 0)
                     summary.medium = h.get("medium", 0)
@@ -288,6 +273,122 @@ class NessusScanner(Scanner):
         return f"synced {updated} host summaries from {len(completed)} scan(s) ({errors} errors)"
 
     # ----- internal helpers ------------------------------------------------
+
+    def _completed_details(self, base_url, headers, verify_ssl, completed):
+        """Every completed scan's detail, oldest end time first.
+
+        Issue #111: the walk used to reconcile each host as it went, over an
+        unordered scan list, so the last-processed scan won regardless of age
+        and an older one kept marking the newer one's findings FIXED. Sorting
+        here puts the newest scan covering a host last.
+
+        The sort key is Nessus's own ``scan_end`` epoch: a timestamp from the
+        API may be naive, so it is never compared as a datetime, and a scan
+        with no end time sorts first because its age is unknown and it must
+        not overwrite one we can date. A scan whose detail call failed comes
+        back with ``data`` of None — nothing was read out of it, so the caller
+        must not record it as applied.
+        """
+        details = []
+        for scan in completed:
+            scan_id = scan["id"]
+            try:
+                detail_resp = requests.get(
+                    f"{base_url}/scans/{scan_id}",
+                    headers=headers,
+                    verify=verify_ssl,
+                    timeout=30,
+                )
+                detail_resp.raise_for_status()
+                data = detail_resp.json()
+            except Exception as exc:
+                logger.warning("Nessus: scan %s detail failed: %s", scan_id, exc)
+                details.append((0, scan_id, None))
+                continue
+
+            # A missing or non-numeric end time sorts with the undated scans
+            # rather than aborting the sync.
+            try:
+                sort_key = int((data.get("info") or {}).get("scan_end") or 0)
+            except (TypeError, ValueError):
+                sort_key = 0
+            details.append((sort_key, scan_id, data))
+        details.sort(key=lambda item: item[0])
+        return details
+
+    def _scan_hosts(self, data, applied, scan_key, reapplying):
+        """What a scan can still apply: its hosts that Vigil knows, minus the
+        ``(scan id, host)`` pairs already applied.
+
+        Skipping an applied pair is what stops an older scan reconciling a
+        host a newer scan decided (#111). The pair is the key rather than the
+        scan alone, so a new scan of an already-scanned host — which is every
+        scan request Vigil makes — still applies. An applied pair is applied
+        again when an earlier scan of the same host was applied this cycle
+        (``reapplying``), so the newest scan always lands last.
+        """
+        hosts = []
+        for h in data.get("hosts") or []:
+            host_ip = h.get("hostname", "")
+            nessus_host_id = h.get("host_id")
+            if not host_ip:
+                continue
+
+            # Match to Vigil Host by IP first, then exact hostname —
+            # Nessus's "hostname" field carries either the IP or the
+            # DNS name it scanned. A substring match here would pair
+            # IP 10.0.0.1 with hostname web-10.0.0.10, so it must be
+            # exact.
+            vigil_host = Host.objects.filter(ip_address=host_ip).first()
+            if not vigil_host:
+                vigil_host = Host.objects.filter(hostname__iexact=host_ip).first()
+            if not vigil_host:
+                continue
+
+            if (scan_key, vigil_host.pk) in applied and vigil_host.pk not in reapplying:
+                continue
+            reapplying.add(vigil_host.pk)
+
+            hosts.append((vigil_host, nessus_host_id, h))
+        return hosts
+
+    def _applied_pairs(self):
+        """The ``(scan id, host pk)`` pairs whose findings are already in.
+
+        Nessus's own record of that is its row for the pair — ``external_scan_id``
+        and ``ingested_at``, which no other engine writes together. Trivy
+        stamps the summary's ``last_scan_at`` instead, so consulting *that*
+        would let any Trivy scan make every older Nessus scan look applied
+        forever. The pairs are this cycle's own rows across every site, read
+        outside the site filter for that reason.
+        """
+        return {
+            (scan_id, host_id)
+            for scan_id, host_id in VulnScan.objects.unscoped(
+                reason="background job: scanner results are imported for every site's hosts",
+            )
+            .filter(scanner=self.name, ingested_at__isnull=False)
+            .exclude(external_scan_id="")
+            .values_list("external_scan_id", "host_id")
+        }
+
+    def _record_applied(self, scan_key, vigil_host):
+        """Stamp the pair whose findings just landed, on its VulnScan row.
+
+        A scan this install has no row for cannot be stamped, so it is applied
+        again next cycle; being applied last among the scans covering a host
+        is what makes that repeat harmless rather than wrong. The write hits
+        one host's row, so the site filter cannot hide it.
+        """
+        stamped = VulnScan.objects.filter(
+            scanner=self.name, external_scan_id=scan_key, host=vigil_host,
+            ingested_at__isnull=True,
+        ).update(ingested_at=now())
+        if not stamped:
+            logger.debug(
+                "Nessus: no un-ingested row for scan %s on host %s; that scan "
+                "will be applied again next cycle", scan_key, vigil_host.pk,
+            )
 
     def _session(self):
         """Return (base_url, headers, verify_ssl) or None if not configured."""
