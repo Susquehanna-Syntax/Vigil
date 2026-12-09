@@ -26,6 +26,8 @@ from urllib.parse import urljoin
 
 import requests
 
+from django.utils import timezone
+
 from .fetch_guard import check_url
 from .images import image_root, import_iso
 from .models import OSImage
@@ -165,6 +167,9 @@ def download_and_import(image_id) -> None:
         image = OSImage.objects.filter(pk=image_id).first()
         if image is None:
             return
+        # A broker redelivery after a worker restart starts the attempt over,
+        # so restart the stall clock with it.
+        OSImage.objects.filter(pk=image.pk).update(job_started_at=timezone.now())
 
         # Two refusals cheap enough to make before a single byte moves.
         # images.verify_checksum refuses an empty digest anyway; discovering
