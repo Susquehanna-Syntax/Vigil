@@ -35,7 +35,7 @@ class VersionsCopyTests(SimpleTestCase):
         server = (root / "server/apps/vulns/versions.py").read_text(encoding="utf-8")
         cut = server.index("\n", server.index("change both"))
         self.assertEqual(server[server.index("\n\n", cut):],
-                         agent[agent.index("\n\n", agent.index("Three schemes") - 60):])
+                         agent[agent.index("\n\n", agent.index("Four schemes") - 60):])
 
 
 class EcosystemTests(TestCase):
@@ -43,7 +43,7 @@ class EcosystemTests(TestCase):
         cases = [
             (("Ubuntu 24.04.1 LTS", "24.04"), (["Ubuntu:24.04", "Ubuntu:24.04:LTS", "Ubuntu:Pro:24.04:LTS"], "deb")),
             (("Debian GNU/Linux 12 (bookworm)", "12"), (["Debian:12"], "deb")),
-            (("Alpine Linux v3.20", "3.20.3"), (["Alpine:v3.20"], "generic")),
+            (("Alpine Linux v3.20", "3.20.3"), (["Alpine:v3.20"], "apk")),
             (("Rocky Linux 9.4 (Blue Onyx)", "9.4"), (["Rocky Linux:9"], "rpm")),
             (("Arch Linux", ""), ([], "")),
         ]
@@ -72,6 +72,15 @@ class AffectedRangeTests(SimpleTestCase):
         epoch = self._row([{"introduced": "0"}, {"fixed": "1:2.0-1"}])
         self.assertTrue(_affected("1:1.9-1", epoch, "rpm"))
         self.assertFalse(_affected("2:1.0-1", epoch, "rpm"), "a higher epoch wins")
+
+    def test_alpine_revision_after_fix_is_not_affected(self):
+        # GitHub #120: busybox r15 was reported affected by an advisory fixed in r2.
+        fixed = self._row([{"introduced": "0"}, {"fixed": "1.36.1-r2"}])
+        self.assertFalse(_affected("1.36.1-r15", fixed, "apk"))
+        self.assertTrue(_affected("1.36.1-r1", fixed, "apk"))
+        openssl = self._row([{"introduced": "0"}, {"fixed": "1.1.1w"}])
+        self.assertFalse(_affected("1.1.1w", openssl, "generic"))
+        self.assertTrue(_affected("1.1.1", openssl, "generic"))
 
 
 class MatchHostTests(TestCase):
