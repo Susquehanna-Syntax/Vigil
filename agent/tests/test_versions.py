@@ -83,7 +83,8 @@ class GenericVersionTests(unittest.TestCase):
     def test_generic_dotted(self):
         _assert_sign(self, "2.17.1", "2.14.1", 1, "generic")
         _assert_sign(self, "2.10", "2.9", 1, "generic")
-        _assert_sign(self, "1.0+build2", "1.0+build10", 1, "generic")
+        # Digit runs inside a part compare as numbers (GitHub #120).
+        _assert_sign(self, "1.0+build2", "1.0+build10", -1, "generic")
         _assert_sign(self, "1.0a", "1.0b", -1, "generic")
 
     def test_generic_missing_parts_count_as_zero(self):

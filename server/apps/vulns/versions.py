@@ -4,7 +4,7 @@ A verbatim copy of ``agent/vigil_agent/versions.py`` — the server matches the
 inventory against OSV with the same rules the agent's hunts use. Change one,
 change both (``test_matcher`` checks they are identical below this paragraph).
 
-Three schemes:
+Four schemes:
 
 * ``deb`` — Debian policy, ``[epoch:]upstream[-revision]`` (revision after the
   *last* '-'), compared with a direct port of dpkg's ``verrevcmp()``: '~' sorts
@@ -14,9 +14,15 @@ Three schemes:
   each part with a direct port of rpm's ``rpmvercmp()`` ('~' sorts first, '^'
   after the end but before anything else; a side without a release compares
   on epoch and version only). Passes rpm's own ``rpmvercmp.at`` vectors.
-* ``generic`` — dotted/numeric: split on ``.``, ``-``, ``_`` and ``+``;
-  numeric parts compare numerically, the rest as strings, numeric parts beat
-  text parts, and missing parts count as 0.
+* ``apk`` — Alpine's ``digits{.digits}[letter]{_suffix[N]}[~hash][-rN]``:
+  numbers numerically, ``-rN`` numerically (``-r15`` after ``-r2``), the
+  pre-release suffixes ``_alpha`` ``_beta`` ``_pre`` ``_rc`` before the plain
+  release and ``_cvs`` ``_svn`` ``_git`` ``_hg`` ``_p`` after it.
+* ``generic`` — dotted/numeric (brew, snap): split on ``.``, ``-``, ``_`` and
+  ``+``, and each part further into digit and letter runs (``1w`` is 1, w).
+  Numbers compare numerically, numbers beat words, a missing number counts as
+  0, and a trailing word is newer than nothing (``1.1.1w`` after ``1.1.1``)
+  unless it is a pre-release word (alpha, beta, pre, rc, dev, preview).
 
 No subprocess calls: this module is pure string math.
 """
@@ -32,12 +38,14 @@ def compare(a: str, b: str, scheme: str) -> int:
     """Compare version strings ``a`` and ``b`` with the named scheme.
 
     Returns -1 when ``a`` is older, 0 when equivalent, 1 when newer.
-    ``scheme`` is "deb", "rpm" or "generic".
+    ``scheme`` is "deb", "rpm", "apk" or "generic".
     """
     if scheme == "deb":
         return _compare_deb(a, b)
     if scheme == "rpm":
         return _compare_rpm(a, b)
+    if scheme == "apk":
+        return _compare_apk(a, b)
     if scheme == "generic":
         return _compare_generic(a, b)
     raise ValueError(f"unknown version scheme: {scheme!r}")
@@ -221,26 +229,85 @@ def _rpmvercmp(a: str, b: str) -> int:
     return -1 if not ta else 1
 
 
+_GENERIC_RUN = re.compile(r"\d+|[A-Za-z]+")
+_PRERELEASE_WORDS = frozenset({"alpha", "beta", "pre", "rc", "dev", "preview"})
+
+
+def _generic_tokens(version: str) -> list:
+    tokens: list = []
+    for part in _GENERIC_SPLIT.split(version.strip()):
+        for run in _GENERIC_RUN.findall(part):
+            tokens.append(int(run) if run.isdigit() else run.lower())
+    return tokens
+
+
 def _compare_generic(a: str, b: str) -> int:
-    parts_a = _GENERIC_SPLIT.split(a)
-    parts_b = _GENERIC_SPLIT.split(b)
-    # A missing part counts as 0: pad the shorter list with zeros so 1.0 == 1.0.0.
-    pad = max(len(parts_a), len(parts_b))
-    while len(parts_a) < pad:
-        parts_a.append("0")
-    while len(parts_b) < pad:
-        parts_b.append("0")
-    for pa, pb in zip(parts_a, parts_b):
-        a_num = pa.isdigit()
-        b_num = pb.isdigit()
+    ta, tb = _generic_tokens(a), _generic_tokens(b)
+    for index in range(max(len(ta), len(tb))):
+        pa = ta[index] if index < len(ta) else None
+        pb = tb[index] if index < len(tb) else None
+        if pa is None or pb is None:
+            # One side has run out. A number there counts against a missing 0
+            # (1.0 == 1.0.0); a word is a post-release mark (1.1.1w) unless it
+            # names a pre-release (1.0rc1 before 1.0).
+            present, sign = (pb, -1) if pa is None else (pa, 1)
+            if isinstance(present, int):
+                if present:
+                    return sign
+                continue
+            return -sign if present in _PRERELEASE_WORDS else sign
+        a_num, b_num = isinstance(pa, int), isinstance(pb, int)
         if a_num != b_num:
             return 1 if a_num else -1
-        if a_num:
-            na, nb = int(pa), int(pb)
-            if na != nb:
-                return 1 if na > nb else -1
-        elif pa != pb:
+        if pa != pb:
             return 1 if pa > pb else -1
+    return 0
+
+
+# ── apk ──────────────────────────────────────────────────────────────────────
+
+_APK_VERSION = re.compile(
+    r"^(?P<nums>\d+(?:\.\d+)*)(?P<letter>[a-z]?)"
+    r"(?P<suffixes>(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)\d*)*)"
+    r"(?:~[0-9a-f]+)?(?:-r(?P<rev>\d+))?$")
+_APK_SUFFIX = re.compile(r"_(alpha|beta|pre|rc|cvs|svn|git|hg|p)(\d*)")
+_APK_SUFFIX_RANK = {"alpha": -4, "beta": -3, "pre": -2, "rc": -1,
+                    "cvs": 1, "svn": 2, "git": 3, "hg": 4, "p": 5}
+
+
+def _apk_parse(version: str):
+    m = _APK_VERSION.match(version.strip())
+    if m is None:
+        return None
+    nums = [int(n) for n in m.group("nums").split(".")]
+    suffixes = [(_APK_SUFFIX_RANK[name], int(num or 0))
+                for name, num in _APK_SUFFIX.findall(m.group("suffixes"))]
+    return nums, m.group("letter"), suffixes, int(m.group("rev") or 0)
+
+
+def _compare_apk(a: str, b: str) -> int:
+    """Alpine order (apk-tools version.c), parsed into its parts. A version
+    that is not valid apk grammar falls back to the generic rules."""
+    pa, pb = _apk_parse(a), _apk_parse(b)
+    if pa is None or pb is None:
+        return _compare_generic(a, b)
+    nums_a, letter_a, suf_a, rev_a = pa
+    nums_b, letter_b, suf_b, rev_b = pb
+    for x, y in zip(nums_a, nums_b):
+        if x != y:
+            return 1 if x > y else -1
+    if len(nums_a) != len(nums_b):
+        return 1 if len(nums_a) > len(nums_b) else -1   # 1.2.1 after 1.2
+    if letter_a != letter_b:
+        return 1 if letter_a > letter_b else -1         # "" < "a"
+    for index in range(max(len(suf_a), len(suf_b))):
+        # A missing suffix is the plain release: rank 0.
+        x = suf_a[index] if index < len(suf_a) else (0, 0)
+        y = suf_b[index] if index < len(suf_b) else (0, 0)
+        if x != y:
+            return 1 if x > y else -1
+    if rev_a != rev_b:
+        return 1 if rev_a > rev_b else -1
     return 0
 
 
