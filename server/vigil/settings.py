@@ -508,6 +508,54 @@ CELERY_TIMEZONE = "UTC"
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 # Vigil's beat tasks are fire-and-forget — don't accumulate results in Redis.
 CELERY_TASK_IGNORE_RESULT = True
+
+# ---------------------------------------------------------------------------
+# Image job durability (issue #68)
+# ---------------------------------------------------------------------------
+def _image_limit(name: str, default: int) -> int:
+    """An image-job duration in seconds: 0 means no limit."""
+    return max(int(os.environ.get(name, str(default))), 0)
+
+
+#: Hard/soft kill for the ISO fetch. The soft limit raises SoftTimeLimitExceeded
+#: inside the task, which the fetcher's blanket handler turns into a FAILED row;
+#: the hard limit is one hour behind it because a SIGKILL lands wherever it
+#: lands and skips that reporting entirely.
+VIGIL_IMAGE_FETCH_SOFT_TIME_LIMIT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_FETCH_SOFT_TIME_LIMIT_SECONDS", 4 * 3600)
+VIGIL_IMAGE_FETCH_TIME_LIMIT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_FETCH_TIME_LIMIT_SECONDS",
+    VIGIL_IMAGE_FETCH_SOFT_TIME_LIMIT_SECONDS + 3600)
+
+#: Same pair for the import, which is disk- and CPU-bound rather than network-
+#: bound: a full ISO extraction is slower than most downloads.
+VIGIL_IMAGE_IMPORT_SOFT_TIME_LIMIT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_IMPORT_SOFT_TIME_LIMIT_SECONDS", 6 * 3600)
+VIGIL_IMAGE_IMPORT_TIME_LIMIT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_IMPORT_TIME_LIMIT_SECONDS",
+    VIGIL_IMAGE_IMPORT_SOFT_TIME_LIMIT_SECONDS + 3600)
+
+#: How long an image may sit in DOWNLOADING/IMPORTING before the stall sweep
+#: calls it dead. The worker that owned the job is gone and never reports, so
+#: this deadline is the only thing that lands such a row on a terminal state —
+#: which makes too small a value the one way to fail an honest slow fetch under
+#: the worker still doing it. Clears both time limits above twice over.
+VIGIL_IMAGE_STALL_TIMEOUT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_STALL_TIMEOUT_SECONDS", 24 * 3600)
+
+#: Redis re-delivers a task that has not been acked once this elapses. The
+#: image tasks now ack only when they finish (`acks_late`), so this must clear
+#: their hard time limits, or a long ISO fetch would be handed to a second
+#: worker while the first is still running it. An explicit
+#: VIGIL_CELERY_VISIBILITY_TIMEOUT_SECONDS wins. Side effect: tasks a crashed
+#: worker had prefetched wait this long before another worker gets them.
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "visibility_timeout": _image_limit(
+        "VIGIL_CELERY_VISIBILITY_TIMEOUT_SECONDS",
+        max(VIGIL_IMAGE_FETCH_TIME_LIMIT_SECONDS,
+            VIGIL_IMAGE_IMPORT_TIME_LIMIT_SECONDS) + 3600),
+}
+
 CELERY_BEAT_SCHEDULE = {
     "nightly-backup": {
         "task": "instance.backup_tick",
@@ -541,6 +589,13 @@ CELERY_BEAT_SCHEDULE = {
     "reprovision-deadline-sweep": {
         "task": "reprovision.sweep_deadlines",
         "schedule": 60.0,  # every 60s — a stuck rebuild should surface fast
+    },
+    "reprovision-image-stall-sweep": {
+        "task": "reprovision.sweep_image_stalls",
+        # Every 5 minutes. An image stuck at DOWNLOADING/IMPORTING is only
+        # ever reached by this sweep — the worker that owned it is gone and
+        # nothing else touches those two states.
+        "schedule": 300.0,
     },
     "expire-alert-acknowledgements": {
         "task": "alerts.expire_acknowledgements",

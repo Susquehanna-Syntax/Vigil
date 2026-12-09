@@ -306,6 +306,15 @@ retries in place on the existing row instead of creating a second. Before
 2026.7.2 every pull created a new row, so retrying a failing import left the
 library holding several identical entries.
 
+Both image jobs are durable against a worker restart: `reprovision.fetch_image`
+and `reprovision.import_iso` ack only when they finish (`acks_late`) and are
+rejected back to the queue if their worker dies, under hard and soft time
+limits. A restart can still lose the row's owner all the same, so beat runs
+`reprovision.sweep_image_stalls` every five minutes: it fails anything left at
+`downloading`/`importing` past `VIGIL_IMAGE_STALL_TIMEOUT_SECONDS` and removes
+the half-written temp file with it. Same shape as the rebuild deadline sweep in
+§3.3 — without a sweep, an interrupted image job is permanent.
+
 On import Vigil reads the ISO with **`pycdlib`** — a pure-Python ISO9660
 reader, because a Docker container cannot loop-mount — extracts kernel and
 initrd, unpacks the install tree, verifies the checksum, then **discards the
