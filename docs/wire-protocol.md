@@ -335,6 +335,22 @@ optional" means one dropped by a relay in transit, which is precisely the
 strip-the-upgrade failure `signed_v2` closed for v1. An agent that has never
 learned a PQ key verifies exactly what it verifies today.
 
+How the agent keeps its PQ key (`agent/vigil_agent/verify.py`):
+
+- `server_pq_key.pin` in the data directory, JSON `{"ed", "pq"}`, mode 0600:
+  the PQ key and the Ed25519 key that introduced it. The first valid statement
+  wins (trust on first use, like the Ed25519 pin); a different key from the same
+  identity is refused with a CRITICAL log naming the file.
+- A rotation accepted under the rule is stored with its PQ half and becomes a
+  link in `server_public_key.chain` at the switch. The PQ key in force is found
+  by walking the verified chain from the pin, so the two keys can never be out
+  of step on disk.
+- The rule fails closed. A pin that cannot be read, a pin for an identity
+  outside the chain, a chain link without a valid PQ half, or a `cryptography`
+  that has lost ML-DSA all mean every task is refused until the pin file is
+  deleted. Deleting it is the deliberate way back to Ed25519 alone, for example
+  before downgrading the server to a release without `signed_pq`.
+
 ## 5. Expression language
 
 A step's `when:` guard is a small Python-style expression the agent evaluates
