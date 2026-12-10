@@ -42,6 +42,24 @@ AGENT_UPDATE_REPORT_WINDOW = timedelta(hours=24)
 AGENT_UPDATE_ROLLBACK_ALERT = "Agent update rolled back:"
 
 
+def _register_agent_key(request, existing):
+    """This register's Ed25519 key (issue #66), as (base64, id) or None.
+
+    Nothing enforces a key in this phase; the server stores what arrives. A host
+    that already has one on file keeps it: re-registering with a different key is
+    refused rather than silently moving every future signature to another
+    identity. Returns (key, None) or (None, error Response).
+    """
+    incoming = host_agent_key(request.data.get("public_key"))
+    if incoming and existing and existing.agent_pubkey \
+            and incoming[0] != existing.agent_pubkey:
+        return None, Response(
+            {"error": "agent key already registered; rotate with a signed request"},
+            status=409,
+        )
+    return incoming, None
+
+
 def _record_agent_update_outcome(host, outcome: dict) -> None:
     """Carry an agent's update outcome into run history and the rollout gate.
 
@@ -161,8 +179,14 @@ def register(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    # Idempotent: if the token already exists, return current status
+    # Idempotent: if the token already exists, return current status. The
+    # agent's own Ed25519 key (issue #66) is checked against what is on file
+    # before anything is written: a request that cannot be honoured changes
+    # nothing. Nothing enforces a key in this phase — the server only stores.
     existing = Host.objects.by_token(token).first()
+    incoming_key, key_error = _register_agent_key(request, existing)
+    if key_error is not None:
+        return key_error
     if existing:
         # An agent upgraded into this release backfills its own row on next
         # start; a changed machine_id means this token now belongs to another
@@ -186,6 +210,13 @@ def register(request):
         machine_id=machine_id,
         status=Host.Status.PENDING,
         tags=seed_tags,
+        # A host that enrols with a key has had one since its first boot, so
+        # the check-in window is already shut behind it. One that arrives with
+        # no key leaves the window open for the upgraded agent to walk through.
+        agent_pubkey=incoming_key[0] if incoming_key else "",
+        agent_key_id=incoming_key[1] if incoming_key else "",
+        agent_key_registered_at=now() if incoming_key else None,
+        agent_key_enrol_open=incoming_key is None,
     )
     return Response(
         {"id": str(host.id), "status": host.status},
@@ -213,6 +244,11 @@ def checkin(request):
         )
 
     data = request.data
+
+    # The agent's Ed25519 key (issue #66): a first key may be enrolled here,
+    # once, and only while this host's window is open. Nothing enforces a
+    # signature in this phase.
+    enrol_agent_key(host, data)
 
     # Update host metadata from the payload
     host.last_checkin = now()

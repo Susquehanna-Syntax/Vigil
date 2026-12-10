@@ -7,6 +7,7 @@ import logging
 import os
 import platform
 import socket
+from pathlib import Path
 
 import requests
 
@@ -34,11 +35,30 @@ def _system_info() -> dict:
     }
 
 
+def _checkin_agent_fields(config: AgentConfig) -> dict:
+    """This agent's key, as the register and check-in bodies carry it (issue #66).
+
+    Loaded from data_dir on every call rather than cached in a module global: an
+    unreadable key file costs one warning per request instead of taking
+    monitoring down, since with no key the server simply keeps what it has.
+    """
+    from . import agentkey
+
+    try:
+        key = agentkey.load_or_create(Path(config.data_dir))
+    except Exception as exc:  # noqa: BLE001 — a missing/unreadable key is not fatal
+        logger.warning("No agent signing key available, sending none: %s", exc)
+        return {}
+    return {"public_key": agentkey.public_b64(key),
+            "key_id": agentkey.key_id(bytes(key.verify_key))}
+
+
 def register(config: AgentConfig) -> dict:
     """Register this agent with the Vigil server. Returns {"id", "status"}."""
     payload = {
         "agent_token": config.agent_token,
         **_system_info(),
+        **_checkin_agent_fields(config),
     }
     if config.tags:
         payload["tags"] = list(config.tags)
@@ -71,6 +91,10 @@ def checkin(
     payload = {
         **_system_info(),
         "vigil_version": __version__,
+        # The key rides on every check-in (issue #66): it is how a host that
+        # enrolled before keys existed gets one, under the server's enrolment
+        # rule, and from 66.2 on it says which key this agent's are made with.
+        **_checkin_agent_fields(config),
         "mode": config.mode,
         "metrics": metrics,
         "features": list(FEATURES),

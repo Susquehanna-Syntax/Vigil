@@ -33,6 +33,12 @@ class HostSerializer(serializers.ModelSerializer):
             "agent_runs_as_root",
             "agent_update",
             "agent_outdated",
+            # This host's Ed25519 key identity (issue #66). Read-only, and the
+            # public key itself is deliberately not exposed: an admin decides
+            # whether a machine is signed by the key they enrolled from its id
+            # and the date it arrived — 66.7's drawer does not need the bytes.
+            "agent_key_id",
+            "agent_key_registered_at",
             "reboot_required",
             "last_checkin",
             "created_at",

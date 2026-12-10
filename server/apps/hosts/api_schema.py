@@ -46,6 +46,12 @@ class HostsHostSerializer(serializers.Serializer):
                   "running, reason and at. Null when it has reported none.")
     agent_outdated = serializers.BooleanField(
         help_text="True when agent_version is behind the agent this server ships.")
+    agent_key_id = serializers.CharField(
+        help_text='This host\'s Ed25519 key id — first 16 hex of its public key. '
+                  '"" until a new enough agent enrols one (issue #66).')
+    agent_key_registered_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When that key arrived. Null while the host has none.")
     reboot_required = serializers.BooleanField()
     last_checkin = serializers.DateTimeField(allow_null=True)
     created_at = serializers.DateTimeField()
@@ -308,6 +314,13 @@ class HostsCheckinBodySerializer(serializers.Serializer):
     mode = serializers.CharField(required=False)
     vigil_version = serializers.CharField(required=False)
     key_ack = serializers.CharField(required=False)
+    # This agent's Ed25519 key (issue #66). Sent on every check-in; the server
+    # stores it only while this host may still enrol a first key.
+    public_key = serializers.CharField(required=False,
+                                       help_text="Standard base64 of the raw 32-byte "
+                                                 "Ed25519 public key.")
+    key_id = serializers.CharField(required=False,
+                                   help_text="First 16 hex of SHA-256 over those bytes.")
     allowlist = serializers.ListField(child=serializers.CharField(), required=False)
     allow_reprovision = serializers.BooleanField(required=False)
     allow_remote_shell = serializers.BooleanField(required=False)
@@ -343,6 +356,15 @@ class HostsRegisterSerializer(serializers.Serializer):
     os = serializers.CharField(required=False)
     kernel = serializers.CharField(required=False)
     tags = serializers.ListField(child=serializers.CharField(), required=False)
+    # The agent's own Ed25519 key (issue #66). Optional: an agent too old to
+    # have one sends neither field, and a server too old to store them ignores
+    # both. `key_id` is documentation of what the agent derives from the key —
+    # register() computes it from the public key rather than trusting the copy.
+    public_key = serializers.CharField(required=False,
+                                       help_text="Standard base64 of the raw 32-byte "
+                                                 "Ed25519 public key.")
+    key_id = serializers.CharField(required=False,
+                                   help_text="First 16 hex of SHA-256 over those bytes.")
 
 
 class HostsRegisterResponseSerializer(serializers.Serializer):

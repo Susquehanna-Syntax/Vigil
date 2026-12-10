@@ -51,7 +51,8 @@ from ..authentication import authenticate_agent
 from ..crypto import encrypt_secret
 from ..enrollment import adopt_enrolment, replacement_candidate
 from ..models import (ADConfig, ContainerStack, DockerContainer, Host, HostInventory,
-                     HostNetwork, TransportAck, UnmanagedDevice)
+                     HostNetwork, TransportAck, UnmanagedDevice, agent_key_id,
+                     parse_agent_pubkey)
 from ..serializers import (
     DockerContainerSerializer,
     HostInventorySerializer,
@@ -646,5 +647,44 @@ def _sync_container_stacks(host, containers: list) -> None:
      .update(container_count=0, running_count=0))
 
 
+def host_agent_key(public_key) -> tuple[str, str] | None:
+    """(base64 key, key id) for a well-formed Ed25519 public key an agent sent;
+    None when it sent no key or sent something that is not one (issue #66).
+
+    `key_id` in the body is never trusted: the id is always derived from the key,
+    so a request cannot name a key it does not hold.
+    """
+    if parse_agent_pubkey(public_key if isinstance(public_key, str) else "") is None:
+        return None
+    return public_key, agent_key_id(public_key)
+
+
+def enrol_agent_key(host, body) -> None:
+    """This check-in's Ed25519 key, if the host may still enrol one (issue #66).
+
+    A key is accepted when all three hold: the body carries a well-formed key,
+    nothing is on file, and this host's window is open. The first accepted key
+    shuts it — so a check-in can never swap an enrolled key, which 66.6's
+    signed rotation alone may do. A stored key plus a matching `key_id` is the
+    ordinary case and changes nothing; a mismatch records nothing in this phase,
+    and no signature is enforced yet (66.2, 66.4).
+
+    Mutates the instance; the caller's save writes it.
+    """
+    incoming = host_agent_key(body.get("public_key"))
+    if incoming is None:
+        return
+    if host.agent_pubkey:
+        # A key is already on file. A matching `key_id` is the ordinary case and
+        # changes nothing; a mismatch records nothing in this phase (66.6's
+        # signed rotation is the only way past a stored key).
+        return
+    if not host.agent_key_enrol_open:
+        return
+    host.agent_pubkey, host.agent_key_id = incoming
+    host.agent_key_registered_at = now()
+    host.agent_key_enrol_open = False
+
+
 # Every name here, private ones included, for the view modules' star import.
-__all__ = ["ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "adopt_enrolment", "api_view", "authenticate_agent", "can", "encrypt_secret", "get_object_or_404", "get_public_key_b64", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_datetime", "permission_classes", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "zoneinfo"]
+__all__ = ["ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "agent_key_id", "parse_agent_pubkey", "enrol_agent_key", "host_agent_key", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "adopt_enrolment", "api_view", "authenticate_agent", "can", "encrypt_secret", "get_object_or_404", "get_public_key_b64", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_datetime", "permission_classes", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "zoneinfo"]

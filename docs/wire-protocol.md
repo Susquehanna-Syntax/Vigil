@@ -48,6 +48,8 @@ into the enrolment queue. Request body (`HostsRegisterSerializer`):
 | `os` | string | no | e.g. `Linux 6.9.0-15-generic`. |
 | `kernel` | string | no | Kernel release. |
 | `tags` | list of string | no | Seeds the host's tag list, namespaced under `agent:*`. |
+| `public_key` | string | no | Standard base64 of this agent's raw 32-byte Ed25519 public key (issue #66). Absent from an agent too old to have one. |
+| `key_id` | string | no | First 16 hex of SHA-256 over those bytes. The server derives it from `public_key`; the copy is informational. |
 
 Response (`HostsRegisterResponseSerializer`) — a new host answers 201, an
 already-known token answers 200 with the same shape:
@@ -56,6 +58,17 @@ already-known token answers 200 with the same shape:
 |---|---|---|
 | `id` | string | The host's id. |
 | `status` | string | `pending` until an admin approves the host. |
+
+A token whose host already has a key on file refuses a different one with
+409 `{"error": "agent key already registered; rotate with a signed request"}`:
+re-registering must never move a machine's future signatures to another
+identity. The stored key is unchanged, and so is every other field the refused
+request carried. A register that changes nothing else answers 200 as before.
+
+An *existing* host is never given a key by registration — a first key arrives
+only through check-in (section 2), so there is exactly one way in for a machine
+that predates its own key.
+
 
 ### Endpoints the agent calls
 
@@ -92,6 +105,8 @@ empty".
 | `mode` | string | The agent's own mode; the agent is authoritative about what it will execute. |
 | `vigil_version` | string | Agent version, for the server's feature gating. |
 | `key_ack` | string | The next signing key this agent already holds (base64, 44 chars), so a rotation knows who is ready. |
+| `public_key` | string | This agent's Ed25519 public key (issue #66), sent on every check-in from an agent that has one. The server stores it only under the enrolment rule below. |
+| `key_id` | string | That key's id — first 16 hex of its SHA-256. Once a key is on file, a mismatch records nothing (yet); nothing is enforced until issue #66 phase 2. |
 | `allowlist` | list of string | Actions this agent will run. Empty is meaningful ("nothing"). |
 | `allow_reprovision` | boolean | Whether this host accepts reprovisioning tasks. |
 | `allow_remote_shell` | boolean | Whether it will open a live shell for a human. |
@@ -112,6 +127,17 @@ empty".
 | `docker_resources` | object | Container resource usage. |
 | `network` | object | Network snapshot for the topology view; absent keeps the previous one. |
 | `metrics` | list of object | The metric samples collected this cycle. |
+
+**Enrolling a first key.** An agent that enrolled before it had a key — or one
+that has since been given one — arrives at check-in with `public_key` and the
+server stores it when all three hold: the body carries a well-formed key (base64
+of exactly 32 bytes), nothing is on file for this host, and `agent_key_enrol_open`
+is true. The accepted key sets `agent_key_id`, `agent_key_registered_at`, and
+closes the window (`apps/hosts/views/_common.py:enrol_agent_key`) — so check-in
+can enrol a key exactly once and can never swap one. A host that registers *with*
+a key starts with the window already shut. Nothing refuses a mismatched `key_id`
+or an absent key in this phase, and no agent request is verified yet; see issue
+#66 phases 2 to 6 for verification, enforcement, rotation and revocation.
 
 ### Response (`HostsCheckinSerializer`)
 
