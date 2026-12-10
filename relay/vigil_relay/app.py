@@ -38,11 +38,117 @@ RESPONSE_DROP = frozenset(("set-cookie", "set-cookie2"))
 UPBEAT = 20.0
 PONG_TIMEOUT = 60.0
 
+#: The agent's wake long-poll: the server holds it up to 25 s waiting for a
+#: session ticket, and every agent with remote sessions keeps one open.
+WAKE_PATH = "/api/v1/agent/wake"
+
+
+class _Budget:
+    """Slots that are refused rather than waited for: waiting would park an
+    agent's request on the relay long after the agent had given up on it. A plain
+    counter rather than a semaphore: taking a slot is one test and one increment
+    with no suspension point between them, so a request is never turned away
+    while a slot still sits free.
+
+    ``per_ip`` caps how many slots one address (one IPv6 /64) may hold at once;
+    None means no cap, for budgets that a whole site behind one NAT address
+    legitimately fills."""
+
+    def __init__(self, slots: int, per_ip: int | None = None) -> None:
+        self.slots = slots
+        self.per_ip = per_ip
+        self._held = 0
+        self._by_ip: dict[str, int] = {}
+
+    def held(self) -> int:
+        return self._held
+
+    def try_acquire(self, ip: str) -> "_Slot | None":
+        """Take a slot now for this address, or None if there is none to take."""
+        if self._held >= self.slots:
+            return None
+        bucket = _bucket(ip) if self.per_ip is not None else None
+        if bucket is not None and self._by_ip.get(bucket, 0) >= self.per_ip:
+            return None
+        self._held += 1
+        if bucket is not None:
+            self._by_ip[bucket] = self._by_ip.get(bucket, 0) + 1
+        return _Slot(self, bucket)
+
+    def _release(self, bucket: str | None) -> None:
+        self._held -= 1
+        if bucket is None:
+            return
+        left = self._by_ip.get(bucket, 0) - 1
+        if left <= 0:
+            self._by_ip.pop(bucket, None)
+        else:
+            self._by_ip[bucket] = left
+
+
+class _Slot:
+    """A held slot; calling it gives it back, once."""
+
+    def __init__(self, budget: _Budget, bucket: str | None) -> None:
+        self._budget = budget
+        self._bucket = bucket
+        self._done = False
+
+    def __call__(self) -> None:
+        if not self._done:
+            self._done = True
+            self._budget._release(self._bucket)
+
+
+class _Gate:
+    """The budgets agent traffic draws on. Health and the uplink take none.
+
+    - ``read``: requests whose body is still arriving. Capped per address, so
+      one client sending headers and never a body cannot hold them all.
+    - ``request``: ordinary requests in flight to the dashboard, capped per
+      address the same way.
+    - ``poll``: wake long-polls, one per agent, held ~25 s.
+    - ``pipe``: live session sockets, held for the session.
+
+    The last two have no per-address cap (a site behind one NAT address opens
+    one of each per agent), but they are separate budgets, so filling them can
+    never refuse a check-in."""
+
+    def __init__(self, cfg: Config) -> None:
+        self.read = _Budget(cfg.max_requests, cfg.max_per_ip)
+        self.request = _Budget(cfg.max_requests, cfg.max_per_ip)
+        self.poll = _Budget(cfg.max_polls)
+        self.pipe = _Budget(cfg.max_pipes)
+
+    def budget_for(self, path: str) -> _Budget:
+        return self.poll if path == WAKE_PATH else self.request
+
+
+def _bucket(ip: str) -> str:
+    """The bucket an address counts against. A v6 host is handed a whole subnet,
+    so one /64 is one bucket; anything unparseable is bucketed by its own text
+    rather than let through uncapped."""
+    raw = (ip or "").strip()
+    if not raw:
+        return "?"
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return raw[:64]
+    if addr.version == 4:
+        return str(addr)
+    return str(ipaddress.IPv6Address(addr.packed[:8] + bytes(8)))
+
+
+def _busy() -> web.Response:
+    """A fresh response each time: one Response object cannot be sent twice."""
+    return web.json_response({"error": "relay busy"}, status=503)
+
 
 CFG = web.AppKey("cfg", Config)
 UPLINKS = web.AppKey("uplinks", dict)
 QUEUES = web.AppKey("queues", dict)
-GATE = web.AppKey("gate", object)
+GATE = web.AppKey("gate", _Gate)
 REPLAY_GATE = web.AppKey("replay_gate", object)
 
 
@@ -54,7 +160,7 @@ def make_app(cfg: Config) -> web.Application:
         slug: DiskQueue(f"{cfg.queue_dir}/{slug}", cfg.queue_max_bytes, cfg.queue_max_items)
         for slug in cfg.tenants
     }
-    app[GATE] = asyncio.Semaphore(2000)
+    app[GATE] = _Gate(cfg)
     app[REPLAY_GATE] = asyncio.Semaphore(1)
 
     app.router.add_get("/relay/uplink", _uplink_handler)
@@ -86,6 +192,8 @@ async def _agent_handler(request: web.Request) -> web.Response | web.WebSocketRe
     uplink: Uplink = request.app[UPLINKS][tenant]
 
     if request.method in ("GET", "HEAD") and path == "/api/v1/health/":
+        # A probe has to be answerable when the relay is at its limits — that is
+        # the whole reason it exists. It holds no slot and forwards nothing.
         return web.json_response({"status": "ok", "relay": True})
 
     if _is_upgrade(request) and paths.ws_allowed(path):
@@ -94,7 +202,39 @@ async def _agent_handler(request: web.Request) -> web.Response | web.WebSocketRe
     if not paths.allowed(request.method, path):
         return web.json_response({"error": "not found"}, status=404)
 
-    body = await request.read()
+    ip = _client_ip(request)
+    gate: _Gate = request.app[GATE]
+
+    # The body is read before any forwarding slot is taken, under a deadline,
+    # and only while this address is under its share of reads: a client that
+    # sends headers and never a body costs its own share and the deadline, never
+    # a slot another agent needs. 408 rather than 400 on a timeout because aiohttp
+    # drops keep-alive once a body has stalled.
+    reading = gate.read.try_acquire(ip)
+    if reading is None:
+        return _busy()
+    try:
+        async with asyncio.timeout(cfg.body_timeout):
+            body = await request.read()
+    except TimeoutError:
+        return web.json_response({"error": "body did not arrive"}, status=408)
+    except ConnectionResetError:
+        return web.json_response({"error": "the client stopped sending"}, status=499)
+    finally:
+        reading()
+
+    slot = gate.budget_for(path).try_acquire(ip)
+    if slot is None:
+        return _busy()
+    try:
+        return await _forward(request, uplink, cfg, tenant, path, body, ip)
+    finally:
+        slot()
+
+
+async def _forward(request: web.Request, uplink: Uplink, cfg: Config, tenant: str,
+                   path: str, body: bytes, ip: str) -> web.Response:
+    """One agent request over the uplink, holding its caller's slot for the trip."""
     frame = {
         "t": "req",
         "method": request.method,
@@ -102,13 +242,13 @@ async def _agent_handler(request: web.Request) -> web.Response | web.WebSocketRe
         "query": request.query_string,
         "headers": _filtered_headers(request),
         "body": base64.b64encode(body).decode(),
-        "ip": _client_ip(request),
+        "ip": ip,
     }
 
     if uplink.connected:
         try:
             res = await uplink.request(frame, cfg.request_timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return web.json_response({"error": "Vigil did not answer in time"}, status=504)
         except UplinkDown:
             return _unreachable(request.app, tenant, frame, path)
@@ -122,7 +262,8 @@ async def _uplink_handler(request: web.Request) -> web.WebSocketResponse | web.R
 
     Frames from the link are dispatched to ``Uplink.handle``; malformed JSON is
     ignored rather than dropping the link. On exit every in-flight request fails and
-    every agent pipe closes, so nothing waits for a link that has gone.
+    every agent pipe closes, so nothing waits for a link that has gone. The uplink
+    is the operator's own link and holds no agent slot.
     """
     cfg: Config = request.app[CFG]
     keyed = tenant_for_key(cfg, request.headers.get("Authorization", ""))
@@ -174,10 +315,24 @@ async def _uplink_handler(request: web.Request) -> web.WebSocketResponse | web.R
 
 async def _pipe(request: web.Request, uplink: Uplink, path: str) -> web.WebSocketResponse:
     """Bridge one agent WebSocket to the uplink. Frames are tagged with a relay-side
-    pipe id; the link's ``ws_data``/``ws_close`` finds the agent socket by it."""
+    pipe id; the link's ``ws_data``/``ws_close`` finds the agent socket by it.
+
+    A pipe lives as long as its session does, so it holds a slot of the pipe budget
+    for that whole life — which is what that budget is sized for — and a full pipe
+    budget says so before the socket is upgraded."""
     if not uplink.connected:
         return web.json_response({"error": "Vigil is unreachable from this relay"}, status=503)
 
+    slot = request.app[GATE].pipe.try_acquire(_client_ip(request))
+    if slot is None:
+        return _busy()
+    try:
+        return await _bridge(request, uplink, path)
+    finally:
+        slot()
+
+
+async def _bridge(request: web.Request, uplink: Uplink, path: str) -> web.WebSocketResponse:
     ws = web.WebSocketResponse(heartbeat=None, max_msg_size=request.app[CFG].max_body * 2)
     await ws.prepare(request)
 
@@ -305,6 +460,9 @@ def _filtered_headers(request: web.Request) -> dict[str, str]:
 
 
 def _client_ip(request: web.Request) -> str:
+    """The address to count against. A forwarded header is read only with
+    ``trust_proxy`` on, and then only the entry the operator's proxy appended —
+    never one the client wrote itself."""
     cfg: Config = request.app[CFG]
     if cfg.trust_proxy:
         # The rightmost entry is the one the proxy in front of us appended; every
@@ -335,12 +493,8 @@ def _bad_key(request: web.Request) -> web.Response:
 
 @web.middleware
 async def _gate_middleware(request: web.Request, handler) -> web.Response:
-    # Only the two uplink routes skip the gate — matched by handler, not by a
-    # path suffix an agent could append to anything.
-    if request.match_info.handler is _uplink_handler:
-        return await handler(request)
-    gate: asyncio.Semaphore = request.app[GATE]
-    if gate.locked():
-        return web.json_response({"error": "relay busy"}, status=503)
-    async with gate:
-        return await handler(request)
+    # Nothing is taken here any more. An agent request takes its slot only once
+    # the body has been read, health answers with no slot at all, and the uplink
+    # is the operator's own link and holds none. The hook stays as the one place
+    # that says so: a route added later is not implicitly gated by anything else.
+    return await handler(request)

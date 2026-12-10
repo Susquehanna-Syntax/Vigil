@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from aiohttp import WSMsgType, web
 from aiohttp.client_exceptions import WSServerHandshakeError
 from aiohttp.test_utils import AioHTTPTestCase, unittest_run_loop
 from vigil_relay import app as relay_uplink
-from vigil_relay.app import make_app
+from vigil_relay.app import _Gate, make_app
 from vigil_relay.config import Config
 
 KEY1 = "k1"
@@ -364,23 +365,349 @@ class TrustProxyTest(RelayAppTest):
         self.assertEqual(frames[0]["ip"], "203.0.113.9")
 
 
+# The budgets that replaced the single 2000-slot gate, sized so each test can fill
+# exactly the one it is about. _SHARE is each address's share of the ordinary and
+# body-read budgets.
+_SHARE = 3
+_REQUEST_SLOTS = 5
+_STALLED_BODIES = 3
+_POLL_SLOTS = 2
+_PIPE_SLOTS = 9
+BODY_TIMEOUT = 0.4
+
+
 class BusyGateTest(RelayAppTest):
+    """The gate was one 2000-slot semaphore over every route, and it was taken
+    before the body was read. The issue reproduced with it shrunk to five slots:
+    that many clients sending their headers and never a body took them all, and
+    everything after — the health check included — was refused 503. Each test here
+    checks one part of what replaced it: a body read ahead of any slot and under a
+    deadline, a share per address, budgets split by the kind of work, and health
+    and the dashboard's own link outside all of them.
+
+    These connect directly rather than through the test client, because a budget
+    counts client addresses and the test client always presents the same one."""
+
+    request_timeout = 5.0
+    # The ordinary budget the app is built with. Most of these tests want it big
+    # enough that stalled bodies and one agent's own requests cannot fill it; the
+    # poll-budget test wants one so small that a wake long-poll runs out of it.
+    ordinary_slots = _REQUEST_SLOTS + _STALLED_BODIES
+
+    async def get_application(self) -> web.Application:
+        self.tmp = tempfile.mkdtemp(prefix="vigil-relay-test-")
+        self.addAsyncCleanup(self._cleanup_tmp)
+        return make_app(Config(tenants={"default": _sha(self.key)}, queue_dir=self.tmp,
+                               request_timeout=self.request_timeout, trust_proxy=True,
+                               max_requests=self.ordinary_slots, max_per_ip=_SHARE,
+                               max_polls=_POLL_SLOTS,
+                               max_pipes=_PIPE_SLOTS, body_timeout=BODY_TIMEOUT))
+
+    def _endpoint(self) -> tuple[str, int]:
+        """Where to open a raw socket on the app under test."""
+        url = self.client.make_url("/")
+        return url.raw_host, url.port or 80
+
+    async def _open(self, method: str, path: str, peer: str) -> asyncio.StreamReader:
+        """One complete request on a socket of its own, kept open for its reply."""
+        reader, writer = await self._connect(f"{method} {path} HTTP/1.1", peer)
+        writer.write(b"Content-Length: 2\r\nConnection: keep-alive\r\n\r\n{}")
+        await writer.drain()
+        return reader
+
+    async def _open_upgrade(self, peer: str) -> asyncio.StreamReader:
+        """A WebSocket handshake, ended but never answered by an upgraded socket."""
+        reader, writer = await self._connect(
+            "GET /ws/agent/session/abc/ HTTP/1.1", peer,
+            extra=("Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13"))
+        writer.write(b"\r\n")
+        await writer.drain()
+        return reader
+
+    async def _connect(self, request_line: str, peer: str,
+                       extra: tuple[str, ...] = ()
+                       ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """One request on a socket of its own, from an address we choose. The test
+        client always presents the same one and the budgets count by address; this
+        connects directly, with ``X-Forwarded-For`` naming the agent on the other
+        side — read only because these tests set ``trust_proxy``, as one of the
+        ``TrustProxyTest`` cases pins."""
+        reader, writer = await asyncio.open_connection(*self._endpoint())
+        self.addAsyncCleanup(self._drop_socket, writer)
+        lines = [request_line, "Host: relay", f"X-Forwarded-For: {peer}", *extra]
+        if extra:
+            # A WebSocket handshake is no handshake at all without its key.
+            lines.append(f"Sec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}")
+        writer.write(("\r\n".join(lines) + "\r\n").encode())
+        await writer.drain()
+        return reader, writer
+
+    @staticmethod
+    async def _drop_socket(writer: asyncio.StreamWriter) -> None:
+        writer.close()
+
+    async def _status(self, reader: asyncio.StreamReader, timeout: float = 5.0) -> int:
+        """The status of the response this socket is owed — waiting for it if need
+        be. The whole message is read: aiohttp does not look at a connection's next
+        request until the current one has been answered."""
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
+        fields = {}
+        for line in head.split(b"\r\n")[1:]:
+            name, _, value = line.decode().partition(":")
+            fields[name.strip().lower()] = value.strip()
+        if "chunked" in fields.get("transfer-encoding", ""):
+            while True:
+                size = await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout)
+                if int(size, 16) == 0:
+                    break
+                await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout)
+            await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout)
+        elif fields.get("content-length"):
+            await asyncio.wait_for(reader.readexactly(int(fields["content-length"])), timeout)
+        return int(head.split(b" ")[1])
+
     @unittest_run_loop
-    async def test_full_gate_answers_busy(self) -> None:
+    async def test_stalled_bodies_hold_no_slot_and_expire(self) -> None:
+        # The issue's repro. Clients that send headers and never a body hold no
+        # slot at all — on the old gate these few took every slot there was, and
+        # everything after them, health check included, was refused.
         gate = self.app[relay_uplink.GATE]
-        self.assertIsInstance(gate, asyncio.Semaphore)
-        for _ in range(2000):
-            await gate.acquire()
+        readers = []
+        for n in range(_STALLED_BODIES):
+            reader, writer = await self._connect("POST /api/v1/checkin HTTP/1.1",
+                                                 f"203.0.113.{n}")
+            # A body the client promised and will never send.
+            writer.write(b"Content-Length: 100\r\nX-N: " + str(n).encode() + b"\r\n\r\n")
+            await writer.drain()
+            readers.append(reader)
+
+        # The body deadline has not come due yet, and nothing is being held for
+        # those bodies — so a probe from anywhere else is answered.
+        self.assertEqual(gate.request.held(), 0)
+        resp = await self.client.get("/api/v1/health/")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(await resp.json(), {"status": "ok", "relay": True})
+
+        # Each stalled request expires on its own deadline with a 408: the wait
+        # for a body that never arrives is bounded.
+        statuses = [await self._status(reader, BODY_TIMEOUT + 5) for reader in readers]
+        self.assertEqual(statuses, [408] * _STALLED_BODIES)
+
+    @unittest_run_loop
+    async def test_full_request_budget_answers_busy(self) -> None:
+        # The ordinary budget is for requests in flight to the dashboard, and it
+        # refuses outright rather than parking a new one until a slot comes free.
+        gate = self.app[relay_uplink.GATE]
+        held = [gate.request.try_acquire(f"198.51.100.{n}") for n in range(self.ordinary_slots - 1)]
+        uplink = await self.connect_uplink()
+
+        # One slot is left, and this request takes it — holding that slot open for
+        # as long as the link takes to answer, which is what a budget counts.
+        reader = await self._open("POST", "/api/v1/checkin", "203.0.113.1")
+        frame = await asyncio.wait_for(uplink.receive_json(), 5)
+        self.assertEqual(gate.request.held(), self.ordinary_slots)
+
+        # Full, so the next agent to arrive is refused outright rather than parked
+        # on the budget waiting for a slot to come free.
+        busy = await self._open("POST", "/api/v1/checkin", "203.0.113.90")
+        self.assertEqual(await self._status(busy), 503)
+
+        await uplink.send_json(_res(frame["id"]))
+        self.assertEqual(await self._status(reader), 201)
+        self.assertEqual(gate.request.held(), self.ordinary_slots - 1)
+
+        # Refused at the door and nothing queued: the room it gives back is usable
+        # the moment the answer arrives.
+        again = await self._open("POST", "/api/v1/checkin", "203.0.113.2")
+        frame = await asyncio.wait_for(uplink.receive_json(), 5)
+        await uplink.send_json(_res(frame["id"]))
+        self.assertEqual(await self._status(again), 201)
+        for slot in held:
+            slot()
+        await uplink.close()
+
+    @unittest_run_loop
+    async def test_health_is_answered_with_every_slot_held(self) -> None:
+        gate = self.app[relay_uplink.GATE]
+        held = [gate.request.try_acquire(f"198.51.100.{n}") for n in range(self.ordinary_slots)]
         try:
-            resp = await self.client.request("GET", "/api/v1/health/")
-            self.assertEqual(resp.status, 503)
-            self.assertEqual(await resp.json(), {"error": "relay busy"})
+            probe = await self._open("GET", "/api/v1/health/", "203.0.113.9")
+            self.assertEqual(await self._status(probe), 200)
+            resp = await self.client.get("/api/v1/health/")
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(await resp.json(), {"status": "ok", "relay": True})
         finally:
-            for _ in range(2000):
-                gate.release()
+            for slot in held:
+                slot()
+
+    @unittest_run_loop
+    async def test_uplink_needs_no_slot(self) -> None:
+        # The operator's link is how a full relay recovers, so it competes for no
+        # agent slot of any kind. Here all but one ordinary slot is held and the
+        # whole pipe budget too: opening the link still works, and answers an agent request.
+        gate = self.app[relay_uplink.GATE]
+        # One ordinary slot is left, for the check-in that proves the link works.
+        held = [gate.request.try_acquire(f"198.51.100.{n}")
+                for n in range(self.ordinary_slots - 1)]
+        held += [gate.pipe.try_acquire(f"198.51.101.{n}") for n in range(_PIPE_SLOTS)]
+        try:
+            refused = await self.client.get("/ws/agent/session/abc/",
+                                            headers={"Connection": "Upgrade",
+                                                     "Upgrade": "websocket"})
+            self.assertEqual(refused.status, 503)
+            uplink = await self.connect_uplink()
+            agent = asyncio.ensure_future(self.client.post("/api/v1/checkin", json={}))
+            frame = await asyncio.wait_for(uplink.receive_json(), 5)
+            await uplink.send_json(_res(frame["id"]))
+            self.assertEqual((await agent).status, 201)
+        finally:
+            for slot in held:
+                slot()
+
+    @unittest_run_loop
+    async def test_wake_polls_draw_on_a_budget_of_their_own(self) -> None:
+        # A wake long-poll is held up to 25 s and every agent keeps one open, so
+        # polls never touch the ordinary budget: a full poll budget refuses the
+        # next poll and a check-in still goes through. Polls have no per-address
+        # cap, so these all come from one address, as a NATed site's would.
+        gate = self.app[relay_uplink.GATE]
+        uplink = await self.connect_uplink()
+
+        readers = []
+        ids = []
+        for _ in range(_POLL_SLOTS):
+            reader = await self._open("GET", "/api/v1/agent/wake", "203.0.113.5")
+            frame = await asyncio.wait_for(uplink.receive_json(), 5)
+            self.assertEqual(frame["path"], "/api/v1/agent/wake")
+            readers.append(reader)
+            ids.append(frame["id"])
+        self.assertEqual(gate.poll.held(), _POLL_SLOTS)
+        self.assertEqual(gate.request.held(), 0)
+
+        busy = await self._open("GET", "/api/v1/agent/wake", "203.0.113.90")
+        self.assertEqual(await self._status(busy), 503)
+
+        checkin = await self._open("POST", "/api/v1/checkin", "203.0.113.91")
+        frame = await asyncio.wait_for(uplink.receive_json(), 5)
+        self.assertEqual(frame["path"], "/api/v1/checkin")
+        await uplink.send_json(_res(frame["id"]))
+        self.assertEqual(await self._status(checkin), 201)
+
+        for reader, rid in zip(readers, ids, strict=True):
+            await uplink.send_json(_res(rid, status=200, body=b'{"sessions":[]}'))
+            self.assertEqual(await self._status(reader), 200)
+        self.assertEqual(gate.poll.held(), 0)
+        await uplink.close()
+
+    @unittest_run_loop
+    async def test_one_address_cannot_hold_every_body_read(self) -> None:
+        # The issue's attack from a single client: it may stall its own share of
+        # bodies, and the next one it opens is refused at once, while another
+        # agent's check-in still goes through.
+        gate = self.app[relay_uplink.GATE]
+        for _ in range(_SHARE):
+            _reader, writer = await self._connect("POST /api/v1/checkin HTTP/1.1", "203.0.113.66")
+            writer.write(b"Content-Length: 100\r\n\r\n")
+            await writer.drain()
+        for _ in range(50):
+            if gate.read.held() == _SHARE:
+                break
+            await asyncio.sleep(0.02)
+        self.assertEqual(gate.read.held(), _SHARE)
+
+        extra, writer = await self._connect("POST /api/v1/checkin HTTP/1.1", "203.0.113.66")
+        writer.write(b"Content-Length: 100\r\n\r\n")
+        await writer.drain()
+        self.assertEqual(await self._status(extra, BODY_TIMEOUT / 2), 503)
+
+        uplink = await self.connect_uplink()
+        checkin = await self._open("POST", "/api/v1/checkin", "198.51.100.7")
+        frame = await asyncio.wait_for(uplink.receive_json(), 5)
+        await uplink.send_json(_res(frame["id"]))
+        self.assertEqual(await self._status(checkin), 201)
+        await uplink.close()
+
+    def test_only_the_wake_path_uses_the_poll_budget(self) -> None:
+        gate = _Gate(Config(tenants={"default": _sha(KEY1)}, queue_dir="/tmp"))
+        self.assertIs(gate.budget_for("/api/v1/agent/wake"), gate.poll)
+        self.assertIs(gate.budget_for("/api/v1/checkin"), gate.request)
+        self.assertIsNone(gate.poll.per_ip)
+        self.assertIsNone(gate.pipe.per_ip)
+        self.assertEqual(gate.request.per_ip, 256)
+
+    def test_one_address_cannot_fill_a_budget(self) -> None:
+        # One client, however many sockets it opens, cannot be the reason another
+        # agent is refused.
+        gate = _Gate(Config(tenants={"default": _sha(KEY1)}, queue_dir="/tmp", max_requests=50,
+                            max_per_ip=_SHARE))
+        held = [gate.request.try_acquire("203.0.113.9") for _ in range(_SHARE + 5)]
+        self.assertEqual(sum(1 for slot in held if slot), _SHARE)
+        # The address at its share does not stop another one, and gets nothing
+        # more back until it gives a slot away.
+        other = gate.request.try_acquire("198.51.100.4")
+        self.assertIsNotNone(other)
+        self.assertIsNone(gate.request.try_acquire("203.0.113.9"))
+        held[0]()
+        again = gate.request.try_acquire("203.0.113.9")
+        self.assertIsNotNone(again)
+        for slot in held + [other, again]:
+            if slot is not None:
+                slot()
+        self.assertEqual(gate.request.held(), 0)
+
+    def test_a_v6_subnet_shares_one_share_of_the_budget(self) -> None:
+        # A host is handed a whole /64, so another address inside it must not buy
+        # another share. The relay counts the subnet, not the address.
+        gate = _Gate(Config(tenants={"default": _sha(KEY1)}, queue_dir="/tmp", max_requests=50,
+                            max_per_ip=_SHARE))
+        held = [gate.request.try_acquire(f"2001:db8:1234:567a::{n}")
+                for n in range(_SHARE + 2)]
+        self.assertEqual(sum(1 for slot in held if slot), _SHARE)
+        for slot in held:
+            if slot is not None:
+                slot()
+
+    @unittest_run_loop
+    async def test_pipes_draw_on_a_budget_of_their_own(self) -> None:
+        # A live session holds its slot for as long as the session runs, which is
+        # what the pipe budget is sized for. It must not be why a check-in is
+        # refused — and a relay out of pipe slots says so before it pays for an
+        # upgrade. Pipes have no per-address cap, so the test client's one
+        # address can fill the budget.
+        gate = self.app[relay_uplink.GATE]
+        uplink = await self.connect_uplink()
+
+        sockets = []
+        for _ in range(_PIPE_SLOTS):
+            sock = await self.client.ws_connect("/ws/agent/session/abc/")
+            opened = await asyncio.wait_for(uplink.receive_json(), 5)
+            self.assertEqual(opened["t"], "ws_open")
+            sockets.append(sock)
+        self.assertEqual(gate.pipe.held(), _PIPE_SLOTS)
+        self.assertEqual(gate.request.held(), 0)
+
+        # The pipe budget is full, and it is the only one that is: a further
+        # upgrade from another address is refused before it is paid for, and a
+        # check-in goes through anyway.
+        refused = await self._open_upgrade("203.0.113.7")
+        self.assertEqual(await self._status(refused), 503)
+        self.assertEqual(gate.pipe.held(), _PIPE_SLOTS)
+
+        agent = asyncio.ensure_future(self.client.post("/api/v1/checkin", json={}))
+        frame = await asyncio.wait_for(uplink.receive_json(), 5)
+        await uplink.send_json(_res(frame["id"]))
+        self.assertEqual((await agent).status, 201)
+        for sock in sockets:
+            await sock.close()
+        for _ in range(50):
+            if gate.pipe.held() == 0:
+                break
+            await asyncio.sleep(0.05)
+        self.assertEqual(gate.pipe.held(), 0)
+        await uplink.close()
 
 
-# The two classes above reuse RelayAppTest's fixtures; run only their own tests.
+# The classes above reuse RelayAppTest's fixtures; run only their own tests.
 for _name in [n for n in dir(RelayAppTest) if n.startswith("test_")]:
     for _cls in (TrustProxyTest, BusyGateTest):
         if _name not in _cls.__dict__:

@@ -30,6 +30,23 @@ class Config:
     request_timeout: float = 60.0
     queue_max_bytes: int = 50 * 1024 * 1024
     queue_max_items: int = 10_000
+    #: Ordinary agent requests in flight at once, and separately, bodies still
+    #: being read. Health and the uplink hold no slot, so a full budget still
+    #: answers a probe and keeps the operator's link working.
+    max_requests: int = 2000
+    #: How many ordinary requests, and how many unfinished bodies, one address
+    #: (one IPv6 /64) may have at once. Check-ins are short, so this covers a
+    #: large site behind one NAT address; raise it for a bigger one.
+    max_per_ip: int = 256
+    #: Wake long-polls: one per agent with remote sessions, held up to 25 s. A
+    #: budget of their own, so they never take the slots check-ins need.
+    max_polls: int = 4000
+    #: Live session pipes, held for as long as the session they carry runs.
+    max_pipes: int = 512
+    #: How long a client may take to finish sending a request body. The read
+    #: happens ahead of any slot, so a body that never arrives costs a socket and
+    #: this deadline rather than a slot another agent needs.
+    body_timeout: float = 30.0
 
 
 def from_env(env=os.environ) -> Config:
@@ -44,6 +61,12 @@ def from_env(env=os.environ) -> Config:
         tls_key=env.get("RELAY_TLS_KEY", "").strip(),
         trust_proxy=env.get("RELAY_TRUST_PROXY", "").strip().lower() in _TRUE,
         link_max_msg=_int(env, "RELAY_LINK_MAX_MSG", 128 * 1024 * 1024),
+        request_timeout=_float(env, "RELAY_REQUEST_TIMEOUT", 60.0),
+        max_requests=_int(env, "RELAY_MAX_REQUESTS", 2000),
+        max_per_ip=_int(env, "RELAY_MAX_PER_IP", 256),
+        max_polls=_int(env, "RELAY_MAX_POLLS", 4000),
+        max_pipes=_int(env, "RELAY_MAX_PIPES", 512),
+        body_timeout=_float(env, "RELAY_BODY_TIMEOUT", 30.0),
     )
 
 
@@ -82,6 +105,28 @@ def _int(env, name: str, default: int) -> int:
     if not raw:
         return default
     try:
-        return int(raw)
+        value = int(raw)
     except ValueError:
         raise SystemExit(f"{name} must be an integer, got {raw!r}")
+    if value < _minimum(name):
+        raise SystemExit(f"{name} must be at least {_minimum(name)}, got {raw!r}")
+    return value
+
+
+def _minimum(name: str) -> int:
+    """A budget of zero would refuse every request, and a negative port is no
+    port at all; anything else takes whatever number it is given."""
+    return 1 if name.startswith("RELAY_MAX_") else 0
+
+
+def _float(env, name: str, default: float) -> float:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise SystemExit(f"{name} must be a number, got {raw!r}")
+    if value <= 0:
+        raise SystemExit(f"{name} must be greater than zero, got {raw!r}")
+    return value
