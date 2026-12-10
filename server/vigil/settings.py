@@ -594,6 +594,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "alerts.check_outdated_agents",
         "schedule": 3600.0,  # every hour
     },
+    "check-agent-window": {
+        "task": "alerts.check_agent_window",
+        "schedule": 3600.0,  # every hour — the supported-agent window (issue #67)
+    },
     "expire-stale-tasks": {
         "task": "tasks.expire_stale_tasks",
         "schedule": 600.0,  # every 10 minutes — sweep wedged DISPATCHED tasks
@@ -763,7 +767,7 @@ def _env_agent_min_supported(default: str) -> str:
 #: releases back, so the window covers the current release and the two before
 #: it. Below the window an agent is flagged and alerted but keeps working —
 #: the window refuses no task; the specific safety gates
-#: (`_REBOOT_MIN_AGENT_VERSION`, the feature gate) stay deliberately
+#: (`_REBOOT_GATE_MIN_AGENT_VERSION`, the feature gate) stay deliberately
 #: independent of this number. Bump one line per release alongside the agent;
 #: check-in reports it to every agent as `agent_support`.
 VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.15.0")

@@ -62,6 +62,16 @@
 .mode-managed { background: rgba(var(--rgb-sky), var(--tint-a)); color: var(--sky-ink); }
 .mode-monitor { background: rgba(var(--rgb-lavender), var(--tint-a)); color: var(--lavender-ink); }
 .mode-full_control { background: rgba(var(--rgb-peach), var(--tint-a)); color: var(--peach-ink); }
+/* The drawer's agent-state pill (issue #67) sits in the mode badge's slot and
+   reuses its shape, with a colour of its own — so "this server wants the agent
+   updated" reads differently from "this host is managed". The unknown variant
+   is grey because there is nothing to compare: it reports a gap, not a fault. */
+.mode-badge.agent-support-update-required {
+  background: rgba(var(--rgb-peach), var(--tint-a)); color: var(--peach-ink);
+}
+.mode-badge.agent-support-unknown {
+  background: var(--s3); color: var(--text-2);
+}
 
 .host-os { font-size: 12px; color: var(--text-3); }
 

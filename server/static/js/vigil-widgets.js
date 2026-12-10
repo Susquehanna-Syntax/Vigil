@@ -188,6 +188,8 @@ function _dashHostCard(h) {
        data-mode-display="${escAttr(_MODE_LABEL[h.mode] || h.mode)}"
        data-last-checkin="${escAttr(h.last_checkin || '')}"
        data-agent-version="${escAttr(h.agent_version || '')}"
+       data-agent-supported="${h.agent_supported === false ? '0' : (h.agent_supported === true ? '1' : '')}"
+       data-agent-outdated="${h.agent_outdated ? '1' : '0'}"
        data-reboot-required="${h.reboot_required ? '1' : ''}"
        data-kernel="${escAttr(h.kernel || '')}"
        data-tags="${escAttr(tags.join(','))}">
@@ -196,7 +198,7 @@ function _dashHostCard(h) {
         <div class="status-dot ${escAttr(h.status)}"></div>
         <div class="host-name">${escHtml(h.hostname)}</div>
         <div class="mode-badge mode-${escAttr(h.mode)}">${escHtml(_MODE_LABEL[h.mode] || h.mode)}</div>
-        ${h.agent_outdated ? `<span class="chip chip-peach" title="${escAttr(t('Agent v{v} is behind this server', { v: h.agent_version || '' }))}">${escHtml(t('Agent update'))}</span>` : ''}
+        ${h.agent_outdated ? `<span class="chip chip-peach agent-support-pill" title="${escAttr(t('Agent v{v} is behind this server', { v: h.agent_version || '' }))}">${escHtml(t('Agent update'))}</span>` : ''}
       </div>
       <div class="host-card-id-meta">
         <span class="host-os-logo" data-os="${escAttr(os)}"></span>
@@ -324,6 +326,12 @@ async function _renderHostStatusGrid(body, settings) {
   // The logos and the live metric bars come from the hosts page's own code,
   // scoped to this widget so it does not re-fetch metrics for the whole page.
   if (typeof _injectOsLogos === 'function') _injectOsLogos(body);
+  // Same for a card's agent-state pill: the widget renders the drift chip only,
+  // so this adds the window's own state and takes away a flag that has stopped
+  // being true. An element with no `data-agent-supported` is left alone — an
+  // older API response is not a verdict, and a widget (a policy drill-down) that
+  // borrows `.host-card` for its layout never had one to show.
+  if (typeof _reconcileAgentSupportPills === 'function') _reconcileAgentSupportPills(body);
   if (typeof refreshHostCards === 'function') refreshHostCards(body);
 }
 

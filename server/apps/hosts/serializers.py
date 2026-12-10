@@ -12,6 +12,12 @@ class HostSerializer(serializers.ModelSerializer):
     #: True when the agent is provably behind the version this server ships —
     #: the same test the hourly "Agent outdated" alert makes.
     agent_outdated = serializers.SerializerMethodField()
+    #: False when the reported agent sits below the window this server release
+    #: declares (`VIGIL_AGENT_MIN_SUPPORTED`, issue #67). A host that never
+    #: reported a version is False too; the UI tells those two apart by
+    #: whether `agent_version` is present, and says "version unknown" rather
+    #: than "Update required" for it.
+    agent_supported = serializers.SerializerMethodField()
 
     class Meta:
         model = Host
@@ -33,6 +39,7 @@ class HostSerializer(serializers.ModelSerializer):
             "agent_runs_as_root",
             "agent_update",
             "agent_outdated",
+            "agent_supported",
             "reboot_required",
             "last_checkin",
             "created_at",
@@ -49,6 +56,15 @@ class HostSerializer(serializers.ModelSerializer):
 
         expected = getattr(settings, "VIGIL_AGENT_VERSION", "") or ""
         return bool(expected and obj.agent_version and _is_older(obj.agent_version, expected))
+
+    def get_agent_supported(self, obj) -> bool:
+        """The window's verdict for this host; unknown counts as unsupported."""
+        from django.conf import settings
+
+        from .versions import agent_supported
+
+        minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or ""
+        return agent_supported(obj.agent_version or "", minimum)
 
     def _site(self, obj):
         return (self.context.get("host_sites") or {}).get(obj.id)

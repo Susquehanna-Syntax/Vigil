@@ -728,6 +728,88 @@ def _check_outdated_agents():
     return f"Agent version check: {fired} fired, {resolved} resolved"
 
 
+#: How the below-window alert finds its own rows again — the dedupe key of the
+#: rule below, and what distinguishes it from every other ad-hoc alert.
+AGENT_WINDOW_ALERT_PREFIX = "Agent below supported window:"
+
+
+@shared_task(name="alerts.check_agent_window")
+@scoping.system_job(reason="background job: the agent support window is checked for every site's hosts")
+def check_agent_window():
+    """Fire an alert for any host whose agent sits below the supported window."""
+    with advisory_lock("alerts.check_agent_window") as acquired:
+        if not acquired:
+            return "alerts.check_agent_window already running — skipped"
+        return _check_agent_window()
+
+
+def _check_agent_window():
+    """One open alert per below-window host, resolved when it is inside again.
+
+    The window (issue #67) is a support policy, not a capability: a flagged
+    agent keeps working, so this rule says nothing about the tasks it runs —
+    that is what the "Agent outdated" version-drift check and the task gates
+    are for. A host whose reported version cannot be read is *not* alerted here
+    even though `agent_supported()` calls it unsupported: a message naming no
+    build to upgrade to is one nobody can act on, so the UI carries that case as
+    "version unknown" instead.
+    """
+    from apps.hosts.versions import agent_supported
+
+    minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or ""
+    if not minimum:
+        return "VIGIL_AGENT_MIN_SUPPORTED not set, skipping"
+
+    fired = resolved = 0
+    # Approved hosts only: a pending or rejected enrolment is not in the fleet.
+    for host in Host.objects.filter(status__in=[Host.Status.ONLINE, Host.Status.OFFLINE]):
+        # `_version_key` is what the neighbouring rule uses and what its tests
+        # call a hostile string "unknown": int() refuses "2026.²" even though
+        # str.isdigit() accepts it. An unreadable version is not a *below-window*
+        # one — there is no build to name as the upgrade — so it alerts nobody and
+        # must not stop the sweep for the hosts behind it in the loop.
+        reported = _version_key(host.agent_version)
+        if reported is None:
+            continue
+        below_window = not agent_supported(host.agent_version, minimum)
+        existing = Alert.objects.filter(
+            host=host,
+            rule=None,
+            state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+            message__startswith=AGENT_WINDOW_ALERT_PREFIX,
+        ).first()
+
+        if below_window and not existing:
+            alert = Alert.objects.create(
+                host=host,
+                rule=None,
+                state=Alert.State.FIRING,
+                severity="warning",
+                message=f"{AGENT_WINDOW_ALERT_PREFIX} {host.hostname} is running "
+                        f"v{host.agent_version}; this server supports v{minimum} "
+                        f"and newer",
+                metric_value=None,
+                fix_context={"host_id": str(host.id), "hostname": host.hostname},
+            )
+            fired += 1
+            logger.info("Agent window alert fired: %s (v%s < v%s)",
+                        host.hostname, host.agent_version, minimum)
+            # Same as every other rule here: the channels hear about it too.
+            dispatch_alert_notification(alert, event="firing")
+
+        elif not below_window and existing:
+            # Resolve both FIRING and ACKNOWLEDGED alerts — an ack is "I see
+            # this," not "leave it open forever."
+            existing.state = Alert.State.RESOLVED
+            existing.resolved_at = now()
+            existing.save(update_fields=["state", "resolved_at"])
+            resolved += 1
+            logger.info("Agent window alert resolved: %s", host.hostname)
+            dispatch_alert_notification(existing, event="resolved")
+
+    return f"Agent support window check: {fired} fired, {resolved} resolved"
+
+
 @shared_task(name="alerts.prune_old_alerts")
 @scoping.system_job(reason="background job: retention prunes every site's alerts")
 def prune_old_alerts() -> str:

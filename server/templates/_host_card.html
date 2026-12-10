@@ -8,6 +8,14 @@
      data-mode-display="{{ host.get_mode_display }}"
      data-last-checkin="{{ host.last_checkin|default:'' }}"
      data-agent-version="{{ host.agent_version|default:'' }}"
+     {% comment %} The supported-agent window's verdict and the drift against the build this
+        server ships (issue #67): "0" is what makes vigil-host-cards.js say
+        "Update required" in the card's drawer — or "version unknown" when the
+        host never reported a version. The pill below is its card-side twin, and
+        _reconcileAgentSupportPills keeps both true to these while the page
+        lives. An agent keeps working either way. {% endcomment %}
+     data-agent-supported="{% if host.agent_supported %}1{% else %}0{% endif %}"
+     data-agent-outdated="{% if host.agent_outdated %}1{% else %}0{% endif %}"
      data-reboot-required="{% if host.reboot_required %}1{% endif %}"
      data-kernel="{{ host.kernel|default:'' }}"
      data-tags="{% for t in host.tags %}{{ t }}{% if not forloop.last %},{% endif %}{% endfor %}"
@@ -18,6 +26,22 @@
       <div class="status-dot {{ host.status }}"></div>
       <div class="host-name">{{ host.hostname }}</div>
       <div class="mode-badge mode-{{ host.mode }}">{{ host.get_mode_display }}</div>
+      {% comment %} The agent's one state pill (issue #67) — the same three words the
+         scripts' agentSupportState() builds, so a server-rendered card and a
+         widget-rendered one never disagree. Below the window an agent keeps
+         working; this only tells the operator it should be updated. {% endcomment %}
+      {% if not host.agent_supported %}
+        {% if host.agent_version %}
+          <span class="chip chip-peach agent-support-pill"
+                title="{% translate "This agent is below this server's supported window" %}">{% translate "Update required" %}</span>
+        {% else %}
+          <span class="chip chip-muted agent-support-pill"
+                title="{% translate "This host has never reported its agent version" %}">{% translate "version unknown" %}</span>
+        {% endif %}
+      {% elif host.agent_outdated %}
+        <span class="chip chip-peach agent-support-pill"
+              title="{% translate "This agent is behind this server" %}">{% translate "Agent update" %}</span>
+      {% endif %}
     </div>
     <div class="host-card-id-meta">
       <span class="host-os-logo" data-os="{{ host.inventory.os_name|default:host.os|default:'' }}"></span>

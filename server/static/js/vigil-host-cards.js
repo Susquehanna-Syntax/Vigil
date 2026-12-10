@@ -11,8 +11,9 @@
 //   POST /api/v1/hosts/{id}/{approve,reject}/, DELETE /api/v1/hosts/{id}/
 
 /** @typedef {{id: string, hostname: string, os: string, ip: string, kernel: string, status: string,
- *  mode: string, modeDisplay: string, lastCheckin: string, agentVersion: string, tags: string,
- *  siteName: string, siteId: string}} HostCardDataset */
+ *  mode: string, modeDisplay: string, lastCheckin: string, agentVersion: string,
+ *  agentSupported: string, agentOutdated: string, tags: string, siteName: string,
+ *  siteId: string}} HostCardDataset */
 
 /* ── Host detail panel ───────────────────────────────────────────────── */
 /** @type {HTMLElement} */
@@ -43,6 +44,15 @@ function openHostDetail(card) {
   badge.textContent = d.modeDisplay;
   badge.className = 'mode-badge mode-' + d.mode;
 
+  // The supported-agent window's state (issue #67): painted from the card's own
+  // data so it appears with the rest of the drawer, and settled again by
+  // _refreshDetailAgentVersion from the API. An element that never had this
+  // state at all — the inventory page's synthesized row, say — carries neither
+  // datum, and "unknown" there means "I was not told", which shows no pill.
+  _renderDetailAgentSupport(d.agentVersion || '',
+                            d.agentSupported === '0' ? false : (d.agentSupported === '1' ? true : undefined),
+                            d.agentOutdated === '1');
+
   /** @type {HTMLElement} */ (document.getElementById('detail-last-checkin')).textContent =
     d.lastCheckin ? t('Recent') : t('Never');
 
@@ -56,6 +66,7 @@ function openHostDetail(card) {
   // refresh below paints the real one.
   _renderDetailAgentUpdate(null);
   _refreshDetailAgentVersion(d.id);
+  _refreshDetailAgentSupport(d.id);
 
   // Force-update control: only meaningful when the host actually runs
   // tasks (monitor-mode agents never will).
@@ -234,16 +245,44 @@ async function _getExpectedAgentVersion() {
   return _expectedAgentVersion;
 }
 
-async function _refreshDetailAgentVersion(hostId) {
+//: One host's detail row, and nothing else: the drawer reads it for the agent
+//: version line and for the window pill beside the mode badge. `undefined` is
+//: the answer that says "stop" — no reply, or one for a host the drawer has
+//: already left — so neither caller paints a stale verdict over the current one.
+async function _fetchDetailAgent(hostId) {
   try {
     const resp = await fetch(`/api/v1/hosts/${hostId}/`, { credentials: 'same-origin' });
-    if (!resp.ok) return;
+    if (!resp.ok) return undefined;
     const data = await resp.json();
-    // Guard against a drawer switch while this was in flight.
-    if (panel.dataset.hostId !== hostId) return;
+    return panel.dataset.hostId === hostId ? data : undefined;
+  } catch {
+    return undefined;                        // the pill keeps what the card painted
+  }
+}
+
+async function _refreshDetailAgentVersion(hostId) {
+  const data = await _fetchDetailAgent(hostId);
+  if (data === undefined) return;
+  try {
     _renderDetailAgentVersion(data.agent_version || '');
+    // The pill too: an agent that self-updated while the drawer was open stops
+    // being flagged without needing a reload, and the drift line's own compare
+    // waits on /about/, which this does not.
+    _renderDetailAgentSupport(data.agent_version || '', data.agent_supported,
+                              data.agent_outdated);
     _renderDetailAgentUpdate(data.agent_update || null);
   } catch { /* state-ok: the version line keeps the value painted from card data */ }
+}
+
+/** The window's verdict, settled from the API (issue #67): an agent that just
+ *  self-updated reads supported again without a page reload, and a card whose
+ *  markup predates this state — its dataset carries no value — gets its pill
+ *  from here rather than staying silent. */
+async function _refreshDetailAgentSupport(hostId) {
+  const data = await _fetchDetailAgent(hostId);
+  if (data === undefined) return;
+  _renderDetailAgentSupport(data.agent_version || '', data.agent_supported,
+                            data.agent_outdated);
 }
 
 async function _renderDetailAgentVersion(reported) {
@@ -264,6 +303,68 @@ async function _renderDetailAgentVersion(reported) {
   } else {
     el.style.color = 'var(--text-1)';
   }
+}
+
+/* ── The agent-state pill on a host card (issue #67) ─────────────────── */
+// `_host_card.html` paints the pill out of the same fields this reads and says
+// the same three words, so a server-rendered card is right before any script
+// runs. This keeps that true while the page lives: it re-paints the pill from
+// what the card's data now says — adding one when the state appears, replacing
+// it when it changes (an agent self-updated while the page was open), and
+// dropping it when there is nothing left to show. A flag that outlives its
+// reason is worse than none.
+//
+// Only a card carrying `data-agent-supported` is touched: an absent attribute
+// means nobody gave a verdict — a build's edge case, an older API response — and
+// "unknown" must not become a warning the server cannot justify. An element that
+// borrows `.host-card` for its layout (a policy drill-down's rows do) carries no
+// card data at all and stays out.
+function _reconcileAgentSupportPills(root) {
+  (root || document).querySelectorAll('.host-card[data-id][data-agent-supported]')
+    .forEach((/** @type {HTMLElement} */ card) => {
+      const d = /** @type {HTMLElement & HostCardDataset} */ (card).dataset;
+      const row = card.querySelector('.host-card-id-row');
+      if (!row) return;
+      const state = agentSupportState(
+        d.agentSupported === '0' ? false : (d.agentSupported === '1' ? true : undefined),
+        d.agentVersion || '', d.agentOutdated === '1');
+      const pill = row.querySelector('.agent-support-pill');
+      if (!state) {
+        if (pill) pill.remove();
+        return;
+      }
+      if (pill && pill.textContent === state.text && pill.title === state.title) return;
+      const badge = document.createElement('span');
+      badge.className = 'chip agent-support-pill ' + state.chip;
+      badge.textContent = state.text;
+      badge.title = state.title;
+      if (pill) pill.remove();
+      row.appendChild(badge);
+    });
+}
+
+/** The drawer's own copy of that state, in the mode badge's slot (issue #67).
+ *  Reuses `mode-badge` for the shape and picks its words with
+ *  agentSupportState(), which is what the cards use too — so a host cannot say
+ *  two different things depending on where you looked at it. Below the window an
+ *  agent keeps working; this only ever says so. The caller passes `undefined`
+ *  when nobody told it anything: that stays silent, and clears any pill the
+ *  previous host left behind rather than keeping its verdict for this one.
+ *  @param {string} reported @param {boolean|undefined} supported @param {boolean=} outdated */
+function _renderDetailAgentSupport(reported, supported, outdated) {
+  const row = (document.querySelector && document.querySelector('.detail-status-row')) || null;
+  if (!row) return;
+  const prev = document.getElementById('detail-agent-support-badge');
+  if (prev) prev.remove();
+  const state = agentSupportState(supported, reported, Boolean(outdated));
+  if (!state) return;
+  const badge = document.createElement('span');
+  badge.id = 'detail-agent-support-badge';
+  badge.className = 'mode-badge agent-support-'
+    + (state.text === t('version unknown') ? 'unknown' : 'update-required');
+  badge.textContent = state.text;
+  badge.title = state.title;
+  row.appendChild(badge);
 }
 
 /** How the agent's last self-update ended (sprint M8). Text only: every value
@@ -615,7 +716,6 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeHostDetail();
 });
 
-
 /* ── Approve / reject / delete actions ───────────────────────────────── */
 async function approveHost(hostId, btn) {
   const totp = await totpPrompt(t('Approve this host.'));
@@ -917,6 +1017,10 @@ function _injectOsLogos(root) {
   });
 }
 _injectOsLogos();
+// One pass at load settles every card already in the page — including a card
+// whose markup predates this state, or one whose pill stopped being true while
+// nobody was looking. Widget renders reconcile themselves from their own data.
+_reconcileAgentSupportPills();
 
 // Refresh host cards on page load
 refreshHostCards();

@@ -46,6 +46,11 @@ class HostsHostSerializer(serializers.Serializer):
                   "running, reason and at. Null when it has reported none.")
     agent_outdated = serializers.BooleanField(
         help_text="True when agent_version is behind the agent this server ships.")
+    agent_supported = serializers.BooleanField(
+        help_text="False when the reported agent sits below the supported-agent "
+                  "window this server release declares, or never reported a "
+                  "version at all (issue #67). Below-window agents keep working; "
+                  "the UI flags them.")
     reboot_required = serializers.BooleanField()
     last_checkin = serializers.DateTimeField(allow_null=True)
     created_at = serializers.DateTimeField()

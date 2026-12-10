@@ -149,7 +149,7 @@ reports the window to every agent on every check-in as `agent_support`:
   as not supported: the server cannot place it in the window.
 - **Below the window, an agent keeps working.** It is flagged and alerted —
   never refused. The window decides nothing about which tasks run; the gates
-  that do refuse (the reboot deferral gate's `_REBOOT_MIN_AGENT_VERSION`, the
+  that do refuse (the reboot deferral gate's `_REBOOT_GATE_MIN_AGENT_VERSION`, the
   `features` negotiation) name their own required versions independently,
   because those are capability facts, not support policy.
 - An agent newer than `current` is supported: a server rollback must not
