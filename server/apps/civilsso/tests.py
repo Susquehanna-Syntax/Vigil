@@ -493,6 +493,14 @@ class HybridPQVerificationTests(TestCase):
         token = forge(state="st4te")
         self.assertIsNone(client.verify_sso_token(token, "st4te", pq_sign(token)))
 
+    def test_a_refused_pq_sig_does_not_use_up_the_token(self):
+        # A handoff whose pq parameter was stripped in transit must not burn the
+        # token: the real browser, with the signature, still signs in.
+        store_civil_key(PQ_RAW_B64)
+        token = forge(state="st4te")
+        self.assertIsNone(client.verify_sso_token(token, "st4te", ""))
+        self.assertIsNotNone(client.verify_sso_token(token, "st4te", pq_sign(token)))
+
     def test_short_stored_pq_key_fails_closed(self):
         # Wrong size: rejected when the key is loaded, not skipped.
         store_civil_key(base64.b64encode(b"too-short").decode())
@@ -613,6 +621,26 @@ class PQKeyFetchTests(TestCase):
         row = CachedCivilKey.objects.get()
         self.assertEqual(row.public_key_pem, PUBLIC_PEM)
         self.assertEqual(row.pq_public_key_b64, PQ_RAW_B64)
+
+    def test_a_malformed_published_pq_key_keeps_the_cached_keys(self):
+        store_civil_key(PQ_RAW_B64)
+        for bad in ("not base64!!", base64.b64encode(b"short").decode()):
+            with self.subTest(bad=bad):
+                urlopen = self._serve({"public_key_pem": "-----new-----",
+                                       "pq_algorithm": "ML-DSA-65", "pq_public_key": bad})
+                with mock.patch("apps.civilsso.client.urllib.request.urlopen", urlopen):
+                    self.assertEqual(client.get_public_key(force_fetch=True), PUBLIC_PEM)
+                row = CachedCivilKey.objects.get()
+                self.assertEqual((row.public_key_pem, row.pq_public_key_b64),
+                                 (PUBLIC_PEM, PQ_RAW_B64))
+
+    def test_dropping_the_pq_key_is_logged(self):
+        store_civil_key(PQ_RAW_B64)
+        urlopen = self._serve({"public_key_pem": PUBLIC_PEM})
+        with mock.patch("apps.civilsso.client.urllib.request.urlopen", urlopen), \
+                self.assertLogs("civilsso", "WARNING") as logs:
+            client.get_public_key(force_fetch=True)
+        self.assertIn("no longer publishes a post-quantum key", "\n".join(logs.output))
 
     def test_rotation_replaces_both_halves(self):
         store_civil_key(PQ_RAW_B64)

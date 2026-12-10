@@ -115,9 +115,30 @@ def get_public_key(*, force_fetch: bool = False) -> str:
         logger.error("Civil advertised an unknown pq_algorithm %.32s; "
                      "ignoring its PQ key", algorithm)
         pq_raw_b64 = ""
+    if pq_raw_b64 and not _valid_pq_key(pq_raw_b64):
+        # Storing it would refuse every login; keep the keys we already trust.
+        logger.error("Civil published a malformed post-quantum key; keeping the cached keys")
+        return CachedCivilKey.current()
     if pem:
+        previous_pq = CachedCivilKey.objects.values_list("pq_public_key_b64", flat=True).first()
+        if previous_pq and not pq_raw_b64:
+            logger.warning("Civil no longer publishes a post-quantum key; Civil sign-in "
+                           "falls back to Ed25519 alone (set CIVIL_REQUIRE_PQ to refuse)")
         CachedCivilKey.store(pem, url, pq_public_key_b64=pq_raw_b64)
     return pem
+
+
+#: Raw size of an ML-DSA-65 public key (FIPS 204).
+_MLDSA65_PUBLIC_KEY_BYTES = 1952
+
+
+def _valid_pq_key(raw_b64: str) -> bool:
+    """Shape check only, so it works without ML-DSA support installed."""
+    try:
+        raw = base64.b64decode(raw_b64, validate=True)
+    except (ValueError, TypeError):
+        return False
+    return len(raw) == _MLDSA65_PUBLIC_KEY_BYTES
 
 
 def _mldsa_public_key(raw_b64: str):
@@ -128,8 +149,12 @@ def _mldsa_public_key(raw_b64: str):
     import time. A corrupt or foreign key blob raises ValueError/TypeError, so
     an ImportError here is the only thing that means "no PQ support".
     """
-    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+    from cryptography.exceptions import UnsupportedAlgorithm
 
+    try:
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+    except UnsupportedAlgorithm as exc:
+        raise ImportError(str(exc)) from exc
     return MLDSA65PublicKey.from_public_bytes(base64.b64decode(raw_b64))
 
 
@@ -254,12 +279,9 @@ def verify_sso_token(token: str, expected_state: str = "", pq_sig: str = "") -> 
         logger.warning("Civil SSO token rejected: state claim required but absent")
         return None
 
-    if not _consume(token, claims):
-        return None
-
-    # Post-quantum, against the PQ key read above. This runs after the replay
-    # consumption, so a token refused here still counts as used: Civil minted it
-    # and Vigil held its key, which is the case CIVIL_REQUIRE_PQ exists to gate.
+    # Post-quantum, against the PQ key read above, before the token is marked
+    # used: a handoff whose pq parameter was stripped in transit must not burn
+    # the token for the real browser.
     if not pq_raw_b64:
         # CIVIL_REQUIRE_PQ is the operator's "no classical-only handoffs" gate:
         # before any key arrived there was nothing to check against, and an
@@ -272,6 +294,9 @@ def verify_sso_token(token: str, expected_state: str = "", pq_sig: str = "") -> 
     elif not _verify_pq_sig(pq_raw_b64, pq_sig, _pq_signing_input(token)):
         # The downgrade rule: holding a PQ key means requiring its signature,
         # even when the classical Ed25519 half verified above.
+        return None
+
+    if not _consume(token, claims):
         return None
     return claims
 
