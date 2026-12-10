@@ -89,6 +89,23 @@ def _signing_seed() -> str:
     return bootsecrets.value("signing_key_seed")
 
 
+def pqsign_available() -> bool:
+    """Whether this install can make ML-DSA-65 keys from its own signing seed.
+
+    ``cryptography`` 46 is what introduced ML-DSA, and a mirrored wheelhouse or
+    an old venv simply has no such module. A missing or malformed seed answers
+    True here on purpose: that is already a problem in the list below, and one
+    mistake should not print two messages."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from vigil import pqsign
+
+    try:
+        return pqsign.check_pq_or_warn()
+    except ImproperlyConfigured:
+        return True
+
+
 def collect_problems() -> list[str]:
     """Every configuration problem that should stop this instance starting.
 
@@ -127,6 +144,11 @@ def collect_problems() -> list[str]:
     return problems
 
 
+_NO_PQ_NOTE = ("Vigil: no ML-DSA-65 support in this `cryptography`, so tasks are "
+               "signed with Ed25519 alone. Agents that advertise `signed_pq` need "
+               "`cryptography` 46 or newer, which is what the server image pins.")
+
+
 def validate_or_die() -> None:
     """Raise once, listing everything wrong, or return quietly.
 
@@ -138,12 +160,21 @@ def validate_or_die() -> None:
         return
 
     problems = collect_problems()
+
+    # Not a problem, and never part of the list below: an old `cryptography`
+    # costs the second (post-quantum) signature and nothing else, so a stack
+    # without ML-DSA still starts — it just says so while it does.
+    note = "" if pqsign_available() else _NO_PQ_NOTE
+
     if not problems:
+        if note:
+            print(note)
         return
 
     numbered = "\n".join(f"  {i}. {p}" for i, p in enumerate(problems, 1))
     raise ImproperlyConfigured(
         f"\n\nVigil cannot start: {len(problems)} configuration "
         f"problem(s).\n\n{numbered}\n\n"
-        "Set these in your .env file, or in Portainer's Environment variables "
+        + (f"{note}\n\n" if note else "")
+        + "Set these in your .env file, or in Portainer's Environment variables "
         "tab, and start the stack again.\n")

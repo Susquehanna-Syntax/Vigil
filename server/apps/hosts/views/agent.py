@@ -564,6 +564,21 @@ def checkin(request):
                 continue
             eligible.append(task)
 
+    # host.agent_features already holds this body's list (ingest above), or the
+    # last one reported when the body has none.
+    body_features = set(host.agent_features or [])
+    # An agent that understands v2 gets a signature over the dispatch time and
+    # its own identity too (SEC-4), and refuses anything less. One that also
+    # understands ML-DSA gets a second signature over those very same bytes —
+    # hybrid, not replaceable.
+    signed_v2 = "signed_v2" in body_features
+    # The `{"pq", "sig"}` statement for this response — Ed25519 signs it, and
+    # deterministically, so computing it once per check-in is the whole cost. It
+    # is None whenever there is no PQ key to bind (an install with no signing
+    # seed), which is what keeps such a server's response unchanged.
+    binding = pq_key_statement() if "signed_pq" in body_features else None
+    signed_pq = bool(signed_v2 and binding is not None)
+
     tasks_payload = []
     if eligible:
         # Snapshot a single dispatch timestamp so every task in this checkin
@@ -571,9 +586,6 @@ def checkin(request):
         # the agent receives.
         dispatch_ts = now()
         dispatch_iso = dispatch_ts.isoformat()
-        # An agent that understands v2 gets a signature over the dispatch time
-        # and its own identity too (SEC-4), and refuses anything less.
-        signed_v2 = "signed_v2" in set(host.agent_features or [])
         for task in eligible:
             if signed_v2:
                 signature = sign_task_v2(task, dispatch_iso, host.token_fingerprint)
@@ -591,6 +603,8 @@ def checkin(request):
                     "nonce": task.nonce,
                     "signature": signature,
                     **({"sig_v": 2} if signed_v2 else {}),
+                    **({"sig_pq": sign_task_pq(task, dispatch_iso, host.token_fingerprint)}
+                       if signed_pq else {}),
                     "ttl_seconds": task.ttl_seconds,
                     # ``dispatched_at`` is what the agent uses for TTL — it
                     # represents when the signed payload went on the wire, so
@@ -616,7 +630,11 @@ def checkin(request):
             "public_key": get_public_key_b64(),
             # While a rotation is under way: the next key, signed by the
             # active one, which the agent checks before it holds the key.
-            **({"key_rotation": statement} if (statement := rotation_statement()) else {}),
+            **({"key_rotation": statement}
+               if (statement := rotation_statement(include_pq=signed_pq)) else {}),
+            # The server's PQ key, bound to the Ed25519 key above by signature:
+            # only for an agent that asked, so no peer sees a field it cannot read.
+            **({"public_key_pq": binding} if signed_pq else {}),
             "tasks": tasks_payload,
             # Fallback connection points (QA-52), signed for this agent (QA-54b)
             # because a relay carries this response too: "relays" is the ordered

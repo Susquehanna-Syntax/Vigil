@@ -99,7 +99,7 @@ empty".
 | `runs_as_root` | boolean | A managed agent left unprivileged fails every task, so the server marks such a host. Omitted on Windows. |
 | `poller` | boolean | Whether this agent's own `agent.yml` says `poller: true`. Only the check-in writes it; the dashboard never does. A poller is handed device checks (section 4, Device checks). Agents from 2026.17 always send it. Absent keeps the stored value. |
 | `check_results` | list of object | Results of the device checks this poller ran since its last check-in: at most 500, each `{"check": "<uuid>", "ok": bool, "latency_ms": number or null, "detail": string, "at": ISO 8601 time, ...}`. Sent only when there are results (agents from 2026.17). Results for a check the server did not hand this poller are dropped. `detail` is kept to 300 characters; other keys are kept as `extra` (scalars only, at most 20). |
-| `features` | list of string | Task-language features this agent understands (`signed_v2`, `relevant`, …). The server will not dispatch what the agent cannot read; see section 4 for what `signed_v2` does. |
+| `features` | list of string | Task-language features this agent understands (`signed_v2`, `signed_pq`, `relevant`, …). The server will not dispatch what the agent cannot read; see section 4 for what `signed_v2` and `signed_pq` do. A check-in that omits the key keeps what the host last reported. |
 | `reboot_required` | boolean | Absent means too old to report; an explicit `false` writes. |
 | `agent_update` | object | How a self-update ended, sent on each check-in until one carrying it succeeds: `state` (`confirmed`, `rolled_back` or `not_applied`), `from_version`, `to_version`, `running` (the version now running) and `reason`. Absent on every other check-in. The server stores it for display with its own timestamp and decides nothing from it. |
 | `tags` | list of string | Namespaced under `agent:*` on the way in. |
@@ -121,7 +121,8 @@ What an approved agent gets back:
 |---|---|---|
 | `status` | string | `"ok"`. |
 | `public_key` | string | The task-signing public key, base64 Ed25519. Pinned on first use; see section 4. |
-| `key_rotation` | object, optional | `{"next", "sig"}` — present only while a rotation is under way (section 4). |
+| `key_rotation` | object, optional | `{"next", "sig", "next_pq", "next_pq_sig"}` — present only while a rotation is under way (section 4). |
+| `public_key_pq` | object, optional | `{"pq", "sig"}` — this server's ML-DSA-65 public key and the Ed25519 signature binding it to `public_key`. Present only for an agent that advertised `signed_pq` (section 4). |
 | `tasks` | list of task envelope | This host's tasks, signed; section 3. |
 | `relays` | list of string | Fallback relay URLs, in priority order. |
 | `direct` | boolean | Whether the dashboard itself still takes agents. |
@@ -145,6 +146,7 @@ A task handed out at check-in (`HostsTaskSerializer`):
 | `nonce` | string | Unique per task. Makes a signed payload unrepeatable: replaying an old task is a signature failure. |
 | `signature` | string | Base64 Ed25519 over the canonical payload — section 4. An agent rejects a task whose signature does not verify with its pinned key. |
 | `sig_v` | integer, optional | `2`, and only for an agent that advertised `signed_v2`. Its absence on a v2-advertising agent means the envelope was not signed as v2 — reject it. |
+| `sig_pq` | string, optional | Base64 ML-DSA-65 over **the same canonical payload** as `signature`, present only for an agent that advertised `signed_pq` (section 4). |
 | `ttl_seconds` | integer | How long the task may sit before the agent must refuse it. |
 | `dispatched_at` | date-time | When the signed payload went on the wire. Current agents time the TTL from this, so a task that waited days for a schedule window is still processable. |
 | `created_at` | date-time | Kept for agents predating `dispatched_at`; do not use it as a freshness proof. |
@@ -234,6 +236,104 @@ acknowledges the key as `key_ack` on later check-ins and moves over when the
 server starts presenting it. The `"type"` field keeps a rotation statement from
 being mistaken for anything else the task key signs (tasks, relay lists, session
 tickets), which never carry a `type`.
+
+### Hybrid post-quantum signatures (`signed_pq`)
+
+An Ed25519 signature is worth exactly as much as the key behind it, and a key
+recorded today can be broken tomorrow — by then the recorded traffic is already
+what an adversary wants. So `server/vigil/pqsign.py` adds ML-DSA-65 (FIPS 204)
+beside Ed25519 rather than in place of it: **both** signatures cover **the same
+bytes**, and both must verify for an agent that holds a PQ key.
+
+`signed_pq` is the feature name an agent adds to its check-in `features`, always
+together with `signed_v2`: a v1 envelope has no dispatch time or agent identity
+to sign, so there is nothing worth signing twice. For such an agent only:
+
+- every task in the response carries `sig_pq` beside `signature`;
+- the response carries `public_key_pq = {"pq", "sig"}`
+  (`HostsPqKeySerializer`, `server/vigil/pqsign.py:pq_key_statement`).
+
+An agent that does not advertise it gets today's response, key for key — no new
+field to trip over. The same is true of a server that cannot make an ML-DSA key
+(a `cryptography` older than 46, or one built without the backend): every PQ
+entry point answers `None`, the check-in response is unchanged, and the startup
+checks say so in one line. Agents never learn a PQ key in that case, so they keep
+verifying Ed25519 alone — which is the whole point of a hybrid scheme: losing the
+new half must cost nothing that the old half already covered.
+
+**The key, derived not generated.** The ML-DSA private key is an HKDF expansion
+of the existing Ed25519 seed, so an install gains a second key without gaining a
+second secret, and rotating `VIGIL_SIGNING_KEY_SEED` rotates both together:
+
+```
+seed = HKDF(SHA-256, length=32, salt=None, info=b"vigil-task-mldsa65-v1").derive(ed25519_seed32)
+pq   = MLDSA65PrivateKey.from_seed_bytes(seed)
+```
+
+`PQ_INFO` is part of the wire contract: changing it changes every derived key on
+every install, which an agent would read as a hostile key swap.
+
+**The binding statement.** `public_key_pq.pq` is the active PQ public key
+(base64; 1952 bytes) and `public_key_pq.sig` is what makes it trustworthy — the
+*active Ed25519 key's* signature over:
+
+```
+json.dumps({"type": "pq-key", "v": 1, "ed": <active ed25519 pub>, "pq": <pq pub>}, sort_keys=True)
+```
+
+An agent verifies `sig` with the key it pinned (or was installed with) before it
+stores `pq`. A PQ key is never handed out on its own: it can only ever be
+introduced by the Ed25519 identity that already owns this agent's trust, so a
+server that grows a PQ key cannot have grown a different identity along with it.
+
+**Tasks.** `sig_pq` is an ML-DSA-65 signature over exactly the v2 field set in
+section 4 — `task_v2_payload`, the same bytes as `signature` — under the context
+`vigil-task-v2`. Contexts name what is signed and are never reused:
+
+| Constant | Context | Signed |
+|---|---|---|
+| `CTX_TASK` | `vigil-task-v2` | a task's v2 canonical payload |
+| `CTX_RELAYS` | `vigil-relays-v1` | the fallback relay list (pq.3) |
+| `CTX_CHECKS` | `vigil-checks-v1` | the device-check list (pq.3) |
+| `CTX_SCAN` | `vigil-scan-v1` | a discovery scan (pq.3) |
+| `CTX_ROTATION` | `vigil-key-rotation-v1` | a rotation's next key pair |
+
+Unlike Ed25519, ML-DSA is **not deterministic**: signing the same bytes twice
+gives two different valid signatures. A vector file therefore pins a PQ
+*public key and verification*, never a PQ signature to reproduce byte for byte —
+which is why `protocol/conformance/signing.json` is unchanged by this phase: the
+Ed25519 vectors still pin every byte that both signatures are made over.
+
+An agent checking in with no `features` key at all keeps the list its last
+check-in reported — as it does for every other check-in field — so an upgrade is
+honoured from the check-in that announces it and survives one that reports
+nothing.
+
+**Rotation.** While a next key is on offer, `key_rotation` carries two more
+fields for an agent that advertised `signed_pq`
+(`server/vigil/signing.py:rotation_statement`). Other agents get the Ed25519
+pair alone, exactly as before:
+
+```
+{"next": <next ed25519 pub>, "sig": <ed25519 sig over rotation_payload(next)>,
+ "next_pq": <pq derived from the next seed>,
+ "next_pq_sig": <ML-DSA sig by the CURRENT pq key, context vigil-key-rotation-v1, over
+                 json.dumps({"type": "key-rotation", "v": 1, "next": next_pub,
+                             "next_pq": next_pq}, sort_keys=True)>}
+```
+
+An agent accepts `next`/`next_pq` only when *both* signatures verify — under
+Ed25519 with the key it trusts, and under ML-DSA with the PQ key it holds. The
+two keys move as one unit: a rotation that switched Ed25519 alone would strand
+every PQ-capable agent on a signature whose key no longer exists.
+
+**The downgrade rule the agent applies (pq.2).** Once an agent holds a PQ key
+for this server, `sig_pq` is required: a task from that server with a valid
+Ed25519 signature and no valid `sig_pq` is refused, as is a rotation statement
+whose PQ half does not verify. Without the rule, "the second signature is
+optional" means one dropped by a relay in transit, which is precisely the
+strip-the-upgrade failure `signed_v2` closed for v1. An agent that has never
+learned a PQ key verifies exactly what it verifies today.
 
 ## 5. Expression language
 

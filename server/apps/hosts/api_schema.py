@@ -256,9 +256,10 @@ class HostsErrorSerializer(serializers.Serializer):
 
 class HostsTaskSerializer(serializers.Serializer):
     """A task handed to an agent at check-in. ``sig_v`` appears only for an
-    agent that advertised the ``signed_v2`` feature; ``created_at`` is kept for
-    agents too old for ``dispatched_at``, which is what a current agent times
-    its TTL from."""
+    agent that advertised the ``signed_v2`` feature and ``sig_pq`` only for one
+    that advertised ``signed_pq`` as well; ``created_at`` is kept for agents too
+    old for ``dispatched_at``, which is what a current agent times its TTL
+    from."""
 
     id = serializers.CharField()
     host_id = serializers.CharField()
@@ -267,6 +268,11 @@ class HostsTaskSerializer(serializers.Serializer):
     nonce = serializers.CharField()
     signature = serializers.CharField()
     sig_v = serializers.IntegerField(required=False)
+    sig_pq = serializers.CharField(
+        required=False, allow_null=True,
+        help_text="ML-DSA-65 over the same canonical bytes as `signature`, for an "
+                  "agent that advertised `signed_pq`. Null when this server has no "
+                  "task-signing key to sign with.")
     ttl_seconds = serializers.IntegerField()
     dispatched_at = serializers.DateTimeField()
     created_at = serializers.DateTimeField()
@@ -274,9 +280,27 @@ class HostsTaskSerializer(serializers.Serializer):
 
 class HostsKeyRotationSerializer(serializers.Serializer):
     """The next signing key and the active key's signature introducing it —
-    present in a check-in response only while a rotation is under way."""
+    present in a check-in response only while a rotation is under way. The PQ
+    halves carry along, signed by the current PQ key, so one rotation moves both."""
 
     next = serializers.CharField()
+    sig = serializers.CharField()
+    next_pq = serializers.CharField(
+        required=False,
+        help_text="The ML-DSA-65 public key derived from the next Ed25519 seed — "
+                  "a rotation always moves both keys together.")
+    next_pq_sig = serializers.CharField(
+        required=False,
+        help_text="`next_pq`, signed by the current PQ key over the rotation payload "
+                  "that names both next keys.")
+
+
+class HostsPqKeySerializer(serializers.Serializer):
+    """The server's post-quantum public key and the Ed25519 signature binding it
+    to the task-signing key the agent pinned. Only for an agent that advertised
+    ``signed_pq``."""
+
+    pq = serializers.CharField()
     sig = serializers.CharField()
 
 
@@ -288,6 +312,11 @@ class HostsCheckinSerializer(serializers.Serializer):
     status = serializers.CharField()
     public_key = serializers.CharField()
     key_rotation = HostsKeyRotationSerializer(required=False)
+    public_key_pq = HostsPqKeySerializer(
+        required=False,
+        help_text="Absent unless the agent advertised `signed_pq`: this server's "
+                  "ML-DSA-65 key with the Ed25519 signature that binds it to "
+                  "`public_key`.")
     tasks = HostsTaskSerializer(many=True)
     relays = serializers.ListField(child=serializers.CharField(),
                                    help_text="Fallback relay URLs, in priority order.")
