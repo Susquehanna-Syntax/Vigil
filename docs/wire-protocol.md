@@ -128,9 +128,32 @@ What an approved agent gets back:
 | `relays_issued` | integer | Issue time of the relay list, so an agent refuses a replayed older one. |
 | `relays_sig` | string | Signature over the relay list, bound to this agent's token fingerprint: a relay that could hand the list unsigned could point every agent at an address it controls. |
 | `software_digest` | string | Digest of the software list the server holds; empty when it holds none. The agent resends its list only when this differs from its own. |
+| `agent_support` | object, optional | The supported-agent window this server declares (see "Supported agent window" below), and where this agent sits in it: `{"minimum", "current", "supported"}`. Agents predating the window ignore it; an agent whose `agent_version` has never been reported gets `supported: false`. |
 | `checks` | list of object, optional | Only when this host is a poller (`agent.yml` `poller: true`): the device checks it must run, sorted by `id`. Each is `{"id", "kind" (icmp, tcp, http or dns), "params", "interval"}` (seconds). Absent for every other host. |
 | `checks_issued` | integer, optional | Issue time of the check list, so an agent refuses a replayed older one. Present with `checks`. |
 | `checks_sig` | string, optional | Signature over the check list, bound to this agent's token fingerprint, built exactly like `relays_sig`. An agent runs only the checks from a list that verifies. Present with `checks`. |
+
+### Supported agent window
+
+Each server release declares one minimum supported agent version —
+`settings.VIGIL_AGENT_MIN_SUPPORTED`, the agent two minor releases back — and
+reports the window to every agent on every check-in as `agent_support`:
+
+```json
+{"minimum": "2026.15.0", "current": "2026.17.0", "supported": true}
+```
+
+- **The minimum is inclusive.** `minimum <= vigil_version` is supported, and
+  the comparison is numeric segment by segment (`2026.10.0` is newer than
+  `2026.9.0`). An agent that reports no version or an unparseable one counts
+  as not supported: the server cannot place it in the window.
+- **Below the window, an agent keeps working.** It is flagged and alerted —
+  never refused. The window decides nothing about which tasks run; the gates
+  that do refuse (the reboot deferral gate's `_REBOOT_MIN_AGENT_VERSION`, the
+  `features` negotiation) name their own required versions independently,
+  because those are capability facts, not support policy.
+- An agent newer than `current` is supported: a server rollback must not
+  brand a fleet ahead of itself as outdated.
 
 ## 3. Task envelope
 

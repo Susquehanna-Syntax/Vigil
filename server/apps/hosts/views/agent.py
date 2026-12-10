@@ -10,7 +10,24 @@ from ..api_schema import (HostsCheckinBodySerializer, HostsCheckinSerializer,
                           HostsTransportAckBodySerializer, HostsTransportAckSerializer)
 from ..device_checks import signed_check_list, store_check_results
 from ..discovery import signed_scan, store_scan_result
+from ..versions import agent_supported
 from ._common import *  # noqa: F401,F403
+
+
+def _agent_support(agent_version: str) -> dict:
+    """The supported-agent window this server declares, and where the agent
+    reporting ``agent_version`` sits in it (issue #67).
+
+    Keyed to each check-in because an agent may be mid-self-update: what it
+    runs is whatever its latest report said. Below the minimum an agent is
+    flagged; nothing here refuses a task — see docs/wire-protocol.md.
+    """
+    from django.conf import settings
+
+    minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or ""
+    current = getattr(settings, "VIGIL_AGENT_VERSION", "") or ""
+    return {"minimum": minimum, "current": current,
+            "supported": agent_supported(agent_version, minimum)}
 
 
 #: The outcomes an agent may report for a self-update (agent update_guard).
@@ -630,6 +647,7 @@ def checkin(request):
             # The agent resends its software list when this differs from its
             # own digest. "" when the server holds nothing for this host.
             "software_digest": snapshot.digest if snapshot else "",
+            "agent_support": _agent_support(host.agent_version),
         }
     )
 

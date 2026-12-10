@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import Role, UserProfile
 from apps.hosts.models import Host
+from apps.hosts.versions import agent_supported
 
 URL = "/api/v1/hosts/agent-versions/"
 SHIPPED = "2026.17.0"
@@ -17,6 +18,106 @@ SHIPPED = "2026.17.0"
 
 def recent(days=1, **fields):
     return {"at": (now() - timedelta(days=days)).isoformat(), **fields}
+
+
+class AgentSupportedTests(TestCase):
+    """The supported-window helper (issue #67): numeric, and unknown is out."""
+
+    def test_the_minimum_itself_is_supported(self):
+        # The window boundary is inclusive.
+        self.assertTrue(agent_supported("2026.9.0", "2026.9.0"))
+
+    def test_compare_is_numeric_not_lexical(self):
+        # The case a string compare gets backwards.
+        self.assertTrue(agent_supported("2026.10.0", "2026.9.0"))
+
+    def test_below_the_window_is_not_supported(self):
+        self.assertFalse(agent_supported("2026.8.0", "2026.9.0"))
+
+    def test_newer_than_the_window_is_supported(self):
+        # A server rollback must not brand a fleet ahead of itself unsupported.
+        self.assertTrue(agent_supported("2027.1.0", "2026.9.0"))
+
+    def test_no_version_reported_is_not_supported(self):
+        self.assertFalse(agent_supported("", "2026.9.0"))
+
+    def test_unparseable_version_is_not_supported(self):
+        self.assertFalse(agent_supported("garbage", "2026.9.0"))
+        self.assertFalse(agent_supported("2026.x", "2026.9.0"))
+
+
+class CheckinAgentSupportTests(TestCase):
+    """The `agent_support` check-in field (issue #67): one declared window,
+    reported to every agent on every check-in.
+
+    Lives in this file because VIGIL_AGENT_MIN_SUPPORTED is declared next to
+    VIGIL_AGENT_VERSION in settings.py, whose tests live here."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.host = Host.objects.create(
+            hostname="web-01", agent_token="a" * 40,
+            status=Host.Status.ONLINE, mode=Host.Mode.MANAGED)
+
+    def _checkin(self, version=None):
+        body = {"hostname": self.host.hostname, "metrics": {}}
+        if version is not None:
+            body["vigil_version"] = version
+        resp = self.client.post("/api/v1/checkin", body, format="json",
+                                HTTP_AUTHORIZATION=f"Bearer {self.host.raw_agent_token}")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.json()["agent_support"]
+
+    def test_the_response_carries_the_window(self):
+        with override_settings(VIGIL_AGENT_MIN_SUPPORTED="2026.15.0",
+                               VIGIL_AGENT_VERSION="2026.17.0"):
+            support = self._checkin("2026.16.0")
+        self.assertEqual(support, {"minimum": "2026.15.0", "current": "2026.17.0",
+                                   "supported": True})
+
+    def test_at_or_above_the_minimum_is_supported(self):
+        # The boundary is inclusive; newer than `current` stays supported —
+        # a server rollback must not brand a fleet ahead of itself unsupported.
+        with override_settings(VIGIL_AGENT_MIN_SUPPORTED="2026.15.0",
+                               VIGIL_AGENT_VERSION="2026.17.0"):
+            self.assertTrue(self._checkin("2026.15.0")["supported"])
+            self.assertTrue(self._checkin("2027.1.0")["supported"])
+
+    def test_below_the_window_is_not_supported_but_keeps_working(self):
+        # The check-in succeeds either way: the window flags, it never refuses.
+        with override_settings(VIGIL_AGENT_MIN_SUPPORTED="2026.15.0",
+                               VIGIL_AGENT_VERSION="2026.17.0"):
+            support = self._checkin("2026.9.0")
+        self.assertIs(support["supported"], False)
+        self.assertEqual(support["minimum"], "2026.15.0")
+
+    def test_an_agent_that_never_reported_a_version_is_not_supported(self):
+        # First check-in without vigil_version: nothing to place in the window.
+        with override_settings(VIGIL_AGENT_MIN_SUPPORTED="2026.15.0"):
+            support = self._checkin()
+        self.assertIn("minimum", support)
+        self.assertIn("current", support)
+        self.assertIs(support["supported"], False)
+
+    def test_the_response_matches_its_documented_shape(self):
+        """@extend_schema names HostsCheckinSerializer; the new key is in it."""
+        from apps.hosts.api_schema import HostsCheckinSerializer
+        from vigil.schema_check import shape_errors
+
+        # The serializer documents `tasks` as a list, which no real check-in
+        # body carries (it is an object keyed by run id), so compare every
+        # path except inside the task list rather than assert_shape whole.
+        with override_settings(VIGIL_AGENT_MIN_SUPPORTED="2026.15.0",
+                               VIGIL_AGENT_VERSION="2026.17.0"):
+            self.host.agent_version = "2026.17.0"
+            self.host.save(update_fields=["agent_version"])
+            resp = self.client.post("/api/v1/checkin",
+                                    {"hostname": self.host.hostname, "metrics": {}},
+                                    format="json",
+                                    HTTP_AUTHORIZATION=f"Bearer {self.host.raw_agent_token}")
+        errors = [e for e in shape_errors(resp.json(), HostsCheckinSerializer)
+                  if ".tasks[" not in e]
+        self.assertEqual(errors, [], resp.content)
 
 
 class AgentVersionsTests(TestCase):
