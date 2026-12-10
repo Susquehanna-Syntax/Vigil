@@ -261,6 +261,38 @@ server starts presenting it. The `"type"` field keeps a rotation statement from
 being mistaken for anything else the task key signs (tasks, relay lists, session
 tickets), which never carry a `type`.
 
+### Agent request signatures (issue #66)
+
+The other direction: an agent signs its own requests with a per-agent Ed25519
+key (`<data_dir>/agent_key.ed25519`), registered with the server at enrolment.
+Relays forward the signature but cannot make one. The header is
+
+```
+Vigil-Agent-Signature: v1 kid="<key id>" ts="<unix seconds>" nonce="<32 lower-case hex>" sig="<standard base64>"
+```
+
+(not `X-Vigil-*`, which relays drop). `kid` is the first 16 hex characters of
+SHA-256 over the raw 32-byte public key. The signature covers these lines,
+UTF-8, joined with LF, no trailing newline:
+
+```
+VIGIL-AGENT-SIG-v1
+<METHOD, upper case>
+<path with query string, exactly as sent>
+<lower-case hex SHA-256 of the raw body>
+<ts>
+<nonce>
+```
+
+The server (`server/apps/hosts/agent_signature.py`) refuses a signature more than
+300 s from its clock, records each nonce per key for 600 s after the signature
+verifies, and answers 401 with one of: `malformed signature`, `unknown key id`,
+`agent key not registered`, `timestamp outside window`, `nonce replayed`,
+`bad signature`. A request without the header is still accepted with the bearer
+token alone during 2027.1. The conformance vector is
+`server/apps/hosts/test_fixtures/agent_sig_v1.json`, with a byte-identical copy
+in `agent/tests/fixtures/`.
+
 ## 5. Expression language
 
 A step's `when:` guard is a small Python-style expression the agent evaluates
