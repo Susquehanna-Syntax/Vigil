@@ -568,8 +568,9 @@ class BusyGateTest(RelayAppTest):
     async def test_wake_polls_draw_on_a_budget_of_their_own(self) -> None:
         # A wake long-poll is held up to 25 s and every agent keeps one open, so
         # polls never touch the ordinary budget: a full poll budget refuses the
-        # next poll and a check-in still goes through. Polls have no per-address
-        # cap, so these all come from one address, as a NATed site's would.
+        # next poll and a check-in still goes through. One address's poll
+        # share four times the ordinary one, so these all come from one address,
+        # as a NATed site's would.
         gate = self.app[relay_uplink.GATE]
         uplink = await self.connect_uplink()
 
@@ -631,9 +632,17 @@ class BusyGateTest(RelayAppTest):
         gate = _Gate(Config(tenants={"default": _sha(KEY1)}, queue_dir="/tmp"))
         self.assertIs(gate.budget_for("/api/v1/agent/wake"), gate.poll)
         self.assertIs(gate.budget_for("/api/v1/checkin"), gate.request)
-        self.assertIsNone(gate.poll.per_ip)
-        self.assertIsNone(gate.pipe.per_ip)
         self.assertEqual(gate.request.per_ip, 256)
+        self.assertEqual(gate.read.per_ip, 256)
+        self.assertEqual(gate.poll.per_ip, 1024)
+        self.assertEqual(gate.pipe.per_ip, 1024)
+
+    def test_one_address_cannot_fill_the_pipe_budget(self) -> None:
+        gate = _Gate(Config(tenants={"default": _sha(KEY1)}, queue_dir="/tmp", max_pipes=100,
+                            max_per_ip=2))
+        held = [gate.pipe.try_acquire("203.0.113.9") for _ in range(20)]
+        self.assertEqual(sum(1 for slot in held if slot), 8)
+        self.assertIsNotNone(gate.pipe.try_acquire("198.51.100.4"))
 
     def test_one_address_cannot_fill_a_budget(self) -> None:
         # One client, however many sockets it opens, cannot be the reason another
@@ -672,8 +681,8 @@ class BusyGateTest(RelayAppTest):
         # A live session holds its slot for as long as the session runs, which is
         # what the pipe budget is sized for. It must not be why a check-in is
         # refused — and a relay out of pipe slots says so before it pays for an
-        # upgrade. Pipes have no per-address cap, so the test client's one
-        # address can fill the budget.
+        # upgrade. One address's pipe share is four times the ordinary one, so
+        # the test client's one address can fill this small budget.
         gate = self.app[relay_uplink.GATE]
         uplink = await self.connect_uplink()
 
