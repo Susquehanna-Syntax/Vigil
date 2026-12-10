@@ -114,16 +114,23 @@ class _Gate:
 
     The last two allow one address four times the share (a site behind one NAT
     address opens a poll per agent), and they are separate budgets, so filling
-    them can never refuse a check-in."""
+    them can never refuse a check-in. No address may hold more than a quarter of
+    any budget."""
 
     def __init__(self, cfg: Config) -> None:
-        self.read = _Budget(cfg.max_requests, cfg.max_per_ip)
-        self.request = _Budget(cfg.max_requests, cfg.max_per_ip)
-        self.poll = _Budget(cfg.max_polls, cfg.max_per_ip * NAT_FACTOR)
-        self.pipe = _Budget(cfg.max_pipes, cfg.max_per_ip * NAT_FACTOR)
+        self.read = _Budget(cfg.max_requests, _share(cfg.max_requests, cfg.max_per_ip))
+        self.request = _Budget(cfg.max_requests, _share(cfg.max_requests, cfg.max_per_ip))
+        self.poll = _Budget(cfg.max_polls, _share(cfg.max_polls, cfg.max_per_ip * NAT_FACTOR))
+        self.pipe = _Budget(cfg.max_pipes, _share(cfg.max_pipes, cfg.max_per_ip * NAT_FACTOR))
 
     def budget_for(self, path: str) -> _Budget:
         return self.poll if path == WAKE_PATH else self.request
+
+
+def _share(slots: int, wanted: int) -> int:
+    """One address's share of a budget: what was asked for, but never more than
+    a quarter of the budget, so no single address can fill it."""
+    return max(1, min(wanted, slots // 4))
 
 
 def _bucket(ip: str) -> str:
