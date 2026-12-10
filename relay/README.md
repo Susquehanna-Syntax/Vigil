@@ -25,7 +25,7 @@ never stores or logs request bodies or `Authorization` headers.
 | `RELAY_LINK_MAX_MSG` | largest frame the dashboard link may send, in bytes (default 128 MiB: an agent binary has to fit, base64-encoded) |
 | `RELAY_REQUEST_TIMEOUT` | seconds to wait for Vigil to answer a forwarded request (default `60`) |
 | `RELAY_MAX_REQUESTS` | ordinary agent requests in flight at once, and separately bodies still being read (default `2000`) |
-| `RELAY_MAX_PER_IP` | share of each of those one address (one IPv6 /64) may hold (default `256`); raise it for a site with more agents behind one NAT address |
+| `RELAY_MAX_PER_IP` | share of each of those one address (one IPv6 /64) may hold (default `256`); an address may hold four times this many wake polls and live sessions. Raise it for a site with more agents behind one NAT address |
 | `RELAY_MAX_POLLS` | wake long-polls held at once, one per agent with remote sessions (default `4000`) |
 | `RELAY_MAX_PIPES` | live remote sessions at once (default `512`) |
 | `RELAY_BODY_TIMEOUT` | seconds a client has to finish sending a request body (default `30`) |

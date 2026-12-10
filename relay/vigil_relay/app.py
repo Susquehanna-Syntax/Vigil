@@ -41,6 +41,9 @@ PONG_TIMEOUT = 60.0
 #: The agent's wake long-poll: the server holds it up to 25 s waiting for a
 #: session ticket, and every agent with remote sessions keeps one open.
 WAKE_PATH = "/api/v1/agent/wake"
+#: Polls and pipes are held per agent rather than per request, so one address
+#: (a whole site behind NAT) may hold this many times RELAY_MAX_PER_IP of them.
+NAT_FACTOR = 4
 
 
 class _Budget:
@@ -51,8 +54,7 @@ class _Budget:
     while a slot still sits free.
 
     ``per_ip`` caps how many slots one address (one IPv6 /64) may hold at once;
-    None means no cap, for budgets that a whole site behind one NAT address
-    legitimately fills."""
+    None means no cap."""
 
     def __init__(self, slots: int, per_ip: int | None = None) -> None:
         self.slots = slots
@@ -110,15 +112,15 @@ class _Gate:
     - ``poll``: wake long-polls, one per agent, held ~25 s.
     - ``pipe``: live session sockets, held for the session.
 
-    The last two have no per-address cap (a site behind one NAT address opens
-    one of each per agent), but they are separate budgets, so filling them can
-    never refuse a check-in."""
+    The last two allow one address four times the share (a site behind one NAT
+    address opens a poll per agent), and they are separate budgets, so filling
+    them can never refuse a check-in."""
 
     def __init__(self, cfg: Config) -> None:
         self.read = _Budget(cfg.max_requests, cfg.max_per_ip)
         self.request = _Budget(cfg.max_requests, cfg.max_per_ip)
-        self.poll = _Budget(cfg.max_polls)
-        self.pipe = _Budget(cfg.max_pipes)
+        self.poll = _Budget(cfg.max_polls, cfg.max_per_ip * NAT_FACTOR)
+        self.pipe = _Budget(cfg.max_pipes, cfg.max_per_ip * NAT_FACTOR)
 
     def budget_for(self, path: str) -> _Budget:
         return self.poll if path == WAKE_PATH else self.request
