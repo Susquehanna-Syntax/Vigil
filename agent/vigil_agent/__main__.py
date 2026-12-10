@@ -58,7 +58,8 @@ def request_shutdown() -> None:
     _shutdown = True
 
 
-def _process_tasks(tasks: list[dict], config, nonce_store: NonceStore, verify_key) -> None:
+def _process_tasks(tasks: list[dict], config, nonce_store: NonceStore, verify_key,
+                   pq_key=None) -> None:
     """Process tasks received from the server."""
     if config.mode == "monitor":
         # Reject explicitly rather than silently dropping — otherwise tasks sit
@@ -105,7 +106,7 @@ def _process_tasks(tasks: list[dict], config, nonce_store: NonceStore, verify_ke
 
         # Signature first (SEC-4): the dispatch time the TTL is measured from is
         # inside the v2 signature, so it is only worth reading once verified.
-        if not verify.verify_task_signature(task, verify_key, config.agent_token):
+        if not verify.verify_task_signature(task, verify_key, config.agent_token, pq_key):
             logger.warning("Task %s failed signature verification — rejecting", task_id)
             _report_rejected(config, task, "Invalid signature")
             continue
@@ -967,6 +968,13 @@ def run_agent() -> None:
                                          config.server_public_key):
                     verify_key = verify.get_pinned_key(config.data_dir, config.server_public_key)
 
+            # The server's post-quantum key, introduced by the Ed25519 key above.
+            # Learned before any task is checked: once pinned, every task needs an
+            # ML-DSA signature too.
+            if response.get("public_key_pq") and verify_key is not None:
+                verify.learn_pq_key(config.data_dir, response["public_key_pq"],
+                                    config.server_public_key)
+
             # Fallback addresses, accepted only if signed for this agent
             endpoints.learn(response, verify_key)
             poller.learn(response, verify_key)
@@ -979,8 +987,17 @@ def run_agent() -> None:
 
             # Process tasks
             tasks = response.get("tasks", [])
+            pq_key = verify.get_pq_key(config.data_dir, config.server_public_key)
+            if tasks and pq_key is verify.PQ_UNUSABLE:
+                logger.critical(
+                    "The server's post-quantum key is pinned but cannot be used (this "
+                    "agent's cryptography cannot check ML-DSA, or a key rotation lacked "
+                    "its post-quantum half). Rejecting all tasks. To go back to Ed25519 "
+                    "alone on purpose, delete %s",
+                    config.data_dir / verify.PQ_PIN_FILENAME,
+                )
             if tasks:
-                _process_tasks(tasks, config, nonce_store, verify_key)
+                _process_tasks(tasks, config, nonce_store, verify_key, pq_key)
 
             status = response.get("status", "unknown")
             logger.debug("Checkin complete — status=%s tasks=%d", status, len(tasks))

@@ -9,6 +9,13 @@ only when that signature verifies, acknowledges it, and moves over when the
 server starts presenting it. Each move is kept as a signed link in a chain that
 starts at the pinned (or configured) key and is re-verified on every load, so a
 file planted in data_dir without the old private key proves nothing.
+
+Post-quantum (2027.1): once the server's ML-DSA-65 key is pinned, every task
+needs a valid ML-DSA signature as well as the Ed25519 one. The PQ key is
+introduced by the trusted Ed25519 key and rotates with it: each rotation link
+carries the next PQ key, signed by the current one. The key in force is worked
+out by walking the verified chain from the pin, so there is one pin file and
+no second file to keep in step.
 """
 
 import base64
@@ -25,6 +32,12 @@ _PIN_FILENAME = "server_public_key.pin"
 _CHAIN_FILENAME = "server_public_key.chain"   # links already moved to, JSON list
 _NEXT_FILENAME = "server_public_key.next"     # the next key on offer, JSON object
 ROTATION_TYPE = "key-rotation"
+
+# Post-quantum key (must match server/vigil/pqsign.py and signing.py).
+PQ_PIN_FILENAME = "server_pq_key.pin"         # {"ed": introduced by, "pq": key}
+PQ_BINDING_TYPE = "pq-key"
+PQ_CTX_TASK = b"vigil-task-v2"
+PQ_CTX_ROTATION = b"vigil-key-rotation-v1"
 
 
 class KeyMismatchError(Exception):
@@ -107,18 +120,26 @@ def _root(data_dir: Path, configured: str) -> str | None:
     return pin_file.read_text().strip() if pin_file.exists() else None
 
 
-def _walk_chain(data_dir: Path, root: str) -> tuple[str, list[str]]:
-    """(trusted key, every key before it). Each link must be signed by the
-    one before; the walk stops at the first that is not."""
-    trusted, retired = root, []
-    for link in _read_json(data_dir / _CHAIN_FILENAME, []):
+def _walk_links(data_dir: Path, root: str) -> list[dict]:
+    """The chain's links that verify, in order. Each must be signed by the key
+    the one before introduced; the walk stops at the first that is not."""
+    trusted, seen, links = root, [root], []
+    raw = _read_json(data_dir / _CHAIN_FILENAME, [])
+    for link in raw if isinstance(raw, list) else []:
         nxt = _statement_ok(trusted, link)
-        if nxt is None or nxt == trusted or nxt in retired:
+        if nxt is None or nxt in seen:
             logger.warning("Ignoring an unverifiable link in %s", data_dir / _CHAIN_FILENAME)
             break
-        retired.append(trusted)
+        links.append(link)
+        seen.append(nxt)
         trusted = nxt
-    return trusted, retired
+    return links
+
+
+def _walk_chain(data_dir: Path, root: str) -> tuple[str, list[str]]:
+    """(trusted key, every key before it)."""
+    keys = [root] + [link["next"] for link in _walk_links(data_dir, root)]
+    return keys[-1], keys[:-1]
 
 
 def _ring(data_dir: Path, root: str) -> KeyRing:
@@ -127,6 +148,171 @@ def _ring(data_dir: Path, root: str) -> KeyRing:
     if pending in retired or pending == trusted:
         pending = None
     return KeyRing(trusted, pending)
+
+
+# ── Post-quantum key ─────────────────────────────────────────────────────────
+
+
+class _UnusablePqKey:
+    """Stands in for a PQ key that is required but cannot be used: a pin this
+    install's library cannot read, or a rotation the PQ key did not vouch for.
+    Every verification fails, so tasks are rejected rather than checked with
+    Ed25519 alone."""
+
+    def verify(self, *_args, **_kwargs):
+        raise ValueError("post-quantum key required but unusable")
+
+
+PQ_UNUSABLE = _UnusablePqKey()
+
+
+def _mldsa_public_key_class():
+    # Lazy: an agent on an old `cryptography` must still import this module.
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
+    return MLDSA65PublicKey
+
+
+def pq_available() -> bool:
+    """Whether this install's `cryptography` can check ML-DSA-65 signatures."""
+    try:
+        _mldsa_public_key_class()
+    except Exception:  # noqa: BLE001 - ImportError, AttributeError, UnsupportedAlgorithm
+        return False
+    return True
+
+
+def _pq_key(pq_b64) -> object | None:
+    """An ML-DSA-65 public key from base64, or None (bad bytes, or no ML-DSA here)."""
+    if not isinstance(pq_b64, str):
+        return None
+    try:
+        return _mldsa_public_key_class().from_public_bytes(
+            base64.b64decode(pq_b64, validate=True))
+    except Exception:  # noqa: BLE001 - unusable library or not a key
+        return None
+
+
+def _pq_verify(pq_key, signature_b64, payload: bytes, context: bytes) -> bool:
+    if pq_key is None or not isinstance(signature_b64, str) or not signature_b64:
+        return False
+    try:
+        pq_key.verify(base64.b64decode(signature_b64, validate=True), payload, context)
+    except Exception:  # noqa: BLE001 - InvalidSignature, bad base64, unusable key
+        return False
+    return True
+
+
+def pq_binding_payload(ed_b64: str, pq_b64: str) -> bytes:
+    """Must match server/vigil/pqsign.py:binding_payload."""
+    return json.dumps({"type": PQ_BINDING_TYPE, "v": 1, "ed": ed_b64, "pq": pq_b64},
+                      sort_keys=True).encode()
+
+
+def rotation_pq_payload(next_b64: str, next_pq_b64: str) -> bytes:
+    """Must match server/vigil/signing.py:rotation_pq_payload."""
+    return json.dumps({"type": ROTATION_TYPE, "v": 1, "next": next_b64,
+                       "next_pq": next_pq_b64}, sort_keys=True).encode()
+
+
+def _next_pq_ok(current_pq_b64: str, statement: dict) -> bool:
+    """Whether `statement` carries a next PQ key that the current one signed."""
+    next_pq = statement.get("next_pq")
+    if _pq_key(next_pq) is None:
+        return False
+    return _pq_verify(_pq_key(current_pq_b64), statement.get("next_pq_sig"),
+                      rotation_pq_payload(statement["next"], next_pq), PQ_CTX_ROTATION)
+
+
+def _read_pq_pin(data_dir: Path) -> dict | None:
+    """The pin file as written, or None when there is none. A file that exists
+    but cannot be parsed still counts as a pin (``{}``): deleting or corrupting
+    it must not be a way to drop the post-quantum requirement silently."""
+    path = data_dir / PQ_PIN_FILENAME
+    if not path.exists():
+        return None
+    entry = _read_json(path, {})
+    return entry if isinstance(entry, dict) else {}
+
+
+def pq_state(data_dir: Path, configured: str = "") -> tuple[bool, str | None]:
+    """(whether a PQ signature is required, the PQ key in force as base64).
+
+    Required as soon as a pin exists. The key in force starts at the pin and
+    follows each later rotation link whose next PQ key the previous one signed.
+    A link without that breaks the chain: the requirement stays but there is no
+    usable key, so every task fails until an operator resets the pin."""
+    entry = _read_pq_pin(data_dir)
+    if entry is None:
+        return False, None
+    root = _root(data_dir, configured)
+    ed, pq = entry.get("ed"), entry.get("pq")
+    if root is None or not isinstance(ed, str) or not isinstance(pq, str):
+        return True, None
+    current = pq if ed == root else None
+    found = ed == root
+    for link in _walk_links(data_dir, root):
+        if link["next"] == ed:
+            current, found = pq, True
+        elif current is not None:
+            current = link.get("next_pq") if _next_pq_ok(current, link) else None
+    return True, (current if found else None)
+
+
+def get_pq_key(data_dir: Path, configured: str = ""):
+    """The PQ key to check tasks with: None when none is required, otherwise the
+    ML-DSA-65 key in force, or PQ_UNUSABLE when one is required but cannot be
+    used (unreadable here, or the chain to it is broken)."""
+    required, current = pq_state(data_dir, configured)
+    if not required:
+        return None
+    return _pq_key(current) or PQ_UNUSABLE
+
+
+def _pq_key_change_critical(data_dir: Path) -> None:
+    logger.critical(
+        "SERVER POST-QUANTUM KEY HAS CHANGED WITHOUT A ROTATION. This could indicate "
+        "a compromised server. All tasks will be rejected until the key pin is "
+        "manually reset. If this is a deliberate reset, delete %s",
+        data_dir / PQ_PIN_FILENAME,
+    )
+
+
+def learn_pq_key(data_dir: Path, statement, configured: str = "") -> bool:
+    """Take the server's PQ key from the check-in's ``public_key_pq`` statement
+    (``{"pq", "sig"}``, where ``sig`` is the trusted Ed25519 key's signature
+    over the binding payload). Pins it on first use; after that only a key the
+    rotation chain already leads to is accepted. Returns whether the key is
+    the one now in force."""
+    root = _root(data_dir, configured)
+    if root is None or not isinstance(statement, dict):
+        return False
+    pq, sig = statement.get("pq"), statement.get("sig")
+    if _pq_key(pq) is None or not isinstance(sig, str):
+        logger.warning("Ignoring a post-quantum key statement this agent cannot read")
+        return False
+    trusted, _retired = _walk_chain(data_dir, root)
+    try:
+        VerifyKey(base64.b64decode(trusted)).verify(
+            pq_binding_payload(trusted, pq), base64.b64decode(sig, validate=True))
+    except Exception:  # noqa: BLE001 - bad signature or bad base64
+        logger.warning("Ignoring a post-quantum key statement the trusted key did not sign")
+        return False
+
+    required, current = pq_state(data_dir, configured)
+    if not required:
+        _write_private(data_dir / PQ_PIN_FILENAME, json.dumps({"ed": trusted, "pq": pq}))
+        logger.info("Pinned the server's post-quantum key to %s", data_dir / PQ_PIN_FILENAME)
+        return True
+    if current == pq:
+        entry = _read_pq_pin(data_dir) or {}
+        if entry.get("ed") != trusted:
+            # Shorten the walk: the trusted key now vouches for this key itself.
+            _write_private(data_dir / PQ_PIN_FILENAME,
+                           json.dumps({"ed": trusted, "pq": pq}))
+        return True
+    _pq_key_change_critical(data_dir)
+    return False
 
 
 def pin_public_key(data_dir: Path, key_b64: str, configured: str = "") -> KeyRing:
@@ -183,10 +369,19 @@ def learn_rotation(data_dir: Path, statement, configured: str = "") -> str | Non
         return None
     if nxt == trusted or nxt in retired:
         return None
+    accepted = {"next": statement["next"], "sig": statement["sig"]}
+    pq_required, pq_current = pq_state(data_dir, configured)
+    if pq_required:
+        # Under the post-quantum rule the next key must come with its PQ partner,
+        # signed by the PQ key in force; otherwise the agent could move to a key
+        # whose tasks it has no PQ key to check.
+        if pq_current is None or not _next_pq_ok(pq_current, statement):
+            logger.warning("Ignoring a key rotation without a valid post-quantum half")
+            return None
+        accepted.update(next_pq=statement["next_pq"], next_pq_sig=statement["next_pq_sig"])
     current = _read_json(data_dir / _NEXT_FILENAME, None)
-    if current != {"next": statement["next"], "sig": statement["sig"]}:
-        _write_private(data_dir / _NEXT_FILENAME,
-                       json.dumps({"next": statement["next"], "sig": statement["sig"]}))
+    if current != accepted:
+        _write_private(data_dir / _NEXT_FILENAME, json.dumps(accepted))
         logger.info("The server offered its next signing key; holding it for the switch")
     return nxt
 
@@ -210,17 +405,9 @@ def agent_fingerprint(agent_token: str) -> str:
     return hashlib.sha256(agent_token.encode()).hexdigest()
 
 
-def verify_task_signature(task: dict, verify_key: VerifyKey, agent_token: str | None = None) -> bool:
-    """Verify the Ed25519 signature on a task payload.
-
-    The canonical payload must match exactly what the server signs
-    (see server/vigil/signing.py:sign_task).
-    """
-    signature_b64 = task.get("signature", "")
-    if not signature_b64:
-        logger.warning("Task %s has no signature — rejecting", task.get("id"))
-        return False
-
+def task_canonical_payload(task: dict, agent_token: str | None = None) -> bytes:
+    """The bytes the server signs (server/vigil/signing.py), rebuilt from the
+    task; empty when the task is not v2-signed and must be refused."""
     fields = {
         "id": task["id"],
         "host_id": task.get("host_id", ""),
@@ -234,17 +421,40 @@ def verify_task_signature(task: dict, verify_key: VerifyKey, agent_token: str | 
         # covering when the task was sent and that it was sent to this agent.
         # Accepting v1 here would let whoever relays a task strip both.
         if task.get("sig_v") != 2 or not isinstance(task.get("dispatched_at"), str):
-            logger.warning("Task %s is not v2-signed — rejecting", task.get("id"))
-            return False
+            return b""
         fields.update({"dispatched_at": task["dispatched_at"],
                        "agent": agent_fingerprint(agent_token), "v": 2})
-    # Reconstruct the canonical payload the server signs
-    canonical = json.dumps(fields, sort_keys=True).encode()
+    return json.dumps(fields, sort_keys=True).encode()
+
+
+def verify_task_signature(task: dict, verify_key: VerifyKey, agent_token: str | None = None,
+                          pq_key=None) -> bool:
+    """Verify a task's Ed25519 signature and, when *pq_key* is given, its
+    ML-DSA-65 ``sig_pq`` over the same bytes. Both must pass.
+
+    The canonical payload must match exactly what the server signs
+    (see server/vigil/signing.py:sign_task and sign_task_pq).
+    """
+    signature_b64 = task.get("signature", "")
+    if not signature_b64:
+        logger.warning("Task %s has no signature — rejecting", task.get("id"))
+        return False
+
+    canonical = task_canonical_payload(task, agent_token)
+    if not canonical:
+        logger.warning("Task %s is not v2-signed — rejecting", task.get("id"))
+        return False
 
     try:
         signature = base64.b64decode(signature_b64)
         verify_key.verify(canonical, signature)
-        return True
     except (BadSignatureError, Exception) as exc:
         logger.warning("Task %s signature verification failed: %s", task.get("id"), exc)
         return False
+
+    if pq_key is not None and not _pq_verify(pq_key, task.get("sig_pq"), canonical,
+                                             PQ_CTX_TASK):
+        logger.warning("Task %s has no valid post-quantum signature — rejecting",
+                       task.get("id"))
+        return False
+    return True
