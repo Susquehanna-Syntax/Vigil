@@ -57,7 +57,8 @@ def callback(request):
     state = request.session.pop(_STATE_SESSION_KEY, None)
     if not state or state != request.GET.get("state", ""):
         return fail("state mismatch")
-    claims = client.verify_sso_token(request.GET.get("token", ""), state)
+    claims = client.verify_sso_token(request.GET.get("token", ""), state,
+                                     request.GET.get("pq", ""))
     if claims is None:
         return fail("token rejected")
 

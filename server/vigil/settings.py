@@ -164,6 +164,11 @@ CIVIL_APP_SLUG = os.environ.get("CIVIL_APP_SLUG", "vigil")
 #: without one is refused.
 CIVIL_REQUIRE_TOKEN_STATE = os.environ.get(
     "CIVIL_REQUIRE_TOKEN_STATE", "false").lower() in ("1", "true", "yes")
+#: Turn on once Civil publishes its post-quantum key (Civil pq.1); then a token
+#: is refused while no ML-DSA key is cached. The signature itself is required as
+#: soon as a PQ key IS cached, with or without this setting.
+CIVIL_REQUIRE_PQ = os.environ.get("CIVIL_REQUIRE_PQ", "false").lower() in (
+    "1", "true", "yes")
 
 # AI suggestion call timeout — local BYO endpoints can be slow (cold loads).
 VIGIL_AI_TIMEOUT_SECONDS = int(os.environ.get("VIGIL_AI_TIMEOUT_SECONDS", "300"))

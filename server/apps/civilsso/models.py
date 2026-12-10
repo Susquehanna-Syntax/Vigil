@@ -38,6 +38,10 @@ class CachedCivilKey(models.Model):
     """
 
     public_key_pem = models.TextField()
+    #: Civil's ML-DSA-65 public key as standard-base64 raw bytes (pq.1/pq.4).
+    #: Empty until a Civil that publishes one has been fetched; the hybrid
+    #: PQ check is enforced exactly when this is set.
+    pq_public_key_b64 = models.TextField(blank=True, default="")
     fetched_from = models.URLField()
     fetched_at = models.DateTimeField(auto_now=True)
 
@@ -47,9 +51,12 @@ class CachedCivilKey(models.Model):
         return row.public_key_pem if row else ""
 
     @classmethod
-    def store(cls, pem: str, source: str) -> None:
+    def store(cls, pem: str, source: str, pq_public_key_b64: str = "") -> None:
+        # One row, both halves written together: a rotation can never leave a
+        # stale PQ key paired with a new Ed25519 PEM.
         cls.objects.all().delete()
-        cls.objects.create(public_key_pem=pem, fetched_from=source)
+        cls.objects.create(public_key_pem=pem, fetched_from=source,
+                           pq_public_key_b64=pq_public_key_b64)
 
 
 class UsedCivilToken(models.Model):

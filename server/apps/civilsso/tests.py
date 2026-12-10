@@ -1,6 +1,7 @@
 """Civil SSO client tests — hermetic: the "Civil" here is a locally minted
 keypair and hand-forged tokens; no network anywhere."""
 
+import base64
 import json
 import time
 import uuid
@@ -9,6 +10,8 @@ from unittest import mock
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+from django.conf import settings as dj_settings
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 
@@ -22,6 +25,26 @@ PRIVATE_PEM = KEY.private_bytes(
 PUBLIC_PEM = KEY.public_key().public_bytes(
     serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
 ).decode()
+
+# Civil's PQ half (pq.1): a second key over the same bytes, published as raw
+# base64 next to the PEM. Test-only; production never holds a private key here.
+PQ_KEY = MLDSA65PrivateKey.generate()
+PQ_RAW_B64 = base64.b64encode(PQ_KEY.public_key().public_bytes_raw()).decode()
+
+
+def _b64url_nopad(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def pq_sign(token: str, key=PQ_KEY, context=client.PQ_SSO_CONTEXT) -> str:
+    """Civil's ML-DSA signature over the JWS signing input, as the wire sends it."""
+    signing_input = token.rsplit(".", 1)[0].encode("ascii")
+    return _b64url_nopad(key.sign(signing_input, context))
+
+
+def store_civil_key(pq_raw_b64: str = "") -> None:
+    CachedCivilKey.store(PUBLIC_PEM, "http://civil.test/api/v1/pubkey/",
+                         pq_public_key_b64=pq_raw_b64)
 
 
 def forge(
@@ -48,8 +71,13 @@ class CallbackTests(TestCase):
         get_user_model().objects.create_superuser("setup-admin", password="x")
 
     def _start_state(self, state="st4te"):
-        # login_start would set this; seed the session directly. The second
-        # sign-in of a test uses a fresh state, as it does in a real browser.
+        # login_start would set this; seed the session directly. Tokens are
+        # forged with the default literal, so a test that signs in twice needs
+        # a fresh state for its second round — as a real browser would. The
+        # claim keeps its literal form so "must contain a period" stays tested.
+        if self.client.session.get("civilsso_state") is not None:
+            self._state_seq = getattr(self, "_state_seq", 0) + 1
+            state = f"st4te.{self._state_seq}"
         session = self.client.session
         session["civilsso_state"] = state
         session.pop("login_pending", None)
@@ -354,7 +382,6 @@ class LoginStartTests(TestCase):
                         {"next": "https://evil.example.com/"})
         self.assertNotIn("civilsso_next", self.client.session)
 
-
 class CivilConfigTests(TestCase):
     def setUp(self):
         self.admin = get_user_model().objects.create_superuser("cfgadmin", password="x")
@@ -388,3 +415,228 @@ class CivilConfigTests(TestCase):
         c = self.client_class()
         c.login(username="pleb2", password="x")
         self.assertEqual(c.get("/api/v1/civil/settings/").status_code, 403)
+
+
+class _MldsaUnavailable(ImportError):
+    """Stand-in for an old `cryptography` without the ML-DSA primitives."""
+
+
+def _no_mldsa():
+    def boom(*args, **kwargs):
+        raise _MldsaUnavailable()
+
+    return boom
+
+
+@override_settings(CIVIL_URL="http://civil.test", CIVIL_APP_SLUG="vigil")
+class HybridPQVerificationTests(TestCase):
+    """pq.4: when Vigil holds Civil's ML-DSA key, the PQ signature over the
+    same bytes is required too; without a key nothing changes."""
+
+    def test_stored_pq_key_and_valid_sig_verify(self):
+        store_civil_key(PQ_RAW_B64)
+        token = forge(state="st4te")
+        claims = client.verify_sso_token(token, "st4te", pq_sign(token))
+        self.assertIsNotNone(claims)
+        self.assertEqual(claims["sub"], jwt.decode(
+            token, options={"verify_signature": False})["sub"])
+
+    def test_stored_pq_key_and_missing_sig_is_refused(self):
+        store_civil_key(PQ_RAW_B64)
+        token = forge(state="st4te")
+        self.assertIsNone(client.verify_sso_token(token, "st4te", ""))
+
+    def test_stored_pq_key_and_invalid_sig_is_refused(self):
+        store_civil_key(PQ_RAW_B64)
+        token = forge(state="st4te")
+        other = MLDSA65PrivateKey.generate()
+        self.assertIsNone(client.verify_sso_token(token, "st4te", pq_sign(token, key=other)))
+
+    def test_garbage_pq_sig_is_refused(self):
+        store_civil_key(PQ_RAW_B64)
+        token = forge(state="st4te")
+        self.assertIsNone(client.verify_sso_token(token, "st4te", "not-base64!!"))
+
+    def test_wrong_context_pq_sig_is_refused(self):
+        # A signature over the same bytes under a different context string is
+        # not the same assertion; it must not verify.
+        store_civil_key(PQ_RAW_B64)
+        token = forge(state="st4te")
+        self.assertIsNone(client.verify_sso_token(
+            token, "st4te", pq_sign(token, context=b"civil-sso-v0")))
+
+    def test_pq_sig_over_the_wrong_message_is_refused(self):
+        store_civil_key(PQ_RAW_B64)
+        token = forge(state="st4te")
+        other_token = forge(state="st4te")
+        self.assertIsNone(client.verify_sso_token(token, "st4te", pq_sign(other_token)))
+
+    def test_ed25519_failure_still_rejects_even_with_a_valid_pq_sig(self):
+        store_civil_key(PQ_RAW_B64)
+        stranger = Ed25519PrivateKey.generate()
+        stranger_pem = stranger.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()).decode()
+        token = forge(state="st4te", key=stranger_pem)
+        self.assertIsNone(client.verify_sso_token(token, "st4te", pq_sign(token)))
+
+    def test_no_pq_key_ignores_pq_sig(self):
+        store_civil_key("")
+        token = forge(state="st4te")
+        claims = client.verify_sso_token(token, "st4te", pq_sign(token))
+        self.assertIsNotNone(claims)
+
+    def test_malformed_stored_pq_key_fails_closed(self):
+        # Right length, wrong bytes: from_public_bytes accepts the shape and a
+        # real ML-DSA signature then fails against it.
+        store_civil_key(base64.b64encode(b"\x00" * 1952).decode())
+        token = forge(state="st4te")
+        self.assertIsNone(client.verify_sso_token(token, "st4te", pq_sign(token)))
+
+    def test_short_stored_pq_key_fails_closed(self):
+        # Wrong size: rejected when the key is loaded, not skipped.
+        store_civil_key(base64.b64encode(b"too-short").decode())
+        token = forge(state="st4te")
+        self.assertIsNone(client.verify_sso_token(token, "st4te", pq_sign(token)))
+
+    def test_pq_unavailable_with_a_stored_key_refuses_and_logs_once(self):
+        # The one-error flag is per-process state, so reset it around the run.
+        store_civil_key(PQ_RAW_B64)
+        client._PQ_UNAVAILABLE_LOGGED = False
+        try:
+            with (mock.patch.object(client, "_mldsa_public_key", _no_mldsa()),
+                  self.assertLogs("civilsso", level="WARNING") as logs):
+                for n in range(3):
+                    token = forge(state=f"npq-{n}")
+                    # A fresh jti each time: the same token twice in a row is
+                    # refused by replay protection, not by PQ.
+                    self.assertIsNone(client.verify_sso_token(token, f"npq-{n}",
+                                                              pq_sign(token)))
+            errors = [line for line in logs.output if line.startswith("ERROR")]
+            self.assertEqual(len(errors), 1)
+        finally:
+            client._PQ_UNAVAILABLE_LOGGED = False
+
+    def test_pq_sig_with_foreign_alphabet_is_refused(self):
+        # Lenient base64 decoding would turn '+' and '/' into urlsafe bytes and
+        # decode a garbage parameter; the strict check must reject it instead.
+        store_civil_key(PQ_RAW_B64)
+        token = forge(state="st4te")
+        self.assertIsNone(client.verify_sso_token(token, "st4te", "a+b/c" * 50))
+
+    def test_pq_unavailable_without_a_stored_key_is_not_an_error(self):
+        store_civil_key("")
+        token = forge(state="st4te")
+        with mock.patch.object(client, "_mldsa_public_key", _no_mldsa()):
+            self.assertIsNotNone(client.verify_sso_token(token, "st4te"))
+
+
+@override_settings(CIVIL_URL="http://civil.test", CIVIL_APP_SLUG="vigil")
+class RequirePQSettingTests(TestCase):
+    def test_require_pq_without_a_stored_key_refuses(self):
+        store_civil_key("")
+        token = forge(state="st4te")
+        with override_settings(CIVIL_REQUIRE_PQ=True):
+            self.assertIsNone(client.verify_sso_token(token, "st4te", pq_sign(token)))
+
+    def test_require_pq_with_a_stored_key_and_valid_sig_verifies(self):
+        store_civil_key(PQ_RAW_B64)
+        token = forge(state="st4te")
+        with override_settings(CIVIL_REQUIRE_PQ=True):
+            self.assertIsNotNone(client.verify_sso_token(token, "st4te", pq_sign(token)))
+
+    def test_default_setting_does_not_require_pq(self):
+        store_civil_key("")
+        token = forge(state="st4te")
+        self.assertFalse(getattr(dj_settings, "CIVIL_REQUIRE_PQ", True))
+        self.assertIsNotNone(client.verify_sso_token(token, "st4te"))
+
+
+@override_settings(CIVIL_URL="http://civil.test")
+class CallbackPQTests(TestCase):
+    """The callback hands the `pq` query parameter to the verifier."""
+
+    def setUp(self):
+        get_user_model().objects.create_superuser("setup-admin", password="x")
+
+    def _start_state(self, state):
+        # login_start would set this; seed the session directly.
+        session = self.client.session
+        session["civilsso_state"] = state
+        session.pop("login_pending", None)
+        session.save()
+
+    def test_callback_passes_the_pq_param(self):
+        store_civil_key(PQ_RAW_B64)
+        self._start_state("pq-ok")
+        token = forge(state="pq-ok")
+        resp = self.client.get("/accounts/civil/callback",
+                               {"token": token, "state": "pq-ok", "pq": pq_sign(token)})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "/login/verify/")
+
+    def test_callback_without_the_pq_param_fails(self):
+        store_civil_key(PQ_RAW_B64)
+        self._start_state("pq-missing")
+        resp = self.client.get("/accounts/civil/callback",
+                               {"token": forge(state="pq-missing"), "state": "pq-missing"})
+        self.assertEqual(resp["Location"], "/login/?civil=failed")
+
+
+@override_settings(CIVIL_URL="https://civil.example")
+class PQKeyFetchTests(TestCase):
+    """The pubkey document's pq fields are cached with the PEM and replaced by
+    the next fetch, so a rotation moves both halves together."""
+
+    class _Reader:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self) -> bytes:
+            return self._body
+
+    def _serve(self, payload: dict) -> mock.MagicMock:
+        return mock.MagicMock(return_value=self._Reader(json.dumps(payload).encode()))
+
+    def test_fetch_stores_pq_public_key(self):
+        urlopen = self._serve({"public_key_pem": PUBLIC_PEM,
+                               "pq_algorithm": "ML-DSA-65",
+                               "pq_public_key": PQ_RAW_B64})
+        with mock.patch("apps.civilsso.client.urllib.request.urlopen", urlopen):
+            client.get_public_key(force_fetch=True)
+        row = CachedCivilKey.objects.get()
+        self.assertEqual(row.public_key_pem, PUBLIC_PEM)
+        self.assertEqual(row.pq_public_key_b64, PQ_RAW_B64)
+
+    def test_rotation_replaces_both_halves(self):
+        store_civil_key(PQ_RAW_B64)
+        new_key = MLDSA65PrivateKey.generate()
+        new_raw = base64.b64encode(new_key.public_key().public_bytes_raw()).decode()
+        new_pem = Ed25519PrivateKey.generate().public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode()
+        urlopen = self._serve({"public_key_pem": new_pem, "pq_public_key": new_raw})
+        with mock.patch("apps.civilsso.client.urllib.request.urlopen", urlopen):
+            client.get_public_key(force_fetch=True)
+        self.assertEqual(CachedCivilKey.objects.count(), 1)
+        row = CachedCivilKey.objects.get()
+        self.assertEqual(row.pq_public_key_b64, new_raw)
+        # The retired PQ key no longer verifies anything.
+        token = forge(state="st4te")
+        self.assertIsNone(client.verify_sso_token(token, "st4te", pq_sign(token)))
+
+    def test_old_civil_without_pq_fields_clears_the_stored_pq_key(self):
+        store_civil_key(PQ_RAW_B64)
+        urlopen = self._serve({"public_key_pem": PUBLIC_PEM})
+        with mock.patch("apps.civilsso.client.urllib.request.urlopen", urlopen):
+            client.get_public_key(force_fetch=True)
+        row = CachedCivilKey.objects.get()
+        self.assertEqual(row.pq_public_key_b64, "")
+        token = forge(state="st4te")
+        self.assertIsNotNone(client.verify_sso_token(token, "st4te"))
