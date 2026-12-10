@@ -568,16 +568,15 @@ class BusyGateTest(RelayAppTest):
     async def test_wake_polls_draw_on_a_budget_of_their_own(self) -> None:
         # A wake long-poll is held up to 25 s and every agent keeps one open, so
         # polls never touch the ordinary budget: a full poll budget refuses the
-        # next poll and a check-in still goes through. One address's poll
-        # share four times the ordinary one, so these all come from one address,
-        # as a NATed site's would.
+        # next poll and a check-in still goes through. Each poll comes from its
+        # own address, since one address may hold at most a quarter of a budget.
         gate = self.app[relay_uplink.GATE]
         uplink = await self.connect_uplink()
 
         readers = []
         ids = []
-        for _ in range(_POLL_SLOTS):
-            reader = await self._open("GET", "/api/v1/agent/wake", "203.0.113.5")
+        for n in range(_POLL_SLOTS):
+            reader = await self._open("GET", "/api/v1/agent/wake", f"203.0.113.{n}")
             frame = await asyncio.wait_for(uplink.receive_json(), 5)
             self.assertEqual(frame["path"], "/api/v1/agent/wake")
             readers.append(reader)
@@ -606,15 +605,16 @@ class BusyGateTest(RelayAppTest):
         # bodies, and the next one it opens is refused at once, while another
         # agent's check-in still goes through.
         gate = self.app[relay_uplink.GATE]
-        for _ in range(_SHARE):
+        share = gate.read.per_ip
+        for _ in range(share):
             _reader, writer = await self._connect("POST /api/v1/checkin HTTP/1.1", "203.0.113.66")
             writer.write(b"Content-Length: 100\r\n\r\n")
             await writer.drain()
         for _ in range(50):
-            if gate.read.held() == _SHARE:
+            if gate.read.held() == share:
                 break
             await asyncio.sleep(0.02)
-        self.assertEqual(gate.read.held(), _SHARE)
+        self.assertEqual(gate.read.held(), share)
 
         extra, writer = await self._connect("POST /api/v1/checkin HTTP/1.1", "203.0.113.66")
         writer.write(b"Content-Length: 100\r\n\r\n")
@@ -634,14 +634,21 @@ class BusyGateTest(RelayAppTest):
         self.assertIs(gate.budget_for("/api/v1/checkin"), gate.request)
         self.assertEqual(gate.request.per_ip, 256)
         self.assertEqual(gate.read.per_ip, 256)
-        self.assertEqual(gate.poll.per_ip, 1024)
-        self.assertEqual(gate.pipe.per_ip, 1024)
+        # Four times the ordinary share, but never more than a quarter of the
+        # budget: 4000 polls allow 1000 per address, 512 pipes allow 128.
+        self.assertEqual(gate.poll.per_ip, 1000)
+        self.assertEqual(gate.pipe.per_ip, 128)
 
     def test_one_address_cannot_fill_the_pipe_budget(self) -> None:
         gate = _Gate(Config(tenants={"default": _sha(KEY1)}, queue_dir="/tmp", max_pipes=100,
                             max_per_ip=2))
         held = [gate.pipe.try_acquire("203.0.113.9") for _ in range(20)]
         self.assertEqual(sum(1 for slot in held if slot), 8)
+
+    def test_no_address_may_hold_more_than_a_quarter_of_a_budget(self) -> None:
+        gate = _Gate(Config(tenants={"default": _sha(KEY1)}, queue_dir="/tmp", max_requests=40,
+                            max_pipes=8, max_polls=12, max_per_ip=256))
+        self.assertEqual((gate.request.per_ip, gate.pipe.per_ip, gate.poll.per_ip), (10, 2, 3))
         self.assertIsNotNone(gate.pipe.try_acquire("198.51.100.4"))
 
     def test_one_address_cannot_fill_a_budget(self) -> None:
@@ -681,14 +688,14 @@ class BusyGateTest(RelayAppTest):
         # A live session holds its slot for as long as the session runs, which is
         # what the pipe budget is sized for. It must not be why a check-in is
         # refused — and a relay out of pipe slots says so before it pays for an
-        # upgrade. One address's pipe share is four times the ordinary one, so
-        # the test client's one address can fill this small budget.
+        # upgrade.
         gate = self.app[relay_uplink.GATE]
         uplink = await self.connect_uplink()
 
         sockets = []
-        for _ in range(_PIPE_SLOTS):
-            sock = await self.client.ws_connect("/ws/agent/session/abc/")
+        for n in range(_PIPE_SLOTS):
+            sock = await self.client.ws_connect("/ws/agent/session/abc/",
+                                                headers={"X-Forwarded-For": f"198.51.102.{n}"})
             opened = await asyncio.wait_for(uplink.receive_json(), 5)
             self.assertEqual(opened["t"], "ws_open")
             sockets.append(sock)
