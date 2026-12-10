@@ -181,14 +181,9 @@ class ActiveKeyTests(TestCase):
     def test_a_server_with_no_key_of_its_own_offers_no_pq_key(self):
         # A seed can be missing at runtime (an operator's .env edit), and this
         # must not turn into an unhandled error or a PQ key bound to nothing.
-        with mock.patch.object(signing, "configured_keys", return_value=(None, None)):
+        with mock.patch.object(signing, "get_signing_key", return_value=None):
             self.assertIsNone(pqsign.pq_key_statement())
             self.assertIsNone(pqsign.sign_pq(b"payload", pqsign.CTX_TASK))
-            # `signing_key rotate` could have queued the switch, so an offer is
-            # either absent or present-without-a-bare-PQ-key — never a crash.
-            statement = signing.rotation_statement(include_pq=True)
-            if statement is not None:
-                self.assertEqual(set(statement), {"next", "sig"})
 
 
 @override_settings(VIGIL_SIGNING_KEY_SEED=SEED, VIGIL_SIGNING_KEY_NEXT_SEED="")
@@ -270,6 +265,21 @@ class RotationStatementTests(TestCase):
         statement = signing.rotation_statement(include_pq=True)
         VerifyKey(bytes(signing.get_signing_key().verify_key)).verify(
             signing.rotation_payload(pub_b64(_key(NEXT))), base64.b64decode(statement["sig"]))
+
+    def test_after_a_switch_the_pq_key_follows_the_active_ed25519_key(self):
+        # switch_to_next moves the active key without anyone editing .env, so
+        # VIGIL_SIGNING_KEY_SEED still names the old seed here.
+        signing.switch_to_next(delay_seconds=0)
+        signing.reset_cache()
+        active = signing.get_signing_key()
+        self.assertEqual(pub_b64(active), pub_b64(_key(NEXT)))
+        statement = pqsign.pq_key_statement()
+        self.assertEqual(statement["pq"], pqsign.pq_public_b64(_key(NEXT)))
+        VerifyKey(bytes(active.verify_key)).verify(
+            pqsign.binding_payload(pub_b64(active), statement["pq"]),
+            base64.b64decode(statement["sig"]))
+        self.assertTrue(pq_verify(statement["pq"], pqsign.sign_pq(b"x", pqsign.CTX_TASK),
+                                  b"x", pqsign.CTX_TASK))
 
     def test_the_pq_statement_names_itself_and_cannot_be_a_key_binding(self):
         payload = signing.rotation_pq_payload("next-ed==", "next-pq==")

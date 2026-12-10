@@ -151,8 +151,12 @@ def pq_key_statement() -> dict | None:
     the key it already trusts before it stores ``pq``.
 
     ``None`` on an install with no task-signing key at all — where `public_key`
-    is blank and nothing is signed either way."""
-    active, _retired = signing.configured_keys()
+    is blank and nothing is signed either way.
+
+    Always the epoch-aware active key (`get_signing_key`), the one that signs
+    this response's tasks: after `switch_to_next` that is the NEXT seed even
+    while .env still names the old one as current."""
+    active = signing.get_signing_key()
     return None if active is None else pq_key_statement_for(active)
 
 
@@ -160,7 +164,9 @@ def check_pq_or_warn() -> bool:
     """True when this install can derive an ML-DSA key from its real signing
     seed. Logs the reason once when it cannot — a deployment that quietly lost
     ML-DSA is worth a line, and this is the one place that asks."""
-    active, _retired = signing.configured_keys()   # raises if there is no seed
+    # The configured seed, not the epoch-aware key: this runs at startup with no
+    # database, and only asks whether ML-DSA works at all.
+    active, _next = signing.configured_keys()   # raises if there is no seed
     try:
         pq_public_b64(active)
     except PqUnavailable as exc:
@@ -175,8 +181,11 @@ def sign_pq(payload: bytes, context: bytes) -> str | None:
 
     Unlike Ed25519 this is not deterministic — ML-DSA masks its randomness — so
     re-signing the same bytes gives a different (equally valid) signature.
+
+    Derived from `get_signing_key`, so it always pairs with the Ed25519 key
+    signing the same bytes, before and after a switch.
     """
-    active, _retired = signing.configured_keys()
+    active = signing.get_signing_key()
     if active is None:
         return None
     try:
