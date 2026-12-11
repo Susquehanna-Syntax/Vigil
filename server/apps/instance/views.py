@@ -344,6 +344,8 @@ def upgrade_fix(request):
     fix_id = (request.data.get("fix_id") or "").strip()
     if not fix_id:
         return Response({"detail": "fix_id is required."}, status=400)
+    if fix_id not in upgrade.FIXES:
+        return Response({"detail": f"Unknown fix_id '{fix_id}'."}, status=400)
 
     if error := require_totp_confirmation(request.user, request.data):
         return Response({"detail": error, "needs_totp": True}, status=401)

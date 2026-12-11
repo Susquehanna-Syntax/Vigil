@@ -237,6 +237,14 @@ class UpgradeApiTests(TestCase):
                                        format="json")
         self.assertEqual(unknown.status_code, 400)
 
+    def test_an_unknown_fix_id_does_not_spend_a_code(self):
+        self.client.force_authenticate(_admin("spend-admin"))
+        with mock.patch("apps.accounts.totp.require_totp_confirmation") as confirm:
+            response = self.client.post(POST_URL, {"fix_id": "does_not_exist"},
+                                        format="json")
+        self.assertEqual(response.status_code, 400)
+        confirm.assert_not_called()
+
     def test_the_post_needs_confirmation_and_runs_nothing_without_it(self):
         self.client.force_authenticate(_admin("confirm-admin"))
         with mock.patch("apps.accounts.totp.require_totp_confirmation",
