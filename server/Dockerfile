@@ -40,7 +40,7 @@ WORKDIR /app
 # compose file pins timescaledb ...-pg16). postgresql-common's script adds that
 # repository with its signing key; Debian's own client would be too old.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends libpq-dev gosu git openssh-client util-linux \
+    apt-get install -y --no-install-recommends libpq-dev git openssh-client util-linux \
         postgresql-common ca-certificates && \
     /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && \
     apt-get install -y --no-install-recommends postgresql-client-16 && \
