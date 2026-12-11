@@ -720,7 +720,11 @@ def observed(sources: Sources, check) -> object:
     if kind == "auditpol":
         return sources.auditpol(params["subcategory"])
     if kind == "service":
-        state, start = sources.service(params["name"])
+        found = sources.service(params["name"])
+        # A service the table does not list is MISSING, not a (state, start) pair.
+        if found is MISSING:
+            return MISSING
+        state, start = found
         if state == "absent":
             return MISSING
         # A startup-type expectation travels with the same read: report both so
