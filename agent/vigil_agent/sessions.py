@@ -27,6 +27,7 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 from nacl.exceptions import BadSignatureError
 
+from .client import agent_request_headers
 from .verify import agent_fingerprint
 
 logger = logging.getLogger("vigil.sessions")
@@ -238,8 +239,10 @@ class WakeThread(threading.Thread):
     def _poll_once(self) -> int:
         """One long-poll; how many tickets it carried."""
         url = self.config.server_url.rstrip("/") + _WAKE_PATH
+        # Signed like every other agent request (issue #66): a GET over the
+        # wake path with no body, plus the bearer it always carried.
         resp = self.http.get(url, timeout=_WAKE_TIMEOUT,
-                             headers={"Authorization": f"Bearer {self.config.agent_token}"})
+                             headers=agent_request_headers(self.config, "GET", url))
         resp.raise_for_status()
         body = resp.json()
         tickets = body.get("sessions") if isinstance(body, dict) else None
@@ -325,14 +328,24 @@ class Ws:
             logger.debug("session websocket close failed: %s", exc)
 
 
-def _connect(url: str, token: str):
+def _connect(url: str, token: str, config=None):
     """The real WebSocket. The agent authenticates with its own token: the
-    server will not accept a session socket for a ticket it did not issue."""
+    server will not accept a session socket for a ticket it did not issue.
+
+    With a *config* the upgrade is signed too (issue #66): a GET over the
+    socket's path and query with no body — the handshake is a GET, so that is
+    exactly what the server hashes and verifies.
+    """
     import websocket
 
+    if config is not None:
+        header = [f"{name}: {value}" for name, value in
+                  agent_request_headers(config, "GET", url).items()]
+    else:
+        header = [f"Authorization: Bearer {token}"]
     conn = websocket.create_connection(
         url,
-        header=[f"Authorization: Bearer {token}"],
+        header=header,
         sslopt={"ca_certs": requests.certs.where()},
         timeout=_POLL_SECONDS * 10,
     )
@@ -360,11 +373,14 @@ class SessionThread(threading.Thread):
     pinned server key and its nonce spent by :class:`WakeThread` — that is what
     makes it safe to hand this class a payload that came off the network."""
 
-    def __init__(self, config, ticket, ws_factory=_connect, argv=None):
+    def __init__(self, config, ticket, ws_factory=None, argv=None):
         super().__init__(daemon=True, name=f"vigil-session-{ticket.get('sid')}")
         self.config = config
         self.ticket = ticket
-        self.ws_factory = ws_factory
+        # The default connection signs, so it needs this host's key file: bound
+        # here, and a test factory keeps the plain (url, token) call it has
+        # always had (issue #66).
+        self.ws_factory = ws_factory or (lambda url, token: _connect(url, token, config))
         self.argv = list(argv) if argv else None
         self.sid = str(ticket["sid"])
         self.kind = ticket["kind"]

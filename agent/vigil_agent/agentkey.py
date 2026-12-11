@@ -14,7 +14,9 @@ import base64
 import hashlib
 import logging
 import os
+import secrets
 import stat
+import time
 from pathlib import Path
 
 from nacl.signing import SigningKey
@@ -122,3 +124,58 @@ def key_id(public_key_bytes: bytes) -> str:
 def public_b64(key: SigningKey) -> str:
     """The public half, standard base64 — what the server stores."""
     return base64.b64encode(bytes(key.verify_key)).decode()
+
+
+# ---------------------------------------------------------------------------
+# Request signatures (issue #66, phase 66.3)
+# ---------------------------------------------------------------------------
+
+#: The header an agent's signed requests carry. Deliberately not `X-Vigil-*`:
+#: relays and the server's link drop that prefix off forwarded requests.
+SIGNATURE_HEADER = "Vigil-Agent-Signature"
+
+
+def canonical_bytes(method: str, path_with_query: str, body: bytes,
+                    ts: str, nonce: str) -> bytes:
+    """The exact bytes this agent signs, per docs/wire-protocol.md.
+
+    A byte copy of the server's `apps/hosts/agent_signature.py:canonical_bytes`;
+    the conformance vector `tests/fixtures/agent_sig_v1.json` is what keeps the
+    two copies honest. `path_with_query` is the path *as requests will send it*
+    (see client._auth_headers) — signing the URL string a caller passed in would
+    break on any character requests re-quotes.
+    """
+    return "\n".join((
+        "VIGIL-AGENT-SIG-v1",
+        method.upper(),
+        path_with_query,
+        hashlib.sha256(body or b"").hexdigest(),
+        ts,
+        nonce,
+    )).encode("utf-8")
+
+
+def header_value(kid: str, ts: str, nonce: str, sig_b64: str) -> str:
+    """`v1 kid="…" ts="…" nonce="…" sig="…"` — four quoted fields, single spaces.
+
+    The shape the server's `parse_header` accepts; anything else is refused as
+    `malformed signature`.
+    """
+    return f'v1 kid="{kid}" ts="{ts}" nonce="{nonce}" sig="{sig_b64}"'
+
+
+def sign_request(key: SigningKey, method: str, path_with_query: str,
+                 body: bytes, ts=None, nonce=None) -> str:
+    """The `Vigil-Agent-Signature` value for one request.
+
+    *ts* and *nonce* default to now and a fresh 16-byte hex nonce; a caller
+    passes them only to reproduce a vector. The server checks the timestamp is
+    within 300 s of its clock and refuses a repeated nonce per key, so both
+    must be per-request rather than per-session.
+    """
+    ts = str(int(time.time())) if ts is None else str(ts)
+    nonce = secrets.token_hex(16) if nonce is None else nonce
+    message = canonical_bytes(method, path_with_query, body, ts, nonce)
+    signature = key.sign(message).signature
+    return header_value(key_id(bytes(key.verify_key)), ts, nonce,
+                        base64.b64encode(signature).decode("ascii"))
