@@ -140,7 +140,9 @@ class ReadTests(_Live):
         data = self.ask(1, "inspect", kind="container", ref="web")["data"]
         self.assertEqual(data["env"], [{"name": "DB_PASS", "value": "•••"},
                                        {"name": "MODE", "value": "•••"}])
-        self.assertNotIn("hunter2", json.dumps(data["env"]))
+        # Nowhere in the reply, including the raw engine object.
+        self.assertNotIn("hunter2", json.dumps(self.ws.sent, ensure_ascii=False))
+        self.assertEqual(data["spec"]["Config"]["Env"], ["DB_PASS=•••", "MODE=•••"])
 
     def test_reveal_env_needs_a_valid_signature(self):
         args = {"kind": "container", "ref": "web"}
@@ -152,9 +154,11 @@ class ReadTests(_Live):
                                 auth=auth)["data"]
                 self.assertEqual(data["env"][0]["value"], "•••")
                 self.ws.sent.clear()
+        self.assertNotIn("hunter2", json.dumps(self.ws.sent, ensure_ascii=False))
         data = self.ask(2, "inspect", kind="container", ref="web", reveal_env=True,
                         auth=_auth("reveal_env", args))["data"]
         self.assertEqual(data["env"][0]["value"], "hunter2")
+        self.assertEqual(data["spec"]["Config"]["Env"][0], "DB_PASS=hunter2")
 
     def test_names_that_could_walk_the_engine_url_are_refused_without_a_call(self):
         for ref in ("../../secrets", "web/../../configs", "a b", "", "/etc"):
@@ -246,9 +250,33 @@ class AllowlistTests(_Live):
             self.assertTrue(self.ask(1, "restart", args=args, auth=_auth("restart", args))["ok"])
             self.assertFalse(self.ask(2, "stop", args=args, auth=_auth("stop", args))["ok"])
         with mock.patch.object(docker_live, "_lifecycle") as life:
-            # kill is gated as a restart
-            self.assertTrue(self.ask(3, "kill", args=args, auth=_auth("kill", args))["ok"])
-            life.assert_called_once()
+            # kill and pause leave the container stopped: gated as stop_container,
+            # which this allowlist does not grant.
+            for i, op in enumerate(("kill", "pause", "unpause"), start=3):
+                self.assertFalse(self.ask(i, op, args=args, auth=_auth(op, args))["ok"])
+            life.assert_not_called()
+
+    def test_logs_and_df_need_their_task_actions(self):
+        with mock.patch("vigil_agent.actions.logs.fetch", return_value=["x"]) as fetch:
+            self.assertFalse(self.ask(1, "logs", target="web", tail=10)["ok"])
+            self.assertFalse(self.ask(2, "df")["ok"])
+        fetch.assert_not_called()
+
+
+class StopAllowlistTests(_Live):
+    mode = "managed"
+    allowlist = ("stop_container", "start_container", "container_logs")
+
+    def test_kill_pause_follow_stop_and_unpause_follows_start(self):
+        args = {"container_name": "web"}
+        with mock.patch.object(docker_live, "_lifecycle", return_value="ok") as life:
+            for i, op in enumerate(("kill", "pause", "unpause"), start=1):
+                self.assertTrue(self.ask(i, op, args=args, auth=_auth(op, args))["ok"])
+        self.assertEqual(life.call_count, 3)
+
+    def test_logs_with_container_logs_allowed(self):
+        with mock.patch("vigil_agent.actions.logs.fetch", return_value=["line"]):
+            self.assertEqual(self.ask(1, "logs", target="web", tail=10)["data"], {"lines": ["line"]})
 
 
 class MonitorModeTests(_Live):
@@ -256,6 +284,9 @@ class MonitorModeTests(_Live):
 
     def test_reads_work_and_mutations_are_refused(self):
         self.assertTrue(self.ask(1, "list")["ok"])
+        # Logs and disk usage are task actions, which monitor mode refuses.
+        self.assertFalse(self.ask(10, "logs", target="web", tail=10)["ok"])
+        self.assertFalse(self.ask(11, "df")["ok"])
         args = {"container_name": "web"}
         with mock.patch.object(executor, "execute_action") as act, \
                 mock.patch.object(docker_live, "_lifecycle") as life:

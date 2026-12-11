@@ -143,11 +143,12 @@ MUTATIONS = {
     "compose_up": "docker_compose_up",
     "compose_down": "docker_compose_down",
     # No task action of their own — one engine verb each, run through the same
-    # lifecycle helper the actions above use. Gated as a restart: a pause is a
-    # stop you can take back, a kill is a stop with no grace period.
-    "kill": "restart_container",
-    "pause": "restart_container",
-    "unpause": "restart_container",
+    # lifecycle helper the actions above use. Gated by what they leave behind:
+    # kill and pause leave the container not running (a stop), unpause brings
+    # it back (a start).
+    "kill": "stop_container",
+    "pause": "stop_container",
+    "unpause": "start_container",
 }
 
 #: Revealing environment values is its own privilege and gets its own signature.
@@ -275,6 +276,18 @@ def _env_list(spec: dict, *, reveal: bool) -> list[dict]:
     return out
 
 
+def _masked_spec(spec: dict) -> dict:
+    """*spec* with every environment value replaced by MASKED. The engine puts
+    them under Config.Env (and ContainerConfig.Env on older image inspects)."""
+    out = dict(spec)
+    for key in ("Config", "ContainerConfig"):
+        section = out.get(key)
+        if isinstance(section, dict) and isinstance(section.get("Env"), list):
+            out[key] = {**section, "Env": [f"{str(e).partition('=')[0]}={MASKED}"
+                                           for e in section["Env"]]}
+    return out
+
+
 def _inspect_reply(kind: str, spec: dict, *, reveal: bool) -> dict:
     """The fields a detail panel leads with, plus the engine's own object under
     ``spec`` — because a panel shows things no summary should enumerate first."""
@@ -298,7 +311,7 @@ def _inspect_reply(kind: str, spec: dict, *, reveal: bool) -> dict:
                                .get("RestartPolicy") or {}).get("Name") or ""),
         "ports": (spec.get("NetworkSettings") or {}).get("Ports") or {},
         "mounts": spec.get("Mounts") or [],
-        "spec": spec,
+        "spec": spec if reveal else _masked_spec(spec),
     }
 
 
@@ -691,6 +704,7 @@ class DockerLive:
             self._inspect(request_id, request)
             return
         if op == "logs":
+            self._require_task_action("container_logs")
             self._logs(request_id, request)
             return
         if op == "images":
@@ -705,9 +719,17 @@ class DockerLive:
             self._reply(request_id, _network_rows(eng, eng.get("/networks")))
             return
         if op == "df":
+            self._require_task_action("docker_disk_usage")
             self._reply(request_id, _disk_usage(self.config))
             return
         raise Refused(f"unknown op {op!r}")
+
+    def _require_task_action(self, action: str) -> None:
+        """Reads that the task path offers only as an action (logs, disk usage)
+        get the same mode and allowlist gate here, so the live channel never
+        shows a monitor-mode or allowlisted host more than a task could."""
+        if not self.config.task_allowed(action):
+            raise Refused(f"this host's mode or allowlist does not permit {action}")
 
     def _inspect(self, request_id: int, request: dict) -> None:
         kind = str(request.get("kind") or "container")

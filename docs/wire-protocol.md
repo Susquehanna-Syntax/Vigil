@@ -250,10 +250,12 @@ answers `{"id", "ok": true, "stream": "sN"}` and then pushes
 per session.
 
 - Reads, allowed by the ticket alone: `list`, `inspect` (container, image,
-  volume, network; environment values shown as `•••`), `logs` (tail up to 5000,
-  optional follow stream capped at 1 MiB/s with `{"dropped": n}` markers),
-  `images`, `volumes`, `networks` (with `used_by`), `df`, and the streams
-  `events` and `stats`.
+  volume, network; environment values shown as `•••` everywhere in the reply,
+  including the raw `spec`), `images`, `volumes`, `networks` (with `used_by`),
+  and the streams `events` and `stats`. `logs` (tail up to 5000, optional
+  follow stream capped at 1 MiB/s with `{"dropped": n}` markers) and `df` are
+  task actions on the task path, so they also need the host's mode and
+  allowlist to permit `container_logs` and `docker_disk_usage`.
 - Mutations (`start`, `stop`, `restart`, `kill`, `pause`, `unpause`, `remove`,
   `pull`, `recreate`, `update`, `prune`, `remove_image`, `remove_volume`,
   `remove_network`, `compose_up`, `compose_down`) and `inspect` with
@@ -269,8 +271,8 @@ per session.
   `{"kind", "ref"}`. A mutation then passes the same gates as a task: monitor
   mode refuses it, and it runs through `executor.execute_action` under its task
   action name (`restart_container`, `image_prune`, `docker_compose_up`, ...), so
-  the host's allowlist applies. `kill`, `pause` and `unpause` are gated as
-  `restart_container`. A bad reveal claim keeps the values masked.
+  the host's allowlist applies. `kill` and `pause` are gated as
+  `stop_container`, `unpause` as `start_container`. A bad reveal claim keeps the values masked.
 - Names travel as URL segments: no whitespace, no `.` or `..` segments, and `/`
   only in image references.
 
