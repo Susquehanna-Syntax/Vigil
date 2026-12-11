@@ -62,7 +62,7 @@ MAX_RULES = 2000
 
 #: Rule ids are XCCDF idrefs and SSG writes them ~67 characters long. 255 is room
 #: for a benchmark with deeper nesting, paid for out of the per-rule overhead — see
-#: :data:`_RULE_JSON_FIXED` and what :func:`_fit` then has to leave unsent.
+#: :data:`_RULE_JSON_FIXED` and what :func:`fit` then has to leave unsent.
 RULE_ID_MAX = 255
 
 #: What the transport keeps of one step's output, in bytes. The server drops a
@@ -74,7 +74,7 @@ MAX_OUTPUT_BYTES = 64 * 1024
 
 #: Longest title a rule reports with. SSG content has titles running to 4 KB, and
 #: a report can spend only so many bytes on prose before it stops fitting rules —
-#: :func:`_fit` decides which of them arrive, and it never truncates a title to buy
+#: :func:`fit` decides which of them arrive, and it never truncates a title to buy
 #: room, so this is the only bound a title ever meets.
 TITLE_MAX = 256
 
@@ -90,10 +90,12 @@ _PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,199}$")
 #: not be counted as one, so those rules are dropped.
 RESULTS = ("pass", "fail", "notapplicable", "notchecked", "error")
 
-_SEVERITIES = ("high", "medium", "low", "info")
+SEVERITIES = ("high", "medium", "low", "info")
 
-_ORDER = {"fail": 0, "error": 1, "notchecked": 2, "notapplicable": 3, "pass": 4}
-_SEV_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3, "unknown": 4}
+#: Report order: worst finding first, which is what decides what survives the
+#: transport ceiling in :func:`fit`.
+RESULT_ORDER = {"fail": 0, "error": 1, "notchecked": 2, "notapplicable": 3, "pass": 4}
+SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3, "unknown": 4}
 
 
 #: The feature string the check-in reports when this host can run a scan. The
@@ -307,7 +309,7 @@ def _prose(el: ET.Element | None, limit: int = TITLE_MAX) -> str:
 
     Titles are what an operator reads in the failed-rules list, so they are bounded
     here rather than shipped whole: SSG has rules whose title runs to 4 KB, and a
-    report can spend only so many bytes on prose per rule — see :func:`_fit`.
+    report can spend only so many bytes on prose per rule — see :func:`fit`.
     """
     if el is None:
         return ""
@@ -340,7 +342,7 @@ def _severity(el: ET.Element | None, fallback: str = "unknown") -> str:
                "important": "high", "critical": "high", "severe": "high",
                "moderate": "medium", "minor": "low"}
     value = aliases.get(raw.lower(), raw.lower())
-    return value if value in _SEVERITIES else fallback
+    return value if value in SEVERITIES else fallback
 
 
 #: Bytes of JSON overhead a single rule entry carries besides its title: the four
@@ -348,13 +350,13 @@ def _severity(el: ET.Element | None, fallback: str = "unknown") -> str:
 #: below from real output), and the longest `rule_id`, `severity` and `result` a
 #: report can contain. Charged whole to every rule rather than measured per rule:
 #: an overhead underestimated here lets a report through that the server discards
-#: entire — 200 findings becoming none — and _fit() spends against this number, so
+#: entire — 200 findings becoming none — and fit() spends against this number, so
 #: SizeTests asserts it against actual serialised output each time it changes.
 _RULE_SYNTAX_JSON = len(json.dumps(
     {"rule_id": "", "title": "", "severity": "", "result": ""},
     separators=(",", ":"))) + 1
 _RULE_VALUE_JSON = (RULE_ID_MAX
-                    + max(len(v) for v in _SEVERITIES + ("unknown",))
+                    + max(len(v) for v in SEVERITIES + ("unknown",))
                     + max(len(r) for r in RESULTS))
 _RULE_JSON_FIXED = _RULE_SYNTAX_JSON + _RULE_VALUE_JSON
 
@@ -365,11 +367,11 @@ REPORT_MAX = MAX_OUTPUT_BYTES - 1024
 
 #: The most rules a report can ever hold: past this their fixed cost alone fills it,
 #: whatever their titles say. This is the real ceiling on :data:`MAX_RULES` — see
-#: :func:`_fit` for what that means for a STIG-sized benchmark.
+#: :func:`fit` for what that means for a STIG-sized benchmark.
 _MAX_FITTABLE = REPORT_MAX // _RULE_JSON_FIXED
 
 
-def parse_arf(text: str):
+def parse_arf(text: str) -> "ScanResult":
     """The rule results a scan produced, worst first, capped and fitted.
 
     Each entry is `{"rule_id", "title", "severity", "result"}` with result one
@@ -419,10 +421,10 @@ def parse_arf(text: str):
                 "result": status,
             })
     ordered = sorted(out, key=lambda e: (
-        _ORDER.get(e["result"], len(_ORDER)),
-        _SEV_ORDER.get(e["severity"], len(_SEV_ORDER)),
+        RESULT_ORDER.get(e["result"], len(RESULT_ORDER)),
+        SEVERITY_ORDER.get(e["severity"], len(SEVERITY_ORDER)),
         e["rule_id"]))
-    reported, omitted = _fit(ordered)
+    reported, omitted = fit(ordered)
     return ScanResult(rules=reported, assessed=len(out), omitted=omitted)
 
 
@@ -447,7 +449,7 @@ def _report_bytes(entries: list[dict]) -> int:
     return sum(_rule_size(e) for e in entries)
 
 
-def _fit(ordered: list[dict]) -> tuple[list[dict], int]:
+def fit(ordered: list[dict]) -> tuple[list[dict], int]:
     """Report as many rules as the transport can carry, with their prose.
 
     Returns the rules to report and how many were left out, so a caller can say the
@@ -626,15 +628,27 @@ def scan_timeout(params: dict) -> int:
 
 
 def run_scan(params: dict, config: AgentConfig) -> ActionOutput:
-    """Run the `cis_scan` action and return the report the server ingests.
+    """Run `cis_scan` on this host — OpenSCAP on Linux, the shipped content elsewhere.
 
     Params: ``profile`` (default :data:`DEFAULT_PROFILE`). The ARF is written
     under a private scratch directory and removed whether the scan succeeded,
     failed or raised — it holds this host's configuration in cleartext and has
     no business surviving a task.
+
+    Windows and macOS have no SCAP content in a base install, so their scans are
+    answered by :mod:`.cis_builtin`, which evaluates the benchmarks bundled in
+    the agent package and returns this same report shape. One action name per
+    host keeps a scan working wherever it lands: `cis_scan` means "benchmark this
+    host against the content this platform has", not "run oscap".
     """
-    if sys.platform != "linux":
-        raise RuntimeError("cis_scan runs on Linux hosts only")
+    if sys.platform == "win32":
+        from .cis_builtin import run_windows
+
+        return run_windows(params, config)
+    if sys.platform.startswith("darwin"):
+        from .cis_builtin import run_macos
+
+        return run_macos(params, config)
     oscap = shutil.which("oscap")
     if oscap is None:
         raise RuntimeError(

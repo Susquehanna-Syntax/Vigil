@@ -283,6 +283,30 @@ class RunTests(unittest.TestCase):
         self.assertEqual(calls[0][0][9], "xccdf_org.ssgproject.content_profile_cis_level2_workstation")
         self.assertIsNotNone(out)
 
+    def test_windows_and_macos_are_answered_by_the_bundled_content(self):
+        """One action name per host: `cis_scan` benchmarks the content a platform has.
+
+        cis.2's runners sit behind this one, so a scan dispatched to a Windows or
+        macOS host reports that platform's rules rather than dying on a missing
+        oscap — and the report shape is unchanged either way.
+        """
+        from vigil_agent.actions import cis_builtin
+
+        for platform, profile in (("win32", "cis_windows_l1"),
+                                  ("darwin", "cis_macos_l1")):
+            with self.subTest(platform=platform), \
+                 patch.object(cis.sys, "platform", platform), \
+                 patch.object(cis_builtin, "run_command",
+                              lambda argv, **kw: cis_builtin.MISSING), \
+                 patch.object(cis_builtin, "read_registry",
+                              lambda checks, winreg_module=None: {}):
+                body = json.loads(str(executor._cis_scan({}, _config())))
+            self.assertEqual(body["kind"], "cis_scan")
+            self.assertEqual(body["profile"], profile)
+            self.assertEqual(sorted(body), ["assessed", "benchmark_id", "counts",
+                                            "datastream", "kind", "omitted", "profile",
+                                            "rules", "truncated"])
+
     def test_report_is_json_of_the_parsed_rules_plus_counts(self):
         calls, out, err = self._scan()
         self.assertIsNone(err)
@@ -352,8 +376,6 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(cis.FEATURE, "cis_linux")
 
     def test_probe_adds_the_feature_only_when_the_host_can_scan(self):
-        import re as _re
-
         from vigil_agent import features
 
         base = features.FEATURES
