@@ -31,6 +31,43 @@ WRITABLE_PATHS = [
 
 APP_SERVICES = ("web", "celery-worker", "celery-beat", "link")
 
+#: Every long-running service and the limits it ships with (issue #69): the
+#: env variable name and the default the compose file substitutes. Generous on
+#: purpose — an ordinary install should never meet them — but each is settable
+#: in .env, because an OOM-killed container is invisible to the app inside it.
+LIMITS = {
+    "web": ("VIGIL_WEB_MEM", "2g", "VIGIL_WEB_CPUS", "2"),
+    "celery-worker": ("VIGIL_WORKER_MEM", "2g", "VIGIL_WORKER_CPUS", "2"),
+    "celery-beat": ("VIGIL_BEAT_MEM", "256m", "VIGIL_BEAT_CPUS", "0.5"),
+    "db": ("VIGIL_DB_MEM", "2g", "VIGIL_DB_CPUS", "2"),
+    "link": ("VIGIL_LINK_MEM", "256m", "VIGIL_LINK_CPUS", "1"),
+    "redis": ("VIGIL_REDIS_MEM", "256m", "VIGIL_REDIS_CPUS", "1"),
+    "guacd": ("VIGIL_GUACD_MEM", "512m", "VIGIL_GUACD_CPUS", "1"),
+}
+
+#: `.env.example` must name each variable with the same default, or an
+#: operator looking for the knob finds a file that doesn't mention it.
+ENV_EXAMPLE = COMPOSE.parent / ".env.example"
+
+
+def _overrides() -> dict:
+    """Merge docker-compose.yml with the local dev override, uninterpolated.
+
+    The same static check Docker Compose itself would do on merge; the phase
+    forbids running Docker, so it is done on the raw documents here.
+    """
+    merged = yaml.safe_load(COMPOSE.read_text())["services"]
+    override = yaml.safe_load(
+        (COMPOSE.parent / "docker-compose.override.yml").read_text()
+    )
+    for name, changes in override.get("services", {}).items():
+        merged.setdefault(name, {}).update(changes)
+    return merged
+
+
+def _services() -> dict:
+    return yaml.safe_load(COMPOSE.read_text())["services"]
+
 
 def _instructions(dockerfile_text: str) -> list[str]:
     """Top-level Dockerfile instruction keywords, in order.
@@ -180,6 +217,51 @@ class ComposeVolumeInitTests(SimpleTestCase):
                 "service_completed_successfully",
                 name,
             )
+
+    def test_the_dev_override_still_merges_cleanly(self):
+        """A limit is a plain key, so compose's usual map-merge keeps it: the
+        local dev overlay (a bind mount, a dev command, exposed ports) must
+        come out on top of the base file with both limits still in place."""
+        merged = _overrides()
+        base = _services()
+        for name in LIMITS:
+            if name not in merged:  # guacd is profile-gated, untouched here
+                continue
+            with self.subTest(service=name):
+                self.assertEqual(merged[name]["mem_limit"], base[name]["mem_limit"])
+                self.assertEqual(merged[name]["cpus"], base[name]["cpus"])
+        self.assertIn("./server:/app", str(merged["web"]["volumes"]))
+        self.assertTrue(merged["web"]["build"], "the override still builds locally")
+
+    def test_every_long_running_service_has_an_env_overridable_limit(self):
+        """Each service carries the env-default syntax, and the service named
+        in LIMITS is still a service — a renamed one would assert nothing."""
+        services = _services()
+        for name, (mem_var, mem_default, cpu_var, cpu_default) in LIMITS.items():
+            with self.subTest(service=name):
+                self.assertIn(name, services, name)
+                self.assertEqual(
+                    services[name]["mem_limit"], f"${{{mem_var}:-{mem_default}}}"
+                )
+                self.assertEqual(
+                    services[name]["cpus"], f"${{{cpu_var}:-{cpu_default}}}"
+                )
+
+    def test_the_limits_are_documented_in_env_example(self):
+        example = ENV_EXAMPLE.read_text()
+        for mem_var, mem_default, cpu_var, cpu_default in LIMITS.values():
+            with self.subTest(variable=mem_var):
+                self.assertIn(f"# {mem_var}={mem_default}", example)
+                self.assertIn(f"# {cpu_var}={cpu_default}", example)
+
+    def test_the_two_shot_services_are_left_unlimited(self):
+        """volume-init and secrets exit on their own. A limit there could OOM
+        the chown of a large volume or an upgrade's secret generation — exactly
+        the failure the 2027 upgrade cannot afford."""
+        services = _services()
+        for name in ("volume-init", "secrets"):
+            self.assertNotIn("mem_limit", services[name], name)
+            self.assertNotIn("cpus", services[name], name)
 
     def test_secrets_service_waits_for_volume_init_too(self):
         """It creates files in the secrets volume, so a root-owned volume from

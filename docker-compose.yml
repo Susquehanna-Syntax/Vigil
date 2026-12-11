@@ -21,6 +21,11 @@
 #   VIGIL_TIMEZONE         — IANA tz name, e.g. America/New_York (default: UTC)
 #   VIGIL_GUACD_ADDR=guacd:4822  — set with --profile rdp to turn on Web RDP
 #
+# Every long-running service has a memory and CPU limit (issue #69): generous
+# defaults, so an ordinary install never notices them, and each one is settable
+# from .env without editing this file. See the VIGIL_*_MEM / VIGIL_*_CPUS block
+# in .env.example.
+#
 # No longer used:
 #   VIGIL_AGENT_VERSION    — ignored. The expected agent version is detected
 #                            from the agent bundled in the image. Leaving it in
@@ -87,6 +92,11 @@ services:
   db:
     image: timescale/timescaledb:2.31.0-pg16
     restart: unless-stopped
+    # Generous enough that no ordinary install notices them; each is settable
+    # in .env (issue #69). TimescaleDB does its own tuning inside the box it is
+    # given, so raising VIGIL_DB_MEM with no other change just grows the cache.
+    mem_limit: ${VIGIL_DB_MEM:-2g}
+    cpus: ${VIGIL_DB_CPUS:-2}
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-vigil}
       POSTGRES_USER: ${POSTGRES_USER:-vigil}
@@ -106,6 +116,8 @@ services:
   redis:
     image: redis:8.10.2-alpine
     restart: unless-stopped
+    mem_limit: ${VIGIL_REDIS_MEM:-256m}
+    cpus: ${VIGIL_REDIS_CPUS:-1}
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -115,6 +127,8 @@ services:
   web:
     image: susquehannasyntax/vigil:2026.17.0
     restart: unless-stopped
+    mem_limit: ${VIGIL_WEB_MEM:-2g}
+    cpus: ${VIGIL_WEB_CPUS:-2}
     environment:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-}
       VIGIL_SIGNING_KEY_SEED: ${VIGIL_SIGNING_KEY_SEED:-}
@@ -188,6 +202,8 @@ services:
     # publishes a port, because only this container's peer is the web one.
     image: guacamole/guacd:1.5.5
     restart: unless-stopped
+    mem_limit: ${VIGIL_GUACD_MEM:-512m}
+    cpus: ${VIGIL_GUACD_CPUS:-1}
     profiles: ["rdp"]
     volumes:
       - rdp-recordings:/recordings
@@ -195,6 +211,8 @@ services:
   celery-worker:
     image: susquehannasyntax/vigil:2026.17.0
     restart: unless-stopped
+    mem_limit: ${VIGIL_WORKER_MEM:-2g}
+    cpus: ${VIGIL_WORKER_CPUS:-2}
     command: celery -A vigil worker -l info
     healthcheck:
       test: ["CMD-SHELL", "celery -A vigil inspect ping -d celery@$$HOSTNAME || exit 1"]
@@ -240,6 +258,8 @@ services:
   celery-beat:
     image: susquehannasyntax/vigil:2026.17.0
     restart: unless-stopped
+    mem_limit: ${VIGIL_BEAT_MEM:-256m}
+    cpus: ${VIGIL_BEAT_CPUS:-0.5}
     command: celery -A vigil beat -l info --pidfile=/tmp/celerybeat.pid --scheduler django_celery_beat.schedulers:DatabaseScheduler
     # beat has no inspect interface — it schedules, it does not consume. The
     # pid file it maintains is the honest liveness signal available.
@@ -281,6 +301,8 @@ services:
   link:
     image: susquehannasyntax/vigil:2026.17.0
     restart: unless-stopped
+    mem_limit: ${VIGIL_LINK_MEM:-256m}
+    cpus: ${VIGIL_LINK_CPUS:-1}
     command: python manage.py relay_link
     environment:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-}
