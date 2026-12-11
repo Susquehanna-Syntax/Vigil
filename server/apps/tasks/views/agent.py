@@ -105,6 +105,7 @@ def task_result(request):
             _maybe_apply_tags(task)
             _maybe_request_nessus_scan(task)
             _maybe_ingest_trivy_report(task, output)
+            _maybe_ingest_cis_scan(task, output)
             _maybe_ingest_firewall_rules(task, output)
             _maybe_ingest_docker_usage(task, output)
         if new_state in (

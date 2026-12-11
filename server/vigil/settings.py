@@ -115,6 +115,7 @@ INSTALLED_APPS = [
     "apps.relays",
     "apps.remote",
     "apps.agentprofiles",
+    "apps.compliance",
 ]
 
 # Business features: the vigil-business package (commercial license, its own
@@ -604,7 +605,16 @@ CELERY_BEAT_SCHEDULE = {
     },
     "check-db-disk-usage": {
         "task": "metrics.check_db_disk_usage",
-        "schedule": 3600.0,  # every hour — storage safety valve (self-monitoring)
+        # every hour — storage safety valve (self-monitoring)
+        "schedule": 3600.0,
+    },
+    "weekly-compliance-scans": {
+        "task": "compliance.weekly_scans",
+        # Hourly, like the nightly backup: each pass decides for itself whether
+        # a tag's window is open now and which hosts missed it, so editing
+        # VIGIL_COMPLIANCE_SCHEDULES needs no restart and a host that was
+        # offline through Sunday 02:00 is scanned later that day.
+        "schedule": 3600.0,
     },
 }
 
@@ -657,6 +667,39 @@ VIGIL_SESSION_MAX_HOURS = int(os.environ.get("VIGIL_SESSION_MAX_HOURS", "12"))
 #: the value of this table is the long trend. 0 disables pruning.
 VIGIL_SCORE_HISTORY_RETENTION_DAYS = int(os.environ.get(
     "VIGIL_SCORE_HISTORY_RETENTION_DAYS", "730"))
+
+# ---------------------------------------------------------------------------
+# Compliance: the weekly CIS benchmark scan (2027.1)
+# ---------------------------------------------------------------------------
+#: Off means a fleet nobody benchmarks, which is what an operator who has not
+#: opted in expects; "Scan now" still works either way.
+VIGIL_COMPLIANCE_SCHEDULE_ENABLED = os.environ.get(
+    "VIGIL_COMPLIANCE_SCHEDULE_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+
+#: Per-tag scan windows, defaulting to weekly (Sunday 02:00–05:59 local). Days
+#: are the task language's own — names (`"sun"`) or indices 0..6, Monday first.
+#: A JSON object of per-tag windows, read from the environment variable:
+#:   VIGIL_COMPLIANCE_SCHEDULES='{"build": {"days": ["sat"], "start_hour": 22}}'
+#: A tag absent here keeps the weekly default; a malformed entry is logged and
+#: ignored by apps.compliance.schedule rather than stopping the fleet's scans.
+#: Bad JSON in this one variable must not take the whole dashboard down, so an
+#: unparseable value falls back to "no per-tag settings" with a log line.
+def _compliance_schedules() -> dict:
+    import json
+
+    raw = os.environ.get("VIGIL_COMPLIANCE_SCHEDULES", "")
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        logging.getLogger("vigil.settings").warning(
+            "ignoring VIGIL_COMPLIANCE_SCHEDULES: not a JSON object")
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+VIGIL_COMPLIANCE_SCHEDULES = _compliance_schedules()
 
 # Storage safety valve — metrics.check_db_disk_usage logs WARNING/ERROR when the
 # database trends toward the disk limit. Set to 0 to disable a threshold.

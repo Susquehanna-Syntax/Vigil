@@ -458,6 +458,71 @@ def _maybe_ingest_trivy_report(task: Task, output: str) -> None:
         logger.exception("Could not attach ingest status to task %s", task.id)
 
 
+def _maybe_ingest_cis_scan(task: Task, output: str) -> None:
+    """If the completed task ran a ``cis_scan`` step, store it as a benchmark scan.
+
+    Detected the way every other agent-local report is: via ``task.action`` for
+    a single-step task, or ``task.params.steps`` for one run through the
+    ``_script`` wrapper. The agent ships the whole report in the task's output —
+    there is no server-side engine to poll, so this hook *is* the ingest path.
+
+    Failures never propagate: this runs inside ``task_result``'s transaction and
+    an exception escaping here would roll back a completed task and 500 the
+    endpoint every agent uses. They are appended to the task's output instead, so
+    a scan that stored nothing does not look like a scan that found nothing — the
+    failure mode that made Trivy reports uningestible (#18).
+    """
+    import logging
+
+    logger = logging.getLogger(__name__)
+
+    steps = (task.params or {}).get("steps") or []
+    has_scan = (
+        task.action == "cis_scan"
+        or any(isinstance(s, dict) and s.get("action") == "cis_scan" for s in steps)
+    )
+    if not has_scan or not output:
+        return
+
+    from apps.compliance.ingest import ScanReportError, ingest_report
+
+    try:
+        scan = ingest_report(task.host, output, started_at=task.dispatched_at,
+                             requested_by=task.requested_by)
+        note = f"[COMPLIANCE] stored {scan.results.count()} rules, score {_score_text(scan.score)}"
+        if scan.excepted_count:
+            note += f", {scan.excepted_count} excepted"
+        if scan.omitted_rules:
+            note += f", {scan.omitted_rules} rules omitted from the report"
+    except ScanReportError as exc:
+        logger.warning("CIS scan ingest refused for %s: %s", task.host.hostname, exc)
+        note = f"[COMPLIANCE INGEST FAILED] {exc}"
+    except Exception as exc:
+        logger.exception("CIS scan ingest failed for task %s", task.id)
+        note = f"[COMPLIANCE INGEST FAILED] Unexpected error: {exc}"
+
+    try:
+        body = (task.result_output or "").strip()
+        if len(body) > _CIS_OUTPUT_KEEP * 2:
+            # The rules are stored as ComplianceResult rows now, so the report
+            # itself is redundant; head and tail stay because in a multi-step run
+            # they are other steps' output. On failure nothing is elided — that is
+            # exactly when the raw report is needed.
+            body = (f"{body[:_CIS_OUTPUT_KEEP]}\n"
+                    f"[… {len(body) - _CIS_OUTPUT_KEEP * 2:,} characters of scan "
+                    f"report elided after successful ingest …]\n"
+                    f"{body[-_CIS_OUTPUT_KEEP:]}")
+        task.result_output = f"{body}\n{note}".strip()
+        task.save(update_fields=["result_output"])
+    except Exception:
+        logger.exception("Could not attach compliance status to task %s", task.id)
+
+
+def _score_text(score) -> str:
+    """A score as an operator reads it; None means nothing was assessable."""
+    return "no assessable rules" if score is None else f"{round(score * 100, 1)}%"
+
+
 def _maybe_ingest_firewall_rules(task: Task, output: str) -> None:
     """Store a firewall snapshot if this task read one.
 
@@ -675,4 +740,4 @@ def _maybe_capture_inventory_column(task: Task, output: str) -> None:
     inv.save(update_fields=["custom_columns", "updated_at"])
 
 
-__all__ = ["_clean_hunt_match", "_clean_step_results", "_ingest_hunt_matches", "_maybe_apply_playbook_completion_tag", "_maybe_apply_tags", "_maybe_capture_inventory_column", "_maybe_ingest_docker_usage", "_maybe_ingest_firewall_rules", "_maybe_ingest_trivy_report", "_maybe_request_nessus_scan", "_maybe_run_alert_actions", "_named_tags", "_tag_steps"]
+__all__ = ["_clean_hunt_match", "_clean_step_results", "_ingest_hunt_matches", "_maybe_apply_playbook_completion_tag", "_maybe_apply_tags", "_maybe_capture_inventory_column", "_maybe_ingest_cis_scan", "_maybe_ingest_docker_usage", "_maybe_ingest_firewall_rules", "_maybe_ingest_trivy_report", "_maybe_request_nessus_scan", "_maybe_run_alert_actions", "_named_tags", "_tag_steps"]

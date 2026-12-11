@@ -37,6 +37,7 @@ from apps.accounts.models import Role
 from apps.agentprofiles.models import AgentProfile
 from apps.alerts.models import Alert, AlertRule, DeviceAlert, MaintenanceWindow, NotificationChannel
 from apps.automations.models import Automation
+from apps.compliance.models import ComplianceException
 from apps.dashboards.models import Dashboard
 from apps.hosts.models import (DeviceCheck, DiscoveredHost, DiscoveryScan, Host,
                                LogTailSession, Tag, UnmanagedDevice)
@@ -109,6 +110,10 @@ FILLERS = {
     "page_id": lambda o: o["page"].id,
     "window_id": lambda o: o["window"].id,
     "finding_id": lambda o: o["finding"].id,
+    # A benchmark exception's id (2027.1). Per site through the host it names: a
+    # withdraw that answered for another site's rule would undo a decision made
+    # elsewhere.
+    "exception_id": lambda o: o["compliance_exception"].id,
     # Both sites' SoftwareItem rows share this name_key (Spec 4): the two
     # requests are then identical, so the body can differ only if a site-B row leaks.
     "name_key": "shared-app",
@@ -521,6 +526,14 @@ class SiteIsolationTests(TestCase):
                 severity="high",
                 package_name=f"{tag}-pkg",
             )
+
+            # A granted benchmark exception (2027.1), scoped to this site's host:
+            # the row naming an XCCDF rule is what lets the withdraw route tell
+            # "mine" from "theirs, or gone".
+            o["compliance_exception"] = ComplianceException.objects.create(
+                rule_id=f"{tag}-rule", host=o["host"], os="any",
+                reason=f"{tag} documented in runbook SEC-12",
+                expires_at=timezone.now() + timedelta(days=30))
 
             # Time series. The category carries the marker so the fleet-wide
             # metric catalog shows a leak if it ever lists another site's.
