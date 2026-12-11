@@ -20,7 +20,7 @@ never stores or logs request bodies or `Authorization` headers.
 | `RELAY_KEY_SHA256` | single tenant, stored as `{"default": <sha256(key)>}` |
 | `RELAY_PORT` | listen port (default `8443`) |
 | `RELAY_QUEUE_DIR` | offline buffer directory (default `/var/lib/vigil-relay/queue`) |
-| `RELAY_TLS_CERT` / `RELAY_TLS_KEY` | serve TLS itself; otherwise plain HTTP behind a proxy |
+| `RELAY_TLS_CERT` / `RELAY_TLS_KEY` | serve TLS itself; otherwise plain HTTP behind a proxy. With an OpenSSL ≥ 3.5 in the image the hybrid `X25519MLKEM768` key exchange is preferred first (docs/REMOTE-ACCESS.md); with an older one the build's default groups are kept and nothing fails |
 | `RELAY_TRUST_PROXY` | take the client IP from the first `X-Forwarded-For` entry |
 | `RELAY_LINK_MAX_MSG` | largest frame the dashboard link may send, in bytes (default 128 MiB: an agent binary has to fit, base64-encoded) |
 

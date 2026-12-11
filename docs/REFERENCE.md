@@ -83,7 +83,7 @@ USE_SQLITE=true .venv/bin/python manage.py runserver
 cp .env.example .env
 ```
 
-**1. Generate a signing key seed** (32-byte Ed25519 seed, base64-encoded — required, every checkin signs with it):
+**1. Generate a signing key seed** (32-byte Ed25519 seed, base64-encoded — required, every checkin signs with it). The post-quantum half of the fleet's signatures (ML-DSA-65, agents that advertise `signed_pq`) is *derived* from this one seed, so there is no second secret to generate and rotating it rotates both: see [docs/wire-protocol.md](wire-protocol.md) section 4.
 
 ```bash
 python3 -c "import os, base64; print(base64.b64encode(os.urandom(32)).decode())"
@@ -205,6 +205,11 @@ your external URL and `VIGIL_TRUST_PROXY=true` when a proxy terminates TLS. The
 repo ships a `cloudflared` sidecar (`docker compose --profile tunnel up -d`) for
 Cloudflare Tunnel. Full recipes for **Cloudflare Tunnel**, **Tailscale**, and a
 generic **reverse proxy** are in [docs/REMOTE-ACCESS.md](REMOTE-ACCESS.md).
+
+That page also has a short **Post-quantum TLS** note: the hybrid key exchange
+(`X25519MLKEM768`) needs OpenSSL ≥ 3.5 on both ends, Cloudflare's tunnel already
+negotiates it for you, and nothing about Vigil's certificates or URLs changes
+either way.
 
 ---
 

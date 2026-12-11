@@ -18,7 +18,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils.timezone import now
 
-from vigil import scoping
+from vigil import pqsign, scoping
 from vigil.signing import get_signing_key
 
 from .crypto import decrypt_secret
@@ -101,7 +101,7 @@ def validate_ports(raw) -> list[int]:
     return ports
 
 
-def signed_scan(host: Host) -> dict:
+def signed_scan(host: Host, *, signed_pq: bool = False) -> dict:
     """The ``scan`` keys of this poller's check-in response, or {} when it has none.
 
     A scan the poller never answered fails first and is not handed out again;
@@ -142,10 +142,14 @@ def signed_scan(host: Host) -> dict:
             entry["community"] = community
     payload = {"v": 1, "type": "discovery-scan", "agent": host.token_fingerprint,
                "issued": int(time.time()), "scan": entry}
+    canonical = json.dumps(payload, sort_keys=True).encode()
     signature = base64.b64encode(
-        get_signing_key().sign(json.dumps(payload, sort_keys=True).encode()).signature
+        get_signing_key().sign(canonical).signature
     ).decode()
-    return {"scan": entry, "scan_issued": payload["issued"], "scan_sig": signature}
+    body = {"scan": entry, "scan_issued": payload["issued"], "scan_sig": signature}
+    if signed_pq:
+        pqsign.add_pq_signature(body, "scan", canonical, pqsign.CTX_SCAN)
+    return body
 
 
 def _latency(value):

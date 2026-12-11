@@ -18,7 +18,6 @@ All state lives in ``data_dir/endpoints.json`` so a restart after an outage does
 not send the agent back to the dead primary.
 """
 
-import base64
 import json
 import logging
 import os
@@ -27,7 +26,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import requests
-from nacl.exceptions import BadSignatureError
 
 from . import verify
 
@@ -131,13 +129,18 @@ class Endpoints:
         logger.info("connected through %s", url)
         self._save()
 
-    def learn(self, response, verify_key) -> None:
+    def learn(self, response, verify_key, pq_key=None) -> None:
         """Store the relay list the dashboard signed for this agent.
 
         A payload whose keys and values are the right shape is verified before
         any URL is looked at; "unsigned" here covers a tampered field as well as
         a missing signature. One that never had the keys at all — an older
         server, or a relay that strips them — is simply nothing to learn.
+
+        ``pq_key`` (pq.3) is the server's pinned ML-DSA key, or None where this
+        agent verifies Ed25519 alone. With a key held, ``relays_sig_pq`` is
+        required over the same bytes; without it the list is ignored exactly as a
+        failed Ed25519 signature ignores it today.
         """
         if verify_key is None or not isinstance(response, dict):
             return
@@ -159,10 +162,11 @@ class Endpoints:
             "relays": relays,
             "direct": direct,
         }
-        try:
-            verify_key.verify(_canonical(payload), base64.b64decode(signature))
-        except (BadSignatureError, ValueError, TypeError):
-            self._ignored()
+        reason = verify.learn_signed_payload(
+            verify_key, _canonical(payload), signature, pq_key,
+            verify.PQ_CTX_RELAYS, response.get("relays_sig_pq"))
+        if reason:
+            self._ignored(reason)
             return
         # A genuine list that is older than one already accepted is a replay:
         # a relay that was removed could otherwise bring itself back.
@@ -187,8 +191,8 @@ class Endpoints:
             return False
         return self._now() - self._last_failover >= FAILBACK_SECONDS
 
-    def _ignored(self) -> None:
-        logger.warning("ignored an unsigned relay list")
+    def _ignored(self, reason: str = "unsigned") -> None:
+        logger.warning("ignored a relay list that %s", reason)
 
 
 def checkin(endpoints: Endpoints, call: Callable[[], dict]) -> dict:

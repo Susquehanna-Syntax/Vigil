@@ -640,11 +640,11 @@ def checkin(request):
             # because a relay carries this response too: "relays" is the ordered
             # list, "direct" whether the dashboard itself still accepts agents,
             # and "relays_sig" what proves neither was written by the relay.
-            **signed_relay_list(host.token_fingerprint),
+            **signed_relay_list(host.token_fingerprint, signed_pq=signed_pq),
             # S9: the device checks this poller is handed, signed for this agent.
-            **(signed_check_list(host) if host.agent_poller else {}),
+            **(signed_check_list(host, signed_pq=signed_pq) if host.agent_poller else {}),
             # S9 06b: the discovery scan this poller is handed, signed for it.
-            **(signed_scan(host) if host.agent_poller else {}),
+            **(signed_scan(host, signed_pq=signed_pq) if host.agent_poller else {}),
             # The agent resends its software list when this differs from its
             # own digest. "" when the server holds nothing for this host.
             "software_digest": snapshot.digest if snapshot else "",

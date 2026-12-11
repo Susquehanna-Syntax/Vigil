@@ -38,10 +38,53 @@ PQ_PIN_FILENAME = "server_pq_key.pin"         # {"ed": introduced by, "pq": key}
 PQ_BINDING_TYPE = "pq-key"
 PQ_CTX_TASK = b"vigil-task-v2"
 PQ_CTX_ROTATION = b"vigil-key-rotation-v1"
+# The rest of what the server signs for this agent (pq.3). One context per
+# payload kind, matching server/vigil/pqsign.py: a relay list's signature must
+# never verify as a check list, a scan, or a session ticket.
+PQ_CTX_RELAYS = b"vigil-relays-v1"
+PQ_CTX_CHECKS = b"vigil-checks-v1"
+PQ_CTX_SCAN = b"vigil-scan-v1"
+PQ_CTX_TICKET = b"vigil-ticket-v1"
 
 
 class KeyMismatchError(Exception):
     """Raised when the server presents a public key different from the pinned one."""
+
+
+def resolve_pq_key(pq_key, signature_b64: str | None, payload: bytes,
+                   context: bytes) -> bool:
+    """Whether a payload's ML-DSA half satisfies this agent's requirement.
+
+    The one place the requirement is expressed, for every payload the server signs
+    for this agent — tasks, the three check-in lists, a session ticket. `pq_key`
+    is whatever `get_pq_key` handed back: None means no second signature is asked
+    of anyone; PQ_UNUSABLE and anything that cannot verify mean the payload is
+    refused, because "optional" is what a relay in the middle counts on."""
+    if pq_key is None:
+        return True
+    return _pq_verify(pq_key, signature_b64, payload, context)
+
+
+def learn_signed_payload(verify_key, canonical: bytes, signature_b64, pq_key,
+                         context: bytes, pq_signature_b64=None) -> str | None:
+    """Why to ignore a signed check-in payload, or None to accept it.
+
+    Shared by the relay list, the device-check list and the discovery scan
+    (`failover`, `poller`, `discovery`): all three are Ed25519-signed for this
+    agent alone, and once a PQ key is pinned all three carry a second signature
+    over the same bytes. ``None`` means both halves verified — or, for an agent
+    that never learned a PQ key, that the one half it can check verified.
+
+    A payload whose Ed25519 half cannot be read (a key or a signature that will
+    not decode, as well as a plain bad signature) is treated as what it is: not
+    verified."""
+    try:
+        verify_key.verify(canonical, base64.b64decode(signature_b64))
+    except (BadSignatureError, ValueError, TypeError):
+        return "does not verify"
+    if not resolve_pq_key(pq_key, pq_signature_b64, canonical, context):
+        return "has no valid post-quantum signature"
+    return None
 
 
 def _pin_path(data_dir: Path) -> Path:

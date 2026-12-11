@@ -74,6 +74,9 @@ CTX_TASK = b"vigil-task-v2"
 CTX_RELAYS = b"vigil-relays-v1"
 CTX_CHECKS = b"vigil-checks-v1"
 CTX_SCAN = b"vigil-scan-v1"
+#: A wake ticket's payload kind (pq.3). The one context here that is not a list:
+#: tickets are signed on their way to the agent's long-poll, not at check-in.
+CTX_TICKET = b"vigil-ticket-v1"
 CTX_ROTATION = b"vigil-key-rotation-v1"
 
 #: What the binding statement calls itself, so its signature cannot be mistaken
@@ -112,6 +115,27 @@ def pq_public_b64(ed_key: SigningKey) -> str:
     Raises `PqUnavailable` where the library cannot make one."""
     return base64.b64encode(
         pq_key_for(ed_key).public_key().public_bytes_raw()).decode()
+
+
+def pq_field_name(name: str) -> str:
+    """The wire key for one payload kind's PQ half: ``relays`` and a wake ticket's
+    unnamed body both become ``*_sig_pq``, the ticket alone is just ``sig_pq``."""
+    return f"{name}_sig_pq" if name else "sig_pq"
+
+
+def add_pq_signature(body: dict, name: str, canonical: bytes, context: bytes) -> None:
+    """Add the PQ signature for *name* to a signed response body: ML-DSA-65 over the exact
+    bytes its Ed25519 signature covers (pq.3), under the context that names the
+    payload kind.
+
+    Silent where this install cannot derive an ML-DSA key — which is what lets one
+    call site sign a task, a relay list or a wake ticket without each of them
+    having to decide again what a missing PQ half means. An agent with a PQ key
+    pinned refuses the payload; an agent with none verifies Ed25519 alone, so
+    nothing the old half already covered is quietly lost."""
+    signature = sign_pq(canonical, context)
+    if signature is not None:
+        body[pq_field_name(name)] = signature
 
 
 def binding_payload(ed_pub_b64: str, pq_pub_b64: str) -> bytes:

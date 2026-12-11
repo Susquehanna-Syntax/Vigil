@@ -323,6 +323,14 @@ class HostsCheckinSerializer(serializers.Serializer):
     direct = serializers.BooleanField(help_text="Whether the dashboard itself still takes agents.")
     relays_issued = serializers.IntegerField()
     relays_sig = serializers.CharField()
+    relays_sig_pq = serializers.CharField(
+        required=False,
+        help_text="Absent unless the agent advertised `signed_pq`: ML-DSA-65 over "
+                  "the same canonical bytes as `relays_sig`, under context "
+                  "`vigil-relays-v1`. A poller's device-check list and discovery "
+                  "scan carry the matching `checks_sig_pq` / `scan_sig_pq`, which "
+                  "are not part of this serializer because those two keys appear "
+                  "only for a poller.")
     software_digest = serializers.CharField(allow_blank=True)
 
 

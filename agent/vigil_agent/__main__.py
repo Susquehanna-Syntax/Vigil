@@ -969,16 +969,22 @@ def run_agent() -> None:
                     verify_key = verify.get_pinned_key(config.data_dir, config.server_public_key)
 
             # The server's post-quantum key, introduced by the Ed25519 key above.
-            # Learned before any task is checked: once pinned, every task needs an
-            # ML-DSA signature too.
+            # Learned before anything else is checked: once pinned, every task,
+            # every signed list and every session ticket needs an ML-DSA
+            # signature too.
             if response.get("public_key_pq") and verify_key is not None:
                 verify.learn_pq_key(config.data_dir, response["public_key_pq"],
                                     config.server_public_key)
 
+            # One lookup for the whole pass: what each learner and each task
+            # below verifies with. pq.3 moved it up here so the three lists get
+            # the same key the tasks do.
+            pq_key = verify.get_pq_key(config.data_dir, config.server_public_key)
+
             # Fallback addresses, accepted only if signed for this agent
-            endpoints.learn(response, verify_key)
-            poller.learn(response, verify_key)
-            scanner.learn(response, verify_key)
+            endpoints.learn(response, verify_key, pq_key)
+            poller.learn(response, verify_key, pq_key)
+            scanner.learn(response, verify_key, pq_key)
 
             # Results that could not be delivered earlier go first: the server
             # answered this check-in, so it is likely to take them now.
@@ -987,7 +993,6 @@ def run_agent() -> None:
 
             # Process tasks
             tasks = response.get("tasks", [])
-            pq_key = verify.get_pq_key(config.data_dir, config.server_public_key)
             if tasks and pq_key is verify.PQ_UNUSABLE:
                 logger.critical(
                     "The server's post-quantum key is pinned but cannot be used (this "
