@@ -12,6 +12,24 @@ s.close()
 done
 echo "PostgreSQL is up."
 
+# mig.1b: the 2027.1 upgrade checks, before anything is migrated. A blocker
+# (exit 2) means the container would come up misconfigured, so we stop and hand
+# the operator the exact fix. An internal error in the checks (exit 1) is a bug
+# in our code, not the operator's, and must never be the reason an install
+# fails to boot — so only code 2 stops the boot here.
+if [ "${VIGIL_SKIP_UPGRADE_CHECK:-0}" != "1" ]; then
+    set +e
+    python manage.py upgrade_check --strict
+    upgrade_status=$?
+    set -e
+    if [ "$upgrade_status" -eq 2 ]; then
+        echo "Refusing to boot: a 2027.1 upgrade blocker is unresolved." >&2
+        echo "  python manage.py upgrade_check   # lists every blocker and how to fix it" >&2
+        echo "  VIGIL_SKIP_UPGRADE_CHECK=1       # boot anyway, at your own risk" >&2
+        exit 2
+    fi
+fi
+
 echo "Running migrations..."
 python manage.py migrate_once
 

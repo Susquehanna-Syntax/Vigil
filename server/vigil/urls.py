@@ -171,6 +171,7 @@ urlpatterns = [
     path("api/v1/vulns/", include("apps.vulns.urls")),
     path("api/v1/accounts/", include("apps.accounts.urls")),
     path("api/v1/instance-settings/", include("apps.instance.urls")),
+    path("api/v1/instance/", include("apps.instance.upgrade_urls")),
     path("api/v1/jackil/", include("apps.jackil.urls")),
     path("api/v1/license/", include("apps.licensing.urls")),
     path("api/v1/playbooks/", include("apps.playbooks.urls")),

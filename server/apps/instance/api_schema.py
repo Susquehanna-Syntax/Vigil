@@ -86,3 +86,53 @@ class BackupRunSerializer(serializers.Serializer):
     #: "" when no off-site copy is configured, else "copied" or "failed".
     offsite = serializers.CharField(allow_blank=True)
     offsite_error = serializers.CharField(allow_blank=True)
+
+
+# ── Upgrade checks (mig.1b) ──────────────────────────────────────────────────
+#
+# The wizard (mig.3) reads /api/v1/instance/upgrade/ and posts fixes back. Like
+# the settings shapes above these document a hand-built response; the real
+# structure is upgrade.Check.to_json(). Every field is present on every row so
+# the client never has to special-case an absent key. Prefixed "Instance" so a
+# component name cannot collide with another app's Upgrade* serializers.
+
+
+class InstanceUpgradeCheckSerializer(serializers.Serializer):
+    #: Registry key, e.g. "tls_mode".
+    id = serializers.CharField()
+    #: "server", "containers" or "agents" — the wizard's tabs.
+    area = serializers.CharField()
+    title = serializers.CharField()
+    #: "ok", "action", "blocker" or "n/a".
+    status = serializers.CharField()
+    detail = serializers.CharField()
+    #: The exact command or .env line that clears it; "" when there is none.
+    fix_text = serializers.CharField(allow_blank=True)
+    #: An automatic fix's id offered as a button; "" when there is none.
+    fix_id = serializers.CharField(allow_blank=True)
+    #: How many things are wrong, even when items is capped at 200.
+    count = serializers.IntegerField()
+    #: Small display dicts (path, or host id and name); heterogeneous by check.
+    items = serializers.ListField(child=serializers.DictField())
+
+
+class InstanceUpgradeReportSerializer(serializers.Serializer):
+    #: The version the wizard is migrating toward, e.g. "2027.1.0".
+    target = serializers.CharField()
+    checks = InstanceUpgradeCheckSerializer(many=True)
+    blockers = serializers.IntegerField()
+    actions = serializers.IntegerField()
+
+
+class InstanceUpgradeFixSerializer(serializers.Serializer):
+    #: An automatic fix id from a check's fix_id field.
+    fix_id = serializers.CharField()
+    #: A fresh TOTP (or key) code: applying a fix is a destructive settings change.
+    totp = serializers.CharField(required=False, allow_blank=True)
+
+
+class InstanceUpgradeFixResultSerializer(serializers.Serializer):
+    ok = serializers.BooleanField()
+    detail = serializers.CharField()
+    #: Only on a 401: the caller must answer a second-factor prompt.
+    needs_totp = serializers.BooleanField(required=False)

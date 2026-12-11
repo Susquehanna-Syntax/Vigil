@@ -179,6 +179,8 @@ class SettingsRoutesAreClassifiedTests(TestCase):
         "api/v1/reprovision/images/pull/": "images",
         "api/v1/reprovision/images/upload/": "images",
         "api/v1/reprovision/images/<uuid:image_id>/": "images",
+        "api/v1/instance/upgrade/": "images",
+        "api/v1/instance/upgrade/fix/": "images",
         "api/v1/civil/settings/": "identity",
         "api/v1/branding/": "branding",
     }

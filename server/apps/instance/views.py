@@ -24,7 +24,7 @@ from apps.accounts.permissions import (
 )
 from vigil import hooks
 
-from . import config, registry
+from . import config, registry, upgrade
 from .api_schema import (
     BackupRunSerializer,
     InstanceDetailErrorsSerializer,
@@ -32,6 +32,9 @@ from .api_schema import (
     InstanceSettingsChangedSerializer,
     InstanceSettingsPostSerializer,
     InstanceSettingsSerializer,
+    InstanceUpgradeFixResultSerializer,
+    InstanceUpgradeFixSerializer,
+    InstanceUpgradeReportSerializer,
     IntegrationTestResultSerializer,
     IntegrationTestSerializer,
 )
@@ -298,3 +301,55 @@ def backup_runs(request):
         "offsite": r.offsite,
         "offsite_error": r.offsite_error[:2000],
     } for r in rows])
+
+
+# ── 2027.1 migration wizard (mig.1b) ─────────────────────────────────────────
+#
+# Both gated the way the images page is: an administrator of the whole install,
+# and a site admin who may read the page (greyed) but not apply a fix. The
+# report is read-only, so it costs nothing; applying an automatic fix rewrites
+# configuration the operator owns, so it needs a fresh second factor like every
+# other destructive settings call.
+
+
+@extend_schema(methods=["GET"], responses={200: InstanceUpgradeReportSerializer})
+@api_view(["GET"])
+@permission_classes([IsAdmin, SettingsPage("images")])
+def upgrade_report(request):
+    """The 2027.1 upgrade checks, for the wizard to render."""
+    checks = upgrade.run_checks()
+    statuses = [c.status for c in checks]
+    return Response({
+        "target": upgrade.TARGET_VERSION,
+        "checks": [c.to_json() for c in checks],
+        "blockers": statuses.count(upgrade.BLOCKER),
+        "actions": statuses.count(upgrade.ACTION),
+    })
+
+
+@extend_schema(
+    methods=["POST"],
+    request=InstanceUpgradeFixSerializer,
+    responses={200: InstanceUpgradeFixResultSerializer,
+               400: InstanceDetailSerializer,
+               401: InstanceUpgradeFixResultSerializer,
+               403: InstanceDetailSerializer})
+@api_view(["POST"])
+@permission_classes([IsAdmin, SettingsPage("images")])
+def upgrade_fix(request):
+    """Apply one automatic fix by id. Destructive: needs a second factor."""
+    from apps.accounts.totp import require_totp_confirmation
+
+    # Validate the id before spending a one-time code on it.
+    fix_id = (request.data.get("fix_id") or "").strip()
+    if not fix_id:
+        return Response({"detail": "fix_id is required."}, status=400)
+
+    if error := require_totp_confirmation(request.user, request.data):
+        return Response({"detail": error, "needs_totp": True}, status=401)
+
+    try:
+        detail = upgrade.apply_fix(fix_id, request.user)
+    except KeyError:
+        return Response({"detail": f"Unknown fix_id '{fix_id}'."}, status=400)
+    return Response({"ok": True, "detail": detail})
