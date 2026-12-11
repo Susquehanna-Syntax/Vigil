@@ -44,6 +44,7 @@ urlpatterns = [
     path("<uuid:host_id>/tags/", views.host_tags, name="host-tags"),
     path("<uuid:host_id>/depends-on/", views.host_depends_on, name="host-depends-on"),
     path("<uuid:host_id>/docker/", docker_views.host_docker, name="host-docker"),
+    path("<uuid:host_id>/docker/live/", docker_views.host_docker_live, name="host-docker-live"),
     path("docker-summary/", docker_views.host_docker_summary, name="host-docker-summary"),
     path("<uuid:host_id>/inventory/", views.inventory_detail, name="inventory-detail"),
     path("<uuid:host_id>/containers/", views.host_containers, name="host-containers"),

@@ -34,6 +34,9 @@ class RemoteSession(models.Model):
         SHELL = "shell", "Shell"
         CONTAINER = "container", "Container shell"
         RDP = "rdp", "Remote desktop"
+        # dx.2: a live Docker channel. No terminal and no recording; opened
+        # only by the docker socket, never by the session-create endpoint.
+        DOCKER = "docker", "Live Docker"
 
     class State(models.TextChoices):
         PENDING = "pending", "Pending"

@@ -896,3 +896,9 @@ class HostsTagSerializer(serializers.Serializer):
     #: Whether *this* user may rename or delete it, so the page offers only
     #: what the server will allow.
     can_change = serializers.BooleanField(required=False)
+
+
+class HostsDockerLiveSerializer(serializers.Serializer):
+    """Whether a host's Containers page can use the live socket (dx.2)."""
+    live = serializers.BooleanField()
+    reason = serializers.ChoiceField(choices=["", "offline", "agent_unsupported"])
