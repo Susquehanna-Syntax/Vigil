@@ -192,7 +192,8 @@ class ComposeVolumeInitTests(SimpleTestCase):
             if isinstance(self.services["volume-init"]["command"], list)
             else self.services["volume-init"]["command"]
         )
-        self.assertIn("chown -R 1000:1000", command)
+        # Only files not already uid 1000, so a restart is a read-only walk.
+        self.assertIn("! -user 1000 -exec chown -h 1000:1000 {} +", command)
         for path in WRITABLE_PATHS:
             self.assertIn(path, command)
         self.assertIn("/app/secrets", command)

@@ -11,12 +11,11 @@ patch release fixes things. Business-only items say so; everything else is in ev
   container that also mounts the shared images volume. Nothing else changes about how Vigil behaves.
 - **Compose installs need no manual step**, but they do need one extra container on the upgrade: `docker compose up -d`
   runs a one-shot `volume-init` service first, as root, which hands the media, images, backups, staticfiles and secrets
-  volumes to uid 1000 and then exits. It re-runs on every start and does nothing on volumes already correct. The app
+  volumes to uid 1000 and then exits. It runs on every start but only touches files not already owned by uid 1000. The app
   services wait for it, so `docker compose up -d` stays the whole upgrade.
   - The recursive chown is what costs time: on an install with a large images volume expect the upgrade's first
-    `docker compose up -d` to sit at `volume-init` for a while before Django starts. It is one-time work on a directory
-    tree of any size, and it happens *before* migrations, not instead of them. (Not measured — no Docker in CI here;
-    time it on your own volume if the wait worries you.)
+    `docker compose up -d` to sit at `volume-init` for a while before Django starts. It is one-time work, and later starts only
+    walk the tree.
 - **Installs that don't use compose** fix each volume themselves, once, before starting 2027.1.0:
 
   ```bash
@@ -53,8 +52,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
 
   A container is OOM-killed at its memory limit rather than slowed, and the app inside it sees a plain restart — so on a
   host with less RAM than the table asks for, lower the limits rather than reading a crash as a bug. `db` sizes
-  TimescaleDB's own caches to the memory it is given; the two workers share one image, so their memory is not shared at
-  runtime. The one-shot services (`volume-init`, `secrets`) are left unlimited on purpose: an OOM there would fail the
+  TimescaleDB's own caches to the memory it is given. The one-shot services (`volume-init`, `secrets`) are left unlimited on purpose: an OOM there would fail the
   upgrade itself.
 
 ## 2026.16.0

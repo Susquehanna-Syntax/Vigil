@@ -43,7 +43,7 @@ services:
   # and volumes left owned by root on an install from an older release would
   # otherwise be unwritable — a fresh volume inherits the image's ownership at
   # creation, so this only ever has work to do on an upgrade. Re-running it is
-  # cheap and safe: chown -R over already-correct files changes nothing.
+  # cheap and safe: it only changes files not already owned by uid 1000.
   volume-init:
     image: susquehannasyntax/vigil:2026.17.0
     user: "0:0"
@@ -53,9 +53,10 @@ services:
     # directory is the volume root both postgres and vigil reach their secret
     # files through, so it needs execute-for-others but must not be listable.
     # An upgrade volume can carry an older mode, and chown alone does not fix it.
+    # find skips files already owned by 1000, so a restart only walks the tree.
     command: >-
-      chown -R 1000:1000 /app/media /var/lib/vigil/images
-      /var/lib/vigil/backups /app/staticfiles /app/secrets &&
+      find /app/media /var/lib/vigil/images /var/lib/vigil/backups
+      /app/staticfiles /app/secrets ! -user 1000 -exec chown -h 1000:1000 {} + &&
       chmod 711 /app/secrets
     volumes:
       - media:/app/media

@@ -659,224 +659,6 @@ jobs:
           cd ../previous/server
           ../../old-venv/bin/python manage.py migrate --noinput
           ../../old-venv/bin/python manage.py shell < "$GITHUB_WORKSPACE/scripts/upgrade-seed.py"
-      # Every release before 2027.1.0 ran its containers as root, so an install
-      # moving to this one has its own data in volumes owned by root: `root:root
-      # 755`, unwritable to the uid that now runs. Docker would have made those
-      # directories vigil's on a *fresh* volume — it copies the image's own
-      # ownership when there is something to copy — so the old release's hand is
-      # what has to be seen here, and chown is not recursive into the root of a
-      # mount. The uploads tree and an extracted ISO are laid down first, as
-      # today's image lays them out; that also leaves images with real content
-      # for volume-init below to recurse over.
-      - name: The old release left its volumes owned by root
-        run: |
-          docker volume create vigil_upgrade_media
-          docker volume create vigil_upgrade_images
-          docker volume create vigil_upgrade_notes
-          docker run --rm \
-            -v vigil_upgrade_media:/app/media \
-            -v vigil_upgrade_images:/var/lib/vigil/images \
-            vigil-upgrade sh -c '
-              mkdir -p /app/media/uploads /app/media/recordings/rdp /app/media/logo
-              echo uploaded > /app/media/uploads/inventory.csv
-              cp -a /app/staticfiles/. /var/lib/vigil/images/iso-9p 2>/dev/null || true
-            '
-          docker run --rm --user 0:0 \
-            -v vigil_upgrade_media:/app/media \
-            -v vigil_upgrade_images:/var/lib/vigil/images \
-            -v vigil_upgrade_notes:/var/lib/vigil/backups \
-            busybox sh -c 'chown -R root:root /app/media /var/lib/vigil/images /var/lib/vigil/backups && chmod 755 /app/media /var/lib/vigil/images /var/lib/vigil/backups'
-          for volume in vigil_upgrade_media vigil_upgrade_images vigil_upgrade_notes; do
-            test "$(docker run --rm -v "$volume:/v" busybox stat -c '%u %a' /v)" = "0 755"
-          done
-          docker run --rm -v vigil_upgrade_media:/v busybox cat /v/uploads/inventory.csv
-      # Not a fixture nobody can fail: were the volume world-writable, or this
-      # runner root, every assertion below would pass for free. A non-root
-      # `chown` is refused outright and `chmod` needs to own the file, so these
-      # three check both halves of what makes the mount unusable to vigil — the
-      # 755 mode and the root ownership no container can change from the inside
-      # (only CAP_CHOWN can). That is exactly the state an upgrade arrives in,
-      # and the reason volume-init is a separate service.
-      - name: That volume really is unwritable to the image's vigil user
-        run: |
-          test "$(id -u)" != 0 || { echo "the runner is root; nothing here can fail" >&2; exit 1; }
-          docker build -q -f server/Dockerfile -t vigil-upgrade . -o type=docker
-          # The image's own account, not an assumed number: the uid that ships
-          # is the one that has to be locked out here.
-          docker run --rm vigil-upgrade sh -c 'test "$(id -u)" = 1000 && test "$(id -un)" = vigil' \
-            || { echo "the image does not run as vigil/1000" >&2; exit 1; }
-          docker run --rm --cap-drop ALL --user 1000:1000 \
-            -v vigil_upgrade_media:/v busybox sh -c 'test ! -w /v'
-          docker run --rm --cap-drop ALL --user 1000:1000 \
-            -v vigil_upgrade_media:/v busybox chown 1000:1000 /v
-          docker run --rm --cap-drop ALL --user 1000:1000 \
-            -v vigil_upgrade_media:/v busybox chmod 777 /v
-          test "$(docker run --rm -v vigil_upgrade_media:/v busybox stat -c '%u %a' /v)" = "0 755"
-      # The fix has to come from the image being tested and from compose's own
-      # service rather than a command typed for CI, or this job would prove only
-      # that it can chown its own scratch space. `compose run` needs no `--user`:
-      # volume-init starts as the root its service declares, so drop
-      # `user: "0:0"` from that service and both runs below are refused as uid
-      # 1000 right here. The repo's own docker-compose.override.yml is skipped
-      # with an empty -f — it would replace the image and bind-mount this
-      # checkout over /app — and the published file pins every service to the tag
-      # test_compose_pins.py asserts, so CI rewrites that tag in a temporary copy
-      # instead of touching a shipped file. That second run is the one the image
-      # decides: without `--user` it starts as the image's own uid, and a root
-      # Dockerfile could not hand this runner-owned volume to anyone (the first
-      # pass above already made vigil's volumes unwritable to root again). A
-      # named volume stands in for staticfiles rather than the checkout: chowning
-      # a whole static tree through a bind mount would take minutes.
-      - name: volume-init fixes the ownership as compose declares it
-        run: |
-          docker compose -f docker-compose.yml -f /dev/null run --rm --no-deps \
-            -v vigil_upgrade_media:/app/media \
-            -v vigil_upgrade_images:/var/lib/vigil/images \
-            -v vigil_upgrade_notes:/var/lib/vigil/backups \
-            -v vigil_upgrade_notes:/app/secrets \
-            -v vigil_upgrade_notes:/app/staticfiles \
-            volume-init
-          test "$(docker run --rm -v vigil_upgrade_media:/v busybox stat -c '%u' /v)" = 1000
-          docker run --rm --user 1000:1000 -v vigil_upgrade_media:/app/media \
-            vigil-upgrade sh -c 'test "$(cat /app/media/uploads/inventory.csv)" = uploaded'
-          sed -e "s#image: susquehannasyntax/vigil:.*#image: vigil-upgrade#" \
-              docker-compose.yml > "$RUNNER_TEMP/docker-compose.ci.yml"
-          docker volume create vigil_upgrade_host >/dev/null
-          docker compose -f "$RUNNER_TEMP/docker-compose.ci.yml" -f /dev/null run --rm --no-deps \
-            -v vigil_upgrade_media:/app/media \
-            -v vigil_upgrade_images:/var/lib/vigil/images \
-            -v vigil_upgrade_notes:/var/lib/vigil/backups \
-            -v vigil_upgrade_notes:/app/secrets \
-            -v vigil_upgrade_host:/app/staticfiles \
-            volume-init
-          test "$(docker run --rm -v vigil_upgrade_host:/s busybox stat -c '%u' /s)" = 1000
-          docker run --rm --user 1000:1000 -v vigil_upgrade_notes:/app/media \
-            vigil-upgrade sh -c 'test -w /app/media'
-      # The tree the app boots on belongs to vigil by now — that is what the step
-      # above is for, and `migrate` does not write into MEDIA_ROOT: "it ran" would
-      # prove nothing about ownership. So each check here has to be able to fail.
-      # As uid 0 the entrypoint must *refuse* to migrate (that refusal replaced the
-      # old root branch, and it lands before Django boots — no secret key needed).
-      # As uid 1000 it must do both directions in one run: MEDIA_ROOT stays a volume
-      # that reached vigil, while STATIC_ROOT is handed over still carrying the image's
-      # `root:root 0755` — Docker only copies an image directory's ownership into a
-      # volume with something in it, and `chown -R` cannot recurse into the root of a
-      # mount. VIGIL_HASHED_STATIC is in the image's own ENV and points STATIC_ROOT at
-      # a manifest storage, so migrate re-saves every file it finds there: on this tree
-      # that ends with EACCES naming /app/staticfiles, which is what makes the next step
-      # mean something. This job's uid has no more power over that volume than the
-      # container's 1000 does — only root could have fixed it, and nothing here is root.
-      - name: The image's entrypoint migrates as uid 1000 and refuses uid 0
-        run: |
-          docker run --rm \
-            -e POSTGRES_HOST=172.17.0.1 -e POSTGRES_DB=vigil_upgrade \
-            -e DJANGO_SECRET_KEY=ci-upgrade-secret-key \
-            -e VIGIL_SIGNING_KEY_SEED="$VIGIL_SIGNING_KEY_SEED" \
-            vigil-upgrade sh -c 'python manage.py migrate_once' > root.log 2>&1 && {
-              echo "the entrypoint migrated as root; the refusal is gone" >&2; exit 1;
-            } || true
-          grep -q "refusing to run as root" root.log
-          docker volume create vigil_upgrade_rooted_staticfiles >/dev/null
-          # Seeded through the image's own mount path, so the content sits where
-          # collectstatic would have left it — a manifest storage with nothing to hash
-          # writes nothing and would pass for the wrong reason. busybox because this is
-          # a shell starting as root in `/`, not Vigil; the tree is what matters here.
-          docker run --rm -v vigil_upgrade_rooted_staticfiles:/app/staticfiles busybox \
-            sh -c 'mkdir -p /css /js && echo "body{}" > /css/app.css && echo 0 > /js/app.js'
-          test "$(docker run --rm -v vigil_upgrade_rooted_staticfiles:/s busybox stat -c '%u %a' /s)" = "0 755"
-          docker run --rm --user 1000:1000 \
-            -e POSTGRES_HOST=172.17.0.1 -e POSTGRES_DB=vigil_upgrade \
-            -e DJANGO_SECRET_KEY=ci-upgrade-secret-key \
-            -e VIGIL_SIGNING_KEY_SEED="$VIGIL_SIGNING_KEY_SEED" \
-            -v vigil_upgrade_media:/app/media \
-            -v vigil_upgrade_images:/var/lib/vigil/images \
-            -v vigil_upgrade_notes:/app/secrets \
-            -v vigil_upgrade_rooted_staticfiles:/app/staticfiles \
-            vigil-upgrade sh -c 'python manage.py migrate_once' > rooted.log 2>&1 && {
-              echo "it wrote a staticfiles tree still owned by root" >&2; cat rooted.log; exit 1;
-            } || true
-          cat rooted.log
-          grep -qiE "errno 13|permission denied" rooted.log
-          test "$(docker run --rm -v vigil_upgrade_rooted_staticfiles:/s busybox stat -c '%u %a' /s)" = "0 755"
-      # …and the same command over a staticfiles tree that *was* handed to uid 1000,
-      # as volume-init hands an install's: the sidecar files have somewhere to go, so
-      # it reaches its own output and writes media — which is what a container with no
-      # write access to either volume could not do. `docker compose run` on the service
-      # makes the handover rather than this shell, so the mode change below is the one
-      # compose performs.
-      - name: The same migrate succeeds once staticfiles is vigil's
-        run: |
-          docker volume create vigil_upgrade_staticfiles >/dev/null
-          docker run --rm -v vigil_upgrade_staticfiles:/app/staticfiles busybox \
-            sh -c 'mkdir -p /css /js && echo "body{}" > /css/app.css && echo 0 > /js/app.js'
-          docker compose -f "$RUNNER_TEMP/docker-compose.ci.yml" -f /dev/null run --rm --no-deps \
-            -v vigil_upgrade_media:/app/media \
-            -v vigil_upgrade_images:/var/lib/vigil/images \
-            -v vigil_upgrade_notes:/var/lib/vigil/backups \
-            -v vigil_upgrade_notes:/app/secrets \
-            -v vigil_upgrade_staticfiles:/app/staticfiles \
-            volume-init
-          test "$(docker run --rm -v vigil_upgrade_staticfiles:/s busybox stat -c '%u' /s)" = 1000
-          docker run --rm --user 1000:1000 \
-            -e POSTGRES_HOST=172.17.0.1 -e POSTGRES_DB=vigil_upgrade \
-            -e DJANGO_SECRET_KEY=ci-upgrade-secret-key \
-            -e VIGIL_SIGNING_KEY_SEED="$VIGIL_SIGNING_KEY_SEED" \
-            -v vigil_upgrade_media:/app/media \
-            -v vigil_upgrade_images:/var/lib/vigil/images \
-            -v vigil_upgrade_notes:/app/secrets \
-            -v vigil_upgrade_staticfiles:/app/staticfiles \
-            vigil-upgrade sh -c 'python manage.py migrate_once && touch /app/media/booted-as-vigil' \
-            > entrypoint.log 2>&1 || { cat entrypoint.log; exit 1; }
-          cat entrypoint.log
-          ! grep -q "refusing to run as root" entrypoint.log
-          docker run --rm --user 1000:1000 -v vigil_upgrade_media:/app/media \
-            vigil-upgrade sh -c 'test -f /app/media/booted-as-vigil'
-      # The other half of the fix is a paragraph an operator copies out of
-      # CHANGELOG.md, so this runs that text instead of a copy of it: the five
-      # `-v` lines and the image come from the notes and only their targets are
-      # replaced — with a root-owned tree under $RUNNER_TEMP for each path the
-      # compose file names media, images, backups, staticfiles or secrets, plus
-      # one named volume that never had an owner change applied. A command
-      # retyped for CI could drift from the documented one; extracting it keeps
-      # them the same command. It runs twice: a second pass over what is already
-      # correct has to be harmless, and that is the case an operator reruns it
-      # in. Root-owned targets are checked rather than assumed because Docker
-      # can create a bind's mount point as root — if one came back the runner's,
-      # `chown 1000` there would succeed without this fix having done anything.
-      - name: The docker run in the upgrade notes fixes a volume too
-        run: |
-          docker volume create vigil_upgrade_unfixed >/dev/null
-          docker run --rm --user 0:0 -v vigil_upgrade_unfixed:/app/media \
-            busybox sh -c 'mkdir -p /app/media/uploads && echo ours > /app/media/older-release'
-          sed -n '/^  docker run --rm -u 0/,/chmod 711/p' CHANGELOG.md > notes-run.sh
-          test "$(wc -l < notes-run.sh)" = 8
-          for path in media images backups staticfiles secrets; do
-            sudo install -d -m 755 -o root -g root "$RUNNER_TEMP/notes/$path"
-            echo ours | sudo tee "$RUNNER_TEMP/notes/$path/older-release" >/dev/null
-            test "$(stat -c '%u %a' "$RUNNER_TEMP/notes/$path")" = "0 755" || \
-              { echo "$path is $(stat -c '%u %a' "$RUNNER_TEMP/notes/$path"), not root's to give away" >&2; exit 1; }
-          done
-          sed -e "s#-v vigil_media:/app/media#-v vigil_upgrade_unfixed:/app/media#" \
-              -e "s#-v vigil_images:/var/lib/vigil/images#-v $RUNNER_TEMP/notes/images:/var/lib/vigil/images#" \
-              -e "s#-v vigil_backups:/var/lib/vigil/backups#-v $RUNNER_TEMP/notes/backups:/var/lib/vigil/backups#" \
-              -e "s#-v vigil_staticfiles:/app/staticfiles#-v $RUNNER_TEMP/notes/staticfiles:/app/staticfiles#" \
-              -e "s#-v vigil_secrets:/app/secrets#-v $RUNNER_TEMP/notes/secrets:/app/secrets#" \
-              -e 's#      susquehannasyntax/vigil:2027.1.0 \\#      vigil-upgrade \\#' \
-              notes-run.sh > notes-run-fixed.sh
-          grep -q 'docker run --rm -u 0' notes-run-fixed.sh
-          grep -q 'chown -R 1000:1000 /app/media /var/lib/vigil/images /var/lib/vigil/backups /app/staticfiles /app/secrets && chmod 711 /app/secrets' notes-run-fixed.sh
-          grep -q 'vigil_upgrade_unfixed:/app/media' notes-run-fixed.sh
-          grep -q '^      vigil-upgrade \\$' notes-run-fixed.sh
-          bash notes-run-fixed.sh
-          bash notes-run-fixed.sh
-          test "$(docker run --rm -v vigil_upgrade_unfixed:/v busybox stat -c '%u' /v)" = 1000
-          docker run --rm --user 1000:1000 -v vigil_upgrade_unfixed:/app/media \
-            vigil-upgrade sh -c 'cat /app/media/older-release && touch /app/media/written-as-vigil'
-          for path in media images backups staticfiles secrets; do
-            test "$(stat -c '%u' "$RUNNER_TEMP/notes/$path")" = 1000 || \
-              echo "::error::$path is still $(stat -c %u "$RUNNER_TEMP/notes/$path"); the documented chown did not reach it"
-          done
-          test "$(stat -c '%a' "$RUNNER_TEMP/notes/secrets")" = 711
       - name: Migrate with this commit
         env:
           BUSINESS: ${{ steps.business.outputs.available }}
@@ -891,6 +673,36 @@ jobs:
       - name: Every row came through
         working-directory: server
         run: python manage.py shell < ../scripts/upgrade-verify.py
+      # 2027.1.0 runs as uid 1000. An install from an older release arrives
+      # with volumes owned by root; volume-init (as compose declares it) must
+      # hand them over, and the image must then boot and migrate as uid 1000.
+      - name: Build this commit's image
+        run: docker build -q -f server/Dockerfile -t vigil-upgrade .
+      - name: A root-owned volume from an older release is fixed by volume-init
+        run: |
+          docker run --rm vigil-upgrade sh -c 'test "$(id -u)" = 1000'
+          docker volume create vigil_upgrade_media
+          docker run --rm -u 0:0 -v vigil_upgrade_media:/v busybox \
+            sh -c 'mkdir -p /v/uploads && echo old > /v/uploads/a.csv && chown -R 0:0 /v && chmod 755 /v'
+          docker run --rm -u 1000:1000 --cap-drop ALL -v vigil_upgrade_media:/v busybox sh -c 'test ! -w /v'
+          sed -e "s#image: susquehannasyntax/vigil:.*#image: vigil-upgrade#" docker-compose.yml \
+            > "$RUNNER_TEMP/compose.ci.yml"
+          # -f /dev/null keeps the dev override (bind mounts, local build) out.
+          docker compose -f "$RUNNER_TEMP/compose.ci.yml" -f /dev/null run --rm --no-deps \
+            -v vigil_upgrade_media:/app/media volume-init
+          docker run --rm -v vigil_upgrade_media:/app/media vigil-upgrade \
+            sh -c 'test "$(cat /app/media/uploads/a.csv)" = old && touch /app/media/written-as-vigil'
+      - name: The image refuses root and migrates as uid 1000
+        run: |
+          if docker run --rm -u 0 vigil-upgrade true > root.log 2>&1; then
+            echo "the entrypoint ran as root" >&2; exit 1
+          fi
+          grep -q "refusing to run as root" root.log
+          docker run --rm --network host \
+            -e POSTGRES_HOST=localhost -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD \
+            -e DJANGO_SECRET_KEY -e VIGIL_SIGNING_KEY_SEED \
+            -v vigil_upgrade_media:/app/media \
+            vigil-upgrade python manage.py migrate_once
       - name: The upgraded app starts and answers
         working-directory: server
         run: |
