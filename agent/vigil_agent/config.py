@@ -194,6 +194,11 @@ class AgentConfig:
     # monitoring only, and ignores both flags whatever they are set to.
     allow_remote_shell: bool = False
     allow_remote_desktop: bool = False
+    # The live Docker channel (dx.1). On by default, unlike the shells: a host
+    # with an engine that can be reached gets a live view of it, and only the
+    # actions its mode/allowlist already permits can be *done* through it.
+    # Anything but an explicit ``false`` in this file leaves it on.
+    allow_live_docker: bool = True
     remote_shell_user: str = "root"
     # Only 127.0.0.1 is ever dialled; this says which port to knock on there.
     remote_desktop_port: int = 3389
@@ -321,6 +326,19 @@ class AgentConfig:
     def remote_desktop_allowed(self) -> bool:
         return self.allow_remote_desktop and self.mode != "monitor"
 
+    @property
+    def live_docker_allowed(self) -> bool:
+        """Whether this host serves a live Docker session at all — reads
+        included. A monitor-mode agent still answers those, so this is the
+        config flag alone."""
+        return bool(self.allow_live_docker)
+
+    @property
+    def live_docker_mutations(self) -> bool:
+        """Whether a live Docker session may mutate anything here: monitoring
+        only keeps the reads open and the writes closed."""
+        return self.allow_live_docker and self.mode != "monitor"
+
     def task_allowed(self, action: str) -> bool:
         if action in REPROVISION_ACTIONS:
             # Checked before mode so no later branch can grant it: not
@@ -355,6 +373,25 @@ def _warn_permissions(path: Path) -> None:
             )
     except OSError:
         pass
+
+
+#: What turns the live Docker view off in agent.yml. Everything else — an
+#: absent key, a stray word, ``true`` — leaves it on (dx.1).
+LIVE_DOCKER_OFF = frozenset({"false", "no", "off", "0", "n"})
+
+
+def _live_docker_on(value) -> bool:
+    """Whether agent.yml's ``allow_live_docker`` asks for the live view.
+
+    The YAML scalars that mean no (``no``, ``off``, ``n``) are already False by
+    the time PyYAML hands them over, so both shapes are checked."""
+    if value is None or value is False:
+        return False
+    if isinstance(value, str) and value.strip().lower() in LIVE_DOCKER_OFF:
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value != 0
+    return True
 
 
 def _fallback_urls(value, server_url: str) -> list[str]:
@@ -444,6 +481,11 @@ def load_config(path: Path | None = None) -> AgentConfig:
     # and a truthy string must not open a shell on this machine.
     allow_remote_shell = raw.get("allow_remote_shell") is True
     allow_remote_desktop = raw.get("allow_remote_desktop") is True
+    # Inverted on purpose (dx.1): the live Docker view is what an operator
+    # expects to see on a host with containers, so only an explicit refusal in
+    # this file turns it off — false, "no", 0 and None included. Anything else
+    # stays on; refusing a read-only view is never the safe direction.
+    allow_live_docker = _live_docker_on(raw.get("allow_live_docker", True))
     poller = raw.get("poller") is True
     remote_shell_user = str(raw.get("remote_shell_user") or "root")
     # RDP listens on 3389 (Windows, and xrdp on Linux); a Mac's Screen Sharing
@@ -496,6 +538,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allow_reprovision=allow_reprovision,
         allow_remote_shell=allow_remote_shell,
         allow_remote_desktop=allow_remote_desktop,
+        allow_live_docker=allow_live_docker,
         poller=poller,
         remote_shell_user=remote_shell_user,
         remote_desktop_port=remote_desktop_port,

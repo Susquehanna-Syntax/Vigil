@@ -43,7 +43,7 @@ if os.name == "posix":
 #: A session never outlives this, however long both peers stay quiet. Matches
 #: the server's own hard limit (apps/remote/ws.py).
 MAX_SECONDS = 8 * 3600
-KINDS = ("shell", "container", "rdp")
+KINDS = ("shell", "container", "rdp", "docker")
 _CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 _WAKE_PATH = "/api/v1/agent/wake"
@@ -174,6 +174,8 @@ def allowed(config, kind: str) -> bool:
     """Whether this host's own config permits a session of *kind*."""
     if kind == "rdp":
         return bool(config.remote_desktop_allowed)
+    if kind == "docker":
+        return bool(config.live_docker_allowed)
     return bool(config.remote_shell_allowed)
 
 
@@ -214,7 +216,8 @@ class WakeThread(threading.Thread):
         backoff = self.retry_seconds
         while not self.is_shutdown():
             if not (self.config.remote_shell_allowed
-                    or self.config.remote_desktop_allowed):
+                    or self.config.remote_desktop_allowed
+                    or self._docker_live_here()):
                 # Not opted in: no request at all, so no evidence this agent
                 # exists for anyone watching the server.
                 if self._sleep(self.idle_poll_seconds):
@@ -234,6 +237,15 @@ class WakeThread(threading.Thread):
             quick = time.monotonic() - started < self.min_poll_seconds
             if quick and not opened and self._sleep(self.min_poll_seconds):
                 return
+
+    def _docker_live_here(self) -> bool:
+        """Live docker sessions are on by default, so only a host with an
+        engine that answers polls for them; every other host stays silent."""
+        if not self.config.live_docker_allowed:
+            return False
+        from . import engine_probe
+
+        return engine_probe.available()
 
     def _poll_once(self) -> int:
         """One long-poll; how many tickets it carried."""
@@ -266,7 +278,7 @@ class WakeThread(threading.Thread):
         if len(self._running) >= MAX_SESSIONS:
             _refuse(kind, "too many sessions")
             return
-        thread = SessionThread(self.config, body)
+        thread = SessionThread(self.config, body, get_verify_key=self.get_verify_key)
         self._running.append(thread)
         thread.start()
 
@@ -360,9 +372,11 @@ class SessionThread(threading.Thread):
     pinned server key and its nonce spent by :class:`WakeThread` — that is what
     makes it safe to hand this class a payload that came off the network."""
 
-    def __init__(self, config, ticket, ws_factory=_connect, argv=None):
+    def __init__(self, config, ticket, ws_factory=_connect, argv=None, get_verify_key=None):
         super().__init__(daemon=True, name=f"vigil-session-{ticket.get('sid')}")
         self.config = config
+        #: The pinned key ring, for a docker session's per-op signatures.
+        self.get_verify_key = get_verify_key
         self.ticket = ticket
         self.ws_factory = ws_factory
         self.argv = list(argv) if argv else None
@@ -389,6 +403,9 @@ class SessionThread(threading.Thread):
         self.reason: str | None = None
 
     def run(self) -> None:
+        if self.kind == "docker":
+            self._run_docker()
+            return
         try:
             if os.name != "posix" and self.kind == "container":
                 # No docker on Windows, and no pty to run it in if there were.
@@ -417,6 +434,40 @@ class SessionThread(threading.Thread):
             self._cleanup()
             logger.info("remote session %s closed (%s)", self.sid,
                         self.reason or "closed")
+            self._done.set()
+
+    def _run_docker(self) -> None:
+        """A live docker session (dx.1): no local process, just requests from
+        the socket answered by :class:`docker_live.DockerLive`."""
+        from .docker_live import DockerLive
+
+        live = None
+        try:
+            ws = self.ws_factory(session_url(self.config.server_url, self.sid),
+                                 self.config.agent_token)
+            self._ws = ws
+            live = DockerLive(self.config, self.ticket, ws,
+                              get_verify_key=self.get_verify_key or (lambda: None))
+            logger.info("remote session %s docker opened", self.sid)
+            deadline = time.monotonic() + MAX_SECONDS
+            while not self._stopping.is_set():
+                if time.monotonic() >= deadline:
+                    self._end("time limit")
+                    break
+                raw = ws.recv()
+                if raw is None:
+                    continue
+                if not live.handle(raw):
+                    self._end("closed")
+                    break
+        except Exception as exc:  # noqa: BLE001 - a closed socket raises websocket's own types
+            logger.debug("session %s ended: %s", self.sid, exc)
+            self._end(f"error ({type(exc).__name__})")
+        finally:
+            if live is not None:
+                live.close()
+            self._cleanup()
+            logger.info("remote session %s closed (%s)", self.sid, self.reason or "closed")
             self._done.set()
 
     # -- the local end -------------------------------------------------------

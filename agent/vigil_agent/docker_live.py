@@ -1,0 +1,980 @@
+"""The live Docker channel (dx.1): what a ``docker`` session does when it is asked.
+
+The Containers page asks for a container list and gets it in well under a second
+instead of waiting for the next check-in's snapshot. The browser never talks to
+this agent: every frame arrives over the session WebSocket the server opened with
+a signed ticket, and this module decides what happens next — under two authorities
+that deliberately do not trust each other to agree on anything.
+
+The **ticket** (checked in ``sessions.py``, before a session like this exists) is
+what authorises a *read*. It is signed by the pinned server key and bound to this
+agent's token fingerprint, so nothing between the server and here can invent one.
+
+A **mutation**, or a reveal of a container's environment values, needs more,
+because a ticket is minted once when a human opens the page and then lives as long
+as the session does — up to eight hours. Whoever holds a session could otherwise
+restart production containers at leisure without asking anyone again. So each of
+those carries its own ``auth`` block: a signature the server made over *that one
+operation*, seconds earlier, after it had checked the operator's role and logged
+the intent. It covers the op, its arguments, this session's id, this agent, a
+timestamp and a nonce — so a captured auth cannot be pointed at another operation,
+another container, another session, or another moment:
+
+    json.dumps({"sid", "agent", "op", "args", "ts", "nonce", "v": 1}, sort_keys=True)
+
+Nothing here is a new capability. A mutating op runs the *same* function the task
+path runs and passes the same local gates first — this agent's mode, and its
+action allowlist (``config.task_allowed``). A live channel that could do what a
+task could not would make every allowlist in agent.yml decorative.
+
+Frames are JSON objects, one per text message: ``{"id", "op", …}`` in;
+``{"id", "ok": true, "data"}`` or ``{"id", "ok": false, "error"}`` out; a stream
+answers with its ``stream`` id and then pushes ``{"stream", "event"}`` until
+``{"op": "cancel", "stream": id}``. A frame this module does not own — a shell's
+``out``, a ``resize`` — is left alone rather than failed.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import re
+import threading
+import time
+
+from nacl.exceptions import BadSignatureError
+
+# executor first: it imports the action modules at its end, and importing
+# actions.containers first would find executor half-initialised.
+from . import executor
+from .actions.containers import _COMPOSE_PROJECT_LABEL, _lifecycle
+from .config import AgentConfig
+from .executor import ActionOutput
+from .verify import agent_fingerprint
+
+logger = logging.getLogger("vigil.docker")
+
+#: At most this many follow streams per session: each is a thread and an open
+#: engine socket, and a page with several panels open needs five.
+MAX_STREAMS = 8
+
+#: An ``auth`` this far from now is refused. Generous about the clock skew between
+#: two machines an operator calls "the same rack", short enough that a signature
+#: copied off the wire is worthless inside a minute.
+AUTH_WINDOW_SECONDS = 60
+
+#: A follow stream sends at most this many bytes of log per second, counting what
+#: it puts on the wire — so the cap bounds what the session costs whoever reads
+#: it, which is what a cap on a socket is for. Below it an operator watching a
+#: chatty container sees every line as it appears; above it the agent would be
+#: pushing a build's entire output at a browser that cannot read faster than a
+#: human types, holding up the events that would show that container dying.
+LOG_BYTES_PER_SECOND = 1024 * 1024
+
+#: What replaces an environment value the operator has not been shown to be
+#: allowed to read. Three characters of the same width whatever hides.
+MASKED = "•••"
+
+#: The engine objects the Containers page draws, and what ``inspect`` and the
+#: event filter will accept.
+KINDS = ("container", "image", "volume", "network")
+
+#: The longest tail one ``logs`` request will fetch. A follow stream continues
+#: past it on its own; more than this belongs in a file, not a browser tab.
+MAX_TAIL = 5000
+
+#: How long a follow loop blocks waiting for the engine to write something — as
+#: opposed to how often it checks whether it should have stopped, which is
+#: ``DockerLive.poll_seconds``. A quiet container is normal and must not look
+#: like an ended stream, so this is a socket timeout and not a decision.
+READ_TIMEOUT = 30.0
+
+#: An engine name or id. It reaches the engine as a URL path segment, so it may
+#: not carry whitespace, and only an image reference may carry "/" (registry
+#: and repository paths); "." and ".." segments are refused outright so a name
+#: can never walk the URL to another engine endpoint.
+_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,255}$")
+_IMAGE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,255}$")
+
+#: Ops answered with one reply.
+READ_OPS = ("list", "inspect", "logs", "images", "volumes", "networks", "df")
+
+#: Ops answered with a stream id first and events after.
+STREAM_OPS = ("events", "stats")
+
+
+class Refused(Exception):
+    """Why an op will not be run, in words the operator should see."""
+
+
+class WrongType(TypeError):
+    """Something that is not a request at all. A ``TypeError`` so a caller's own
+    bug looks like one rather than like a refusal the operator has to be told
+    about; caught by the same handler as ``Refused`` and reported as an error."""
+
+
+class EngineFault(Exception):
+    """The engine answered something it should not have. Distinct from ``Refused``
+    because a refusal is the requester's and this one is nobody the browser asked
+    about — and because logging one loudly is how a broken host gets noticed."""
+
+
+# ---------------------------------------------------------------------------
+# Privileged ops: what each one runs, and what gates it
+# ---------------------------------------------------------------------------
+
+#: Every op that changes something, mapped to the *task* action whose function it
+#: runs — which is also the name its allowlist entry goes by. One name on both
+#: sides is what makes a single agent.yml mean one set of permissions whichever
+#: path an action arrived by.
+MUTATIONS = {
+    "start": "start_container",
+    "stop": "stop_container",
+    "restart": "restart_container",
+    "update": "update_container",
+    "recreate": "recreate_container",
+    "pull": "pull_image",
+    "remove": "remove_container",
+    "remove_image": "image_remove",
+    "remove_volume": "volume_remove",
+    "remove_network": "network_remove",
+    "prune": None,       # which of the three prune actions is the kind's business
+    "compose_up": "docker_compose_up",
+    "compose_down": "docker_compose_down",
+    # No task action of their own — one engine verb each, run through the same
+    # lifecycle helper the actions above use. Gated as a restart: a pause is a
+    # stop you can take back, a kill is a stop with no grace period.
+    "kill": "restart_container",
+    "pause": "restart_container",
+    "unpause": "restart_container",
+}
+
+#: Revealing environment values is its own privilege and gets its own signature.
+#: Not an allowlist action because nothing runs: it is a decision about how much
+#: of one container's configuration one particular human may read.
+REVEAL = "reveal_env"
+
+#: The engine verbs with no task action behind them, and the verb each is.
+_VERB_ONLY = {"kill": "kill", "pause": "pause", "unpause": "unpause"}
+
+#: ``prune`` says what to prune the way the page names it; the actions are per-kind.
+_PRUNE_ACTION = {"images": "image_prune", "volumes": "volume_prune",
+                 "networks": "network_prune"}
+
+
+def _action_for(op: str, args: dict) -> str:
+    """The task action *op* runs, which is the name its allowlist entry goes by."""
+    if op != "prune":
+        action = MUTATIONS.get(op)
+        if action is None:
+            raise Refused(f"unknown op {op!r}")
+        return action
+    kind = str(args.get("kind") or "")
+    action = _PRUNE_ACTION.get(kind)
+    if action is None:
+        raise Refused(f"prune needs one of {'/'.join(sorted(_PRUNE_ACTION))}, "
+                      f"got {kind!r}")
+    return action
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
+def auth_payload(sid: str, agent_token: str, op: str, args: dict, ts: int,
+                 nonce) -> bytes:
+    """The exact bytes a server signature covers — and so the exact bytes this
+    agent re-derives to check one. ``v`` is in the payload and not an argument
+    because it identifies the payload itself."""
+    return json.dumps({"sid": sid, "agent": agent_fingerprint(agent_token),
+                       "op": op, "args": args, "ts": ts, "nonce": nonce, "v": 1},
+                      sort_keys=True).encode()
+
+
+class _Nonces:
+    """Replay guard for one session's lifetime.
+
+    An auth is worth 60 seconds and lives no longer than the session that spent
+    it, so nothing here has to survive a restart — or outlive the socket."""
+
+    def __init__(self) -> None:
+        self._seen: set[str] = set()
+        self._lock = threading.Lock()
+
+    def use(self, nonce) -> bool:
+        """False when this nonce is not one, or has been spent before."""
+        if not isinstance(nonce, str) or not nonce:
+            return False
+        with self._lock:
+            if nonce in self._seen:
+                return False
+            self._seen.add(nonce)
+            return True
+
+
+# ---------------------------------------------------------------------------
+# Engine reads, shaped for a page rather than for docker
+# ---------------------------------------------------------------------------
+
+def _ref(value, label: str = "reference", *, image: bool = False) -> str:
+    ref = str(value or "")
+    pattern = _IMAGE_REF if image else _REF
+    if not pattern.fullmatch(ref) or any(part in ("", ".", "..") for part in ref.split("/")):
+        raise Refused(f"{label} {ref!r} is not usable")
+    return ref
+
+
+def _health_of(spec: dict) -> str:
+    """The verdict a HEALTHCHECK declared, which the summary carries only as a
+    suffix of ``Status`` and the list endpoint does not carry at all."""
+    health = (spec.get("State") or {}).get("Health") or {}
+    return str(health.get("Status") or "")
+
+
+def _summary(row: dict) -> dict:
+    """One ``/containers/json`` entry. Nothing here asks the engine again, which
+    is what lets a host with two hundred containers answer in one round trip."""
+    names = row.get("Names") or []
+    name = str(names[0]).lstrip("/") if names else str(row.get("Id") or "")[:12]
+    labels = {str(k): str(v) for k, v in (row.get("Labels") or {}).items()}
+    ports = []
+    for port in row.get("Ports") or []:
+        if not isinstance(port, dict):
+            continue
+        entry = {"private": port.get("PrivatePort"), "type": port.get("Type", "tcp")}
+        if port.get("PublicPort"):
+            entry["public"] = port.get("PublicPort")
+        ports.append(entry)
+    status = str(row.get("Status") or "")
+    health = ""
+    if "(" in status and status.endswith(")"):
+        health = status[status.rindex("(") + 1:-1]
+    return {
+        "id": str(row.get("Id") or "")[:64],
+        "name": name,
+        "image": str(row.get("Image") or ""),
+        "state": str(row.get("State") or "").lower(),
+        "status": status,
+        "health": health,
+        "created": row.get("Created"),
+        "ports": ports,
+        "labels": labels,
+        "stack": labels.get(_COMPOSE_PROJECT_LABEL, ""),
+        "service": labels.get("com.docker.compose.service", ""),
+    }
+
+
+def _env_list(spec: dict, *, reveal: bool) -> list[dict]:
+    """A container's environment as ``[{name, value}]`` — the values masked unless
+    *reveal*, which the caller has proved was signed for."""
+    out = []
+    for entry in (spec.get("Config") or {}).get("Env") or []:
+        name, _, value = str(entry).partition("=")
+        out.append({"name": name, "value": value if reveal else MASKED})
+    return out
+
+
+def _inspect_reply(kind: str, spec: dict, *, reveal: bool) -> dict:
+    """The fields a detail panel leads with, plus the engine's own object under
+    ``spec`` — because a panel shows things no summary should enumerate first."""
+    labels = {str(k): str(v) for k, v in ((spec.get("Config") or {}).get("Labels")
+                                          or spec.get("Labels") or {}).items()}
+    return {
+        "kind": kind,
+        "id": str(spec.get("Id") or "")[:64],
+        "name": str(spec.get("Name") or "").lstrip("/"),
+        "created": spec.get("Created"),
+        "labels": labels,
+        "stack": labels.get(_COMPOSE_PROJECT_LABEL, ""),
+        "service": labels.get("com.docker.compose.service", ""),
+        "state": str((spec.get("State") or {}).get("Status") or ""),
+        "health": _health_of(spec),
+        "image": str((spec.get("Config") or {}).get("Image") or ""),
+        # Only a container has an environment to protect, so only a container is
+        # asked whether the values may be shown.
+        "env": _env_list(spec, reveal=reveal) if kind == "container" else [],
+        "restart_policy": str(((spec.get("HostConfig") or {})
+                               .get("RestartPolicy") or {}).get("Name") or ""),
+        "ports": (spec.get("NetworkSettings") or {}).get("Ports") or {},
+        "mounts": spec.get("Mounts") or [],
+        "spec": spec,
+    }
+
+
+def _tail(value) -> int:
+    """The requested tail. Over the cap is refused rather than quietly rounded
+    down: whoever asked named a number and would notice a smaller answer."""
+    if value in (None, ""):
+        return MAX_TAIL
+    try:
+        tail = int(value)
+    except (TypeError, ValueError):
+        raise Refused("tail must be a number") from None
+    if not 1 <= tail <= MAX_TAIL:
+        raise Refused(f"tail must be between 1 and {MAX_TAIL}")
+    return tail
+
+
+def _network_rows(eng, rows) -> list[dict]:
+    """The network list plus which containers are on each. Only the per-network
+    inspect names them, and the page's "used by" column is the reason to pay for
+    one inspect per row instead of showing a list nobody can act on."""
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        net = dict(row)
+        name = str(row.get("Name") or "")
+        detail = {}
+        try:
+            detail = eng.get(f"/networks/{_ref(name, 'network name')}") or {}
+        except Exception as exc:  # noqa: BLE001 — one vanished network is not no networks
+            logger.debug("live inspect of network %s failed: %s", name, exc)
+        net["used_by"] = [{"id": str(cid)[:64], "name": str((c or {}).get("Name") or "")}
+                          for cid, c in (detail.get("Containers") or {}).items()]
+        out.append(net)
+    return out
+
+
+def _disk_usage(config) -> dict:
+    """``docker system df``, as the page wants it. The task path's action returns
+    its own text summary over the same engine call; that text is not what a panel
+    draws, so the payload is read back out of it rather than reimplemented."""
+    from .actions import docker_resources as resources
+
+    out = resources._docker_disk_usage({}, config)
+    return json.loads(str(out))
+
+
+def _output_payload(out) -> dict:
+    """An action's answer: its text, and whatever it declared as output — so a
+    page reading ``updated`` after a recreate need not parse prose for it."""
+    if isinstance(out, ActionOutput):
+        return {"output": str(out), **out.data}
+    return {"output": str(out)}
+
+
+# ---------------------------------------------------------------------------
+# Streams: the engine's follow endpoints
+# ---------------------------------------------------------------------------
+
+def _events_query(since, kinds) -> dict:
+    """``since`` is what lets a panel opened a minute ago catch up rather than
+    wait for something to happen. The filter is the kinds the pages draw: a
+    daemon's own reloads and an exec's start are noise there, and on a busy host
+    they are also most of what there is."""
+    query = {"since": since} if since not in (None, "") else None
+    types = [k for k in (kinds or KINDS) if k in KINDS]
+    if types:
+        query = {**(query or {}), "filters": json.dumps({"type": types})}
+    return query or {}
+
+
+class _LogStream:
+    """The engine's log frames, then the lines they hold.
+
+    Two layers because the engine gives neither of them ready-made. A non-TTY
+    container's output arrives as 8-byte-headered frames and a TTY container's
+    arrives raw; either way the bytes are not lines, a line may straddle two
+    frames, and a frame may straddle two reads.
+
+    The header is looked for where a line boundary already is (see ``take``): a
+    header mid-line means a payload that contains those eight bytes by accident,
+    and stripping them would corrupt a log line."""
+
+    def __init__(self) -> None:
+        self._frames = bytearray()
+        self._line = bytearray()
+
+    def take(self, chunk: bytes) -> list[str]:
+        self._frames += chunk
+        out = []
+        while True:
+            payload = self._frame()
+            if payload is None:
+                return out
+            self._line += payload
+            while b"\n" in self._line:
+                head = bytes(self._line[:self._line.index(b"\n")])
+                del self._line[:len(head) + 1]
+                text = head.decode("utf-8", "replace").rstrip("\r")
+                if text:
+                    out.append(text)
+
+    def finish(self) -> list[str]:
+        """Whatever a stream held without a final newline — the last line before
+        a container was killed rarely has one."""
+        out = []
+        while True:
+            payload = self._frame()
+            if payload is None:
+                break
+            self._line += payload
+        if self._line:
+            text = bytes(self._line).decode("utf-8", "replace").rstrip("\r")
+            del self._line[:]
+            if text:
+                out.append(text)
+        return out
+
+    def _frame(self) -> bytes | None:
+        """One demultiplexed frame, or None when there is not a whole one yet."""
+        buf = self._frames
+        if len(buf) < 8:
+            # A TTY stream needs 8 bytes before it can be told from an empty
+            # read; holding back that much costs a frame at most.
+            return None
+        if buf[0] in (0, 1, 2) and bytes(buf[1:4]) == b"\x00\x00\x00":
+            size = int.from_bytes(bytes(buf[4:8]), "big")
+            if len(buf) < 8 + size:
+                return None
+            payload = bytes(buf[8:8 + size])
+            del buf[:8 + size]
+            return payload
+        # Not multiplexed: what is buffered is the payload. It may be a partial
+        # line, which ``self._line`` is there to keep whole.
+        payload = bytes(buf)
+        del buf[:]
+        return payload
+
+
+def _log_row(line: str, timestamps: bool) -> dict:
+    """One log line. With ``timestamps`` the engine prefixes a unix time to it,
+    and the page needs the two apart to place the line on a timeline."""
+    if not timestamps:
+        return {"line": line}
+    stamp, _, rest = line.partition(" ")
+    try:
+        return {"ts": float(stamp), "line": rest or line}
+    except ValueError:
+        return {"line": line}
+
+
+def _event_row(line: str) -> dict | None:
+    """One engine event. The four kinds the pages know about only; anything else
+    is a daemon's business and stays on this machine."""
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(row, dict):
+        return None
+    actor = row.get("Actor") or {}
+    attributes = actor.get("Attributes") or {}
+    kind = str(row.get("Type") or "")
+    if kind not in KINDS:
+        return None
+    return {"id": str(actor.get("ID") or "")[:64], "type": kind,
+            "action": str(row.get("Action") or ""),
+            "name": str(attributes.get("name") or ""),
+            "ts": row.get("time"), "status": str(row.get("status") or ""),
+            "attributes": {str(k): str(v) for k, v in attributes.items()}}
+
+
+def _stats_row(line: str, name: str, container_id: str) -> dict | None:
+    """One ``/stats`` sample: the figures a card shows, computed the way the CLI
+    computes them. Streaming rather than one-shot polling is what keeps the CPU
+    percentage a delta between two instants instead of a container's whole life."""
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(row, dict):
+        return None
+    out: dict = {"id": container_id, "name": name}
+    cpu, prior_cpu = row.get("cpu_stats") or {}, row.get("precpu_stats") or {}
+    total = (cpu.get("cpu_usage") or {}).get("total_usage")
+    prior = (prior_cpu.get("cpu_usage") or {}).get("total_usage")
+    system, prior_system = cpu.get("system_cpu_usage"), prior_cpu.get("system_cpu_usage")
+    if None not in (total, prior, system, prior_system) and system > prior_system:
+        cpus = cpu.get("online_cpus") or len(
+            (cpu.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
+        if total >= prior:
+            out["cpu_percent"] = round((total - prior) / (system - prior_system)
+                                       * cpus * 100.0, 2)
+    mem = row.get("memory_stats") or {}
+    usage, limit = mem.get("usage"), mem.get("limit")
+    cache = (mem.get("stats") or {}).get("inactive_file") or mem.get("cache") or 0
+    if isinstance(usage, int):
+        real = max(usage - cache, 0)
+        out["mem_usage_bytes"] = real
+        if limit:
+            out["mem_limit_bytes"] = limit
+            out["mem_percent"] = round(real / limit * 100.0, 2)
+    nets = row.get("networks") or {}
+    if isinstance(nets, dict):
+        out["net_rx_bytes"] = sum(int((n or {}).get("rx_bytes") or 0)
+                                  for n in nets.values())
+        out["net_tx_bytes"] = sum(int((n or {}).get("tx_bytes") or 0)
+                                  for n in nets.values())
+    reads = writes = 0
+    for entry in ((row.get("blkio_stats") or {}).get("io_service_bytes_recursive") or []):
+        if not isinstance(entry, dict):
+            continue
+        operation = str(entry.get("op") or "").lower()
+        value = int(entry.get("value") or 0)
+        if operation == "read":
+            reads += value
+        elif operation == "write":
+            writes += value
+    out["blk_read_bytes"] = reads
+    out["blk_write_bytes"] = writes
+    return out
+
+
+#: A frame that was dropped still costs a message to say so. This is roughly what
+#: one line's reply costs on the wire — its JSON envelope, quoting and all — added
+#: to every line counted against ``LOG_BYTES_PER_SECOND``, so the cap bounds the
+#: bytes this session actually puts out rather than the bytes it happened to read.
+_LOG_FRAME_OVERHEAD = 48
+
+
+class _Budget:
+    """Bytes allowed per second, refilled as the clock moves."""
+
+    def __init__(self, per_second: float, clock):
+        self.per_second = per_second
+        self.clock = clock
+        self.used = 0.0
+        self.since = clock()
+
+    def take(self, count: int) -> bool:
+        """False (and unchanged) when this much would go over the second's share."""
+        now = self.clock()
+        self.used = max(0.0, self.used - (now - self.since) * self.per_second)
+        self.since = now
+        if self.used + count > self.per_second:
+            return False
+        self.used += count
+        return True
+
+
+# ---------------------------------------------------------------------------
+# The session
+# ---------------------------------------------------------------------------
+
+#: How the engine's follow endpoints are read: big enough that a burst of log
+#: lines arrives as one event to forward rather than forty small ones, small
+#: enough that nothing a single container prints in a second waits on a buffer.
+STREAM_CHUNK = 4096
+
+
+class DockerLive:
+    """One live docker session: dispatch what arrives, keep its streams alive,
+    and leave nothing running behind it.
+
+    The session's pump (``sessions.SessionThread``) owns the socket; this class
+    only ever writes to it. The engine is resolved once for the session: whoever
+    opened a live view has already been told whether this host runs one, and
+    re-discovering it per request would put a ``/_ping`` in front of every panel."""
+
+    def __init__(self, config: AgentConfig, ticket: dict, ws, *, get_verify_key,
+                 engine=None, poll_seconds: float = 0.5, idle_rounds: int | None = 2,
+                 stats_seconds: float = 2.0, read_timeout: float = READ_TIMEOUT):
+        self.config = config
+        self.sid = str(ticket.get("sid") or "")
+        self._ws = ws
+        self._get_verify_key = get_verify_key
+        #: How often a follow loop looks at its cancel event. The engine's socket
+        #: is what does the real waiting, so this only bounds how long a stream
+        #: that should be dead lingers before it notices.
+        self.poll_seconds = poll_seconds
+        #: Consecutive empty reads that mean a stream ended rather than went
+        #: quiet. None means "never": follow it until it is cancelled.
+        self.idle_rounds = idle_rounds
+        #: The conventions' sampling interval for ``stats``, kept where a reader
+        # (and a test) can point at it rather than have to infer it.
+        self.stats_seconds = stats_seconds
+        self.read_timeout = read_timeout
+        #: Swappable so a rate limit can be proved against a moved clock.
+        self.clock = time.monotonic
+        self._engine = engine
+        self._streams: dict[str, threading.Event] = {}
+        self._stream_lock = threading.Lock()
+        self._next_stream = 0
+        self._nonces = _Nonces()
+        # Stream threads and the pump all write to one WebSocket.
+        self._send_lock = threading.Lock()
+        #: Set by the session's pump when the peer goes away. Every follow loop
+        #: checks it as well as its own cancel event: a socket that has gone must
+        #: not leave a thread reading an engine nobody is listening to.
+        self.stop = threading.Event()
+
+    # ── the pump's side ─────────────────────────────────────────────────────
+
+    def handle(self, raw) -> bool:
+        """Answer one frame. False when the frame ends the session.
+
+        Never raises for a frame it cannot make sense of: this is a network's
+        input, and a malformed message is ordinary. Returning True keeps the
+        session alive; only an explicit close ends it."""
+        try:
+            request = json.loads(raw) if isinstance(raw, str) else raw
+        except (ValueError, TypeError) as exc:
+            logger.debug("docker session %s ignored a frame: %s", self.sid, exc)
+            return True
+        if not isinstance(request, dict):
+            return True
+        if request.get("t") is not None:
+            # A frame of the session's other vocabulary: close ends it, and
+            # anything else is not this channel's to answer or to fail.
+            return str(request.get("t")) != "close"
+        if request.get("op") == "cancel":
+            self._cancel(request.get("id"), request.get("stream"))
+            return True
+        self._dispatch(request)
+        return True
+
+    def close(self) -> None:
+        """Stop every stream. The session calls this on its way out, however it
+        got there; a follow thread left reading is a leak of both a thread and an
+        engine socket."""
+        self.stop.set()
+        with self._stream_lock:
+            stopping = list(self._streams.values())
+            self._streams.clear()
+        for stop in stopping:
+            stop.set()
+
+    # ── dispatch ────────────────────────────────────────────────────────────
+
+    def _dispatch(self, request: dict) -> None:
+        request_id = request.get("id")
+        if not isinstance(request_id, int):
+            # Nothing to reply against, and guessing an id would answer someone
+            # else's outstanding request.
+            logger.debug("docker session %s dropped a request with no usable id",
+                         self.sid)
+            return
+        op = str(request.get("op") or "")
+        try:
+            if op in STREAM_OPS:
+                self._start_stream(request_id, op, request)
+            elif op in READ_OPS:
+                self._read(request_id, op, request)
+            elif op in MUTATIONS:
+                self._mutate(request_id, op, request)
+            else:
+                self._error(request_id, f"unknown op {op!r}")
+        except (Refused, WrongType) as exc:
+            self._error(request_id, str(exc))
+        # An EngineFault falls through with the rest deliberately. To whoever
+        # asked, a host whose engine answered nonsense and an agent that broke
+        # internally are the same news — "it did not happen" — and separating them
+        # in the log would only invite a reader to treat one as routine. It stays a
+        # named type so a caller can single it out if that ever changes, which an
+        # isinstance check on RuntimeError would not allow.
+        except Exception as exc:  # noqa: BLE001 — one failed request must not end a session
+            logger.info("docker session %s op %s failed: %s", self.sid, op, exc)
+            self._error(request_id, str(exc) or type(exc).__name__)
+
+    def _client(self):
+        if self._engine is None:
+            # The same engine the task actions use, found the same way: rootful
+            # before rootless, monitor-mode proxy included.
+            self._engine = executor._engine()
+        return self._engine
+
+    # ── reads ───────────────────────────────────────────────────────────────
+
+    def _read(self, request_id: int, op: str, request: dict) -> None:
+        if op == "list":
+            rows = self._client().get("/containers/json", query={"all": "1"})
+            if not isinstance(rows, list):
+                # An engine that answers nothing is not an engine with no
+                # containers: the page would draw an empty fleet.
+                raise RuntimeError("the engine did not answer the container list")
+            self._reply(request_id, [_summary(row) for row in rows])
+            return
+        if op == "inspect":
+            self._inspect(request_id, request)
+            return
+        if op == "logs":
+            self._logs(request_id, request)
+            return
+        if op == "images":
+            self._reply(request_id, self._client().get("/images/json") or [])
+            return
+        if op == "volumes":
+            payload = self._client().get("/volumes") or {}
+            self._reply(request_id, payload.get("Volumes") or [])
+            return
+        if op == "networks":
+            eng = self._client()
+            self._reply(request_id, _network_rows(eng, eng.get("/networks")))
+            return
+        if op == "df":
+            self._reply(request_id, _disk_usage(self.config))
+            return
+        raise Refused(f"unknown op {op!r}")
+
+    def _inspect(self, request_id: int, request: dict) -> None:
+        kind = str(request.get("kind") or "container")
+        if kind not in KINDS:
+            raise Refused(f"inspect needs kind of {'|'.join(KINDS)}")
+        ref = _ref(request.get("ref"), f"{kind} name", image=kind == "image")
+        reveal = self._may_reveal(request, {"kind": kind, "ref": ref})
+        path = {"container": f"/containers/{ref}/json", "image": f"/images/{ref}/json",
+                "volume": f"/volumes/{ref}", "network": f"/networks/{ref}"}[kind]
+        spec = self._client().get(path)
+        if not isinstance(spec, dict):
+            # Not "no such thing" — the engine answered, and answered with a list
+            # or null where one object belongs. That is its fault, not the
+            # requester's, so it is an error rather than a refusal.
+            raise EngineFault(f"the engine gave no {kind} for {ref!r}")
+        self._reply(request_id, _inspect_reply(kind, spec, reveal=reveal))
+
+    def _may_reveal(self, request: dict, args: dict) -> bool:
+        """Whether to show a container's environment values.
+
+        Anything wrong about the claim — no auth, another key's signature, an auth
+        aimed at a different container or session, a spent nonce — answers "masked"
+        rather than an error. A request that merely asked is a legitimate one, and
+        the difference between the two would tell whoever sent it something about
+        this agent's state that it has no need to know."""
+        if not request.get("reveal_env"):
+            return False
+        try:
+            self._verify_auth(request.get("auth"), REVEAL, args)
+        except (Refused, WrongType) as exc:
+            logger.info("docker session %s kept the environment masked: %s",
+                        self.sid, exc)
+            return False
+        return True
+
+    def _logs(self, request_id: int, request: dict) -> None:
+        tail = _tail(request.get("tail"))
+        target = _ref(request.get("target") or request.get("container"),
+                      "container name")
+        since = request.get("since")
+        timestamps = bool(request.get("timestamps"))
+        if request.get("follow"):
+            # The reader, not its events: the engine call belongs to the thread
+            # that will read it, so nothing is opened until that thread asks.
+            self._open_stream(request_id, lambda stop: self._follow_logs(
+                target, tail, since, timestamps))
+            return
+        from .actions.logs import fetch
+
+        self._reply(request_id, {"lines": fetch(target, tail=tail, since=since)})
+
+    # ── privileged ops ──────────────────────────────────────────────────────
+
+    def _mutate(self, request_id: int, op: str, request: dict) -> None:
+        args = request.get("args")
+        if not isinstance(args, dict):
+            raise WrongType(f"{op} needs its arguments as an object")
+        # The action's name first: it is what the signature has to have been made
+        # for, and what the allowlist entry is called. Resolving it before
+        # verifying means a prune of an unknown kind cannot be probed either.
+        action = _action_for(op, args)
+        self._verify_auth(request.get("auth"), op, args)
+        if not self.config.live_docker_mutations:
+            raise Refused(f"{op} is refused while this agent only monitors")
+        if not self.config.task_allowed(action):
+            raise Refused(f"this host's allowlist does not permit {action}")
+        out = self._run_action(op, action, args)
+        self._reply(request_id, _output_payload(out))
+
+    def _run_action(self, op: str, action: str, args: dict):
+        """Run *action* through the task path's own entry point
+        (``executor.execute_action``: allowlist check, then the same handler a
+        task runs), or the containers lifecycle helper for the three engine verbs
+        that have no task action of their own."""
+        if op in _VERB_ONLY:
+            return _lifecycle(args, _VERB_ONLY[op])
+        try:
+            return executor.execute_action(action, dict(args), self.config)
+        except ValueError as exc:
+            raise Refused(str(exc)) from exc
+
+    def _verify_auth(self, auth, op: str, args: dict) -> None:
+        """Every reason this auth does not authorise *op*, right now.
+
+        The signature is checked before the nonce is spent: an unverified blob of
+        bytes must not be able to occupy a nonce that a real auth will need."""
+        if not isinstance(auth, dict):
+            # Not "no auth" — the shape of a request is the caller's bug, and an
+            # operator cannot fix it. Same answer to whoever sent it, though: this
+            # op needs a signature, and what arrived was not one.
+            raise WrongType(f"{op} needs its auth as an object")
+        ts, nonce, signature = auth.get("ts"), auth.get("nonce"), auth.get("sig")
+        if not isinstance(ts, int) or isinstance(ts, bool):
+            raise WrongType("auth has no usable timestamp")
+        if not isinstance(signature, str) or not signature:
+            # An op with no signature is the common case — a browser that has not
+            # been given one yet — so this one is worded for an operator.
+            raise Refused(f"{op} needs a signed auth")
+        if abs(time.time() - float(ts)) > AUTH_WINDOW_SECONDS:
+            raise Refused(f"auth is too old or from too far ahead "
+                          f"(more than {AUTH_WINDOW_SECONDS}s from now)")
+        key = self._get_verify_key()
+        if key is None:
+            raise Refused("no pinned server key")
+        payload = auth_payload(self.sid, self.config.agent_token, op, args, ts, nonce)
+        try:
+            key.verify(payload, base64.b64decode(signature, validate=True))
+        except (BadSignatureError, ValueError, TypeError) as exc:
+            raise Refused("auth signature does not verify") from exc
+        if not self._nonces.use(nonce):
+            raise Refused("auth nonce was already used in this session")
+
+    # ── streams ─────────────────────────────────────────────────────────────
+
+    def _start_stream(self, request_id: int, op: str, request: dict) -> None:
+        if op == "events":
+            self._open_stream(request_id, lambda stop: self._follow_events(
+                request.get("since"), request.get("kinds")))
+            return
+        target = _ref(request.get("target") or request.get("container"),
+                      "container name")
+        self._open_stream(request_id, lambda stop: self._follow_stats(target))
+
+    def _open_stream(self, request_id: int, reader) -> None:
+        """Hand the caller a stream id and start pushing events against it.
+
+        *reader* is called with its cancel event on the stream's own thread, so
+        the engine socket it opens belongs to the thread that reads it — which is
+        what lets a close there be the thing that unsubscribes us."""
+        stop = threading.Event()
+        with self._stream_lock:
+            if len(self._streams) >= MAX_STREAMS:
+                raise Refused(f"this session already has its {MAX_STREAMS} streams")
+            self._next_stream += 1
+            stream_id = f"s{self._next_stream}"
+            self._streams[stream_id] = stop
+        thread = threading.Thread(target=self._pump_stream,
+                                  args=(stream_id, stop, reader),
+                                  daemon=True, name=f"vigil-docker-{stream_id}")
+        try:
+            thread.start()
+        except RuntimeError as exc:       # nothing to start a thread on any more
+            with self._stream_lock:
+                self._streams.pop(stream_id, None)
+            raise Refused(f"cannot start a stream: {exc}") from exc
+        self._send({"id": request_id, "ok": True, "stream": stream_id})
+
+    def _pump_stream(self, stream_id: str, stop: threading.Event, reader) -> None:
+        """Push one stream's events until it ends, is cancelled, or breaks.
+
+        *reader* is a function of the stop event and yields events — it opens its
+        engine call only when called, so the socket belongs to this thread; that
+        is also what makes it cancellable, since closing the generator below is
+        what closes the socket and tells the daemon this reader has gone.
+
+        Nothing here waits between one event and the next: the socket read does
+        all the waiting, so a cancel lands as soon as the engine has something to
+        say."""
+        try:
+            for event in reader(stop):
+                if stop.is_set() or self.stop.is_set():
+                    break
+                self._send({"stream": stream_id, "event": event})
+        except Exception as exc:  # noqa: BLE001 — reported once, then the slot is free
+            logger.info("docker session %s stream %s ended: %s", self.sid, stream_id, exc)
+            self._send({"ok": False, "stream": stream_id, "error": str(exc)})
+        finally:
+            with self._stream_lock:
+                self._streams.pop(stream_id, None)
+
+    def _follow(self, path: str, query: dict):
+        """Open one engine follow stream. Yields the response object; leaving the
+        block closes it, and so does the engine erroring on the way in."""
+        return self._client().stream("GET", path, query=query,
+                                     timeout=self.read_timeout)
+
+    def _lines(self, resp):
+        """The newline-delimited JSON of ``/events`` and of a streaming
+        ``/stats``, one object at a time. Both are plain line streams — unlike a
+        log, the engine does not frame them."""
+        pending = bytearray()
+        while True:
+            chunk = resp.read(STREAM_CHUNK)
+            if not chunk:
+                return
+            pending += chunk
+            while b"\n" in pending:
+                index = pending.index(b"\n")
+                text = bytes(pending[:index]).decode("utf-8", "replace").strip()
+                del pending[:index + 1]
+                if text:
+                    yield text
+
+    def _follow_events(self, since, kinds):
+        with self._follow("/events", _events_query(since, kinds)) as resp:
+            for line in self._lines(resp):
+                event = _event_row(line)
+                if event is not None:
+                    yield event
+
+    def _follow_stats(self, target: str):
+        # One inspect per stream, not per sample: the card wants the container's
+        # id and a name it can key its DOM on, and neither changes while we watch.
+        spec = self._client().get(f"/containers/{target}/json") or {}
+        container_id = str(spec.get("Id") or "")[:64]
+        with self._follow(f"/containers/{target}/stats", {}) as resp:
+            for line in self._lines(resp):
+                row = _stats_row(line, target, container_id)
+                if row is not None:
+                    yield row
+
+    def _follow_logs(self, target: str, tail: int, since, timestamps: bool):
+        """Follow a container's log, capped at ``LOG_BYTES_PER_SECOND``.
+
+        The cap drops lines rather than slowing the reader down; see
+        ``LOG_BYTES_PER_SECOND`` for why dropping is the kinder half of that."""
+        budget = _Budget(LOG_BYTES_PER_SECOND, self.clock)
+        dropped = 0
+        log = _LogStream()
+        query = {"stdout": "1", "stderr": "1", "tail": str(tail), "since": since,
+                 "timestamps": "1" if timestamps else None, "follow": "1"}
+        with self._follow(f"/containers/{target}/logs", query) as resp:
+            while True:
+                chunk = resp.read(STREAM_CHUNK)
+                lines = log.take(chunk) if chunk else log.finish()
+                if not chunk and not lines:
+                    return
+                for text in lines:
+                    # Counted as it goes out, at the length it will have on the
+                    # wire: the cap bounds what this session costs whoever reads
+                    # it, and a JSON quote is part of that cost.
+                    if not budget.take(len(text) + _LOG_FRAME_OVERHEAD):
+                        dropped += 1
+                        yield {"dropped": dropped}
+                        continue
+                    if dropped:
+                        # One marker per run of drops — enough to explain a gap,
+                        # not one frame for every line lost inside it.
+                        dropped = 0
+                    yield _log_row(text, timestamps)
+
+    # ── replies ─────────────────────────────────────────────────────────────
+
+    def _cancel(self, request_id, stream_id) -> None:
+        with self._stream_lock:
+            stop = self._streams.pop(str(stream_id), None) if stream_id else None
+        if stop is None:
+            # No slot to free: the reply says so rather than pretending, since a
+            # page that believes it cancelled will not cancel again.
+            self._reply(request_id, {"cancelled": False})
+            return
+        stop.set()
+        self._reply(request_id, {"cancelled": True})
+
+    def _reply(self, request_id, data) -> None:
+        if isinstance(request_id, int):
+            self._send({"id": request_id, "ok": True, "data": data})
+
+    def _error(self, request_id, message: str) -> None:
+        if isinstance(request_id, int):
+            self._send({"id": request_id, "ok": False, "error": message})
+
+    def _send(self, payload: dict) -> None:
+        try:
+            with self._send_lock:
+                self._ws.send(json.dumps(payload))
+        except Exception as exc:  # noqa: BLE001 - websocket raises its own types too
+            # The server went away. The session's pump notices and shuts this
+            # down; a stream thread should not die making noise about it.
+            logger.debug("docker session %s could not send: %s", self.sid, exc)

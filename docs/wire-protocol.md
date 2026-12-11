@@ -235,6 +235,45 @@ server starts presenting it. The `"type"` field keeps a rotation statement from
 being mistaken for anything else the task key signs (tasks, relay lists, session
 tickets), which never carry a `type`.
 
+### Live docker sessions (`docker_live`, 2027.1)
+
+An agent advertises `docker_live` when `allow_live_docker` is on (the default)
+and a container engine answers `/_ping` (probed at most every 10 minutes, never
+blocking a check-in more than 2 s). The server may then open a remote session of
+kind `docker` through the usual wake ticket. Only such hosts poll the wake
+endpoint for it.
+
+Frames are JSON text, one object each: `{"id": <int>, "op": <name>, ...}` in;
+`{"id", "ok": true, "data"}` or `{"id", "ok": false, "error"}` out. A stream op
+answers `{"id", "ok": true, "stream": "sN"}` and then pushes
+`{"stream", "event"}` until `{"op": "cancel", "stream": "sN"}`; at most 8 streams
+per session.
+
+- Reads, allowed by the ticket alone: `list`, `inspect` (container, image,
+  volume, network; environment values shown as `•••`), `logs` (tail up to 5000,
+  optional follow stream capped at 1 MiB/s with `{"dropped": n}` markers),
+  `images`, `volumes`, `networks` (with `used_by`), `df`, and the streams
+  `events` and `stats`.
+- Mutations (`start`, `stop`, `restart`, `kill`, `pause`, `unpause`, `remove`,
+  `pull`, `recreate`, `update`, `prune`, `remove_image`, `remove_volume`,
+  `remove_network`, `compose_up`, `compose_down`) and `inspect` with
+  `reveal_env: true` need `"auth": {"ts", "nonce", "sig"}`: the server's task key
+  signing
+
+  ```
+  json.dumps({"sid", "agent": <sha256 of the agent token>, "op", "args", "ts", "nonce", "v": 1}, sort_keys=True)
+  ```
+
+  where `ts` is integer unix seconds (refused beyond 60 s), the nonce is
+  single-use per session, and for `reveal_env` the args are
+  `{"kind", "ref"}`. A mutation then passes the same gates as a task: monitor
+  mode refuses it, and it runs through `executor.execute_action` under its task
+  action name (`restart_container`, `image_prune`, `docker_compose_up`, ...), so
+  the host's allowlist applies. `kill`, `pause` and `unpause` are gated as
+  `restart_container`. A bad reveal claim keeps the values masked.
+- Names travel as URL segments: no whitespace, no `.` or `..` segments, and `/`
+  only in image references.
+
 ## 5. Expression language
 
 A step's `when:` guard is a small Python-style expression the agent evaluates
