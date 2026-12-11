@@ -48,14 +48,13 @@ RUN apt-get update && \
 
 # Gunicorn and every request it serves ran as UID 0, so a code-execution bug in
 # the web app was an immediate root shell in a container that also mounts the
-# shared images volume. The process drops to this user at the end of the
-# entrypoint.
+# shared images volume. The image runs as this user throughout; there is no
+# root branch anywhere left in it.
 #
-# Not a `USER` directive: the entrypoint has to chown the mounted volumes
-# first, and on an existing install those volumes are owned by root because
-# every previous version ran as root. A USER line would leave an upgraded
-# install unable to write its own media and image directories, which is a
-# worse failure than the one being fixed.
+# Mounted volumes are the one thing that cannot be fixed here: on an existing
+# install they are owned by root because every previous version ran as root.
+# The `volume-init` service in docker-compose.yml chowns them once, before any
+# app container starts (issue #69 — a deliberate 2027 breaking change).
 RUN groupadd --system --gid 1000 vigil && \
     useradd --system --uid 1000 --gid vigil --home-dir /app --shell /usr/sbin/nologin vigil
 
@@ -116,6 +115,30 @@ RUN if [ ! -f /app/agent_dist/VERSION ]; then \
 # served last release's scripts from a cache (settings.py, STORAGES).
 ENV VIGIL_HASHED_STATIC=1
 RUN VIGIL_SKIP_STARTUP_CHECKS=1 python manage.py collectstatic --noinput
+
+# The app writes these at runtime — uploads, extracted ISO trees, nightly
+# backups, and whitenoise's compressed-static sidecar files beside the static
+# trees (whitenoise.storage.CompressedManifestStaticFilesStorage writes a
+# .br/.gz sibling for every file collectstatic produced). A brand-new named
+# volume inherits this directory's ownership at mount time, so uid 1000 owns
+# its own data on a fresh install. On an upgrade the volume is still root's;
+# `volume-init` in docker-compose.yml fixes that before anything starts.
+# /app/secrets is created empty because a mounted volume needs a mount point,
+# but is not chowned here: that would make a fresh secrets volume owned by
+# uid 1000, and the (root) secrets service could then no longer chown a
+# generated secret to vigil — only root can change an owner. volume-init does
+# that chown instead, so a new install has exactly the ownership an upgraded
+# one gets.
+#
+# /app/agent_dist deliberately stays root-owned: the app never writes there,
+# and read-only-to-vigil binaries mean a webshell cannot swap what every host
+# downloads.
+RUN mkdir -p /app/media /var/lib/vigil/images /var/lib/vigil/backups /app/staticfiles /app/secrets && \
+    chown -R vigil:vigil /app/media /var/lib/vigil/images /var/lib/vigil/backups /app/staticfiles
+
+# Every container from this image runs as uid 1000 (issue #69). The entrypoint
+# refuses to run any other way.
+USER vigil
 
 EXPOSE 8000
 

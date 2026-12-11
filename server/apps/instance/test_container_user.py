@@ -66,7 +66,8 @@ class DockerfileUserTests(SimpleTestCase):
 
     def test_the_image_switches_to_vigil(self):
         user_lines = [
-            line.strip() for line in self.text.splitlines()
+            line.strip()
+            for line in self.text.splitlines()
             if line.strip().upper().startswith("USER ")
         ]
         self.assertEqual(user_lines, ["USER vigil"])
@@ -77,8 +78,10 @@ class DockerfileUserTests(SimpleTestCase):
         self.assertIn("RUN", self.instrs)
         self.assertIn("ENTRYPOINT", self.instrs)
         self.assertIn("USER", self.instrs)
-        self.assertGreater(self.instrs.index("USER"), len(self.instrs) - 1
-                           - self.instrs[::-1].index("RUN"))
+        self.assertGreater(
+            self.instrs.index("USER"),
+            len(self.instrs) - 1 - self.instrs[::-1].index("RUN"),
+        )
         self.assertLess(self.instrs.index("USER"), self.instrs.index("ENTRYPOINT"))
 
     def test_gosu_is_gone(self):
@@ -90,8 +93,11 @@ class DockerfileUserTests(SimpleTestCase):
         """A fresh named volume inherits the ownership of the image directory
         it first mounts, so the build must create and chown them — an upgrade
         path exists too (volume-init), but a new install must not need it."""
-        blocks = [b for b in self.text.split("\nRUN ")
-                  if "chown -R vigil:vigil" in b.split("\n\n")[0]]
+        blocks = [
+            b
+            for b in self.text.split("\nRUN ")
+            if "chown -R vigil:vigil" in b.split("\n\n")[0]
+        ]
         self.assertTrue(blocks, "no build-time chown of the writable dirs")
         block = blocks[0].split("\n\n")[0]
         self.assertIn("mkdir -p", block)
@@ -118,11 +124,17 @@ class EntrypointTests(SimpleTestCase):
         self.assertIn("volume-init", self.text)
 
     def test_no_chown_loop_remains(self):
-        self.assertNotIn("chown", self.text)
+        """The word may appear only in the comment that says volume-init does
+        the job now — there is no chown left to execute as vigil."""
+        code = [
+            line for line in self.text.splitlines() if not line.lstrip().startswith("#")
+        ]
+        self.assertNotIn("chown", "\n".join(code))
 
     def test_the_script_is_syntactically_valid_sh(self):
-        result = subprocess.run(["sh", "-n", str(ENTRYPOINT)],
-                                capture_output=True, text=True)
+        result = subprocess.run(
+            ["sh", "-n", str(ENTRYPOINT)], capture_output=True, text=True, check=False
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
@@ -138,9 +150,11 @@ class ComposeVolumeInitTests(SimpleTestCase):
         self.assertEqual(init["entrypoint"], ["sh", "-c"])
 
     def test_volume_init_fixes_the_app_ownership(self):
-        command = " ".join(self.services["volume-init"]["command"]) \
-            if isinstance(self.services["volume-init"]["command"], list) \
+        command = (
+            " ".join(self.services["volume-init"]["command"])
+            if isinstance(self.services["volume-init"]["command"], list)
             else self.services["volume-init"]["command"]
+        )
         self.assertIn("chown -R 1000:1000", command)
         for path in WRITABLE_PATHS:
             self.assertIn(path, command)
@@ -161,8 +175,11 @@ class ComposeVolumeInitTests(SimpleTestCase):
         for name in APP_SERVICES:
             depends = self.services[name]["depends_on"]
             self.assertIn("volume-init", depends, name)
-            self.assertEqual(depends["volume-init"]["condition"],
-                             "service_completed_successfully", name)
+            self.assertEqual(
+                depends["volume-init"]["condition"],
+                "service_completed_successfully",
+                name,
+            )
 
     def test_secrets_service_waits_for_volume_init_too(self):
         """It creates files in the secrets volume, so a root-owned volume from
@@ -170,8 +187,9 @@ class ComposeVolumeInitTests(SimpleTestCase):
         chown of the generated secrets to uid 1000 keeps working."""
         depends = self.services["secrets"]["depends_on"]
         self.assertIn("volume-init", depends)
-        self.assertEqual(depends["volume-init"]["condition"],
-                         "service_completed_successfully")
+        self.assertEqual(
+            depends["volume-init"]["condition"], "service_completed_successfully"
+        )
         self.assertEqual(self.services["secrets"]["user"], "0:0")
 
     def test_only_the_database_and_redis_stay_untouched(self):

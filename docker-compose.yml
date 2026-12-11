@@ -11,6 +11,10 @@
 # the values in its .env are adopted, and an existing database made with
 # the old default password keeps it, with a warning in the secrets log).
 #
+# The application containers run as uid 1000. Volumes left owned by root by an
+# older release are fixed by the `volume-init` service, which runs first; it
+# is a no-op on a new install.
+#
 # Optional:
 #   POSTGRES_DB            — default: vigil
 #   POSTGRES_USER          — default: vigil
@@ -29,11 +33,43 @@
 # (server/vigil/test_compose_pins.py keeps it equal to VIGIL_VERSION).
 
 services:
+  # Fixes the ownership of every volume the application writes, once, before
+  # an app container starts. The image itself runs as uid 1000 (issue #69),
+  # and volumes left owned by root on an install from an older release would
+  # otherwise be unwritable — a fresh volume inherits the image's ownership at
+  # creation, so this only ever has work to do on an upgrade. Re-running it is
+  # cheap and safe: chown -R over already-correct files changes nothing.
+  volume-init:
+    image: susquehannasyntax/vigil:2026.17.0
+    user: "0:0"
+    restart: "no"
+    entrypoint: ["sh", "-c"]
+    # The 0711 bootsecrets.ensure() sets with chmod(2) on every boot: the
+    # directory is the volume root both postgres and vigil reach their secret
+    # files through, so it needs execute-for-others but must not be listable.
+    # An upgrade volume can carry an older mode, and chown alone does not fix it.
+    command: >-
+      chown -R 1000:1000 /app/media /var/lib/vigil/images
+      /var/lib/vigil/backups /app/staticfiles /app/secrets &&
+      chmod 711 /app/secrets
+    volumes:
+      - media:/app/media
+      - rdp-recordings:/app/media/recordings/rdp
+      - images:/var/lib/vigil/images
+      - backups:/var/lib/vigil/backups
+      - secrets:/app/secrets
+
   # Makes DJANGO_SECRET_KEY, VIGIL_SIGNING_KEY_SEED and the database password
   # on first boot and keeps them in the secrets volume. A value set in .env
   # wins, and is kept there too, so removing it later changes nothing.
+  #
+  # Stays root on purpose: after generating a secret it chowns the private ones
+  # to vigil (see bootsecrets.ensure's owner argument), which only root can do
+  # on a secrets volume an older release left owned by root. It runs after
+  # volume-init, so that volume is already writable either way.
   secrets:
     image: susquehannasyntax/vigil:2026.17.0
+    user: "0:0"
     restart: "no"
     entrypoint: ["python", "-m", "vigil.bootsecrets", "/app/secrets"]
     environment:
@@ -44,6 +80,9 @@ services:
     volumes:
       - secrets:/app/secrets
       - pgdata:/pgdata:ro
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
 
   db:
     image: timescale/timescaledb:2.31.0-pg16
@@ -125,6 +164,8 @@ services:
       retries: 5
       start_period: 60s
     depends_on:
+      volume-init:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       redis:
@@ -178,6 +219,8 @@ services:
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
     depends_on:
+      volume-init:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       redis:
@@ -223,6 +266,8 @@ services:
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
     depends_on:
+      volume-init:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       redis:
@@ -253,6 +298,8 @@ services:
       VIGIL_LINK_UPSTREAM: http://web:8000
       VIGIL_LINK_HOST: localhost
     depends_on:
+      volume-init:
+        condition: service_completed_successfully
       web:
         condition: service_healthy
       secrets:
