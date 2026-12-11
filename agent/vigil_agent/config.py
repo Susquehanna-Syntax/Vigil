@@ -103,6 +103,10 @@ _ALL_ACTIONS = {
     # Vulnerability scanning
     "request_nessus_scan", "request_network_scan",
     "run_trivy_scan", "trivy_db_update",
+    # Compliance benchmarking — read-only, so allowlistable like a hunt. The
+    # scan runs the distro's own SCAP content and reports results; nothing on
+    # the host is changed, which is why it needs no opt-in flag of its own.
+    "cis_scan",
     # Hunts (read-only)
     "hunt_file", "hunt_package", "hunt_process", "hunt_port", "hunt_service",
     "hunt_registry", "hunt_content",

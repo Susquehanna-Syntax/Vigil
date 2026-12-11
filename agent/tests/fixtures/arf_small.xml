@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The XCCDF half of an oscap ARF, reduced to one rule per result Vigil
+     scores plus the two it must skip. Kept as a module string so a test can
+     vary it; tests/fixtures/arf_small.xml is this same document on disk, and
+     arf_debian12_cis_l1.xml is a real oscap ARF. -->
+<arf:asset-report-collection xmlns:arf="http://scap.nist.gov/schema/asset-reporting-interface/1.1"
+    xmlns:ds="http://www.w3.org/2001/XMLSchema-example"
+    xmlns:xccdf="http://checklists.nist.gov/xccdf/1.2">
+  <arf:reports>
+    <report id="xccdf1">
+      <report-system>
+        <!-- A datastream index pointer: same local name, not the benchmark. -->
+        <ds:benchmark id="xccdf_org.othercontent_benchmark_SHOULD_NOT_BE_READ"/>
+        <xccdf:TestResult id="tr" version="0.1.75">
+          <xccdf:profile idref="xccdf_org.ssgproject.content_profile_cis_level1_server"/>
+          <xccdf:set-value idref="xccdf_org.ssgproject.content_value_var_password_pam_minlen">14</xccdf:set-value>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_accounts_passwords_pam_faillock_deny" time="2026-12-11T04:00:00">
+            <xccdf:result>pass</xccdf:result>
+            <xccdf:severity>medium</xccdf:severity>
+          </xccdf:rule-result>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_service_sshd_disabled" time="2026-12-11T04:00:01">
+            <xccdf:result>fail</xccdf:result>
+            <xccdf:severity>low</xccdf:severity>
+          </xccdf:rule-result>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_mounting_usbfs_allowed" time="2026-12-11T04:00:02">
+            <xccdf:result>notapplicable</xccdf:result>
+            <xccdf:severity>medium</xccdf:severity>
+          </xccdf:rule-result>
+          <!-- notchecked + an empty severity: the Rule's own value must win. -->
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_installed_OS_is_vigil_supported" time="2026-12-11T04:00:03">
+            <xccdf:result>notchecked</xccdf:result>
+            <xccdf:severity/>
+          </xccdf:rule-result>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_fips_mode_enabled" time="2026-12-11T04:00:04">
+            <xccdf:result>error</xccdf:result>
+            <xccdf:severity>unknown</xccdf:severity>
+          </xccdf:rule-result>
+          <!-- A result only real OpenSCAP produces, for a rule the tool could
+               not evaluate. Not the host's failure, so it is dropped. -->
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_dconf_db_localization_ensure_usr_bin" time="2026-12-11T04:00:05">
+            <xccdf:result>notresolved</xccdf:result>
+          </xccdf:rule-result>
+          <!-- A rule id no Rule in this document defines. -->
+          <xccdf:rule-result idref="xccdf_org.othercontent_rule_from_another_datastream" time="2026-12-11T04:00:06">
+            <xccdf:result>pass</xccdf:result>
+          </xccdf:rule-result>
+        </xccdf:TestResult>
+      </report-system>
+    </report>
+  </arf:reports>
+  <arf:resources>
+    <xccdf:Benchmark xmlns="" id="xccdf_org.ssgproject.content_benchmark_RHEL-9">
+      <xccdf:title>SC2.0 Benchmark for Red Hat Enterprise Linux 9</xccdf:title>
+      <xccdf:version update="75">0.1.75</xccdf:version>
+      <xccdf:status date="2026-01-01">accepted</xccdf:status>
+      <xccdf:Profile id="xccdf_org.ssgproject.content_profile_cis_level1_server">
+        <xccdf:title>Profile for CIS RHEL 9 Benchmark, Level 1 - Server</xccdf:title>
+      </xccdf:Profile>
+      <xccdf:Group id="xccdf_org.ssgproject.content_group_accounts">
+        <xccdf:title>Account Security</xccdf:title>
+        <!-- Two OVAL definitions assess this rule: one finding, not two. -->
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_accounts_passwords_pam_faillock_deny" severity="medium">
+          <xccdf:title>Prevent Concurrent Logins of the Same User ID</xccdf:title>
+          <xccdf:description>The faillock deny count must be at least 5.</xccdf:description>
+          <oval_definition xmlns="http://checklists.nist.gov/xccdf/1.2" idref="oval:ssg-package_audit_installed:def:1"/>
+          <oval_definition xmlns="http://checklists.nist.gov/xccdf/1.2" idref="oval:ssg-service_auditd_enabled:def:1"/>
+        </xccdf:Rule>
+      </xccdf:Group>
+      <xccdf:Group id="xccdf_org.ssgproject.content_group_services">
+        <xccdf:title>Service Security</xccdf:title>
+        <xccdf:Group id="xccdf_org.ssgproject.content_group_sshd">
+          <xccdf:title>SSH Server Security</xccdf:title>
+          <xccdf:Rule id="xccdf_org.ssgproject.content_rule_service_sshd_disabled" severity="low">
+            <xccdf:title>Disable the SSH Server Service</xccdf:title>
+          </xccdf:Rule>
+        </xccdf:Group>
+      </xccdf:Group>
+      <xccdf:Group id="xccdf_org.ssgproject.content_group_mounting">
+        <xccdf:title>Disk Mount Configuration</xccdf:title>
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_mounting_usbfs_allowed" severity="medium">
+          <xccdf:title>Disable USB Filesystem Storage Drivers</xccdf:title>
+        </xccdf:Rule>
+        <!-- No title on purpose: a rule with no prose is still reported. -->
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_installed_OS_is_vigil_supported" severity="unknown">
+          <xccdf:description>Vigil cannot tell whether this OS is supported.</xccdf:description>
+        </xccdf:Rule>
+      </xccdf:Group>
+      <xccdf:Group id="xccdf_org.ssgproject.content_group_fips">
+        <xccdf:title>FIPS 140-2 Compliance</xccdf:title>
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_fips_mode_enabled" severity="unknown">
+          <xccdf:title>Enable FIPS Mode in the Kernel</xccdf:title>
+        </xccdf:Rule>
+      </xccdf:Group>
+    </xccdf:Benchmark>
+  </arf:resources>
+</arf:asset-report-collection>

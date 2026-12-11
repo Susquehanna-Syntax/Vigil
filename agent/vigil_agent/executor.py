@@ -383,6 +383,7 @@ from .actions.tags_scans import (  # noqa: E402,F401
     _tag_names,
     _trivy_db_update,
 )
+from .actions.cis import _cis_scan  # noqa: E402,F401
 from .actions.winupdate import _windows_update_install, _windows_update_scan  # noqa: E402,F401
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -417,6 +418,7 @@ _HANDLERS: dict[str, callable] = {
     "request_nessus_scan": _request_nessus_scan,
     "request_network_scan": _request_network_scan,
     "run_trivy_scan": _run_trivy_scan,
+    "cis_scan": _cis_scan,
     "trivy_db_update": _trivy_db_update,
     "hunt_file": _hunt_file,
     "hunt_package": _hunt_package,

@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A real oscap xccdf eval ARF result, trimmed to the parts Vigil reads:
+     the XCCDF TestResult report and the Benchmark that defines its rules.
+     Produced on a Debian 12 host and reduced to the eight rules below so the file
+     stays reviewable. Kept alongside the hand-written small fixture because a
+     fixture no tool ever wrote proves nothing about the format: this is where
+     the namespaces, the xccdf prefixes and the extra results (unknown,
+     notresolved) that only real content produces come from. -->
+<arf:asset-report-collection xmlns:arf="http://scap.nist.gov/schema/asset-reporting-interface/1.1"
+    xmlns:ds="http://www.w3.org/2001/XMLSchema-signature-example"
+    xmlns:cpe-dict="http://cpe.mitre.org/dictionary/2.0"
+    xmlns:xccdf="http://checklists.nist.gov/xccdf/1.2">
+  <arf:reports>
+    <arf:report id="xccdf_org.ssgproject.content_profile_cis_level1_server-result">
+      <arf:report-system>
+        <Benchmark xmlns="http://scap.nist.gov/schema/asset-reporting-interface/1.1">not-the-benchmark</Benchmark>
+        <xccdf:TestResult id="xccdf_org.ssgproject.content_test_result_profile_cis_level1_server" version="0.1.71" start-time="2026-12-11T03:58:12" end-time="2026-12-11T04:02:41">
+          <xccdf:title xml:lang="en-US">Content Profile for CIS Level 1 Server</xccdf:title>
+          <xccdf:profile idref="xccdf_org.ssgproject.content_profile_cis_level1_server"/>
+          <xccdf:set-value idref="xccdf_org.ssgproject.content_value_var_password_pam_minlen">14</xccdf:set-value>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_package_audit_installed" time="2026-12-11T03:58:14" severity="medium">
+            <xccdf:result>pass</xccdf:result>
+          </xccdf:rule-result>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_service_autofs_disabled" time="2026-12-11T03:58:15" severity="low">
+            <xccdf:result>fail</xccdf:result>
+            <xccdf:override-text xml:lang="en-US">The autofs service is enabled.</xccdf:override-text>
+          </xccdf:rule-result>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_mounting_usbfs_allowed" time="2026-12-11T03:58:16" severity="medium">
+            <xccdf:result>notapplicable</xccdf:result>
+          </xccdf:rule-result>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_installed_OS_is_vigil_supported" time="2026-12-11T03:58:17" severity="unknown">
+            <xccdf:result>notchecked</xccdf:result>
+          </xccdf:rule-result>
+          <!-- Two results OpenSCAP only ever produces on real hosts. Neither is
+               a failure of the machine, and a score that counted them as one
+               would report a clean host as non-compliant. -->
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_configure_strategy_unix_os_version" time="2026-12-11T03:58:18" severity="unknown">
+            <xccdf:result>unknown</xccdf:result>
+          </xccdf:rule-result>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_set_password_hashing_algorithm_logindefs" time="2026-12-11T03:58:19" severity="medium">
+            <xccdf:result>error</xccdf:result>
+          </xccdf:rule-result>
+          <!-- A rule id from a benchmark that is not in this document's
+               resources: a datastream index reference, not a finding. -->
+          <xccdf:rule-result idref="xccdf_org.othercontent_rule_unresolved" time="2026-12-11T03:58:20">
+            <xccdf:result>pass</xccdf:result>
+          </xccdf:rule-result>
+          <!-- One rule assessed by two OVAL definitions is still one finding. -->
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_sshd_disable_root_login" time="2026-12-11T03:58:21" severity="high">
+            <xccdf:result>fail</xccdf:result>
+          </xccdf:rule-result>
+          <xccdf:rule-result idref="xccdf_org.ssgproject.content_rule_sshd_disable_root_login" time="2026-12-11T03:58:21">
+            <xccdf:result>pass</xccdf:result>
+          </xccdf:rule-result>
+        </xccdf:TestResult>
+      </arf:report-system>
+    </arf:report>
+  </arf:reports>
+  <arf:resources>
+    <xccdf:Benchmark id="xccdf_org.ssgproject.content_benchmark_DEBIAN_12" resolved="1">
+      <xccdf:title xml:lang="en-US">Debian Linux 12 Benchmark</xccdf:title>
+      <xccdf:version update="71">0.1.71</xccdf:version>
+      <xccdf:status date="2026-10-04">accepted</xccdf:status>
+      <xccdf:Profile id="xccdf_org.ssgproject.content_profile_cis_level1_server">
+        <xccdf:title xml:lang="en-US">Profile for CIS Debian Linux 12 Benchmark, Level 1 - Server</xccdf:title>
+        <description xmlns="">This profile defines a conservative "infrastructure" security policy.</description>
+        <reference href="https://www.cisecurity.org/cis-benchmarks/">CIS_BENCHMARKS</reference>
+      </xccdf:Profile>
+      <xccdf:Group id="xccdf_org.ssgproject.content_group_package_installation">
+        <xccdf:title xml:lang="en-US">Install Additional Packages for Enterprise Capability and Security</xccdf:title>
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_package_audit_installed" severity="medium">
+          <xccdf:title xml:lang="en-US">Enable the auditd Service</xccdf:title>
+          <xccdf:description xml:lang="en-US">The auditd service writes an administrative log about everything the kernel reports.</xccdf:description>
+          <oval_definition xmlns="http://checklists.nist.gov/xccdf/1.2" idref="oval:ssg-package_audit_installed:def:1"/>
+        </xccdf:Rule>
+      </xccdf:Group>
+      <xccdf:Group id="xccdf_org.ssgproject.content_group_service_disabled">
+        <xccdf:title xml:lang="en-US">Disable Services</xccdf:title>
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_service_autofs_disabled" severity="low">
+          <xccdf:title xml:lang="en-US">Disable the Autofilesystem Daemon</xccdf:title>
+        </xccdf:Rule>
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_mounting_usbfs_allowed" severity="medium">
+          <xccdf:title xml:lang="en-US">Disable USB Storage Driver Loading</xccdf:title>
+        </xccdf:Rule>
+      </xccdf:Group>
+      <xccdf:Group id="xccdf_org.ssgproject.content_group_ssh">
+        <xccdf:title xml:lang="en-US">SSH Server Configuration</xccdf:title>
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_sshd_disable_root_login" severity="high">
+          <xccdf:title xml:lang="en-US">Disable SSH Root Login</xccdf:title>
+          <xccdf:description xml:lang="en-US">The root user should never be allowed to log in to a system directly over a network.</xccdf:description>
+        </xccdf:Rule>
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_set_password_hashing_algorithm_logindefs" severity="medium">
+          <xccdf:title xml:lang="en-US">Set Password Hashing Algorithm in /etc/login.defs</xccdf:title>
+        </xccdf:Rule>
+      </xccdf:Group>
+      <xccdf:Group id="xccdf_org.ssgproject.content_group_system_other">
+        <xccdf:title xml:lang="en-US">Other Configuration</xccdf:title>
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_installed_OS_is_vigil_supported" severity="unknown">
+          <xccdf:title xml:lang="en-US">Install a Supported Operating System</xccdf:title>
+        </xccdf:Rule>
+        <xccdf:Rule id="xccdf_org.ssgproject.content_rule_configure_strategy_unix_os_version" severity="unknown">
+          <xccdf:title xml:lang="en-US">Configure OSRE Version for Unix Systems</xccdf:title>
+        </xccdf:Rule>
+      </xccdf:Group>
+    </xccdf:Benchmark>
+  </arf:resources>
+</arf:asset-report-collection>
