@@ -832,3 +832,285 @@ def _prior_names(app_label: str, name: str) -> list[str]:
         return []
     return [path.stem for path in Path(directory[0]).glob("*.py")
             if path.stem != name and not path.stem.startswith("__")]
+
+
+# ---------------------------------------------------------------------------
+# Fleet: agents (mig.2 — #66 keys, #67 window, container state, #90 approvals)
+# ---------------------------------------------------------------------------
+
+#: A host quiet longer than this belongs to agents_offline, not to the other
+#: checks — they would only shout at ghosts.
+AGENT_RECENT_DAYS = 30
+#: The window in which going quiet means offline rather than gone for good.
+AGENT_OFFLINE_DAYS = 7
+AGENT_GONE_DAYS = 90
+#: How far back #90 counts a script as "used".
+SCRIPT_WINDOW_DAYS = 90
+
+
+def _agent_keys_present() -> bool:
+    """Whether #66 landed: a Host with an agent key, not only a bearer token."""
+    from apps.hosts.models import Host
+
+    return hasattr(Host, "agent_key_id")
+
+
+def _supported_agent_minimum() -> str | None:
+    """The oldest agent #67 still supports, or None when no window exists here.
+
+    Exact attribute lookup, never a substring match: the reboot gate's
+    _REBOOT_MIN_AGENT_VERSION says nothing about a support window.
+    """
+    import importlib
+
+    for mod_name in ("apps.hosts.versions", "apps.hosts.models",
+                     "apps.hosts.views._common"):
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError:
+            continue
+        window = getattr(mod, "supported_agent_window", None)
+        if callable(window):
+            value = window()
+            if isinstance(value, (tuple, list)) and value:
+                value = value[0]
+            if value:
+                return str(value)
+        minimum = getattr(mod, "MIN_AGENT_VERSION", None)
+        if isinstance(minimum, str) and minimum.strip():
+            return minimum.strip()
+    return None
+
+
+def _shell_bound_approvals() -> bool:
+    """Whether #90 landed: a script hash approved for one named interpreter."""
+    try:
+        from apps.tasks import scripthash
+
+        text = Path(scripthash.__file__).read_text(encoding="utf-8",
+                                                   errors="replace")
+    except OSError:
+        return False
+    return "shell" in text
+
+
+def _recent_hosts() -> list:
+    """Hosts that spoke to the server inside the wizard's window."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.hosts.models import Host
+
+    return list(Host.objects.exclude(status=Host.Status.REJECTED).filter(
+        last_checkin__gte=timezone.now() - timedelta(days=AGENT_RECENT_DAYS)))
+
+
+def _site_names(hosts) -> dict:
+    """host id -> site display name; an unassigned host is Global."""
+    from vigil.scoping import _sites_models
+
+    sites = _sites_models()
+    names: dict = {}
+    if sites is not None:
+        for a in sites.HostSiteAssignment.objects.filter(
+                host_id__in=[h.pk for h in hosts]).select_related("site"):
+            names[a.host_id] = "Global" if a.site.is_global else a.site.name
+    return names
+
+
+def _host_items(hosts) -> list[dict]:
+    """The wizard's host row: enough to find the machine, nothing to leak."""
+    names = _site_names(hosts)
+    return [{"host_id": str(h.pk), "name": h.hostname,
+             "site": names.get(h.pk, "Global"),
+             "agent_version": h.agent_version,
+             "last_seen": h.last_checkin.isoformat() if h.last_checkin else None}
+            for h in hosts[:ITEM_CAP]]
+
+
+@check("agent_keys", "agents")
+def agent_keys(check_id: str) -> Check:
+    """#66: 2027.1 tolerates bearer-only agents; 2027.2 refuses them."""
+    if not _agent_keys_present():
+        return not_applicable(check_id, "agents",
+                              "This build has no agent keys (#66); every "
+                              "agent still authenticates with its bearer token.")
+
+    title = "Agents without a registered key"
+    hosts = [h for h in _recent_hosts()
+             if getattr(h, "agent_key_id", None) is None]
+    if not hosts:
+        return Check(id=check_id, area="agents", title=title, status=OK,
+                     detail=f"Every agent seen in the last "
+                            f"{AGENT_RECENT_DAYS} days has a registered key.")
+    return Check(
+        id=check_id, area="agents", title=title, status=ACTION,
+        detail="These agents can only check in and take the agent upgrade in "
+               "2027.1, and no metrics are stored. 2027.2 refuses them.",
+        fix_id="upgrade_agents", count=len(hosts), items=_host_items(hosts))
+
+
+@check("agent_window", "agents")
+def agent_window(check_id: str) -> Check:
+    """#67: agents outside the supported window will not take the new build."""
+    minimum = _supported_agent_minimum()
+    if minimum is None:
+        return not_applicable(check_id, "agents",
+                              "This build has no supported-agent-window "
+                              "helper (#67).")
+
+    from apps.hosts.versions import version_at_least
+
+    title = "Agents outside the supported version window"
+    hosts = [h for h in _recent_hosts()
+             if not version_at_least(h.agent_version, minimum)]
+    if not hosts:
+        return Check(id=check_id, area="agents", title=title, status=OK,
+                     detail=f"Every agent seen in the last "
+                            f"{AGENT_RECENT_DAYS} days runs at least {minimum}.")
+    return Check(
+        id=check_id, area="agents", title=title, status=ACTION,
+        detail=f"{len(hosts)} agent(s) run below {minimum}, the oldest version "
+               f"2027.1 supports. Upgrade them first.",
+        fix_id="upgrade_agents", count=len(hosts), items=_host_items(hosts))
+
+
+def _agent_data_dir() -> str:
+    """The agent's default data dir, read from agent/vigil_agent/config.py.
+
+    The wizard ships inside the server image, so a path it hard-codes is a
+    path the agent could move out from under it. "" when the source is not
+    there to read (an install that only copied the server tree).
+    """
+    root = _repo_root()
+    if root is None:
+        return ""
+    try:
+        text = (root / "agent" / "vigil_agent" / "config.py").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    for pattern in (r'data_dir[^\n=]*=\s*field\(default_factory=lambda:\s*'
+                    r'Path\("([^"]+)"\)\)',
+                    r'raw\.get\("data_dir",\s*"([^"]+)"\)'):
+        match = re.search(pattern, text)
+        if match:
+            return match.group(1)
+    return ""
+
+
+@check("agent_containers_state", "agents")
+def agent_containers_state(check_id: str) -> Check:
+    """A container re-created from its image starts blank: the agent's state
+    must live on a mount that outlives it."""
+    from apps.hosts.models import Host, HostInventory
+
+    title = "Container agents without persistent state"
+    rows = (HostInventory.objects.exclude(custom_columns={})
+            .exclude(host__status=Host.Status.REJECTED)
+            .select_related("host"))
+    offenders = []
+    for row in rows:
+        runtime = row.custom_columns.get("runtime")
+        if (isinstance(runtime, dict) and runtime.get("container") is True
+                and runtime.get("data_dir_persistent") is False):
+            offenders.append(row.host)
+    if not offenders:
+        return Check(id=check_id, area="agents", title=title, status=OK,
+                     detail="No agent reports its data dir riding the "
+                            "container's own filesystem.")
+
+    detail = (f"{len(offenders)} agent(s) run in a container with their data "
+              f"dir on the container's root overlay filesystem: re-creating "
+              f"the container loses the agent's state.")
+    status = ACTION
+    if _agent_keys_present():
+        # #66 turns "loses its state" into "loses its host": the new
+        # container enrols a fresh key and the old host drops to pending.
+        detail += (" With agent keys (#66) a re-create means a new key, and "
+                   "the host drops back to pending.")
+        status = BLOCKER
+    data_dir = _agent_data_dir() or "<agent data dir>"
+    return Check(
+        id=check_id, area="agents", title=title, status=status,
+        detail=detail,
+        fix_text="# give the agent's state a named volume\n"
+                 "services:\n"
+                 "  vigil-agent:\n"
+                 "    volumes:\n"
+                 f"      - vigil-agent-state:{data_dir}",
+        count=len(offenders), items=_host_items(offenders))
+
+
+@check("script_approvals", "agents")
+def script_approvals(check_id: str) -> Check:
+    """#90: an approval names the interpreter. A run that recorded none was
+    approved by body alone, which is what the next release refuses."""
+    if not _shell_bound_approvals():
+        return not_applicable(check_id, "agents",
+                              "This build approves scripts by body alone; "
+                              "shell-bound approvals (#90) have not merged.")
+
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.tasks.models import Task
+
+    title = "Body-only script approvals"
+    cutoff = timezone.now() - timedelta(days=SCRIPT_WINDOW_DAYS)
+    offenders: dict = {}
+    runs = (Task.objects.filter(created_at__gte=cutoff)
+            .exclude(state=Task.State.REJECTED)
+            .select_related("host"))
+    for task in runs:
+        params = task.params if isinstance(task.params, dict) else {}
+        sha = str(params.get("script_sha256") or "")
+        # A #90 run records the shell it dispatched under; an older or
+        # body-only one does not, and its hash approves any interpreter.
+        if not sha or params.get("shell"):
+            continue
+        offenders[task.host_id] = (task.host, "bash", sha)
+    if not offenders:
+        return Check(id=check_id, area="agents", title=title, status=OK,
+                     detail=f"No script run in the last {SCRIPT_WINDOW_DAYS} "
+                            f"days relies on a body-only approval.")
+
+    hosts = [host for host, _shell, _sha in offenders.values()]
+    commands = [f"# {host.hostname}\nvigil-agent allow-script "
+                f"--shell {shell} {sha}"
+                for host, shell, sha in offenders.values()]
+    return Check(
+        id=check_id, area="agents", title=title, status=ACTION,
+        detail="2027.1 agents still accept these, with a warning; the next "
+               "release refuses them. Run the command on each host.",
+        fix_text="\n".join(commands[:ITEM_CAP]), count=len(offenders),
+        items=_host_items(hosts))
+
+
+@check("agents_offline", "agents")
+def agents_offline(check_id: str) -> Check:
+    """Agents quiet for a week or more. Information: it never blocks,
+    because a host that is not there cannot be fixed from here."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.hosts.models import Host
+
+    title = "Agents offline for a week or more"
+    now = timezone.now()
+    hosts = list(Host.objects.exclude(status=Host.Status.REJECTED).filter(
+        last_checkin__lt=now - timedelta(days=AGENT_OFFLINE_DAYS),
+        last_checkin__gte=now - timedelta(days=AGENT_GONE_DAYS)))
+    if not hosts:
+        return Check(id=check_id, area="agents", title=title, status=OK,
+                     detail=f"Every enrolled agent checked in within "
+                            f"{AGENT_OFFLINE_DAYS} days.")
+    return Check(
+        id=check_id, area="agents", title=title, status=ACTION,
+        detail=f"{len(hosts)} agent(s) have not checked in for "
+               f"{AGENT_OFFLINE_DAYS} to {AGENT_GONE_DAYS} days. They'll get "
+               f"the checks above when they come back online.",
+        count=len(hosts), items=_host_items(hosts))

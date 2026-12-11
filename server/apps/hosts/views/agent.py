@@ -385,6 +385,18 @@ def checkin(request):
         inv.system_timezone = (inv_payload.get("system_timezone") or "")[:80]
         disks = inv_payload.get("disks") or []
         inv.disks = disks if isinstance(disks, list) else []
+        runtime = inv_payload.get("runtime")
+        if isinstance(runtime, dict):
+            # mig.2: the agent's runtime block lives in the inventory's
+            # free-form JSON rather than a new column. The wizard reads it
+            # back; an agent too old to send it simply leaves the last value.
+            persistent = runtime.get("data_dir_persistent")
+            custom = dict(inv.custom_columns or {})
+            custom["runtime"] = {
+                "container": bool(runtime.get("container")),
+                "data_dir_persistent": persistent if isinstance(persistent, bool) else None,
+            }
+            inv.custom_columns = custom
         inv.save()
 
         # Auto-classified tags — sync os:/os_family:/pkg:/arch: values

@@ -831,7 +831,7 @@ def run_agent() -> None:
             inventory_payload = None
             if time.monotonic() >= inventory_refresh_after:
                 try:
-                    last_inventory = collector.collect_inventory()
+                    last_inventory = collector.collect_inventory(config.data_dir)
                 except Exception:
                     logger.exception("Inventory collection failed")
                     last_inventory = None
