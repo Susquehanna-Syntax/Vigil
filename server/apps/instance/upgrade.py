@@ -384,15 +384,22 @@ def volume_ownership(check_id: str) -> Check:
             detail=f"Every one of the {len(paths)} writable paths is writable by "
                    f"uid {os.getuid()}.")
 
-    service = web_service_name(compose_file()[1] or "") or "<web service>"
+    text = compose_file()[1] or ""
     names = sorted({str(path) for path, _n in found})
+    # The 2027.1 entrypoint refuses root, so `run --user root web chown` would
+    # stop before chown; volume-init (or chown as the entrypoint) does not.
+    if re.search(r"(?m)^  volume-init:", text):
+        fix = "docker compose run --rm volume-init"
+    else:
+        service = web_service_name(text) or "<web service>"
+        fix = (f"docker compose run --rm --user root --entrypoint chown {service} "
+               f"-R 1000:1000 {' '.join(names[:5])}")
     return Check(
         id=check_id, area="containers", title=title, status=BLOCKER,
         detail=f"{len(found)} file(s) under the writable paths are not writable "
                f"by uid {os.getuid()}. The 2027.1 image runs as 'vigil', and it "
                f"will fail on the first upload, import or backup.",
-        fix_text=f"docker compose run --rm --user root {service} "
-                 f"chown -R vigil:vigil {' '.join(names[:5])}",
+        fix_text=fix,
         count=len(found), items=[{"path": name} for name in names[:ITEM_CAP]])
 
 
@@ -498,7 +505,8 @@ def _shift_cron_field(raw: str, offset: int, modulus: int) -> str | None:
     return ",".join(parts)
 
 
-def _cron_rows(model_label: str, hour_field: str, minute_field: str) -> list[dict]:
+def _cron_rows(model_label: str, hour_field: str, minute_field: str,
+               limit: int | None = ITEM_CAP) -> list[dict]:
     """Name/hour/minute of every schedule row #118 will evaluate locally."""
     app_label, _, model_name = model_label.partition(".")
     try:
@@ -508,8 +516,9 @@ def _cron_rows(model_label: str, hour_field: str, minute_field: str) -> list[dic
     except LookupError:
         return []
     try:
-        rows = list(model.objects.all()[:ITEM_CAP])
-    except Exception as exc:
+        qs = model.objects.order_by("pk")
+        rows = list(qs[:limit] if limit is not None else qs)
+    except Exception as exc:  # noqa: BLE001
         # Table missing on a partial install.
         logger.warning("schedule rows for %s unavailable: %s", model_label, exc)
         return []
@@ -531,7 +540,7 @@ def _has_local_schedules() -> bool:
 
         zone = str(CrontabSchedule.objects.first().timezone) \
             if CrontabSchedule.objects.exists() else "UTC"
-    except Exception:
+    except Exception:  # noqa: BLE001
         # Beat absent, or the table is not migrated yet.
         return False
     return zone != "UTC"
@@ -558,7 +567,7 @@ def schedule_timezone(check_id: str) -> Check:
         from .config import setting
 
         backup_hour = setting("VIGIL_BACKUP_HOUR")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         # Settings table not there yet.
         logger.warning("backup hour unreadable: %s", exc)
         backup_hour = None
@@ -593,7 +602,7 @@ def _utc_offset_hours(zone: str) -> int | None:
     """The zone's offset from UTC in whole hours; None when it is not a clean one."""
     try:
         tz = zoneinfo.ZoneInfo(zone)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         # ZoneInfoNotFoundError, ValueError.
         logger.warning("unknown instance time zone %r: %s", zone, exc)
         return None
@@ -627,7 +636,7 @@ def already_applied(fix_id: str) -> bool:
     try:
         return InstanceSetting.objects.filter(
             key=FIXED_PREFIX + fix_id).exists()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         # No table yet on a first boot.
         logger.warning("fix marker unreadable: %s", exc)
         return False
@@ -645,6 +654,10 @@ def apply_fix(fix_id: str, user) -> str:
     from django.utils.timezone import now
 
     label, fn = FIXES[fix_id]
+    # Every fix runs once: keep_utc_times shifts hours, so a second run would
+    # move each schedule again.
+    if already_applied(fix_id):
+        return "Already applied; nothing changed."
     detail = fn()
     _mark_applied(fix_id, detail)
     _audit(user, "instance.upgrade_fix_applied", fix_id,
@@ -671,19 +684,23 @@ def keep_utc_times() -> str:
     for model_label, hour_field, minute_field in (
             ("policies.UpdatePolicy", "cron_hour", "cron_minute"),
             ("automations.Automation", "cron_hour", "cron_minute")):
-        for row in _cron_rows(model_label, hour_field, minute_field):
+        for row in _cron_rows(model_label, hour_field, minute_field, limit=None):
             if offset is None:
                 break
             model = _model_for(model_label)
             instance = model.objects.filter(pk=row["pk"]).first()
             if instance is None:
                 continue
-            new_hour = _shift_cron_field(getattr(instance, hour_field), -offset,
+            # Read as local time, hour H fires at UTC H - offset, so holding
+            # UTC hour H means local hour H + offset (New York: 03 UTC -> 22).
+            new_hour = _shift_cron_field(getattr(instance, hour_field), offset,
                                          _CRON_STEPS["hour"])
             if not new_hour or new_hour == getattr(instance, hour_field):
                 continue
             setattr(instance, hour_field, new_hour)
             instance.save(update_fields=[hour_field])
+            # Beat fires from its own PeriodicTask, not this row.
+            _resync(model_label, instance)
             shifted.append(f"{row['name']} → {new_hour}")
 
     if offset is not None and _backup_shifted(offset):
@@ -693,6 +710,13 @@ def keep_utc_times() -> str:
         return f"Nothing to change; schedules already hold their UTC times in {zone}."
     return f"Rewrote the hour on {len(shifted)} schedule(s) to hold their UTC times: " \
            f"{'; '.join(shifted[:10])}"
+
+
+def _resync(model_label: str, instance) -> None:
+    import importlib
+
+    app = model_label.partition(".")[0]
+    importlib.import_module(f"apps.{app}.tasks").sync_periodic_task(instance)
 
 
 def _model_for(model_label: str):
@@ -712,7 +736,7 @@ def _backup_shifted(offset: int) -> bool:
     hour = config.setting("VIGIL_BACKUP_HOUR")
     if not isinstance(hour, int) or not 0 <= hour <= 23:
         return False
-    moved = (hour - offset) % 24
+    moved = (hour + offset) % 24
     if moved == hour:
         return False
     config.write("VIGIL_BACKUP_HOUR", moved)
@@ -991,8 +1015,8 @@ def _agent_data_dir() -> str:
             encoding="utf-8", errors="replace")
     except OSError:
         return ""
-    for pattern in (r'data_dir[^\n=]*=\s*field\(default_factory=lambda:\s*'
-                    r'Path\("([^"]+)"\)\)',
+    for pattern in ((r'data_dir[^\n=]*=\s*field\(default_factory=lambda:\s*'
+                     r'Path\("([^"]+)"\)\)'),
                     r'raw\.get\("data_dir",\s*"([^"]+)"\)'):
         match = re.search(pattern, text)
         if match:

@@ -318,3 +318,48 @@ class RuntimeIngestionTests(TestCase):
             "custom_columns"]
         self.assertIn("Rack", columns)
         self.assertNotIn("runtime", columns)
+
+
+class KeepUtcTimesFixTests(TestCase):
+    """The automatic fix holds each schedule at its current UTC instant."""
+
+    def setUp(self):
+        from apps.policies.models import UpdatePolicy
+
+        self.policy = UpdatePolicy.objects.create(name="nightly", cron_hour="3")
+        self.user = User.objects.create_user("admin-fix", is_staff=True)
+
+    def _apply(self):
+        with self.settings(VIGIL_TIMEZONE="Etc/GMT+5"), \
+                mock.patch("apps.policies.tasks.sync_periodic_task") as sync:
+            detail = upgrade.apply_fix("keep_utc_times", self.user)
+        self.policy.refresh_from_db()
+        return detail, sync
+
+    def test_shifts_by_plus_offset_and_resyncs_beat(self):
+        # UTC-5: hour 3 read as local fires at 08 UTC; local 22 fires at 03 UTC.
+        _detail, sync = self._apply()
+        self.assertEqual(self.policy.cron_hour, "22")
+        sync.assert_called_once()
+
+    def test_second_run_changes_nothing(self):
+        self._apply()
+        detail, sync = self._apply()
+        self.assertEqual(self.policy.cron_hour, "22")
+        self.assertIn("Already applied", detail)
+        sync.assert_not_called()
+
+
+class VolumeOwnershipFixTextTests(TestCase):
+    """The 2027.1 entrypoint refuses root, so the fix must not go through it."""
+
+    def test_uses_volume_init_when_compose_has_it(self):
+        compose = "services:\n  volume-init:\n    image: x\n  web:\n    image: x\n"
+        with mock.patch.object(upgrade, "_unwritable_roots",
+                               return_value=[(upgrade.Path("/app/media"), 1)]), \
+                mock.patch.object(upgrade, "compose_file",
+                                  return_value=(None, compose)), \
+                mock.patch.object(upgrade.os, "getuid", return_value=1000):
+            result = upgrade.volume_ownership("volume_ownership")
+        self.assertEqual(result.status, upgrade.BLOCKER)
+        self.assertEqual(result.fix_text, "docker compose run --rm volume-init")

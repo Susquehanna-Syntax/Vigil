@@ -4,12 +4,11 @@ Every path the probe reads is an argument, so the whole thing runs on fixture
 text — no docker, no root, no reliance on the machine running the tests.
 """
 
-import tests._safety_net  # noqa: F401 — the guard, even when this file is run or imported on its own
-
 import tempfile
 import unittest
 from pathlib import Path
 
+import tests._safety_net  # noqa: F401 — the guard, even when this file is run or imported on its own
 from vigil_agent.collector.inventory import (
     collect_inventory,
     data_dir_persistent,
@@ -57,12 +56,11 @@ class ContainerDetection(unittest.TestCase):
             "0::/system.slice/containerd.service\n",
             "0::/kubepods/burstable/pod742c/puid\n",
         ):
-            with self.subTest(marker=marker_text):
-                with tempfile.TemporaryDirectory() as d:
-                    tmp = Path(d)
-                    (tmp / "cgroup").write_text(marker_text, encoding="utf-8")
-                    self.assertTrue(
-                        in_container(tmp / "absent-dockerenv", tmp / "cgroup"))
+            with self.subTest(marker=marker_text), tempfile.TemporaryDirectory() as d:
+                tmp = Path(d)
+                (tmp / "cgroup").write_text(marker_text, encoding="utf-8")
+                self.assertTrue(
+                    in_container(tmp / "absent-dockerenv", tmp / "cgroup"))
 
     def test_a_plain_systemd_host_is_not_a_container(self):
         with tempfile.TemporaryDirectory() as d:
