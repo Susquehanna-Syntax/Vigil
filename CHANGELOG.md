@@ -3,6 +3,13 @@
 What changed in each Vigil release, newest first. Versions are `year.minor.patch`: a minor release can be any size, a
 patch release fixes things. Business-only items say so; everything else is in every edition.
 
+## 2027.1.0
+
+**Upgrades**
+- Fresh installs run 16 squashed migrations in place of 154 for tasks, hosts, playbooks, vulnerabilities, automations
+  and alerts. Existing installs upgrade as before. The replaced migration files stay in 2027.1 and are removed in
+  2027.2, so upgrade to 2027.1 before 2027.2.
+
 ## 2026.16.0
 
 **Jackil integration** (every edition)
