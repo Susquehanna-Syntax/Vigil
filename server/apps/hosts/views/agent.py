@@ -385,6 +385,10 @@ def checkin(request):
         inv.system_timezone = (inv_payload.get("system_timezone") or "")[:80]
         disks = inv_payload.get("disks") or []
         inv.disks = disks if isinstance(disks, list) else []
+        # WOL peer picking (2027.1 wol.1a): per-interface MAC/IPv4/prefix/
+        # broadcast. Absent on an old agent → empty, so a host never keeps
+        # rows for interfaces it no longer has.
+        inv.interfaces = _wol_interfaces(inv_payload.get("interfaces"))
         inv.save()
 
         # Auto-classified tags — sync os:/os_family:/pkg:/arch: values

@@ -20,5 +20,9 @@ it is told to).
 # back if none does, and reports the outcome as ``agent_update``.
 # device_checks (S9): this agent runs the signed device checks it is handed
 # when its own agent.yml says ``poller: true``, and reports ``check_results``.
+# wol_sender (2027.1 wol.1a): this agent can send a Wake-on-LAN magic packet to
+# a peer on its subnet when asked (the ``wake_on_lan`` action), so the server
+# offers "Wake" for offline hosts that share one of its subnets.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
-            "remote_sessions", "stack_build", "update_guard", "device_checks")
+            "remote_sessions", "stack_build", "update_guard", "device_checks",
+            "wol_sender")

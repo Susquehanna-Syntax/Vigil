@@ -110,6 +110,10 @@ _ALL_ACTIONS = {
     # accept signed self-update tasks (the binary digest rides inside
     # the Ed25519-signed payload).
     "update_agent",
+    # Wake-on-LAN (2027.1 wol.1a): wakes a *peer* on this agent's subnet with
+    # a magic packet — harmless, so an ordinary allowlistable action like
+    # reboot, no risk flag needed. Gated by the wol_sender feature advertise.
+    "wake_on_lan",
     # Reprovisioning readiness probe — read-only, so it belongs in an
     # allowlist like any other low-risk action. The three destructive
     # reprovision actions are deliberately NOT here: they are not

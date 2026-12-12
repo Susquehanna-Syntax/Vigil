@@ -112,6 +112,10 @@ AGENT_ACTIONS = frozenset({
     "update_package",
     "windows_update_install",
     "windows_update_scan",
+    # wake_on_lan (2027.1 wol.1a): the server's refuse-before-deploy warning is
+    # meaningless without it — the Wake task names this action, and an absent
+    # entry here would silently never warn for a managed host that refuses it.
+    "wake_on_lan",
     "write_file",
     "run_command",
     "reprovision_stage",

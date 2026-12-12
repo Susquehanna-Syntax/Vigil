@@ -251,6 +251,10 @@ class HostInventory(models.Model):
     bios_date = models.CharField(max_length=50, blank=True)
     system_timezone = models.CharField(max_length=80, blank=True)
     disks = models.JSONField(default=list, blank=True)
+    #: [{name, mac, ipv4, prefix, broadcast}] — per-interface addressing for
+    #: Wake-on-LAN (2027.1 wol.1a): the server matches a sleeping host's last
+    #: known subnet against these rows to pick an online peer that can reach it.
+    interfaces = models.JSONField(default=list, blank=True)
     custom_columns = models.JSONField(default=dict, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 

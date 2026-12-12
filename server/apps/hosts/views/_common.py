@@ -1,5 +1,6 @@
 import ipaddress
 import logging
+import re
 import secrets
 import zoneinfo
 
@@ -542,6 +543,37 @@ def _net_items(value, cap: int) -> list:
     return [x for x in value[:cap] if isinstance(x, dict)]
 
 
+def _wol_interfaces(payload) -> list[dict]:
+    """The agent's per-interface WOL rows (2027.1 wol.1a), sanitised.
+
+    Only a real interface name, a MAC-shaped string and a parseable IPv4 pair
+    are stored — this feeds the Wake peer picker, which builds a UDP send
+    address from it, so nothing free-form may ride along. ``prefix`` is None
+    when the agent could not read a netmask; that host's subnet is then simply
+    not matchable rather than wrongly matched.
+    """
+    rows = []
+    for iface in _net_items(payload, MAX_NETWORK_INTERFACES):
+        name = str(iface.get("name") or "").strip()[:64]
+        if not name:
+            continue
+        mac = str(iface.get("mac") or "").strip().lower()[:32]
+        if mac and not re.fullmatch(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}", mac):
+            mac = ""
+        ipv4 = _net_ip(iface.get("ipv4"))
+        if ipv4 is not None and ipv4.count(".") != 3:
+            ipv4 = None
+        prefix = _safe_int(iface.get("prefix"))
+        if prefix is not None and not 0 <= prefix <= 32:
+            prefix = None
+        broadcast = _net_ip(iface.get("broadcast"))
+        if broadcast is not None and broadcast.count(".") != 3:
+            broadcast = None
+        rows.append({"name": name, "mac": mac, "ipv4": ipv4,
+                     "prefix": prefix, "broadcast": broadcast})
+    return rows
+
+
 def _ingest_network(host, payload: dict) -> None:
     """Store this host's network snapshot (14.4): what it is called, what it
     listens on, who it talks to. One row per host, replaced on arrival."""
@@ -555,8 +587,15 @@ def _ingest_network(host, payload: dict) -> None:
             prefix = _safe_int(addr.get("prefix"))
             if prefix is not None and not 0 <= prefix <= 128:
                 prefix = None
-            addrs.append({"family": str(addr.get("family") or "")[:8],
-                          "address": address, "prefix": prefix})
+            row = {"family": str(addr.get("family") or "")[:8],
+                   "address": address, "prefix": prefix}
+            # WOL (2027.1 wol.1a): the per-subnet broadcast the Wake task sends
+            # to. Optional — an older agent's snapshot has no key, and the
+            # stored shape must not gain one it never reported.
+            broadcast = _net_ip(addr.get("broadcast"))
+            if broadcast is not None:
+                row["broadcast"] = broadcast
+            addrs.append(row)
         interfaces.append({"name": str(iface.get("name") or "")[:64],
                            "up": iface.get("up") is True,
                            "mac": str(iface.get("mac") or "")[:32],
@@ -647,4 +686,4 @@ def _sync_container_stacks(host, containers: list) -> None:
 
 
 # Every name here, private ones included, for the view modules' star import.
-__all__ = ["ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "adopt_enrolment", "api_view", "authenticate_agent", "can", "encrypt_secret", "get_object_or_404", "get_public_key_b64", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_datetime", "permission_classes", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "zoneinfo"]
+__all__ = ["ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "_wol_interfaces", "adopt_enrolment", "api_view", "authenticate_agent", "can", "encrypt_secret", "get_object_or_404", "get_public_key_b64", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_datetime", "permission_classes", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "zoneinfo"]

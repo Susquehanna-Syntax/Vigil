@@ -384,6 +384,7 @@ from .actions.tags_scans import (  # noqa: E402,F401
     _trivy_db_update,
 )
 from .actions.winupdate import _windows_update_install, _windows_update_scan  # noqa: E402,F401
+from .actions.wol import _wake_on_lan  # noqa: E402,F401
 
 # ═════════════════════════════════════════════════════════════════════════════
 # DISPATCH TABLE
@@ -496,6 +497,9 @@ _HANDLERS: dict[str, callable] = {
     "delete_cron_job": _delete_cron_job,
     # Self-management
     "update_agent": _update_agent,
+    # Wake-on-LAN (2027.1 wol.1a): wake a peer on this agent's subnet. Harmless
+    # — 102 public bytes to a UDP port — so an ordinary allowlistable action.
+    "wake_on_lan": _wake_on_lan,
     # Reprovisioning. The three destructive ones are gated on
     # allow_reprovision by AgentConfig.task_allowed, never by mode or the
     # allowlist — see config.REPROVISION_ACTIONS.

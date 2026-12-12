@@ -6,6 +6,7 @@ host that cannot read ``/proc/cpuinfo`` or reach ``dmidecode`` still gets an
 inventory row with the fields it could fill.
 """
 
+import ipaddress
 import platform
 import re
 from pathlib import Path
@@ -137,6 +138,8 @@ def collect_inventory() -> dict:
         inv["system_timezone"] = ""
 
     inv["mac_addresses"] = _read_mac_addresses()
+    # WOL peer picking (2027.1 wol.1a): per-interface MAC/IPv4/prefix/broadcast.
+    inv["interfaces"] = _read_interfaces()
     inv["disks"] = _read_disks()
 
     return inv
@@ -164,7 +167,19 @@ def _read_dmi_field(filenames: list[str]) -> str:
 
 def _read_mac_addresses() -> dict[str, str]:
     """Return {iface: mac} for every non-loopback interface psutil reports."""
-    out: dict[str, str] = {}
+    return {row["name"]: row["mac"] for row in _read_interfaces() if row["mac"]}
+
+
+def _read_interfaces() -> list[dict]:
+    """Per-interface WOL addressing: MAC, IPv4, prefix length and broadcast.
+
+    The server's Wake-on-LAN peer picker (2027.1 wol.1a) matches a sleeping
+    host's last known subnet against these rows, so the broadcast address is
+    reported as well — psutil gives it on Linux and Windows; elsewhere it is
+    the arithmetic answer for the prefix. Empty when nothing could be read;
+    hosts on an old agent simply carry no rows.
+    """
+    out: list[dict] = []
     try:
         addrs = psutil.net_if_addrs()
     except Exception:
@@ -172,15 +187,56 @@ def _read_mac_addresses() -> dict[str, str]:
     for iface, entries in addrs.items():
         if iface == "lo":
             continue
+        mac = ""
+        ipv4 = broadcast = ""
+        netmask = ""
         for entry in entries:
             # AF_LINK on macOS, AF_PACKET on Linux — both expose .address
             fam_name = getattr(entry.family, "name", str(entry.family))
-            if "PACKET" in fam_name or "LINK" in fam_name:
-                mac = (entry.address or "").lower()
-                if re.fullmatch(r"[0-9a-f:]{17}", mac) and mac != "00:00:00:00:00:00":
-                    out[iface] = mac
-                    break
+            if not mac and ("PACKET" in fam_name or "LINK" in fam_name):
+                candidate = (entry.address or "").lower()
+                if re.fullmatch(r"[0-9a-f:]{17}", candidate) \
+                        and candidate != "00:00:00:00:00:00":
+                    mac = candidate
+            elif not ipv4 and "INET" in fam_name and not fam_name.endswith("6"):
+                candidate = (entry.address or "").strip()
+                try:
+                    ipaddress.ip_address(candidate)
+                except ValueError:
+                    continue
+                ipv4 = candidate
+                netmask = (entry.netmask or "").strip()
+                broadcast = (getattr(entry, "broadcast", "") or "").strip()
+        if not (mac or ipv4):
+            continue
+        prefix_len = _prefix_length(netmask)
+        out.append({
+            "name": iface,
+            "mac": mac,
+            "ipv4": ipv4,
+            "prefix": prefix_len,
+            "broadcast": broadcast or _broadcast_for(ipv4, netmask),
+        })
     return out
+
+
+def _prefix_length(netmask: str) -> int | None:
+    """A dotted netmask as a CIDR length, or None when it isn't one."""
+    try:
+        return ipaddress.IPv4Network(f"0.0.0.0/{netmask}").prefixlen
+    except ValueError:
+        return None
+
+
+def _broadcast_for(ipv4: str, netmask: str) -> str:
+    """The subnet's directed broadcast, or "" when either part is unusable."""
+    if not ipv4 or not netmask:
+        return ""
+    try:
+        return str(ipaddress.IPv4Network(f"{ipv4}/{netmask}", strict=False)
+                   .broadcast_address)
+    except ValueError:
+        return ""
 
 
 def _read_disks() -> list[dict]:
