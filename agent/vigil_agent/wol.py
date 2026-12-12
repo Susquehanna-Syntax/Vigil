@@ -25,7 +25,7 @@ _SYNC_STREAMS = 16
 # stricter than bytes.fromhex, which would happily take a short nibble count
 # or mixed separators.
 _MAC_RE = re.compile(
-    r"^(?:[0-9a-fA-F]{2}(?::|-)){5}[0-9a-fA-F]{2}$"
+    r"^[0-9a-fA-F]{2}([:-])(?:[0-9a-fA-F]{2}\1){4}[0-9a-fA-F]{2}$"
     r"|^(?:[0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}$"
     r"|^[0-9a-fA-F]{12}$"
 )

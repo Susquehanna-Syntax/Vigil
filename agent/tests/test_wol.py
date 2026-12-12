@@ -118,6 +118,11 @@ class MacValidationTests(_SocketBase):
             with self.subTest(mac=bad), self.assertRaises(ValueError):
                 wol._wake_on_lan({"mac": bad, "broadcast": "10.0.0.255"}, _config())
 
+    def test_mixed_separators_are_refused(self):
+        for bad in ("aa:bb-cc:dd:ee:ff", "aa-bb:cc-dd:ee-ff"):
+            with self.subTest(mac=bad), self.assertRaises(ValueError):
+                wol._wake_on_lan({"mac": bad, "broadcast": "10.0.0.255"}, _config())
+
     def test_missing_mac_is_refused(self):
         with self.assertRaises(ValueError):
             wol._wake_on_lan({"broadcast": "10.0.0.255"}, _config())
