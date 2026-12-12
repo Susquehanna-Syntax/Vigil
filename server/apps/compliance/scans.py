@@ -65,7 +65,7 @@ def top_failed_rules(scan, limit: int = TOP_RULES):
     first failing rule id on a CSV line. None of those should have to learn what
     an ORM row is in order to be written out.
     """
-    from django.db.models import Q, Case, IntegerField, Value, When
+    from django.db.models import Case, IntegerField, Value, When
 
     from .models import ComplianceResult
 

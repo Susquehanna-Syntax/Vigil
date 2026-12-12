@@ -316,7 +316,8 @@ function renderComplianceHost(detail) {
   const meta = document.getElementById('compl-host-meta');
   if (meta) {
     meta.textContent = detail.scan
-      ? `${detail.scan.profile_ref || '—'} · ${t('scanned')} ${_complWhen(detail.scan.finished_at)}`
+      ? t('{profile} · scanned {when}', {
+        profile: detail.scan.profile_ref || '—', when: _complWhen(detail.scan.finished_at) })
       : t('no benchmark yet');
   }
   _renderRefusal(detail);
@@ -329,8 +330,13 @@ function renderComplianceHost(detail) {
 function _countsHtml(scan) {
   if (!scan) return `<span class="compl-zero">${escHtml(t('Nothing to show until a scan has finished.'))}</span>`;
   const counts = scan.counts || {};
+  // The labels are literals so the string catalog can find them.
+  const label = {
+    pass: t('pass'), fail: t('fail'), notchecked: t('notchecked'),
+    notapplicable: t('notapplicable'), error: t('error'),
+  };
   const chip = (/** @type {string} */ key, /** @type {string} */ cls) =>
-    (counts[key] ? `<span class="chip ${cls}">${escHtml(t(key))} ${counts[key]}</span>` : '');
+    (counts[key] ? `<span class="chip ${cls}">${escHtml(label[key] || key)} ${counts[key]}</span>` : '');
   return [chip('pass', 'chip-mint'), chip('fail', 'chip-rose'),
     chip('notchecked', 'chip-muted'), chip('notapplicable', 'chip-muted'),
     chip('error', 'chip-lemon'),
@@ -527,7 +533,7 @@ async function saveComplianceException(ev) {
     renderComplianceExceptions();
     if (complState.hostId) await openComplianceHostId(complState.hostId);
     reason.value = '';
-    showToast(t('Exception added. It expires {_date}.', { date: _complDate(created.expires_at) }), 'success');
+    showToast(t('Exception added. It expires {date}.', { date: _complDate(created.expires_at) }), 'success');
   } catch (e) {
     if (e.status === 403) complState.mayGrant = false;
     showToast(e.message, 'error');
