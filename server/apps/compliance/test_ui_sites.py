@@ -96,6 +96,9 @@ class SiteGroupedReportTests(TestCase):
 
     def test_a_tag_scoped_exception_is_listed_without_claiming_a_site(self):
         ComplianceException.objects.update(host=None, tags=["prod"])
+        # Listed only once a host this reader can see carries the tag.
+        self.assertEqual(self._json()["exceptions"], [])
+        Host.objects.filter(hostname="west-1").update(tags=["prod"])
         exc = self._json()["exceptions"][0]
         self.assertEqual(exc["site"], "")
         self.assertEqual(exc["hostname"], "")

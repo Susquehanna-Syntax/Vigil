@@ -15,6 +15,7 @@ re-scanned it.
 
 from __future__ import annotations
 
+from django.db.models import Q
 from django.utils.timezone import now
 
 #: Failed rules a report reads per host: the point is what to fix first, and a
@@ -64,7 +65,7 @@ def top_failed_rules(scan, limit: int = TOP_RULES):
     first failing rule id on a CSV line. None of those should have to learn what
     an ORM row is in order to be written out.
     """
-    from django.db.models import Case, IntegerField, Value, When
+    from django.db.models import Q, Case, IntegerField, Value, When
 
     from .models import ComplianceResult
 
@@ -123,14 +124,27 @@ def exception_rows(host_ids=None):
 
     qs = (ComplianceException.objects.active(now())
           .select_related("host", "created_by").order_by("-expires_at"))
-    if host_ids is not None:
-        ids = [str(h) for h in host_ids]
-        if not ids:
-            return []
-        qs = qs.filter(host_id__in=ids)
     from apps.compliance.views import _exception_row
 
-    return [_exception_row(exc) for exc in qs[:500]]
+    if host_ids is None:
+        return [_exception_row(exc) for exc in qs[:500]]
+    ids = [str(h) for h in host_ids]
+    if not ids:
+        return []
+    # A tag-scoped row is kept when one of these hosts carries one of its tags:
+    # it then excuses something on this report, and a reader who cannot see
+    # any host it reaches has no business reading its reason.
+    from apps.hosts.models import Host
+
+    visible_tags = set()
+    for tags in Host.objects.filter(pk__in=ids).values_list("tags", flat=True):
+        visible_tags.update(tags or [])
+    rows = []
+    for exc in qs.filter(Q(host_id__in=ids) | Q(host__isnull=True))[:500]:
+        if exc.host_id is None and not visible_tags.intersection(exc.tags or []):
+            continue
+        rows.append(_exception_row(exc))
+    return rows
 
 
 def score_rows(hosts):

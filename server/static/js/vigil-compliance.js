@@ -258,14 +258,20 @@ function _renderPickList(list, hosts, q, choose) {
     </button>`).join('');
   // addEventListener rather than a data-act attribute: these rows are the page's
   // own markup, not host-reported text, and one listener over them beats N
-  // handlers the dispatcher would have to look up by name.
-  list.addEventListener('click', (ev) => {
+  // handlers the dispatcher would have to look up by name. The search box
+  // re-renders on every keystroke, so the previous render's listener goes first.
+  const prev = /** @type {any} */ (list)._complPick;
+  if (prev) list.removeEventListener('click', prev);
+  /** @param {Event} ev */
+  const onPick = (ev) => {
     const row = /** @type {HTMLElement} */ (/** @type {HTMLElement} */ (ev.target).closest &&
       /** @type {HTMLElement} */ (ev.target).closest('[data-compl-host]'));
     if (!row) return;
     const picked = hosts.find(h => h.id === row.dataset.complHost);
     if (picked) choose(picked);
-  });
+  };
+  /** @type {any} */ (list)._complPick = onPick;
+  list.addEventListener('click', onPick);
 }
 
 /** @param {string} hostId @returns {Promise<void>} */

@@ -76,7 +76,8 @@ def report_data(user):
         "sites": _site_groups(rows),
         "exceptions": _exception_payload(rows),
         "average_score": round(sum(scored) / len(scored), 4) if scored else None,
-        "percent": round(100 * sum(scored) / len(scored), 1) if scored else "",
+        # Text, formatted like the CSV's score_percent, so every export agrees.
+        "percent": f"{round(100 * sum(scored) / len(scored), 1):g}" if scored else "",
         "scanned_hosts": len(rows),
         "host_count": len(hosts),
         "unscanned_count": len(hosts) - len(rows),

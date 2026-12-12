@@ -86,3 +86,14 @@ test('only someone who may grant one is offered Revoke', () => {
     'a Viewer reads the exception and cannot withdraw it');
   w.$('complState.mayGrant = true');
 });
+
+test('re-rendering the host picker keeps one click handler, so a pick fires once', () => {
+  const list = w.document.createElement('div');
+  const hosts = [{ id: 'h1', hostname: 'web-01', status: 'online' }];
+  let picks = 0;
+  // The search box re-renders on every keystroke.
+  for (const q of ['', 'w', 'we', 'web']) w._renderPickList(list, hosts, q, () => { picks += 1; });
+  const row = { dataset: { complHost: 'h1' } };
+  list.dispatchEvent({ type: 'click', target: { closest: () => row } });
+  assert.equal(picks, 1);
+});
