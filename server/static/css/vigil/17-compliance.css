@@ -1,0 +1,84 @@
+/* ── Compliance: CIS benchmark page (2027.1, cis.2d) ─────────────────── */
+.compl-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* The average and the caption over it, on a surface of its own like the
+   vulnerability fleet headline — this is the number an operator came for. */
+.compl-headline {
+  display: flex; align-items: center; gap: 24px;
+  background: var(--s1); border-radius: var(--r-lg);
+  padding: 20px 24px; margin-bottom: 24px;
+}
+.compl-head-body { flex: 1; min-width: 0; }
+.compl-caption {
+  font-size: 11px; letter-spacing: 1px; text-transform: uppercase;
+  color: var(--text-3); margin-bottom: 4px;
+}
+/* The percentage and its sign share a baseline, so the number reads as one. */
+.compl-score-row { display: flex; align-items: baseline; gap: 6px; }
+.compl-score { font-size: 34px; font-weight: 600; line-height: 1; color: var(--text-1); }
+.compl-of { font-size: 13px; color: var(--text-3); }
+.compl-head-note { font-size: 12px; color: var(--text-3); margin-top: 8px; }
+
+/* The five score tiers are the pastels' -ink forms, so they survive all four
+   themes the way the vulnerability face's colours do. */
+.compl-c-mint  { color: var(--mint-ink); }
+.compl-c-sky   { color: var(--sky-ink); }
+.compl-c-lemon { color: var(--lemon-ink); }
+.compl-c-peach { color: var(--peach-ink); }
+.compl-c-rose  { color: var(--coral-ink); }
+.compl-score-cell { font-family: var(--font-mono); font-weight: 600; }
+
+.compl-section-head {
+  display: flex; align-items: baseline; gap: 10px; margin: 26px 0 10px;
+}
+.compl-section-title { font-weight: 600; font-size: 14px; color: var(--text-1); }
+.compl-section-note { font-size: 11px; color: var(--text-3); flex: 1; }
+
+.compl-table td { vertical-align: top; }
+.compl-host-row { cursor: pointer; }
+.compl-when { font-size: 12px; color: var(--text-3); white-space: nowrap; }
+.compl-zero { color: var(--text-3); }
+
+/* One host's failed rules, kept beside the list that named it rather than on a
+   page of its own: the list says which host, this says what to do about it. */
+.compl-host {
+  background: rgba(var(--rgb-sky), var(--tint-a)); border-radius: var(--r-md);
+  padding: 14px 16px; margin-bottom: 8px;
+}
+.compl-close { margin-left: auto; }
+.compl-counts { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+/* The default .chip carries no margin and these sit on one line. */
+.compl-counts .chip { margin-right: 4px; }
+/* An unscannable host's reason is the one actionable thing on show here, so it
+   sits above the results in a tinted line rather than in a tooltip. */
+.compl-refusal {
+  font-size: 12px; color: var(--lemon-ink);
+  background: rgba(var(--rgb-lemon), var(--tint-a));
+  border-radius: var(--r-sm); padding: 8px 12px; margin: 0 0 12px;
+}
+/* A benchmark rule id is long and machine-shaped: the name reads, the full id
+   waits in the title attribute for whoever has to type it into an exception. */
+.compl-rule { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
+.compl-rule-title { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.compl-sev-high   { background: rgba(var(--rgb-coral), 0.16); color: var(--coral-ink); }
+.compl-sev-medium { background: rgba(var(--rgb-lemon), 0.16); color: var(--lemon-ink); }
+.compl-sev-low    { background: var(--s3); color: var(--text-2); }
+.compl-sev-info   { background: var(--s3); color: var(--text-3); }
+.compl-sev-unknown { background: var(--s3); color: var(--text-3); }
+
+/* The grant form: rule, scope, reason, expiry — the four things that make an
+   exception a decision rather than a silence. */
+.compl-exc-form {
+  display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+  gap: 0 14px; align-items: end;
+  background: var(--s1); border-radius: var(--r-md); padding: 14px 16px 4px;
+  margin-bottom: 14px;
+}
+.compl-exc-rule-group { grid-column: 1 / -1; }
+.compl-exc-reason-group { grid-column: 1 / -1; }
+.compl-exc-actions { display: flex; align-items: center; gap: 12px; }
+.compl-exc-hint { font-size: 11px; color: var(--text-3); }
+.compl-exc-reason-cell { font-size: 12px; color: var(--text-2); }
+@media (max-width: 900px) {
+  .compl-exc-form { grid-template-columns: minmax(0, 1fr); }
+}

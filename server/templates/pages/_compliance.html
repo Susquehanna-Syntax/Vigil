@@ -1,0 +1,154 @@
+{% load i18n %}{# Compliance page section — CIS benchmark scores #}
+{# Logic: static/js/vigil-compliance.js | Styles: css/vigil/17-compliance.css .compl-* | Data: client-side fetch /api/v1/compliance/fleet/, /hosts/<id>/, /exceptions/ #}
+    <section id="page-compliance" class="page">
+
+      <div class="page-header">
+        <div>
+          <div class="page-title">{% translate "Compliance" %}<span>.</span></div>
+          <div class="page-sub">{% translate "CIS benchmark results per host, with the exceptions someone granted" %}</div>
+        </div>
+        <div class="compl-actions">
+          <button class="btn btn-outline btn-sm" data-act="openComplianceHost" id="compl-host-btn"
+                  title="{% translate "One host's failed rules" %}">{% translate "Host" %}</button>
+          <button class="btn btn-outline btn-sm" data-act="scanComplianceHostNow" id="compl-scan-btn"
+                  title="{% translate "Benchmark one host now; it needs your authenticator code" %}">{% translate "Scan now" %}</button>
+          <button class="btn btn-outline btn-sm" data-act="exportComplianceCsv" id="compl-csv-btn"
+                  title="{% translate "One row per benchmarked host" %}">{% translate "Export CSV" %}</button>
+          <button class="btn btn-outline btn-sm" data-act="openComplianceSummary" id="compl-pdf-btn"
+                  title="{% translate "A printable summary, grouped by site" %}">{% translate "Printable summary" %}</button>
+        </div>
+      </div>
+
+      {% comment %}
+        The headline is one number and the three hosts that pull it down: an
+        operator scanning this page is asking "are we okay", and only the second
+        half of that question has a name attached.
+      {% endcomment %}
+      <div id="compl-headline" class="compl-headline">
+        <div class="compl-head-body">
+          <div class="compl-caption">{% translate "Fleet average" %}</div>
+          <div class="compl-score-row">
+            <span class="mono compl-score" id="compl-average">—</span>
+            <span class="compl-of">%</span>
+          </div>
+          <div id="compl-headline-note" class="compl-head-note"></div>
+        </div>
+      </div>
+
+      <div id="compl-worst-wrap">
+        <div class="compl-section-head">
+          <span class="compl-section-title">{% translate "Lowest scores" %}</span>
+          <span class="compl-section-note" id="compl-worst-note"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="hunt-table compl-table">
+            <thead>
+              <tr>
+                <th>{% translate "Host" %}</th>
+                <th>{% translate "Benchmark" %}</th>
+                <th class="num">{% translate "Score" %}</th>
+                <th class="num">{% translate "Failed" %}</th>
+                <th class="num">{% translate "Excepted" %}</th>
+                <th>{% translate "Scanned" %}</th>
+              </tr>
+            </thead>
+            <tbody id="compl-worst-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      {% comment %}
+        One host's detail is the page's working half: which rules failed, in what
+        order someone should fix them, and whether a rule is excused or simply
+        unassessed. It opens from the list above or from the Host button.
+      {% endcomment %}
+      <div id="compl-host-wrap" class="compl-host" hidden>
+        <div class="compl-section-head">
+          <span class="compl-section-title" id="compl-host-title">{% translate "Host" %}</span>
+          <span class="compl-section-note" id="compl-host-meta"></span>
+          <button class="btn btn-ghost btn-xs compl-close" data-act="closeComplianceHost"
+                  aria-label="{% translate "Close this host" %}">{% translate "Close" %}</button>
+        </div>
+        <div id="compl-host-refusal" class="compl-refusal" hidden></div>
+        <div id="compl-host-counts" class="compl-counts"></div>
+        <div class="table-wrap">
+          <table class="hunt-table compl-table">
+            <thead>
+              <tr>
+                <th>{% translate "Severity" %}</th>
+                <th>{% translate "Rule" %}</th>
+                <th>{% translate "Exception" %}</th>
+              </tr>
+            </thead>
+            <tbody id="compl-rules-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      {% comment %}
+        Exceptions are listed fleet-wide because their expiry dates are the whole
+        point: a risk accepted until March is fine in March and a finding again in
+        April, and only a dated list shows that. Granting one needs the Policies
+        permission; the form says so when it is not there.
+      {% endcomment %}
+      <div id="compl-exc-wrap">
+        <div class="compl-section-head">
+          <span class="compl-section-title">{% translate "Exceptions" %}</span>
+          <span class="compl-section-note" id="compl-exc-note"></span>
+        </div>
+        <form class="compl-exc-form" id="compl-exc-form" autocomplete="off">
+          <div class="form-group compl-exc-rule-group">
+            <label class="form-label" for="compl-exc-rule">{% translate "Rule" %}</label>
+            <input type="text" class="form-control" id="compl-exc-rule" maxlength="255"
+                   placeholder="{% translate "xccdf_org.ssgproject.content_rule_…" %}" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="compl-exc-scope">{% translate "Covers" %}</label>
+            <select class="form-control" id="compl-exc-scope">
+              <option value="host">{% translate "One host" %}</option>
+              <option value="tag">{% translate "Every host with a tag" %}</option>
+            </select>
+          </div>
+          <div class="form-group compl-exc-target" id="compl-exc-host-group">
+            <label class="form-label" for="compl-exc-host-btn">{% translate "Host" %}</label>
+            <button type="button" class="btn btn-outline picker-btn" id="compl-exc-host-btn">
+              <span id="compl-exc-host-label">{% translate "Choose a host…" %}</span>
+            </button>
+            <input type="hidden" id="compl-exc-host">
+          </div>
+          <div class="form-group compl-exc-target" id="compl-exc-tag-group" hidden>
+            <label class="form-label" for="compl-exc-tag">{% translate "Tag" %}</label>
+            <input type="text" class="form-control" id="compl-exc-tag" maxlength="40"
+                   placeholder="{% translate "build" %}">
+          </div>
+          <div class="form-group compl-exc-reason-group">
+            <label class="form-label" for="compl-exc-reason">{% translate "Reason" %}</label>
+            <textarea class="form-control" id="compl-exc-reason" rows="2" required
+                      placeholder="{% translate "Why this rule does not apply, and what covers it instead" %}"></textarea>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="compl-exc-expiry">{% translate "Expires" %}</label>
+            <input type="date" class="form-control" id="compl-exc-expiry" required>
+          </div>
+          <div class="form-group compl-exc-actions">
+            <button type="submit" class="btn btn-mint btn-sm" id="compl-exc-save">{% translate "Add exception" %}</button>
+            <span class="compl-exc-hint" id="compl-exc-hint"></span>
+          </div>
+        </form>
+        <div class="table-wrap">
+          <table class="hunt-table compl-table">
+            <thead>
+              <tr>
+                <th>{% translate "Rule" %}</th>
+                <th>{% translate "Covers" %}</th>
+                <th>{% translate "Reason" %}</th>
+                <th>{% translate "Expires" %}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="compl-exc-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+    </section>

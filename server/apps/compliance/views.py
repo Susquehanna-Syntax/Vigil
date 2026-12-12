@@ -114,16 +114,15 @@ def fleet_hosts(user):
 
 
 def _latest_by_host(hosts):
-    """``{host_id: scan}`` for the newest finished scan of each host."""
-    latest: dict[str, ComplianceScan] = {}
-    scans = (ComplianceScan.objects.filter(host__in=hosts)
-             .select_related("host", "profile")
-             .order_by("-finished_at", "-started_at"))
-    for scan in scans.iterator():
-        key = str(scan.host_id)
-        if key not in latest:
-            latest[key] = scan
-    return latest
+    """``{host_id: scan}`` for the newest finished scan of each host.
+
+    One rule with :func:`apps.compliance.scans.latest_scans`, which the export
+    reads: the page and its CSV may not disagree about which scan *is* a host's
+    current position.
+    """
+    from .scans import latest_scans
+
+    return latest_scans(hosts)
 
 
 def _is_uuid(raw) -> bool:

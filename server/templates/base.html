@@ -193,6 +193,13 @@
     <div class="sb-group" data-group="security">
       <button type="button" class="sb-group-head" data-sb-group-toggle="security" aria-expanded="true" aria-controls="sb-body-security"><span class="sb-group-name">{% translate "Security" %}</span><svg class="sb-chev" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg></button>
       <div class="sb-group-body" id="sb-body-security">
+        {# Compliance is a page of its own (/compliance/), not an SPA section: #}
+        {# its own URL is what a report link or a bookmark points at.          #}
+        <div class="sb-item" data-sb-item="compliance">
+          <a class="sidebar-icon" href="/compliance/" data-tip="{% translate "Compliance" %}">
+      <svg viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/></svg>
+          </a>
+        </div>
         <div class="sb-item" data-sb-item="vulns">
           <div class="sidebar-icon" data-page="vulns" data-tip="{% translate "Vulnerabilities" %}">
       <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
