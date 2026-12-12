@@ -480,7 +480,7 @@ def upgrade_wave_detail(request, run_id):
     })
 
 
-@extend_schema(methods=["POST"],
+@extend_schema(methods=["POST"], request=None,
                responses={200: InstanceUpgradeWaveStateSerializer,
                           403: InstanceDetailSerializer,
                           404: InstanceDetailSerializer,
@@ -502,7 +502,7 @@ def upgrade_wave_action(request, run_id, action):
     return Response({"run_id": str(run.pk), "state": run.state})
 
 
-@extend_schema(methods=["POST"],
+@extend_schema(methods=["POST"], request=None,
                responses={200: InstanceUpgradeBannerDismissSerializer,
                           403: InstanceDetailSerializer})
 @api_view(["POST"])

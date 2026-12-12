@@ -135,10 +135,10 @@ class AgentUpgradeItem(models.Model):
 
     class Meta:
         ordering = ("id",)
-        constraints = [
+        constraints = (
             models.UniqueConstraint(fields=("run", "host"),
                                     name="uniq_agent_upgrade_run_host"),
-        ]
+        )
 
     def __str__(self) -> str:
         return f"{self.host_id} {self.state}"

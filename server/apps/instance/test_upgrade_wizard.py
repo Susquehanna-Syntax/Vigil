@@ -307,9 +307,19 @@ class WaveRunnerTests(TestCase):
             self._start([h], batch_size=1)
 
     def test_a_run_without_binaries_is_refused_at_start(self):
-        with mock.patch.object(wizard, "_binary_sha256_map", return_value={}):
-            with self.assertRaises(ValueError):
-                self._start([_host("edge-01")])
+        with mock.patch.object(wizard, "_binary_sha256_map", return_value={}), \
+                self.assertRaises(ValueError):
+            self._start([_host("edge-01")])
+
+    def test_a_host_not_enrolled_cannot_join_a_wave(self):
+        # A pending or rejected host never checks in, so its update could only
+        # time out and count toward the wave's failure limit.
+        for status in (Host.Status.PENDING, Host.Status.REJECTED):
+            h = _host(f"edge-{status}")
+            Host.objects.filter(pk=h.pk).update(status=status)
+            with self.assertRaises(wizard.WaveRefused):
+                self._start([h])
+        self.assertFalse(AgentUpgradeRun.objects.exists())
 
     def test_advance_is_a_no_op_without_running_runs(self):
         self.assertEqual(wizard.advance_runs(), 0)

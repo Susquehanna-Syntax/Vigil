@@ -511,9 +511,9 @@ function _uwAttachWave(runId) {
   _uwRunId = runId;
   const box = document.getElementById('uw-wave-progress');
   if (box) box.hidden = false;
-  if (_uwPollTimer) clearInterval(_uwPollTimer);
+  if (_uwPollTimer) clearPollingInterval(_uwPollTimer);
   _uwPollWave();
-  _uwPollTimer = setInterval(_uwPollWave, _UW_POLL_MS);
+  _uwPollTimer = pollingInterval(_uwPollWave, _UW_POLL_MS);
 }
 
 async function _uwPollWave() {
@@ -531,8 +531,9 @@ async function _uwPollWave() {
   const label = document.getElementById('uw-wave-state');
   if (label) {
     const c = detail.counts;
-    label.textContent = `${detail.state} — ${c.upgraded}/${detail.items.length} `
-      + `${t('upgraded')}${c.failed ? `, ${c.failed} ${t('failed')}` : ''}`;
+    label.textContent = t('{state} — {done}/{total} upgraded',
+      { state: detail.state, done: c.upgraded, total: detail.items.length })
+      + (c.failed ? `, ${t('{n} failed', { n: c.failed })}` : '');
   }
   const pause = document.getElementById('uw-wave-pause');
   const resume = document.getElementById('uw-wave-resume');
@@ -547,7 +548,7 @@ async function _uwPollWave() {
 }
 
 function _uwEndPolling() {
-  if (_uwPollTimer) clearInterval(_uwPollTimer);
+  if (_uwPollTimer) clearPollingInterval(_uwPollTimer);
   _uwPollTimer = null;
 }
 

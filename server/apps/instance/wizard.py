@@ -101,6 +101,11 @@ def start_wave(*, user, host_ids, batch_size: int = 10,
     missing = [pk for pk in ordered_ids if pk not in hosts]
     if missing:
         raise WaveRefused("Unknown host")
+    unenrolled = sorted(h.hostname for h in hosts.values()
+                        if h.status in (Host.Status.PENDING, Host.Status.REJECTED))
+    if unenrolled:
+        # Neither checks in, so the update could only time out as a failure.
+        raise WaveRefused(f"{', '.join(unenrolled)} is not an enrolled agent")
 
     busy = (AgentUpgradeItem.objects
             .filter(host_id__in=ordered_ids,
