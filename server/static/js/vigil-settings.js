@@ -406,6 +406,11 @@ document.addEventListener('DOMContentLoaded', () => {
       if (item.dataset.pane === 'images' && typeof loadOSImages === 'function') {
         loadOSImages();
       }
+      // The upgrade wizard runs its checks on reveal for the same reason, and
+      // reattaches to any agent wave still in flight (mig.3).
+      if (item.dataset.pane === 'upgrade' && typeof loadUpgradeWizard === 'function') {
+        loadUpgradeWizard();
+      }
       // Same reasoning for the instance-settings panes: an admin-only fetch
       // that also tells the caller which scanner credentials exist.
       if (['scanners', 'jackil', 'email', 'retention', 'display'].includes(item.dataset.pane)

@@ -93,10 +93,12 @@ def about(request):
 
 
 @login_required(login_url="/login/")
-def dashboard(request):
+def dashboard(request, open_pane=""):
     # The dashboard page itself is the widget grid; these feed the pages that
     # still render host lists server-side (the Monitor host dropdown and the
     # Settings "All Agents" table) plus the header sub-line counts.
+    # ``open_pane`` exists so a real URL can name a Settings pane
+    # (/settings/upgrade/, mig.3): the SPA itself routes nothing.
     hosts = (
         scoping.filter_by_site(Host.objects.exclude(status=Host.Status.REJECTED), request.user)
         .select_related("inventory")
@@ -119,7 +121,26 @@ def dashboard(request):
         "vigil_time_format": setting("VIGIL_TIME_FORMAT"),
         "vigil_username": request.user.username,
         "vigil_public_url": django_settings.VIGIL_PUBLIC_URL,
+        "open_pane": open_pane,
     })
+
+
+@login_required(login_url="/login/")
+def upgrade_wizard(request):
+    """``/settings/upgrade/`` — the dashboard opened onto the wizard pane.
+
+    The report reads a site's config, but the wizard applies fixes and runs
+    upgrade waves across the install, so this entry point is admin-only: a
+    viewer gets the 403 rather than a page of greyed-out buttons. The panes'
+    own settings-access grey-out still covers the dashboard's Settings tab.
+    """
+    from django.core.exceptions import PermissionDenied
+
+    from apps.accounts.permissions import OWNER, Role, role_of
+
+    if role_of(request.user) not in (Role.ADMIN, OWNER):
+        raise PermissionDenied("The upgrade wizard is for install administrators.")
+    return dashboard(request, open_pane="upgrade")
 
 
 def _admin_login(request, extra_context=None):
@@ -136,6 +157,9 @@ admin.site.login = _admin_login
 
 urlpatterns = [
     path("", dashboard, name="dashboard"),
+    # The one Settings pane with a URL of its own (mig.3): the banner and the
+    # docs both point admins straight at the wizard.
+    path("settings/upgrade/", upgrade_wizard, name="settings-upgrade"),
     # Translations for strings scripts build (t() / tn() in vigil-utils.js).
     # Only English ships, so the catalog is empty until a locale is added.
     path("jsi18n/", JavaScriptCatalog.as_view(), name="javascript-catalog"),

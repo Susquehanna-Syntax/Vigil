@@ -29,6 +29,7 @@
           <button class="settings-nav-item" data-pane="display"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/></svg>{% translate "Display" %}</button>
           <button class="settings-nav-item" data-pane="distribution"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>{% translate "Agent Binary" %}</button>
           <button class="settings-nav-item" data-pane="images"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>{% translate "OS Images" %}</button>
+          <button class="settings-nav-item" data-pane="upgrade"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>{% translate "Upgrade to 2027.1" %}</button>
         </nav>
         <div class="settings-content">
         <div class="settings-pane active" data-pane="account">
@@ -397,6 +398,62 @@
           tree is kept.{% endblocktranslate %}
         </div>
         <div id="images-list"></div>
+      </div>
+        </div>
+        {# mig.3: the 2027.1 upgrade wizard. The four steps are server-rendered so the page reads correctly before any JS; the check cards, host table and wave progress draw themselves in upgrade-wizard.js. #}
+        <div class="settings-pane" data-pane="upgrade" data-settings-page="images">
+      <div class="section-label">{% translate "Upgrade to 2027.1" %}</div>
+      <div class="totp-card">
+        <div class="totp-sub ad-sub-flush">
+          {% blocktranslate %}Vigil 2027.1 changes how agents authenticate, how containers are
+          described, and what the server keeps on disk. Work the four steps below in
+          order: the checks run live, automatic fixes apply on the spot, and agent
+          upgrades roll out in waves. Every change has a deadline — 2027.2 stops
+          accepting the old ways.{% endblocktranslate %}
+          <a href="https://github.com/Susquehanna-Syntax/Vigil/blob/main/docs/upgrading-to-2027.1.md" target="_blank" rel="noopener">{% translate "Read the upgrade guide" %}</a>
+        </div>
+
+        <div class="uw-stepper" role="tablist" aria-label="{% translate 'Upgrade steps' %}">
+          <button type="button" class="uw-step-btn active" data-step="server" role="tab">{% translate "Server" %}</button>
+          <button type="button" class="uw-step-btn" data-step="containers" role="tab">{% translate "Containers" %}</button>
+          <button type="button" class="uw-step-btn" data-step="agents" role="tab">{% translate "Agents" %}</button>
+          <button type="button" class="uw-step-btn" data-step="done" role="tab">{% translate "Done" %}</button>
+        </div>
+
+        <div class="uw-step-panel active" data-step="server" role="tabpanel">
+          <div id="uw-checks-server" class="uw-checks"></div>
+          <button type="button" class="btn btn-outline btn-sm uw-recheck" data-area="server">{% translate "Re-check" %}</button>
+        </div>
+        <div class="uw-step-panel" data-step="containers" role="tabpanel">
+          <div id="uw-checks-containers" class="uw-checks"></div>
+          <button type="button" class="btn btn-outline btn-sm uw-recheck" data-area="containers">{% translate "Re-check" %}</button>
+        </div>
+        <div class="uw-step-panel" data-step="agents" role="tabpanel">
+          <div id="uw-checks-agents" class="uw-checks"></div>
+          <div id="uw-agent-tools" class="uw-agent-tools" hidden>
+            <label class="uw-filter">{% translate "Site" %} <select class="form-control uw-site-filter"></select></label>
+            <label class="uw-filter">{% translate "Tag" %} <select class="form-control uw-tag-filter"></select></label>
+            <label class="uw-filter uw-check-all"><input type="checkbox" class="uw-select-all"> {% translate "Select all" %}</label>
+          </div>
+          <div id="uw-agent-table"></div>
+          <button type="button" class="btn btn-mint btn-sm" id="uw-open-wave" disabled>{% translate "Upgrade selected agents" %}</button>
+        </div>
+        <div class="uw-step-panel" data-step="done" role="tabpanel">
+          <div id="uw-done-summary" class="totp-sub"></div>
+          <p class="totp-sub">{% translate "The 2027.2 deadline: bearer-only agents and body-only task approvals are refused there. Clear every item above before then." %}</p>
+          <button type="button" class="btn btn-outline btn-sm" id="uw-download-report">{% translate "Download report" %}</button>
+        </div>
+
+        <div id="uw-wave-progress" class="uw-wave-progress" hidden>
+          <div class="section-label">{% translate "Upgrade wave" %}</div>
+          <div class="uw-wave-status">
+            <span id="uw-wave-state"></span>
+            <button type="button" class="btn btn-outline btn-sm" id="uw-wave-pause">{% translate "Pause" %}</button>
+            <button type="button" class="btn btn-mint btn-sm" id="uw-wave-resume" hidden>{% translate "Resume" %}</button>
+            <button type="button" class="btn btn-outline btn-sm" id="uw-wave-stop">{% translate "Stop" %}</button>
+          </div>
+          <div id="uw-progress-rows" class="uw-progress-rows"></div>
+        </div>
       </div>
         </div>
         <div class="settings-pane" data-pane="sites">

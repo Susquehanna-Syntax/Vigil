@@ -136,3 +136,72 @@ class InstanceUpgradeFixResultSerializer(serializers.Serializer):
     detail = serializers.CharField()
     #: Only on a 401: the caller must answer a second-factor prompt.
     needs_totp = serializers.BooleanField(required=False)
+
+
+# ── agent upgrade waves (mig.3) ─────────────────────────────────────────────
+
+
+class InstanceUpgradeWaveStartSerializer(serializers.Serializer):
+    #: The hosts to upgrade, in the order picked; canary-tagged ones are
+    #: re-queued first by the runner.
+    host_ids = serializers.ListField(child=serializers.CharField())
+    batch_size = serializers.IntegerField(required=False)
+    wait_seconds = serializers.IntegerField(required=False)
+    max_failures = serializers.IntegerField(required=False)
+    canary_tag = serializers.CharField(required=False, allow_blank=True)
+    #: A fresh TOTP (or key) code: replacing agent binaries fleet-wide is a
+    #: destructive settings change.
+    totp = serializers.CharField(required=False, allow_blank=True)
+
+
+class InstanceUpgradeWaveStartResultSerializer(serializers.Serializer):
+    run_id = serializers.CharField()
+    #: How many hosts the wave queued.
+    items = serializers.IntegerField()
+
+
+class InstanceUpgradeWaveTotpSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+    needs_totp = serializers.BooleanField()
+
+
+class InstanceUpgradeWaveItemSerializer(serializers.Serializer):
+    host_id = serializers.CharField()
+    name = serializers.CharField()
+    state = serializers.CharField()
+    error = serializers.CharField()
+    sent_at = serializers.DateTimeField(allow_null=True)
+    done_at = serializers.DateTimeField(allow_null=True)
+
+
+class InstanceUpgradeWaveCountsSerializer(serializers.Serializer):
+    queued = serializers.IntegerField()
+    sent = serializers.IntegerField()
+    upgraded = serializers.IntegerField()
+    failed = serializers.IntegerField()
+
+
+class InstanceUpgradeWaveDetailSerializer(serializers.Serializer):
+    run_id = serializers.CharField()
+    state = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    batch_size = serializers.IntegerField()
+    wait_seconds = serializers.IntegerField()
+    max_failures = serializers.IntegerField()
+    canary_tag = serializers.CharField()
+    counts = InstanceUpgradeWaveCountsSerializer()
+    items = InstanceUpgradeWaveItemSerializer(many=True)
+
+
+class InstanceUpgradeWaveStateSerializer(serializers.Serializer):
+    run_id = serializers.CharField()
+    state = serializers.CharField()
+
+
+class InstanceUpgradeWaveActiveSerializer(serializers.Serializer):
+    #: The newest live wave, so a reopened page reattaches to it.
+    run_id = serializers.CharField(allow_null=True)
+
+
+class InstanceUpgradeBannerDismissSerializer(serializers.Serializer):
+    ok = serializers.BooleanField()

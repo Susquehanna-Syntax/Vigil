@@ -63,7 +63,7 @@
   })();
 </script>
 </head>
-<body>
+<body{% if open_pane %} data-open-pane="{{ open_pane }}"{% endif %}>
 {% csrf_token %}
 <div class="layout">
 
@@ -272,6 +272,16 @@
     {% for b in license_banners %}
     <div class="license-banner license-banner--{{ b.severity }}">{{ b.message }}</div>
     {% endfor %}
+    {# mig.3: the 2027.1 upgrade nudge for admins — the report, not an alert. Logic: vigil-…/upgrade-wizard.js (dismissUpgradeBanner). #}
+    {% if upgrade_banner %}
+    <div class="upgrade-banner" role="status">
+      <a class="upgrade-banner-message" href="{{ upgrade_banner.url }}">{{ upgrade_banner.message }}</a>
+      <button type="button" class="upgrade-banner-dismiss" data-act="dismissUpgradeBanner"
+              title="{% translate "Dismiss for a week" %}" aria-label="{% translate "Dismiss for a week" %}">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    {% endif %}
     {% block content %}{% endblock %}
     <div id="vigil-footer" class="vigil-footer"></div>
   </main>
@@ -1130,6 +1140,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-agentprofiles.js' %}"></script>
 <!-- vigil-about.js — server / agent / scanner version surface -->
 <script src="{% static 'js/vigil-about.js' %}"></script>
+<!-- upgrade-wizard.js — Settings → Upgrade to 2027.1: the report wizard, the agent upgrade waves, the banner's dismiss (also the /settings/upgrade/ entry point) -->
+<script src="{% static 'js/upgrade-wizard.js' %}"></script>
 
 {% block extra_scripts %}{% endblock %}
 </body>

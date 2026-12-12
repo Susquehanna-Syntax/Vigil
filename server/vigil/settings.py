@@ -214,6 +214,7 @@ TEMPLATES = [
                 "django.contrib.messages.context_processors.messages",
                 "apps.licensing.context_processors.license_banners",
                 "vigil.context_processors.scope_banners",
+                "vigil.context_processors.upgrade_banner",
                 "apps.civilsso.context_processors.civil",
             ],
         },
@@ -515,6 +516,12 @@ CELERY_BEAT_SCHEDULE = {
         # this is the hour Settings names, so changing the hour needs no
         # restart.
         "schedule": 3600.0,
+    },
+    "upgrade-waves": {
+        "task": "instance.upgrade_waves_tick",
+        # Every minute. The runner reads what the agents reported and moves
+        # each live wave's batch along; with no wave running it does nothing.
+        "schedule": 60.0,
     },
     "refresh-license": {
         "task": "licensing.refresh",

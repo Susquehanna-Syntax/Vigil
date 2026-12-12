@@ -24,7 +24,7 @@ from apps.accounts.permissions import (
 )
 from vigil import hooks
 
-from . import config, registry, upgrade
+from . import config, registry, upgrade, wizard
 from .api_schema import (
     BackupRunSerializer,
     InstanceDetailErrorsSerializer,
@@ -32,9 +32,16 @@ from .api_schema import (
     InstanceSettingsChangedSerializer,
     InstanceSettingsPostSerializer,
     InstanceSettingsSerializer,
+    InstanceUpgradeBannerDismissSerializer,
     InstanceUpgradeFixResultSerializer,
     InstanceUpgradeFixSerializer,
     InstanceUpgradeReportSerializer,
+    InstanceUpgradeWaveActiveSerializer,
+    InstanceUpgradeWaveDetailSerializer,
+    InstanceUpgradeWaveStartResultSerializer,
+    InstanceUpgradeWaveStartSerializer,
+    InstanceUpgradeWaveStateSerializer,
+    InstanceUpgradeWaveTotpSerializer,
     IntegrationTestResultSerializer,
     IntegrationTestSerializer,
 )
@@ -353,3 +360,154 @@ def upgrade_fix(request):
     except KeyError:
         return Response({"detail": f"Unknown fix_id '{fix_id}'."}, status=400)
     return Response({"ok": True, "detail": detail})
+
+
+# ── agent upgrade waves (mig.3) ─────────────────────────────────────────────
+#
+# Same gate as the report: an install admin may run a wave, a site admin may
+# read the page greyed. Starting one replaces agent binaries across the fleet,
+# so — like applying a fix — it needs a fresh second factor; steering a wave
+# already in flight (pause, resume, stop) does not.
+
+
+def _wave_or_none(run_id: str):
+    from .models import AgentUpgradeRun
+
+    try:
+        return AgentUpgradeRun.objects.filter(pk=run_id).first()
+    except (ValueError, TypeError):
+        return None
+
+
+def _wave_pacing(data) -> tuple[dict, str]:
+    """The dialog's three numbers, or an error naming the bad one. Validated
+    before the one-time code is spent, like every destructive settings call."""
+    out = {}
+    for key, default, minimum in (("batch_size", 10, 1),
+                                  ("wait_seconds", 300, 0),
+                                  ("max_failures", 2, 0)):
+        raw = data.get(key, default)
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return {}, f"{key} must be a whole number."
+        if value < minimum:
+            return {}, f"{key} must be at least {minimum}."
+        out[key] = value
+    return out, ""
+
+
+@extend_schema(
+    methods=["POST"],
+    request=InstanceUpgradeWaveStartSerializer,
+    responses={201: InstanceUpgradeWaveStartResultSerializer,
+               400: InstanceDetailSerializer,
+               401: InstanceUpgradeWaveTotpSerializer,
+               403: InstanceDetailSerializer,
+               503: InstanceDetailSerializer})
+@api_view(["POST"])
+@permission_classes([IsAdmin, SettingsPage("images")])
+def upgrade_wave_start(request):
+    """Queue a wave of agent self-updates. Destructive: needs a second factor."""
+    from apps.accounts.totp import require_totp_confirmation
+
+    host_ids = request.data.get("host_ids")
+    if not isinstance(host_ids, list) or not host_ids:
+        return Response({"detail": "host_ids is required."}, status=400)
+    pacing, error = _wave_pacing(request.data)
+    if error:
+        return Response({"detail": error}, status=400)
+
+    if error := require_totp_confirmation(request.user, request.data):
+        return Response({"detail": error, "needs_totp": True}, status=401)
+
+    canary_tag = str(request.data.get("canary_tag") or "").strip()
+    try:
+        run = wizard.start_wave(user=request.user, host_ids=host_ids,
+                                canary_tag=canary_tag, **pacing)
+    except wizard.NoBinaries as exc:
+        return Response({"detail": str(exc)}, status=503)
+    except wizard.WaveRefused as exc:
+        return Response({"detail": str(exc)}, status=400)
+    return Response({"run_id": str(run.pk), "items": run.items.count()},
+                    status=201)
+
+
+@extend_schema(methods=["GET"],
+               responses={200: InstanceUpgradeWaveActiveSerializer,
+                          403: InstanceDetailSerializer})
+@api_view(["GET"])
+@permission_classes([IsAdmin, SettingsPage("images")])
+def upgrade_wave_active(request):
+    """The wave in flight, so a reopened wizard page reattaches to it."""
+    run = wizard.active_run()
+    return Response({"run_id": str(run.pk) if run else None})
+
+
+@extend_schema(methods=["GET"],
+               responses={200: InstanceUpgradeWaveDetailSerializer,
+                          403: InstanceDetailSerializer,
+                          404: InstanceDetailSerializer})
+@api_view(["GET"])
+@permission_classes([IsAdmin, SettingsPage("images")])
+def upgrade_wave_detail(request, run_id):
+    """Live progress of one wave: every host, its state, and any error."""
+    run = _wave_or_none(run_id)
+    if run is None:
+        return Response({"detail": "No such upgrade wave."}, status=404)
+    from .models import AgentUpgradeItem
+
+    counts = {state: run.items.filter(state=state).count()
+              for state in AgentUpgradeItem.State.values}
+    items = [{
+        "host_id": str(item.host_id),
+        "name": item.host.hostname,
+        "state": item.state,
+        "error": item.error,
+        "sent_at": item.sent_at.isoformat() if item.sent_at else None,
+        "done_at": item.done_at.isoformat() if item.done_at else None,
+    } for item in run.items.select_related("host").order_by("id")]
+    return Response({
+        "run_id": str(run.pk),
+        "state": run.state,
+        "created_at": run.created_at.isoformat(),
+        "batch_size": run.batch_size,
+        "wait_seconds": run.wait_seconds,
+        "max_failures": run.max_failures,
+        "canary_tag": run.canary_tag,
+        "counts": counts,
+        "items": items,
+    })
+
+
+@extend_schema(methods=["POST"],
+               responses={200: InstanceUpgradeWaveStateSerializer,
+                          403: InstanceDetailSerializer,
+                          404: InstanceDetailSerializer,
+                          409: InstanceDetailSerializer})
+@api_view(["POST"])
+@permission_classes([IsAdmin, SettingsPage("images")])
+def upgrade_wave_action(request, run_id, action):
+    """Steer a live wave. Pausing needs no code: it only ever stops work."""
+    run = _wave_or_none(run_id)
+    if run is None:
+        return Response({"detail": "No such upgrade wave."}, status=404)
+    transition = {"pause": wizard.pause_run,
+                  "resume": wizard.resume_run,
+                  "stop": wizard.stop_run}[action]
+    try:
+        transition(run)
+    except ValueError as exc:
+        return Response({"detail": str(exc)}, status=409)
+    return Response({"run_id": str(run.pk), "state": run.state})
+
+
+@extend_schema(methods=["POST"],
+               responses={200: InstanceUpgradeBannerDismissSerializer,
+                          403: InstanceDetailSerializer})
+@api_view(["POST"])
+@permission_classes([IsAdmin, SettingsPage("images")])
+def upgrade_banner_dismiss(request):
+    """Quiet the upgrade banner for a week, for this user alone."""
+    wizard.dismiss_banner(request.user)
+    return Response({"ok": True})

@@ -19,3 +19,19 @@ def scope_banners(request):
         }]}
     except Exception:  # noqa: BLE001 — a banner failure must never 500 a page
         return {"scope_banners": []}
+
+
+def upgrade_banner(request):
+    """The 2027.1 upgrade banner for admins (mig.3).
+
+    A quiet nudge, not an alert: it points admins at the wizard while the
+    upgrade report still needs attention, and dismisses for a week so it does
+    not nag. It is never allowed to break a page, so the whole body is guarded
+    like :func:`scope_banners` — a failure here just means no banner."""
+    try:
+        from apps.instance import wizard
+
+        state = wizard.banner_state(getattr(request, "user", None))
+        return {"upgrade_banner": state}
+    except Exception:  # noqa: BLE001 — a banner failure must never 500 a page
+        return {"upgrade_banner": None}

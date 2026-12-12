@@ -709,3 +709,61 @@ td.agent-hostname { font-weight: 600; }
 .ak-locked-note { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--text-2); }
 .ak-locked-form { border: 0; padding: 0; margin: 0; min-width: 0; opacity: 0.55; }
 .ak-locked-form :disabled { cursor: not-allowed; }
+
+/* ── Upgrade to 2027.1 (mig.3) ────────────────────────────────────────
+   The stepper, its check cards, the wave dialog's field errors, the live
+   progress rows, and the every-page banner. Logic: static/js/upgrade-wizard.js. */
+
+.upgrade-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 0 0 14px; padding: 9px 14px; border-radius: 10px;
+  background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); font-size: 13px; }
+.upgrade-banner-message { color: inherit; font-weight: 600; }
+.upgrade-banner-dismiss { margin-left: auto; display: inline-flex; background: none; border: 0;
+  padding: 4px; cursor: pointer; color: inherit; }
+.upgrade-banner-dismiss svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 2; fill: none; }
+
+.uw-stepper { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0 16px; }
+.uw-step-btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px;
+  border-radius: 20px; border: 1px solid transparent; background: var(--s3);
+  color: var(--text-2); font-size: 12px; font-weight: 600; cursor: pointer; }
+.uw-step-btn.active { background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink); }
+.uw-step-panel { display: none; }
+.uw-step-panel.active { display: block; }
+
+.uw-checks { display: flex; flex-direction: column; gap: 10px; }
+.uw-check { border: 1px solid var(--s3); border-radius: 10px; padding: 12px 14px; }
+.uw-check-head { display: flex; align-items: center; gap: 10px; }
+.uw-check-title { font-weight: 600; font-size: 13px; }
+.uw-check-detail { margin: 8px 0 0; font-size: 12.5px; color: var(--text-2); }
+.uw-check--blocker { border-color: var(--chip-rose-bg); }
+
+.uw-chip { display: inline-flex; align-items: center; font-size: 11px; font-weight: 600;
+  padding: 3px 10px; border-radius: 20px; }
+.uw-chip--ok { background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink); }
+.uw-chip--action { background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); }
+.uw-chip--blocker { background: var(--chip-rose-bg); color: var(--rose-ink); }
+.uw-chip--na, .uw-chip--other { background: var(--s3); color: var(--text-2); }
+
+.uw-fix-code { margin-top: 10px; display: flex; align-items: flex-start; gap: 8px; }
+.uw-fix-code pre { flex: 1; margin: 0; padding: 9px 12px; border-radius: 8px;
+  background: var(--s3); font-size: 12px; overflow-x: auto; }
+.uw-fix-code code { background: none; padding: 0; }
+
+.uw-agent-tools { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 12px 0; }
+.uw-filter { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); }
+.uw-filter .form-control { min-width: 140px; }
+.uw-host-table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+.uw-host-table th { text-align: left; font-size: 11px; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--text-2); padding: 6px 8px; cursor: pointer; user-select: none; }
+.uw-host-table td { padding: 6px 8px; font-size: 13px; border-top: 1px solid var(--s3); }
+
+.uw-wave-progress { margin-top: 16px; border-top: 1px solid var(--s3); padding-top: 14px; }
+.uw-wave-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+  font-size: 12.5px; color: var(--text-2); }
+.uw-progress-rows { display: flex; flex-direction: column; gap: 4px; }
+.uw-row { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; }
+.uw-row-name { font-weight: 600; min-width: 180px; }
+.uw-row-state { color: var(--text-2); }
+.uw-row-error { color: var(--rose-ink); }
+
+.uw-field-error { font-size: 11.5px; color: var(--rose-ink); min-height: 14px; margin-top: 3px; }

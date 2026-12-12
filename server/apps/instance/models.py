@@ -61,3 +61,84 @@ class BackupRun(models.Model):
 
     class Meta:
         ordering = ("-started_at", "-id")
+
+
+class AgentUpgradeRun(models.Model):
+    """One wave of agent upgrades (mig.3), driven by ``apps.instance.wizard``.
+
+    The row holds the pacing the operator picked in the wizard dialog; the
+    rows in ``AgentUpgradeItem`` hold what happened to each host. There is at
+    most one live (running or paused) wave over a given host — starting a
+    second one while hosts are mid-upgrade is refused, not queued."""
+
+    class State(models.TextChoices):
+        RUNNING = "running", "Running"
+        PAUSED = "paused", "Paused"
+        DONE = "done", "Done"
+        STOPPED = "stopped", "Stopped"
+
+    created_by = models.ForeignKey(
+        django_settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    #: Hosts dispatched per batch.
+    batch_size = models.PositiveIntegerField(default=10)
+    #: Quiet time after a batch finishes before the next one goes out.
+    wait_seconds = models.PositiveIntegerField(default=300)
+    #: The wave pauses once failures climb past this number.
+    max_failures = models.PositiveIntegerField(default=2)
+    #: The wave counts failures toward that maximum from this moment on:
+    #: resuming means the operator has seen what broke, and a wave does not
+    #: re-pause on failures it was resumed over. Null = never resumed.
+    resumed_at = models.DateTimeField(null=True, blank=True)
+    #: Hosts carrying this tag are queued first; empty means no canary.
+    canary_tag = models.CharField(max_length=64, blank=True, default="")
+    state = models.CharField(max_length=10, choices=State.choices,
+                             default=State.RUNNING)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
+    def __str__(self) -> str:
+        return f"agent upgrade {self.pk} ({self.state})"
+
+
+class AgentUpgradeItem(models.Model):
+    """One host inside a wave. Item id order is dispatch order: the wizard
+    queues canary hosts first, and the runner takes queued rows by id."""
+
+    class State(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        SENT = "sent", "Sent"
+        UPGRADED = "upgraded", "Upgraded"
+        FAILED = "failed", "Failed"
+
+    run = models.ForeignKey(AgentUpgradeRun, on_delete=models.CASCADE,
+                            related_name="items")
+    host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE,
+                             related_name="upgrade_items")
+    state = models.CharField(max_length=10, choices=State.choices,
+                             default=State.QUEUED)
+    error = models.TextField(blank=True, default="")
+    #: The agent version when the host was queued. A later check-in carrying
+    #: a different version is what marks the host upgraded.
+    from_version = models.CharField(max_length=32, blank=True, default="")
+    #: Whether the host had a registered agent key when queued. Null while
+    #: agent keys do not exist in this deployment (until #66 lands), which
+    #: is the common case and disables the key-based upgrade proof.
+    had_key = models.BooleanField(null=True)
+    #: The ``update_agent`` task sent for this host, if one was sent.
+    task = models.ForeignKey("tasks.Task", null=True, blank=True,
+                             on_delete=models.SET_NULL, related_name="+")
+    sent_at = models.DateTimeField(null=True, blank=True)
+    done_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("id",)
+        constraints = [
+            models.UniqueConstraint(fields=("run", "host"),
+                                    name="uniq_agent_upgrade_run_host"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.host_id} {self.state}"
