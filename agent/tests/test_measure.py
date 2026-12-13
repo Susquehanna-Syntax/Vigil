@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import tests._safety_net  # noqa: F401 — the guard, even when this file is run or imported on its own
@@ -42,7 +43,7 @@ class ReportTests(unittest.TestCase):
 
     def test_the_row_has_one_cell_per_column_of_the_docs_table(self):
         row = measure.markdown_row(self.report)
-        self.assertEqual(row.count("|"), 10)
+        self.assertEqual(row.count("|"), 12)  # 72.1 appended agent/children peaks to the row
         self.assertIn("| source |", row)
         docs = (AGENT_DIR.parent / "docs" / "agent-footprint.md").read_text()
         header = next(line for line in docs.splitlines() if line.startswith("| Platform"))
@@ -97,6 +98,87 @@ class MeasuringTests(unittest.TestCase):
                             "b = bytearray(60*1024*1024); b[::4096] = b'x'*len(b[::4096]);"
                             "import time; time.sleep(0.3)"], check=True)
         self.assertGreater(peak.bytes - measure._rss(process), 40 * 1024 * 1024)
+
+
+class PeakSplitTests(unittest.TestCase):
+    """72.1: is the scan's peak the agent itself, or the package managers it
+    runs? `_Peak` has to tell the two apart. Stubbed process tree — no real
+    children are spawned."""
+
+    MB = 1048576
+
+    def _proc(self, rss, children=()):
+        return SimpleNamespace(
+            memory_info=lambda r=rss: SimpleNamespace(rss=r),
+            children=lambda recursive=False, kids=children: list(kids),
+        )
+
+    def test_children_peak_is_the_sum_of_the_child_tree(self):
+        proc = self._proc(40 * self.MB,
+                          [self._proc(30 * self.MB), self._proc(20 * self.MB)])
+        with measure._Peak(proc) as peak:
+            pass
+        self.assertGreater(peak.children_bytes, 0)
+        self.assertEqual(peak.children_bytes, 50 * self.MB)
+
+    def test_self_peak_excludes_the_children(self):
+        proc = self._proc(40 * self.MB, [self._proc(50 * self.MB)])
+        with measure._Peak(proc) as peak:
+            pass
+        self.assertEqual(peak.self_bytes, 40 * self.MB)
+        self.assertEqual(peak.bytes, 90 * self.MB)
+
+    def test_each_peak_is_the_highest_sample_of_its_own_part(self):
+        # Child memory appears only in the second half of the block: the
+        # children peak must see it, the self peak must not be moved by it.
+        kids: list = []
+        proc = self._proc(40 * self.MB, kids)
+        with measure._Peak(proc) as peak:
+            import time
+            time.sleep(0.05)
+            kids.append(self._proc(50 * self.MB))
+            time.sleep(3 * measure.SAMPLE_SECONDS)
+        self.assertEqual(peak.self_bytes, 40 * self.MB)
+        self.assertEqual(peak.children_bytes, 50 * self.MB)
+        self.assertEqual(peak.bytes, 90 * self.MB)
+
+    def test_the_scan_report_carries_the_split(self):
+        with mock.patch.object(measure, "_checkin_collection", lambda: None), \
+                mock.patch("vigil_agent.software.collect", lambda: {"items": []}):
+            report = measure.measure(software=True, passes=1)
+        scan = report["software_scan"]
+        self.assertGreater(scan["self_peak_rss_bytes"], 0)
+        self.assertIn("children_peak_rss_bytes", scan)
+        self.assertLessEqual(scan["self_peak_rss_bytes"], scan["peak_rss_bytes"])
+        self.assertLessEqual(scan["children_peak_rss_bytes"], scan["peak_rss_bytes"])
+        json.dumps(report)
+
+    def test_the_row_appends_two_columns_and_leaves_the_old_ones_alone(self):
+        with mock.patch.object(measure, "_checkin_collection", lambda: sum(range(20_000))):
+            report = measure.measure(software=False, passes=1)
+        scan = {"wall_seconds": 2.0, "cpu_seconds": 1.0, "peak_rss_bytes": 80 * self.MB}
+        split = {**scan, "self_peak_rss_bytes": 30 * self.MB,
+                 "children_peak_rss_bytes": 50 * self.MB}
+
+        def cells(row):
+            return [c.strip() for c in row.strip().strip("|").split("|")]
+
+        old = cells(measure.markdown_row({**report, "software_scan": scan}))
+        new = cells(measure.markdown_row({**report, "software_scan": split}))
+        self.assertEqual(len(new), 11)        # the nine docs columns plus the two appended
+        self.assertEqual(old[:9], new[:9])    # the docs table's existing columns, untouched
+        self.assertEqual(old[-2:], ["-", "-"])
+        self.assertEqual(new[-2:], ["30.0 MB", "50.0 MB"])  # appended, at the end
+
+    def test_the_text_report_prints_agent_and_children_peaks(self):
+        with mock.patch.object(measure, "_checkin_collection", lambda: sum(range(20_000))):
+            report = measure.measure(software=False, passes=1)
+        text = measure.render({**report, "software_scan": {
+            "wall_seconds": 2.5, "cpu_seconds": 1.0,
+            "peak_rss_bytes": 80 * self.MB, "self_peak_rss_bytes": 30 * self.MB,
+            "children_peak_rss_bytes": 50 * self.MB}})
+        self.assertIn("agent 30.0 MB", text)
+        self.assertIn("children 50.0 MB", text)
 
 
 class InstalledSizeTests(unittest.TestCase):

@@ -11,11 +11,11 @@ vigil-agent measure --row           # one row for the table below
 vigil-agent measure --json
 ```
 
-| Platform | Build | Installed | Start-up | Memory at rest | Check-in CPU | Check-in wall | Software scan | Scan peak memory |
-|---|---|---|---|---|---|---|---|---|
-| Linux 6.12 x86_64 (Debian 13, 2026.16.0 + M8) | binary | 14.8 MB | 0.50 s | 42.9 MB | 40 ms | 102 ms | 1.0 s | 506.7 MB |
-| Linux 6.12 x86_64 (Debian 13, 2026.16.0 + M8) | source | - | 0.35 s | 36.8 MB | 30 ms | 98 ms | 1.0 s | 519.2 MB |
-| Linux 6.12 x86_64 (Debian 13, 2026.16.0) | binary | 14.8 MB | 0.50 s | 42.8 MB | 30 ms | 1100 ms | 1.0 s | 515.6 MB |
+| Platform | Build | Installed | Start-up | Memory at rest | Check-in CPU | Check-in wall | Software scan | Scan peak memory | Agent peak | Children peak |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Linux 6.12 x86_64 (Debian 13, 2026.16.0 + M8) | binary | 14.8 MB | 0.50 s | 42.9 MB | 40 ms | 102 ms | 1.0 s | 506.7 MB | - | - |
+| Linux 6.12 x86_64 (Debian 13, 2026.16.0 + M8) | source | - | 0.35 s | 36.8 MB | 30 ms | 98 ms | 1.0 s | 519.2 MB | - | - |
+| Linux 6.12 x86_64 (Debian 13, 2026.16.0) | binary | 14.8 MB | 0.50 s | 42.8 MB | 30 ms | 1100 ms | 1.0 s | 515.6 MB | - | - |
 
 The other platforms' rows come from the release build's "Measure the binary" step (macOS arm64, Windows amd64, Linux
 arm64) and are added here as each release is cut.
@@ -31,6 +31,23 @@ arm64) and are added here as each release is cut.
   flag, network map), the median of five. The network round trip is not in it.
 - **Software scan**: the installed-software inventory, which runs every 6 hours by default
   (`software_interval`). Its memory is mostly the package managers it asks; the peak counts them.
+- **Agent peak / Children peak**: the scan peak split between the agent process alone and its descendants, each
+  the highest sample during the scan (`software_scan.self_peak_rss_bytes` and `.children_peak_rss_bytes`). The
+  split came with 72.1, so older rows show "-" and their peaks are the tree total, as before.
+
+## Where the scan peak goes
+
+The peak above counts the agent and every child it runs, which left "506-519 MB" reading as if the agent held it.
+The command now reports the parts separately. Measured on this host (Linux 7.3.4+deb13-amd64 x86_64, from source,
+unprivileged — the scan needs no root, and sudo was not available for the non-interactive run):
+
+| Software scan | Scan peak memory | Agent peak | Children peak |
+|---|---|---|---|
+| 1.1 s | 529.4 MB | 40.7 MB | 489.6 MB |
+
+**Decision rule for phase 72.2:** if the agent alone (`self_peak_rss_bytes`) peaks above 100 MB, phase 72.2 item 6
+applies; otherwise it is dropped. Measured here at 40.7 MB, well under the line: item 6 is dropped, and the scan's
+peak is the package managers', not the agent's.
 
 ## What measuring found
 
