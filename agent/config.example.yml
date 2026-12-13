@@ -69,6 +69,21 @@ mode: managed
 allow_reprovision: false
 
 
+# ── Lost-device lock and wipe (2027.1) ───────────────────────────────────────
+#
+# allow_device_lock lets Vigil put this machine in lost mode: local accounts
+# are disabled (except the managed local admin), the login screen shows the
+# operator's message, and the machine reboots. device_unlock reverses exactly
+# what the lock recorded. allow_device_wipe (Windows only) lets Vigil factory-
+# reset the machine through the MDM_RemoteWipe class.
+#
+# Neither is implied by full_control or grantable through the allowlist. Only
+# an unquoted true turns them on.
+
+allow_device_lock: false
+allow_device_wipe: false
+
+
 # ── Live sessions (2026.15) ──────────────────────────────────────────────────
 #
 # Live sessions (2026.15). Off by default, and only this file can turn them on —
