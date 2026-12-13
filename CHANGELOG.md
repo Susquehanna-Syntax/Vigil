@@ -3,6 +3,15 @@
 What changed in each Vigil release, newest first. Versions are `year.minor.patch`: a minor release can be any size, a
 patch release fixes things. Business-only items say so; everything else is in every edition.
 
+## 2027.1.0
+
+**Agent footprint** (issue #72)
+- The Linux installer points the agent service's `TMPDIR` at a `0700` directory under the agent data dir, so the
+  one-file build unpacks its bundle there instead of `/tmp` — which some hosts mount noexec, and which endpoint
+  security tools watch. The installer creates the directory; **existing installs get the new `TMPDIR` only when
+  reinstalled or updated by the installer**, because the agent never rewrites its own unit file. An agent running
+  from an unpack folder it cannot write or execute logs one warning at start-up. Windows and macOS are unchanged.
+
 ## 2026.16.0
 
 **Jackil integration** (every edition)

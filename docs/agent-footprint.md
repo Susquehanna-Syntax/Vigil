@@ -49,6 +49,22 @@ unprivileged — the scan needs no root, and sudo was not available for the non-
 applies; otherwise it is dropped. Measured here at 40.7 MB, well under the line: item 6 is dropped, and the scan's
 peak is the package managers', not the agent's.
 
+## Unpacking where the host allows it (72.2)
+
+The one-file build unpacks its ~28 MB bundle into `$TMPDIR` — `/tmp` by default — at every start, which fails
+outright where `/tmp` is mounted noexec and trips endpoint security tools that watch that folder. The Linux
+installer now writes `Environment=TMPDIR=/var/lib/vigil-agent/tmp` into the service unit and creates that
+directory mode 0700, owned by the account the service runs as (root for managed and full-control agents), before installing it; PyInstaller 6.22 (the pinned build) honours `TMPDIR` on Linux. The agent
+never cleans the directory up and never rewrites its own unit file; PyInstaller removes its own `_MEI*` folders on
+exit. An agent that is running from an unpack folder it cannot write or execute (including one on a noexec mount) logs one warning at start-up
+naming the folder. Existing installs get the new `TMPDIR` only when reinstalled or updated by the installer.
+Windows and macOS are out of scope here: the noexec-`/tmp` problem being solved belongs to the Linux deployment,
+and neither installer was touched.
+
+The conditional streaming parse (phase 72.2 item 3) **was not needed**: the agent's own peak measured 40.7 MB, at
+or under the 100 MB line, so `software._run` still collects package-manager output the way it always has and the
+parsers are unchanged.
+
 ## What measuring found
 
 Two things, both fixed in the same change that added the command:
