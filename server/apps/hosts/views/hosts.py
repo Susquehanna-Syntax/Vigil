@@ -165,8 +165,21 @@ def host_detail(request, host_id):
         hostname = host.hostname
         host.delete()
         return Response({"deleted": hostname}, status=status.HTTP_200_OK)
-    return Response(HostSerializer(
-        host, context={"host_sites": scoping.sites_for_hosts([host.id])}).data)
+    return Response(_host_detail_payload(host))
+
+
+def _host_detail_payload(host):
+    """HostSerializer's row plus the lost-device state (lock.1b).
+
+    Only the single-host read answers ``lost_mode``: the banner lives in the
+    drawer, and the fleet list would pay a task query per host for it.
+    """
+    from .lockdown import lost_mode_state
+
+    data = HostSerializer(
+        host, context={"host_sites": scoping.sites_for_hosts([host.id])}).data
+    data["lost_mode"] = lost_mode_state(host)
+    return data
 
 
 @extend_schema(methods=["GET"], responses=HostsDeviceSerializer(many=True))

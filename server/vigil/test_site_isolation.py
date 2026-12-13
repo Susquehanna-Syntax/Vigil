@@ -225,6 +225,12 @@ ALLOWLIST = {
     # GET and DELETE reach _scan_or_404, adopt reaches the same guard.
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/": "see the collection above",
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/adopt/": "see the collection above",
+    # The wipe approval names an approval row, but it is fetched with
+    # host=host_or_404(host_id): an id belonging to another site's host 404s
+    # with the host it hangs off, so the host_id already on the route answers
+    # for it and no approval is ever reachable on its own.
+    "api/v1/hosts/<uuid:host_id>/wipe/approve/<int:approval_id>/":
+        "the approval row is fetched under the site-scoped host",
     # The scope itself: these rows are what every site filter resolves against.
     "api/v1/sites/": "the scope itself; site rows are the boundary, not behind it",
     "api/v1/sites/<uuid:site_id>/": "the scope itself; site rows are the boundary, not behind it",

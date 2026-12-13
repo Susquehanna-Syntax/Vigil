@@ -55,6 +55,7 @@ function openHostDetail(card) {
   // A previous host's update line must never show on the next host; the API
   // refresh below paints the real one.
   _renderDetailAgentUpdate(null);
+  _renderDetailLostMode(null);
   _refreshDetailAgentVersion(d.id);
 
   // Force-update control: only meaningful when the host actually runs
@@ -243,7 +244,46 @@ async function _refreshDetailAgentVersion(hostId) {
     if (panel.dataset.hostId !== hostId) return;
     _renderDetailAgentVersion(data.agent_version || '');
     _renderDetailAgentUpdate(data.agent_update || null);
+    _renderDetailLostMode(data.lost_mode || null);
   } catch { /* state-ok: the version line keeps the value painted from card data */ }
+}
+
+/** The lost-device banner (lock.1b): locked now, or a wipe waiting on a
+ * second admin. Nothing here is trusted markup — the skipped account names
+ * come out of agent output and are appended as text nodes only. */
+function _renderDetailLostMode(lost) {
+  const el = document.getElementById('detail-lost-mode');
+  if (!el) return;
+  const locked = Boolean(lost && lost.locked);
+  const pending = !locked && Boolean(lost && lost.wipe_pending);
+  el.classList.toggle('detail-lost-mode--locked', locked);
+  el.classList.toggle('detail-lost-mode--pending', pending);
+  if (!locked && !pending) {
+    el.hidden = true;
+    el.replaceChildren();
+    return;
+  }
+  el.hidden = false;
+  el.replaceChildren();
+  const line = document.createElement('p');
+  line.className = 'detail-lost-mode-line';
+  line.textContent = locked
+    ? t('Lost mode — this device is locked.')
+    : t('Wipe requested — waiting for a second admin to approve.');
+  el.appendChild(line);
+  const skipped = (lost && Array.isArray(lost.skipped_users)) ? lost.skipped_users : [];
+  if (locked && skipped.length) {
+    const note = document.createElement('p');
+    note.className = 'detail-lost-mode-note';
+    note.textContent = t('Accounts the lock could not disable:');
+    el.appendChild(note);
+    for (const name of skipped) {
+      const chip = document.createElement('span');
+      chip.className = 'detail-lost-mode-user';
+      chip.textContent = String(name);
+      el.appendChild(chip);
+    }
+  }
 }
 
 async function _renderDetailAgentVersion(reported) {

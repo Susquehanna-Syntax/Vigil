@@ -40,6 +40,13 @@ urlpatterns = [
     path("<uuid:host_id>/reject/", views.host_reject, name="host-reject"),
     path("<uuid:host_id>/poll/", views.host_poll, name="host-poll"),
     path("<uuid:host_id>/update-agent/", views.host_update_agent, name="host-update-agent"),
+    # Lost-device lock and wipe (lock.1b): the lock is one admin plus 2FA;
+    # the wipe is a request plus a second admin's approval within 24 hours.
+    path("<uuid:host_id>/lock/", views.host_lock, name="host-lock"),
+    path("<uuid:host_id>/unlock/", views.host_unlock, name="host-unlock"),
+    path("<uuid:host_id>/wipe/request/", views.host_wipe_request, name="host-wipe-request"),
+    path("<uuid:host_id>/wipe/approve/<int:approval_id>/", views.host_wipe_approve,
+         name="host-wipe-approve"),
     path("<uuid:host_id>/rdp/", views.host_rdp, name="host-rdp"),
     path("<uuid:host_id>/tags/", views.host_tags, name="host-tags"),
     path("<uuid:host_id>/depends-on/", views.host_depends_on, name="host-depends-on"),

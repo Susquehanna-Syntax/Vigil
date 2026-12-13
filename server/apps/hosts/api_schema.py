@@ -53,6 +53,13 @@ class HostsHostSerializer(serializers.Serializer):
         allow_null=True, help_text="The host this one sits behind, or null.")
     site = serializers.CharField(allow_null=True, help_text="Owning site id.")
     site_name = serializers.CharField()
+    #: Only the single-host read answers this; the list leaves it out.
+    #: Free-form on purpose: it mirrors what the lock.1b agent reported.
+    lost_mode = serializers.DictField(
+        required=False, allow_null=True,
+        help_text="Lost-device state for the drawer banner: locked, locked_at, "
+                  "skipped_users (accounts the lock left enabled) and "
+                  "wipe_pending (a request awaiting a second admin).")
 
 
 class HostsDeletedSerializer(serializers.Serializer):
@@ -896,3 +903,36 @@ class HostsTagSerializer(serializers.Serializer):
     #: Whether *this* user may rename or delete it, so the page offers only
     #: what the server will allow.
     can_change = serializers.BooleanField(required=False)
+
+
+class HostsLockRequestSerializer(serializers.Serializer):
+    """Lost-mode lock: the message the agent shows at the login screen, and
+    the code the gate consumes."""
+
+    message = serializers.CharField(
+        help_text="Shown on the locked device's login screen.")
+    totp = serializers.CharField(
+        required=False,
+        help_text="The current 6-digit code, or a one-time `wa_…` key token.")
+
+
+class HostsUnlockSerializer(serializers.Serializer):
+    """Leaving lost mode takes nothing but the code."""
+
+    totp = serializers.CharField(required=False)
+
+
+class HostsWipeApprovalSerializer(serializers.Serializer):
+    """The wipe request: 2FA plus the hostname typed out as the rebuild
+    dialog asks for it — a wrong name is refused before the code is spent."""
+
+    confirm_hostname = serializers.CharField(
+        help_text="Exactly the host's hostname; a mismatch costs no code.")
+    totp = serializers.CharField(required=False)
+
+
+class HostsWipeRequestedSerializer(serializers.Serializer):
+    status = serializers.CharField(help_text='"pending_approval".')
+    approval_id = serializers.CharField(
+        help_text="Give this to a second admin: POST wipe/approve/<id>/.")
+    expires_at = serializers.CharField(help_text="ISO timestamp, 24 hours out.")
