@@ -225,9 +225,10 @@ class AdvertisedTests(unittest.TestCase):
         """Several distros mount more than one SCAP root; a permission error on
         one is not a reason to hide a benchmark the host does have."""
         good = _SsgDir(names=("ssg-debian-12-ds.xml",))
+        real_listdir = os.listdir  # the patched name would call itself
         with patch.object(cis.sys, "platform", "linux"), \
              patch.object(cis.shutil, "which", return_value="/usr/bin/oscap"), \
-             patch("os.listdir", side_effect=lambda d: os.listdir(d) if d == str(good.root)
+             patch("os.listdir", side_effect=lambda d: real_listdir(d) if d == str(good.root)
                    else (_ for _ in ()).throw(PermissionError(13, "denied", d))), \
              patch.object(cis, "datastream_dirs", lambda: ["/root-owned/scap", str(good.root)]):
             self.assertTrue(cis.is_advertised())
@@ -489,7 +490,14 @@ class SizeTests(unittest.TestCase):
         STIG host reports a subset rather than nothing."""
         self.assertLess(cis._MAX_FITTABLE, cis.MAX_RULES)
         huge = cis.parse_arf(self._big_arf(cis.MAX_RULES * 3, title_len=1))
-        self.assertEqual(len(huge.rules), cis._MAX_FITTABLE)
+        # _MAX_FITTABLE counts the fixed cost only; every real rule also pays
+        # for its id and title, so it is a ceiling the report never exceeds.
+        self.assertLessEqual(len(huge.rules), cis._MAX_FITTABLE)
+        self.assertLessEqual(cis._report_bytes(huge.rules), cis.REPORT_MAX)
+        self.assertTrue(huge.truncated)
+        # And it stops only because the next rule would not fit.
+        next_size = cis._rule_size(huge.rules[-1])
+        self.assertGreater(cis._report_bytes(huge.rules) + next_size, cis.REPORT_MAX)
 
     def test_the_size_estimate_matches_real_json(self):
         """The budget is spent against an estimate; if the estimate drifts low a

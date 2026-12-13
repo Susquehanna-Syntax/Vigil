@@ -354,8 +354,12 @@ class EvaluateTests(unittest.TestCase):
     def test_int_ops_read_hex_and_refuse_prose(self):
         gte = {"op": "int_gte", "value": 14}
         self.assertEqual(cis_builtin.evaluate(gte, "14"), "pass")
-        self.assertEqual(cis_builtin.evaluate(gte, "0xC"), "pass")  # registry hex
+        self.assertEqual(cis_builtin.evaluate(gte, "0xE"), "pass")  # registry hex: 14
+        self.assertEqual(cis_builtin.evaluate(gte, "0xC"), "fail")  # 12
         self.assertEqual(cis_builtin.evaluate(gte, "yes"), "fail")
+        # Unprefixed hex is not a number: a word must never pass a minimum.
+        self.assertEqual(cis_builtin.evaluate(gte, "face"), "fail")
+        self.assertEqual(cis_builtin.evaluate(gte, "010"), "fail")  # ten, not eight
         between = {"op": "int_between", "min": 1, "max": 60}
         self.assertEqual(cis_builtin.evaluate(between, "60"), "pass")
         self.assertEqual(cis_builtin.evaluate(between, "61"), "fail")
@@ -497,7 +501,10 @@ class KindProbeTests(unittest.TestCase):
                 rule_id="vigil_test_lockout",
             )
             self.assertEqual(cis_builtin.evaluate_check(sources, check2), "fail")
-        self.assertEqual(len(sources._secedit), 2, "one export served both names")
+        # The export is one file with every name in it; a name the host's policy
+        # does not carry is read as absent within a source that *was* read, and so
+        # lands as a finding rather than being looked up in a second export.
+        self.assertEqual(len(sources._secedit), 1, "one export served both names")
 
     def test_inf_parsing_skips_sections_and_comments(self):
         inf = (

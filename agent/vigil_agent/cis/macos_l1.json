@@ -33,7 +33,7 @@
      "title": "FileVault has been turned on for the boot volume",
      "severity": "high", "kind": "command_output_regex",
      "params": {"argv": ["fdesetup", "status"]},
-     "expected": {"op": "regex", "pattern": "ON|on"}},
+     "expected": {"op": "regex", "pattern": "(?i)\\bFileVault is On\\b"}},
 
     {"rule_id": "vigil_mac_l1_filevault_defer_off",
      "title": "No deferred FileVault enable is waiting for the next restart",
