@@ -216,6 +216,23 @@ class Missing:
 MISSING = Missing()
 
 
+class CommandError:
+    """A shipped command that is installed but timed out or could not run.
+
+    Not :data:`MISSING`: an absent tool says nothing about the host, but one
+    that failed to answer must not be read as compliant. One instance,
+    :data:`COMMAND_ERROR`; only command checks ever see it.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "COMMAND_ERROR"
+
+
+COMMAND_ERROR = CommandError()
+
+
 def _as_int(text):
     """The integer a value reads as, or None. Registry numbers arrive in hex."""
     s = str(text).strip().strip('"')
@@ -439,6 +456,7 @@ class Sources:
                 argv,
                 absent_ok=bool(params.get("absent_ok")),
                 ok_exit=tuple(params.get("ok_exit") or (0,)),
+                errors_fail=True,
             )
         return self._commands[key]
 
@@ -771,7 +789,8 @@ def defaults_argv(params: dict) -> list[str]:
 
 
 def run_command(
-    argv: list[str], absent_ok: bool = False, ok_exit: tuple[int, ...] = (0,)
+    argv: list[str], absent_ok: bool = False, ok_exit: tuple[int, ...] = (0,),
+    errors_fail: bool = False,
 ):
     """Run one shipped command and return its output text, or :data:`MISSING`.
 
@@ -796,7 +815,9 @@ def run_command(
         return MISSING if absent_ok else ""
     except (OSError, subprocess.SubprocessError) as exc:
         logger.info("cis_scan: %s could not run (%s)", argv[0], exc)
-        return MISSING
+        # A command check's tool is installed but did not answer (a timeout,
+        # a permission error): that is a failed check, not an unknown.
+        return COMMAND_ERROR if errors_fail else MISSING
     text = ((completed.stdout or "") + (completed.stderr or "")).strip()
     if completed.returncode not in ok_exit and not text:
         return MISSING if absent_ok else ""
@@ -850,6 +871,8 @@ def evaluate_check(sources: Sources, check) -> str:
     cis.1's `notapplicable`: the host didn't fail that rule, Vigil couldn't look.
     """
     value = observed(sources, check)
+    if value is COMMAND_ERROR:
+        return "fail"
     if value is not MISSING:
         return evaluate(check["expected"], value)
     if check["kind"] == "command_output_regex" and check["params"].get("absent_ok"):
@@ -861,14 +884,13 @@ def evaluate_check(sources: Sources, check) -> str:
         # the content requires but that produced nothing is an unmet expectation.
         return evaluate(check["expected"], "")
     if check["kind"] == "service" and _service_table_read(sources):
-        # The table was read and this name is not in it. Whether that is a
-        # finding or nothing to say depends on the rule: one that can be met by
-        # the service not existing asks for `absent` among its values, and every
-        # other expectation is about a state a service the host lacks cannot be
-        # in. `equals_any` compares state names and would otherwise read the
-        # literal "absent" as one of them, so absence never travels as text —
-        # that word belongs to the expectations alone.
-        return "pass" if _asks_for_absence(check["expected"]) else "notapplicable"
+        # The table was read and this name is not in it. A rule that can be
+        # met by the service not existing says so by listing `absent` among its
+        # values; every other rule needs the service (WinDefend must run), so
+        # its absence is a finding. `equals_any` compares state names and
+        # would otherwise read the literal "absent" as one of them, so absence
+        # never travels as text — that word belongs to the expectations alone.
+        return "pass" if _asks_for_absence(check["expected"]) else "fail"
     if check["expected"]["op"] in ("absent", "present"):
         return evaluate(check["expected"], MISSING)
     if _source_available(sources, check):

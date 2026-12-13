@@ -99,7 +99,7 @@ def _scan_windows(commands=None, registry=None, secedit_text="", workdir=None):
     """
     calls = []
 
-    def fake_run(argv, absent_ok=False, ok_exit=(0,)):
+    def fake_run(argv, absent_ok=False, ok_exit=(0,), errors_fail=False):
         calls.append(list(argv))
         if argv[0] in (commands or {}):
             return commands[argv[0]]
@@ -591,8 +591,9 @@ class KindProbeTests(unittest.TestCase):
         check["expected"]["startup_ok"] = ["auto"]
         self.assertEqual(cis_builtin.evaluate_check(sources, check), "fail")
 
-    def test_a_service_absent_from_the_table_is_notapplicable_for_state(self):
-        """A service the edition lacks is not a host failing to run it."""
+    def test_a_service_absent_from_the_table_fails_unless_absent_is_accepted(self):
+        """Content that tolerates a missing service lists `absent`; any other
+        rule needs the service, so a host without it fails."""
         dump = (
             "SERVICE_NAME: WinDefend\r\n"
             "        TYPE               : 32  WIN32_OWN_PROCESS\r\n"
@@ -604,7 +605,35 @@ class KindProbeTests(unittest.TestCase):
 
         sources = self._sources(run=fake_run)
         check = _check("service", {"name": "RemoteRegistry"}, "equals_any:stopped")
-        self.assertEqual(cis_builtin.evaluate_check(sources, check), "notapplicable")
+        self.assertEqual(cis_builtin.evaluate_check(sources, check), "fail")
+        tolerant = _check("service", {"name": "RemoteRegistry"},
+                          {"op": "equals_any", "value": ["stopped", "absent"]},
+                          rule_id="vigil_test_rr_absent")
+        self.assertEqual(cis_builtin.evaluate_check(sources, tolerant), "pass")
+        required = _check("service", {"name": "Sense2"}, "equals_any:running",
+                          rule_id="vigil_test_required")
+        self.assertEqual(cis_builtin.evaluate_check(sources, required), "fail")
+
+    def test_a_command_that_times_out_fails_even_when_absent_ok(self):
+        """An installed tool that did not answer is not an absent one."""
+        for op in ("regex:enabled", "regex_not:enabled"):
+            check = _check("command_output_regex",
+                           {"argv": ["launchctl", "print", "system/x"], "absent_ok": True},
+                           op)
+            with patch.object(cis_builtin.subprocess, "run",
+                              side_effect=cis_builtin.subprocess.TimeoutExpired("launchctl", 30)):
+                sources = cis_builtin.Sources(None)
+                sources.checks = [check]
+                self.assertEqual(cis_builtin.evaluate_check(sources, check), "fail", op)
+
+    def test_an_uninstalled_tool_is_still_notapplicable_when_absent_ok(self):
+        check = _check("command_output_regex",
+                       {"argv": ["tmutil", "destinationinfo"], "absent_ok": True},
+                       "regex_not:enabled")
+        with patch.object(cis_builtin.subprocess, "run", side_effect=FileNotFoundError):
+            sources = cis_builtin.Sources(None)
+            sources.checks = [check]
+            self.assertEqual(cis_builtin.evaluate_check(sources, check), "notapplicable")
 
     def test_sc_query_parsing_survives_a_localised_label(self):
         block = (
@@ -935,7 +964,7 @@ class MacOSRunnerTests(unittest.TestCase):
     def _scan(self, outputs=None):
         calls = []
 
-        def fake_run(argv, absent_ok=False, ok_exit=(0,)):
+        def fake_run(argv, absent_ok=False, ok_exit=(0,), errors_fail=False):
             calls.append(list(argv))
             for needle, text in (outputs or {}).items():
                 if needle in " ".join(argv):
