@@ -40,7 +40,7 @@ from apps.alerts.tasks import _is_older, _version_key
 from ..crypto import encrypt_secret
 from ..device_checks import (DEFAULT_SSH_INTERVAL, MIN_SSH_INTERVAL, device_states, ssh_private_key,
                              stored_v3_passwords, validate_interval, validate_params)
-from ..models import DeviceCheck, Host
+from ..models import DeviceCheck, Host, HostPin
 from ._common import *  # noqa: F401,F403
 
 
@@ -51,7 +51,11 @@ from ._common import *  # noqa: F401,F403
 def host_list(request):
     hosts = list(scoping.filter_by_site(
         Host.objects.exclude(status=Host.Status.REJECTED), request.user))
-    ctx = {"host_sites": scoping.sites_for_hosts([h.id for h in hosts])}
+    ids = [h.id for h in hosts]
+    ctx = {"host_sites": scoping.sites_for_hosts(ids),
+           # One query for the whole page's pins, read by HostSerializer.
+           "pinned_host_ids": set(
+               HostPin.objects.filter(user=request.user, host_id__in=ids).values_list("host_id", flat=True))}
     return Response(HostSerializer(hosts, many=True, context=ctx).data)
 
 
@@ -166,7 +170,33 @@ def host_detail(request, host_id):
         host.delete()
         return Response({"deleted": hostname}, status=status.HTTP_200_OK)
     return Response(HostSerializer(
-        host, context={"host_sites": scoping.sites_for_hosts([host.id])}).data)
+        host, context={"host_sites": scoping.sites_for_hosts([host.id]),
+                       "pinned_host_ids": _pinned_ids(request.user, [host.id])}).data)
+
+
+def _pinned_ids(user, host_ids):
+    """The subset of *host_ids* this user has pinned — one query, so list and
+    detail cost the same shape (HostSerializer.get_pinned)."""
+    return set(HostPin.objects.filter(user=user, host_id__in=host_ids).values_list("host_id", flat=True))
+
+
+@extend_schema(methods=["PUT", "DELETE"], request=None,
+               responses={(204, "application/json"): None, 404: HostsErrorSerializer})
+@api_view(["PUT", "DELETE"])
+@permission_classes([IsAuthenticated])
+def host_pin(request, host_id):
+    """Pin or unpin a host for the requesting user (GitHub #81). Personal to
+    the operator, so no hosts right is asked for — only the host detail view's
+    visibility, and out of scope reads as 404. Idempotent both ways: a retried
+    toggle lands on the same end state."""
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    if request.method == "PUT":
+        HostPin.objects.get_or_create(user=request.user, host=host)
+    else:
+        HostPin.objects.filter(user=request.user, host=host).delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @extend_schema(methods=["GET"], responses=HostsDeviceSerializer(many=True))
