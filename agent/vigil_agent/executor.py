@@ -281,6 +281,7 @@ from .actions.docker_resources import (  # noqa: E402,F401
     _volume_prune,
     _volume_remove,
 )
+from .actions.escrow import recovery_keys_collect  # noqa: E402,F401
 from .actions.files import (  # noqa: E402,F401
     _copy_file,
     _create_directory,
@@ -503,6 +504,9 @@ _HANDLERS: dict[str, callable] = {
     "reprovision_stage": _reprovision_stage,
     "reprovision_commit": _reprovision_commit,
     "reprovision_cleanup": _reprovision_cleanup,
+    # esc.1a: named as the server's task action names it, not with the module's
+    # underscore-private convention — this handler is a public entry point.
+    "recovery_keys_collect": recovery_keys_collect,
 }
 
 

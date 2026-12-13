@@ -78,6 +78,10 @@ def checkin(
         # a host whose allowlist refuses the task (M7). Empty is meaningful.
         "allowlist": sorted(config.allowlist),
         "allow_reprovision": bool(config.allow_reprovision),
+        # Same contract as the flags either side of it: reported so the
+        # dashboard can hide an escrow button this host would refuse (esc.1a).
+        # The agent re-checks its own config on every task regardless.
+        "allow_recovery_escrow": bool(config.allow_recovery_escrow),
         # What this host will open for a human, per its own config (QA-57).
         # Reported so the dashboard can hide the buttons a host refuses; the
         # agent re-checks every ticket locally regardless of what it said here.
