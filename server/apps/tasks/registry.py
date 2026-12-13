@@ -199,6 +199,13 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": [],
         "outputs": {"rolled_back": "bool", "image": "str"},
     },
+    "edge_apply": {
+        "label": "Load the host's edge proxy config (managed Caddy)",
+        "risk": "high",
+        "required": ["config"],
+        "optional": ["services", "network", "socket"],
+        "outputs": {"loaded": "bool", "certificate_names": "str"},
+    },
     "docker_disk_usage": {
         "label": "Measure container storage (images, volumes, build cache)",
         "risk": "low",

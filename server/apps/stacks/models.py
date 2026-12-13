@@ -7,12 +7,16 @@ never travels in a task: a deploy carries a one-time reference the agent
 redeems over its own authenticated connection (EnvTicket, phase 09).
 """
 
+import re
 import uuid
 
 from django.conf import settings
 from django.db import models
 
 from vigil.scoping import SiteScopedManager
+
+#: A compose service name, as it may appear in a domain row.
+_SERVICE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
 
 
 class ManagedStack(models.Model):
@@ -86,6 +90,81 @@ class StackRevision(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=("stack", "number"), name="uniq_stack_revision")]
         ordering = ("-number",)
+
+
+class StackDomain(models.Model):
+    """One hostname routed to one service of a managed stack (dom.1).
+
+    The rows are the source of truth for the host's edge proxy: the server
+    renders them into a whole Caddy config on every change and hands it to
+    the agent (``edge_apply``). A hostname is unique install-wide because two
+    stacks answering one name would fight over the same Caddy route.
+    """
+
+    objects = SiteScopedManager(path="stack__host__")
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    stack = models.ForeignKey(ManagedStack, on_delete=models.CASCADE, related_name="domains")
+    #: The compose service this name routes to, inside the stack's file.
+    service = models.CharField(max_length=63)
+    #: The container port to dial — the service's own, not a published one.
+    port = models.PositiveIntegerField()
+    hostname = models.CharField(max_length=253)
+    #: Optional path prefix ("docs" is stored "/docs"); blank routes the site root.
+    path_prefix = models.CharField(max_length=200, blank=True, default="")
+    #: Serve over HTTPS (Caddy's automatic certificates). Off = plain HTTP —
+    #: the honest escape hatch for internal hosts a public CA will not sign.
+    https = models.BooleanField(default=True)
+    #: With HTTPS on, also answer :80 with a redirect here.
+    redirect_http = models.BooleanField(default=False)
+    #: Status cache, refreshed whenever the domains are read: does the name
+    #: resolve to this host yet? None = never checked.
+    dns_ok = models.BooleanField(null=True, blank=True)
+    #: What went wrong last time routes were applied to this host, if anything.
+    last_error = models.CharField(max_length=500, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("hostname", "path_prefix"),
+                                    name="uniq_stack_domain_route"),
+        ]
+        ordering = ("hostname", "path_prefix")
+
+    def __str__(self):
+        return self.hostname + (self.path_prefix or "")
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        from .edge import validate_hostname, validate_prefix
+        from .validation import StackError
+
+        errors = {}
+        try:
+            self.hostname = validate_hostname(self.hostname)
+        except StackError as exc:
+            errors["hostname"] = str(exc)
+        try:
+            self.path_prefix = validate_prefix(self.path_prefix)
+        except StackError as exc:
+            errors["path_prefix"] = str(exc)
+        if not _SERVICE_NAME_RE.match(self.service or ""):
+            errors["service"] = f"{self.service!r} is not a compose service name"
+        if not isinstance(self.port, int) or not 1 <= (self.port or 0) <= 65535:
+            errors["port"] = "port must be between 1 and 65535"
+        if self.redirect_http and not self.https:
+            errors["redirect_http"] = "redirect_http only means something with https on"
+        if "hostname" not in errors and self.stack_id:
+            # A name points at one host's address and holds one certificate,
+            # so it may carry several path prefixes, but all on one host.
+            elsewhere = (StackDomain.objects.filter(hostname=self.hostname)
+                         .exclude(stack__host_id=self.stack.host_id).exclude(pk=self.pk))
+            if elsewhere.exists():
+                errors["hostname"] = (f"{self.hostname} is already routed on another host")
+        if errors:
+            raise ValidationError(errors)
 
 
 class EnvTicket(models.Model):

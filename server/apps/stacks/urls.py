@@ -1,9 +1,10 @@
 from django.urls import path
 
-from . import git_views, registries, views
+from . import git_views, registries, views, views_edge
 
 urlpatterns = [
     path("", views.stack_index, name="stack-index"),
+    path("edge/<uuid:host_id>/", views_edge.edge_host, name="stack-edge-host"),
     path("adopt/", views.stack_adopt, name="stack-adopt"),
     path("validate/", views.stack_validate, name="stack-validate"),
     path("git-credentials/", git_views.git_credential_index, name="stack-git-credentials"),
@@ -19,4 +20,7 @@ urlpatterns = [
     path("<uuid:stack_id>/deploy/", views.stack_deploy, name="stack-deploy"),
     path("<uuid:stack_id>/pull/", git_views.stack_pull, name="stack-pull"),
     path("<uuid:stack_id>/remove/", views.stack_remove, name="stack-remove"),
+    path("<uuid:stack_id>/domains/", views_edge.domains, name="stack-domains"),
+    path("<uuid:stack_id>/domains/<uuid:domain_id>/", views_edge.domain_detail,
+         name="stack-domain-detail"),
 ]

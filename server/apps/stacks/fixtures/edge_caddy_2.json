@@ -1,0 +1,84 @@
+{
+  "admin": {
+    "listen": "unix//var/lib/vigil-edge/admin.sock"
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "vigil-http": {
+          "listen": [
+            ":80"
+          ],
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "headers": {
+                    "Location": [
+                      "https://{http.request.host}{http.request.uri}"
+                    ]
+                  },
+                  "status_code": 308
+                }
+              ],
+              "match": {
+                "host": [
+                  "docs.example.com"
+                ]
+              }
+            },
+            {
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [
+                    {
+                      "dial": "media-app:8080"
+                    }
+                  ]
+                }
+              ],
+              "match": {
+                "host": [
+                  "app.internal.example.com"
+                ],
+                "path": [
+                  "/*"
+                ]
+              }
+            }
+          ]
+        },
+        "vigil-https": {
+          "listen": [
+            ":443"
+          ],
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [
+                    {
+                      "dial": "docs-www:80"
+                    }
+                  ]
+                }
+              ],
+              "match": {
+                "host": [
+                  "docs.example.com"
+                ],
+                "path": [
+                  "/docs",
+                  "/docs/*"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

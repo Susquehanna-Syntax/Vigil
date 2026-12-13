@@ -18,6 +18,7 @@
 const stackEd = {
   hostId: null, stack: null, env: [], stacks: [], listed: new Set(), running: new Set(), revisions: [], dirty: false,
   source: 'editor', gitCreds: null, gitSnapshot: null, empty: false,
+  edge: null, domains: [],
 };
 let _stackCheckSeq = 0;
 let _stackCheckTimer = null;
@@ -253,6 +254,7 @@ async function openStackEditor(stackId) {
   _setStackStatus(null);
   navigateTo('stack-editor');
   (stack ? /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose')) : name).focus();
+  _sdomReset(!!stack);
   if (stack) _loadStackRevisions();
   _loadGitCredentials();   // fills #sted-git-cred; _renderGitCredentials() re-selects from gitSnapshot
   _validateStack();
@@ -792,6 +794,196 @@ async function removeStack() {
   if (stackEd.hostId) renderManagedStacks(stackEd.hostId);
 }
 
+
+/* ── Domains tab: the host's managed edge proxy (dom.1) ───────────────── */
+
+function composeServices(text) {
+  const names = [];
+  let inServices = false;
+  for (const line of String(text || '').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
+    const body = line.replace(/#.*$/, '').trim();
+    if (indent === 0) { inServices = body === 'services:'; continue; }
+    if (inServices && indent === 2) {
+      const m = body.match(/^([A-Za-z0-9_.-]+):$/);
+      if (m && !names.includes(m[1])) names.push(m[1]);
+    }
+  }
+  return names;
+}
+
+const SDOM_CERT = {
+  issued: { cls: 'sdom-ok', label: () => t('certificate issued') },
+  pending: { cls: 'sdom-wait', label: () => t('certificate pending') },
+  dns: { cls: 'sdom-bad', label: () => t('waiting on DNS') },
+  none: { cls: 'sdom-off', label: () => t('plain HTTP') },
+  off: { cls: 'sdom-off', label: () => t('proxy off') },
+};
+
+/** The two pills one domain row carries: DNS and certificate. Pure, so the
+ *  jstests can see what a row would say without a browser. */
+function sdomPills(domain) {
+  const dns = domain.dns_ok === true
+    ? { cls: 'sdom-ok', label: t('DNS points here') }
+    : domain.dns_ok === false
+      ? { cls: 'sdom-bad', label: t('DNS is elsewhere') }
+      : { cls: 'sdom-off', label: t('DNS unchecked') };
+  const cert = SDOM_CERT[domain.cert_state] || { cls: 'sdom-off', label: domain.cert_state };
+  return [dns, { cls: cert.cls, label: typeof cert.label === 'function' ? cert.label() : cert.label }];
+}
+
+function _domainsListHtml(rows) {
+  if (!rows.length) {
+    return '<div class="bl-hint">' + escHtml(t('No domains yet — the one you add below gets a route within seconds.')) + '</div>';
+  }
+  return rows.map((d) => {
+    const pills = sdomPills(d)
+      .map((pill) => `<span class="sdom-pill ${pill.cls}">${escHtml(pill.label)}</span>`).join('');
+    const prefix = d.path_prefix ? `<span class="sdom-prefix">${escHtml(d.path_prefix)}</span>` : '';
+    const err = d.last_error ? `<div class="sdom-lasterr">${escHtml(d.last_error)}</div>` : '';
+    return `<div class="sdom-row">
+      <div class="sdom-head">
+        <span class="sdom-host">${escHtml(d.hostname)}${prefix}</span>
+        <span class="sdom-target">${escHtml(String(d.service))}:${d.port}</span>${pills}
+        <button class="btn btn-ghost btn-xs" type="button" data-sdom-remove="${escAttr(d.id)}">${escHtml(t('Remove'))}</button>
+      </div>
+      <div class="sdom-hint">${escHtml(d.dns_hint || '')}</div>${err}
+    </div>`;
+  }).join('');
+}
+
+function _sdomError(message) {
+  const el = _stedEl('sdom-error');
+  if (!el) return;
+  el.textContent = message || '';
+  el.classList.toggle('show', !!message);
+}
+
+function _renderDomainServices() {
+  const sel = _stedEl('sdom-service');
+  if (!sel) return;
+  const services = composeServices(/** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose')).value);
+  sel.innerHTML = services.length
+    ? services.map((name) => `<option value="${escAttr(name)}">${escHtml(name)}</option>`).join('')
+    : `<option value="">${escHtml(t('(no services in this compose file)'))}</option>`;
+}
+
+async function loadEdgeStatus() {
+  if (!stackEd.stack) return null;
+  let st;
+  try {
+    st = await apiJson(`/api/v1/stacks/edge/${stackEd.stack.host_id}/`);
+  } catch (e) { _sdomError(e.message); return null; }
+  stackEd.edge = st;
+  _stedEl('sdom-off').hidden = st.enabled;
+  _stedEl('sdom-live').hidden = !st.enabled;
+  if (!st.enabled) {
+    const enable = /** @type {HTMLElement} */ (document.querySelector('.sted [data-sdom-enable]'));
+    enable.hidden = !!st.needs_agent || (st.ports_taken || []).length > 0;
+    _stedEl('sdom-off-hint').textContent = st.needs_agent
+      ? t("{hostname}'s agent predates 2027.1 — update it before enabling domains", { hostname: stackEd.stack.hostname })
+      : (st.ports_taken || []).length
+        ? t('Ports already published — {list}. Stop those containers before enabling domains.',
+          { list: st.ports_taken.map((pt) => `${pt.container} (${pt.port})`).join(', ') })
+        : t('Vigil runs one managed proxy on this host, in its own stack called vigil-edge. It takes ports 80 and 443 and serves HTTPS for every domain you add below.');
+  } else {
+    _stedEl('sdom-dns-hint').textContent = st.dns_hint
+      ? t('Domains go live once they resolve here — {hint}.', { hint: st.dns_hint })
+      : '';
+  }
+  return st;
+}
+
+async function loadDomains() {
+  if (!stackEd.stack) return;
+  let body;
+  try {
+    body = await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/`);
+  } catch (e) { _sdomError(e.message); return; }
+  stackEd.domains = body.results || [];
+  _renderDomainServices();
+  _stedEl('sdom-list').innerHTML = _domainsListHtml(stackEd.domains);
+}
+
+async function sdomRefresh() {
+  await loadEdgeStatus();
+  await loadDomains();
+}
+
+async function enableEdgeDomains() {
+  const code = await totpPrompt(
+    t('vigil-edge opens ports 80 and 443 on {hostname} and runs as root.', { hostname: stackEd.stack.hostname }),
+    { title: t('Enable domains'), confirmText: t('Enable domains') });
+  if (!code) return;
+  try {
+    await apiJson(`/api/v1/stacks/edge/${stackEd.stack.host_id}/`,
+      { method: 'POST', body: JSON.stringify({ totp: code.trim() }) });
+    showToast(t('Enabling the proxy — the agent picks it up at its next check-in'), 'success');
+    await sdomRefresh();
+  } catch (e) { _sdomError(e.message); }
+}
+
+async function addStackDomain() {
+  if (!stackEd.stack) return;
+  const service = _stedEl('sdom-service').value;
+  const port = parseInt(/** @type {HTMLInputElement} */ (_stedEl('sdom-port')).value, 10);
+  const hostname = /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value.trim();
+  const pathPrefix = /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value.trim();
+  _sdomError('');
+  if (!service) { _sdomError(t('Pick the service this domain routes to.')); return; }
+  if (!port || port < 1 || port > 65535) { _sdomError(t('The container port must be between 1 and 65535.')); return; }
+  if (!hostname) { _sdomError(t('Enter the hostname, like app.example.com.')); return; }
+  const code = await totpPrompt(
+    t('This rewrites the whole host\'s proxy config, as root on {hostname}.', { hostname: stackEd.stack.hostname }),
+    { title: t('Add domain'), confirmText: t('Add') });
+  if (!code) return;
+  try {
+    await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/`, {
+      method: 'POST',
+      body: JSON.stringify({
+        service, port, hostname, path_prefix: pathPrefix,
+        https: /** @type {HTMLInputElement} */ (_stedEl('sdom-https')).checked,
+        redirect_http: /** @type {HTMLInputElement} */ (_stedEl('sdom-redirect')).checked,
+        totp: code.trim(),
+      }),
+    });
+    /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value = '';
+    /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value = '';
+    showToast(t('Adding {hostname} — the routes reload at the next check-in', { hostname }), 'success');
+    await loadDomains();
+  } catch (e) { _sdomError(e.message); }
+}
+
+async function removeStackDomain(domainId) {
+  const d = (stackEd.domains || []).find((x) => x.id === domainId);
+  const go = await confirmModal(
+    t('Stop serving {hostname}? The proxy drops its route on the next reload.', { hostname: d ? d.hostname : domainId }),
+    { danger: true, confirmText: t('Remove') });
+  if (!go) return;
+  const code = await totpPrompt(t('This rewrites the whole host\'s proxy config, as root.'));
+  if (!code) return;
+  try {
+    await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/${domainId}/`,
+      { method: 'DELETE', body: JSON.stringify({ totp: code.trim() }) });
+    showToast(t('Route removed — the proxy reloads at the next check-in'), 'success');
+    await loadDomains();
+  } catch (e) { _sdomError(e.message); }
+}
+
+function _sdomReset(editing) {
+  stackEd.edge = null;
+  stackEd.domains = [];
+  _stedEl('sdom-off').hidden = true;
+  _stedEl('sdom-live').hidden = true;
+  _sdomError('');
+  /** @type {HTMLElement} */ (_stedEl('sted-domains-tab')).hidden = !editing;
+  const domainsPane = _stedEl('sted-pane-domains');
+  if (!editing && domainsPane.classList.contains('active')) {
+    document.querySelector('.sted [data-tab="sted-pane-compose"]').click();
+  }
+}
+
 /* ── Wiring ──────────────────────────────────────────────────────────── */
 delegateClick('[data-stack-new]', () => openStackEditor(null));
 delegateClick('[data-stack-edit]', (el) => openStackEditor(el.dataset.stackEdit));
@@ -802,6 +994,10 @@ delegateClick('[data-stack-remove]', () => removeStack());
 delegateClick('[data-sted-source]', (el) => _setStackSource(el.dataset.stedSource));
 delegateClick('[data-sted-git-pull]', () => pullStackFromGit());
 delegateClick('[data-stack-env-reveal]', () => revealStackEnv());
+delegateClick('[data-tab="sted-pane-domains"]', () => { if (stackEd.stack) sdomRefresh(); });
+delegateClick('[data-sdom-enable]', () => enableEdgeDomains());
+delegateClick('[data-sdom-add]', () => addStackDomain());
+delegateClick('[data-sdom-remove]', (el) => removeStackDomain(el.dataset.sdomRemove));
 delegateClick('[data-stack-env-add]', () => {
   stackEd.env.push({ key: '', value: '', stored: false });
   _renderStackEnv();

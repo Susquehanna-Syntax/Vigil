@@ -57,6 +57,10 @@ KNOWN_EVENTS = frozenset({
     "stack_env_revealed",   # payload: stack, user
     "stack_deployed",       # payload: stack, user, task
     "stack_revisions_pruned",  # payload: stack, user, numbers
+    # The managed edge proxy and its routes (dom.1). Audit subscribes.
+    "edge_enabled",         # payload: host, stack, user, task
+    "stack_domain_added",   # payload: stack, domain, user, task
+    "stack_domain_removed",  # payload: stack, domain, user
     # Reprovisioning (docs/reprovisioning.md §4.5). Audit subscribes to these
     # rather than reprovision importing apps_business.audits — reprovision is
     # Free, audits is Business, and the bus is the seam for exactly that.

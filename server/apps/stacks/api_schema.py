@@ -408,3 +408,62 @@ class StacksRegistryAuthSerializer(serializers.Serializer):
     username = serializers.CharField()
     password = serializers.CharField()
     serveraddress = serializers.CharField(help_text="The registry asked for, lowercased.")
+
+
+# ── edge proxy + stack domains (dom.1) ──────────────────────────────────────
+
+
+class StacksEdgeEnableSerializer(StacksTotpSerializer):
+    """Enabling the edge proxy opens ports 80/443 on the host: the body is
+    nothing but the TOTP confirmation."""
+
+
+class StacksEdgeStatusSerializer(serializers.Serializer):
+    """What the Domains tab shows before any route exists."""
+
+    enabled = serializers.BooleanField(help_text="The vigil-edge stack is deployed here.")
+    needs_agent = serializers.BooleanField(
+        help_text="The host's agent does not advertise edge_proxy yet.")
+    ports_taken = serializers.ListField(
+        child=serializers.DictField(),
+        help_text="Containers publishing 80 or 443 — each would block the proxy: "
+                  '{"container": name, "port": n}.',
+    )
+    dns_hint = serializers.CharField()
+
+
+class StacksDomainSerializer(serializers.Serializer):
+    """One hostname routed to one service — POST body and stored row share it.
+
+    On a POST only service/port/hostname are required; the rest default.
+    """
+
+    id = serializers.CharField(required=False)
+    service = serializers.CharField(required=False)
+    port = serializers.IntegerField(required=False)
+    hostname = serializers.CharField(required=False)
+    path_prefix = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text='Route only this path prefix; empty routes the site root.')
+    https = serializers.BooleanField(required=False)
+    redirect_http = serializers.BooleanField(required=False)
+    dns_ok = serializers.BooleanField(
+        required=False, allow_null=True,
+        help_text="Does the name resolve to this host? null = never checked.")
+    cert_state = serializers.CharField(
+        required=False,
+        help_text="off | none | dns | pending | issued — see the Domains tab.")
+    last_error = serializers.CharField(required=False, allow_blank=True)
+    dns_hint = serializers.CharField(required=False)
+
+
+class StacksDomainsListSerializer(serializers.Serializer):
+    results = StacksDomainSerializer(many=True)
+
+
+class StacksDomainQueuedSerializer(serializers.Serializer):
+    """The saved route and the edge_apply task that reloaded Caddy with it."""
+
+    id = serializers.CharField()
+    task = serializers.CharField()
+    run = serializers.CharField()

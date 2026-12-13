@@ -296,6 +296,13 @@ MEDIA_ROOT = BASE_DIR / "media"
 # rather than browsers, and should sit on a volume an operator can size
 # independently of the rest of the app's uploads.
 VIGIL_IMAGE_ROOT = os.environ.get("VIGIL_IMAGE_ROOT", "/var/lib/vigil/images")
+#: The image the managed edge proxy (dom.1) runs on each host. Set it to a
+#: registry mirror or a different pin; keep it a real pull spec — the edge
+#: stack's compose embeds it verbatim.
+VIGIL_EDGE_CADDY_IMAGE = os.environ.get("VIGIL_EDGE_CADDY_IMAGE", "caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7")
+#: Address registered with the ACME CA for automatic certificates. Blank lets
+#: Caddy ask for one on first issuance (and the mail stays on the host).
+VIGIL_EDGE_ACME_EMAIL = os.environ.get("VIGIL_EDGE_ACME_EMAIL", "").strip()
 #: Where the nightly backup writes its archives (apps/instance/backup.py): a
 #: volume of its own, mounted only into the worker.
 VIGIL_BACKUP_DIR = os.environ.get("VIGIL_BACKUP_DIR", "/var/lib/vigil/backups")

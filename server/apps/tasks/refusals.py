@@ -53,6 +53,7 @@ AGENT_ACTIONS = frozenset({
     "disable_service",
     "docker_compose_down",
     "docker_compose_up",
+    "edge_apply",
     "enable_firewall",
     "enable_service",
     "execute_script",

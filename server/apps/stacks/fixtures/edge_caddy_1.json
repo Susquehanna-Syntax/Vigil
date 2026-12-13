@@ -1,0 +1,38 @@
+{
+  "admin": {
+    "listen": "unix//var/lib/vigil-edge/admin.sock"
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "vigil-https": {
+          "listen": [
+            ":443"
+          ],
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [
+                    {
+                      "dial": "media-jellyfin:8096"
+                    }
+                  ]
+                }
+              ],
+              "match": {
+                "host": [
+                  "api.example.com"
+                ],
+                "path": [
+                  "/*"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

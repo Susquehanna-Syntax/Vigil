@@ -53,6 +53,7 @@ from apps.stacks.models import (
     GitCredential,
     ManagedStack,
     RegistryCredential,
+    StackDomain,
     StackRevision,
 )
 from apps.statuspage.models import HostUptimeSample, StatusPage
@@ -265,6 +266,8 @@ ROUTE_FILLERS = {
         "profile_id": lambda o: o["install_profile"].id},
     "api/v1/stacks/git-credentials/<uuid:cred_id>/": {"cred_id": lambda o: o["git_cred"].id},
     "api/v1/stacks/registries/<uuid:cred_id>/": {"cred_id": lambda o: o["registry_cred"].id},
+    "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/": {
+        "domain_id": lambda o: o["edge_domain"].id},
     "api/v1/jackil/integration/<str:kind>/<str:id>/": {"kind": "host", "id": lambda o: o["host"].id},
     "api/v1/jackil/integration/devices/<str:id>/": {"id": lambda o: o["device"].id},
     "api/v1/jackil/integration/devices/<uuid:id>/": {"id": lambda o: o["device"].id},
@@ -558,6 +561,9 @@ class SiteIsolationTests(TestCase):
             )
             o["logtail"] = LogTailSession.objects.create(
                 host=o["host"], container_name=f"{tag}-container", requested_by=member)
+            o["edge_domain"] = StackDomain.objects.create(
+                stack=o["stack"], service="app", port=80,
+                hostname=f"{tag}-edge.example.com", path_prefix="")
             StackRevision.objects.create(
                 stack=o["stack"], number=1, compose_yaml="services: {}\n",
                 note=f"{tag} revision")

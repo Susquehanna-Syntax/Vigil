@@ -20,5 +20,9 @@ it is told to).
 # back if none does, and reports the outcome as ``agent_update``.
 # device_checks (S9): this agent runs the signed device checks it is handed
 # when its own agent.yml says ``poller: true``, and reports ``check_results``.
+# edge_proxy (dom.1, 2027.1): this agent can run ``edge_apply`` — join routed
+# stack services to the vigil-edge network and load a Caddy config through
+# the admin unix socket.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
-            "remote_sessions", "stack_build", "update_guard", "device_checks")
+            "remote_sessions", "stack_build", "update_guard", "device_checks",
+            "edge_proxy")
