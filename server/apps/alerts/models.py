@@ -7,6 +7,29 @@ from apps.hosts.models import Host
 from vigil.scoping import SiteScopedManager
 
 
+class AlertRule(models.Model):
+    """Defines a condition that triggers an alert."""
+
+    class Severity(models.TextChoices):
+        INFO = "info", "Info"
+        WARNING = "warning", "Warning"
+        CRITICAL = "critical", "Critical"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=255)
+    category = models.CharField(max_length=50)  # disk, memory, cpu, docker, etc.
+    metric = models.CharField(max_length=100)
+    operator = models.CharField(max_length=10)  # gt, lt, gte, lte, eq
+    threshold = models.FloatField()
+    severity = models.CharField(max_length=10, choices=Severity.choices)
+    duration_seconds = models.IntegerField(default=0)  # sustained for N seconds
+    enabled = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=True)  # shipped with Vigil vs user-created
+
+    def __str__(self):
+        return f"{self.name} ({self.severity})"
+
+
 class NotificationChannel(models.Model):
     """A destination for alert notifications.
 
@@ -31,6 +54,17 @@ class NotificationChannel(models.Model):
     on_resolved = models.BooleanField(default=True)
     enabled = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    #: Per-channel routing filters (issue #95), applied by
+    #: notifications._routes_to. Every default means "any": a channel nobody
+    #: edited hears exactly what it heard before.
+    min_severity = models.CharField(max_length=10, blank=True, default="",
+                                    choices=AlertRule.Severity.choices)
+    #: Fire only when the host carries at least one of these tags. Empty = any
+    #: host. Strings stay authoritative, like Host.tags and MaintenanceWindow.tags.
+    tags = models.JSONField(default=list, blank=True)
+    #: Rule UUID strings this channel cares about. Empty = any rule. A rule-less
+    #: alert (a task's raise_alert, a device check) always passes.
+    rule_ids = models.JSONField(default=list, blank=True)
     #: May this channel reach private (LAN) addresses? Set when an admin of
     #: the whole install saves its address, cleared when anyone else does.
     allow_private_targets = models.BooleanField(default=False)
@@ -41,29 +75,6 @@ class NotificationChannel(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.kind})"
-
-
-class AlertRule(models.Model):
-    """Defines a condition that triggers an alert."""
-
-    class Severity(models.TextChoices):
-        INFO = "info", "Info"
-        WARNING = "warning", "Warning"
-        CRITICAL = "critical", "Critical"
-
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    name = models.CharField(max_length=255)
-    category = models.CharField(max_length=50)  # disk, memory, cpu, docker, etc.
-    metric = models.CharField(max_length=100)
-    operator = models.CharField(max_length=10)  # gt, lt, gte, lte, eq
-    threshold = models.FloatField()
-    severity = models.CharField(max_length=10, choices=Severity.choices)
-    duration_seconds = models.IntegerField(default=0)  # sustained for N seconds
-    enabled = models.BooleanField(default=True)
-    is_default = models.BooleanField(default=True)  # shipped with Vigil vs user-created
-
-    def __str__(self):
-        return f"{self.name} ({self.severity})"
 
 
 class Alert(models.Model):

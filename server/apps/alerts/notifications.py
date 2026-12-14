@@ -104,6 +104,31 @@ def _channels_for_host(rows, host):
     return [c for c in rows if scoping.within_site(c, host)]
 
 
+def _routes_to(channel, alert, host) -> bool:
+    """The per-channel routing filters (issue #95): severity, host tags and
+    rule ids. Every default means "any", so a channel nobody routed behaves
+    exactly as before. Resolved notices run the same filter as the firing
+    one, so a channel that heard the firing hears its resolution. The
+    severity rank is the automations engine's, not a second copy."""
+    from apps.automations import engine
+
+    if not engine.severity_ok(channel, alert):
+        return False
+    if channel.tags:
+        # The host's tag strings are authoritative, as for maintenance windows.
+        wanted = {str(t).strip().lower() for t in channel.tags}
+        have = {str(t).strip().lower() for t in (getattr(host, "tags", None) or [])}
+        if not wanted & have:
+            return False
+    if channel.rule_ids and alert.rule_id is not None:
+        wanted = {str(r) for r in channel.rule_ids}
+        if str(alert.rule_id) not in wanted:
+            return False
+    # A rule-less alert (a task's raise_alert, a device check) names no rule
+    # to match, so the rule_ids filter never hides it.
+    return True
+
+
 def dispatch_device_alert(alert, event="firing"):
     """Send a device alert (S9 04b) to the channels allowed to hear about it.
 
@@ -185,7 +210,8 @@ def dispatch_alert_notification(alert, event="firing"):
     message = message_for(_build_payload(alert, event), alert.host)
 
     for channel in _channels_for_host(targets, alert.host):
-        deliver(channel, message)
+        if _routes_to(channel, alert, alert.host):
+            deliver(channel, message)
 
     # Every alert source funnels through here, so this is the one place the
     # event bus can be fed from. It had two subscribers and no emitter:

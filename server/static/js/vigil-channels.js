@@ -173,10 +173,51 @@ function _channelErrorText(e) {
   if (body.config && typeof body.config === 'object') {
     return Object.entries(body.config).map(([k, v]) => `${k}: ${v}`).join('; ');
   }
-  for (const key of ['name', 'kind']) {
+  for (const key of ['name', 'kind', 'min_severity', 'tags', 'rule_ids']) {
     if (Array.isArray(body[key])) return body[key].join(' ');
   }
   return e.message;
+}
+
+/* Routing lists travel as newline/comma-separated text and go back as arrays
+   of trimmed strings. Blank text is the empty list, which the server reads
+   as "any". */
+function _routingList(text) {
+  return String(text || '').split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+}
+
+function _channelRoutingHtml(channel) {
+  return `
+    <details class="chf-routing">
+      <summary class="form-label">${escHtml(t('Advanced routing'))}</summary>
+      <div class="form-group"><label class="form-label" for="chf-min-severity">${escHtml(t('Minimum severity'))}</label>
+        <select class="form-control" id="chf-min-severity">
+          <option value="">${escHtml(t('Any'))}</option>
+          ${['info', 'warning', 'critical'].map((s) =>
+            `<option value="${s}">${escHtml(s)}</option>`).join('')}
+        </select>
+        <div class="totp-sub">${escHtml(t('Skip alerts less severe than this, when they fire and when they resolve.'))}</div></div>
+      <div class="form-group"><label class="form-label" for="chf-tags">${escHtml(t('Host tags'))}</label>
+        <textarea class="form-control" id="chf-tags" rows="2" spellcheck="false"></textarea>
+        <div class="totp-sub">${escHtml(t('Hear only hosts carrying at least one of these tags, one per line. Blank is every host.'))}</div></div>
+      <div class="form-group"><label class="form-label" for="chf-rule-ids">${escHtml(t('Rule ids'))}</label>
+        <input type="text" class="form-control" id="chf-rule-ids" spellcheck="false">
+        <div class="totp-sub">${escHtml(t('Hear only these alert rules, comma-separated. Blank is every rule; alerts with no rule always pass.'))}</div></div>
+    </details>`;
+}
+
+function _channelRoutingFill(m, channel) {
+  m.modal.querySelector('#chf-min-severity').value = (channel && channel.min_severity) || '';
+  m.modal.querySelector('#chf-tags').value = ((channel && channel.tags) || []).join('\n');
+  m.modal.querySelector('#chf-rule-ids').value = ((channel && channel.rule_ids) || []).join(', ');
+}
+
+function _channelRoutingBody(m) {
+  return {
+    min_severity: m.modal.querySelector('#chf-min-severity').value,
+    tags: _routingList(m.modal.querySelector('#chf-tags').value),
+    rule_ids: _routingList(m.modal.querySelector('#chf-rule-ids').value),
+  };
 }
 
 async function openChannelForm(channel) {
@@ -210,6 +251,7 @@ async function openChannelForm(channel) {
       <label class="setting-check"><input type="checkbox" id="chf-firing"> ${escHtml(t('Send when an alert fires'))}</label>
       <label class="setting-check"><input type="checkbox" id="chf-resolved"> ${escHtml(t('Send when an alert resolves'))}</label>
     </div>
+    ${_channelRoutingHtml(channel)}
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" id="chf-cancel">${escHtml(t('Cancel'))}</button>
       <button class="btn btn-mint btn-sm" id="chf-save">${escHtml(t('Save'))}</button>
@@ -225,6 +267,7 @@ async function openChannelForm(channel) {
   }
   $('#chf-firing').checked = editing ? channel.on_firing : true;
   $('#chf-resolved').checked = editing ? channel.on_resolved : true;
+  _channelRoutingFill(m, editing ? channel : null);
   const render = () => {
     _channelFormFields(m, _channelType(kindSel.value), editing ? channel : null);
     $('#chf-kind-about').textContent = _channelTypeAbout(_channelType(kindSel.value));
@@ -242,6 +285,7 @@ async function openChannelForm(channel) {
       config: _channelFormConfig(m),
       on_firing: $('#chf-firing').checked,
       on_resolved: $('#chf-resolved').checked,
+      ..._channelRoutingBody(m),
     };
     if (!editing) body.kind = kindSel.value;
     const site = sitePickValue($('#chf-site'), $('#chf-site-field'));
