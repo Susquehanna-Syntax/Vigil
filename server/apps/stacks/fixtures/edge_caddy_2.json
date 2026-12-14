@@ -22,11 +22,13 @@
                   "status_code": 308
                 }
               ],
-              "match": {
-                "host": [
-                  "docs.example.com"
-                ]
-              }
+              "match": [
+                {
+                  "host": [
+                    "docs.example.com"
+                  ]
+                }
+              ]
             },
             {
               "handle": [
@@ -39,14 +41,16 @@
                   ]
                 }
               ],
-              "match": {
-                "host": [
-                  "app.internal.example.com"
-                ],
-                "path": [
-                  "/*"
-                ]
-              }
+              "match": [
+                {
+                  "host": [
+                    "app.internal.example.com"
+                  ],
+                  "path": [
+                    "/*"
+                  ]
+                }
+              ]
             }
           ]
         },
@@ -66,15 +70,17 @@
                   ]
                 }
               ],
-              "match": {
-                "host": [
-                  "docs.example.com"
-                ],
-                "path": [
-                  "/docs",
-                  "/docs/*"
-                ]
-              }
+              "match": [
+                {
+                  "host": [
+                    "docs.example.com"
+                  ],
+                  "path": [
+                    "/docs",
+                    "/docs/*"
+                  ]
+                }
+              ]
             }
           ]
         }

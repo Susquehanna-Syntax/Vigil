@@ -21,14 +21,16 @@
                   ]
                 }
               ],
-              "match": {
-                "host": [
-                  "api.example.com"
-                ],
-                "path": [
-                  "/*"
-                ]
-              }
+              "match": [
+                {
+                  "host": [
+                    "api.example.com"
+                  ],
+                  "path": [
+                    "/*"
+                  ]
+                }
+              ]
             }
           ]
         }

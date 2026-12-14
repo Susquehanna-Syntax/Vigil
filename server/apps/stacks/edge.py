@@ -135,14 +135,15 @@ def render_caddy_config(routes) -> dict:
     """
     https_routes, redirect_routes, plain_routes = [], [], []
     for r in sorted(routes, key=lambda r: (r["hostname"], r["path_prefix"], r["dial"])):
-        route = {"match": {"host": [r["hostname"]], "path": _path_match(r["path_prefix"])},
+        # A route's match is a list of matcher sets (any one may match).
+        route = {"match": [{"host": [r["hostname"]], "path": _path_match(r["path_prefix"])}],
                  "handle": [{"handler": "reverse_proxy",
                              "upstreams": [{"dial": r["dial"]}]}]}
         if r["https"]:
             https_routes.append(route)
             if r["redirect_http"]:
                 redirect_routes.append({
-                    "match": {"host": [r["hostname"]]},
+                    "match": [{"host": [r["hostname"]]}],
                     "handle": [{"handler": "static_response", "status_code": 308,
                                 "headers": {"Location": [
                                     "https://{http.request.host}{http.request.uri}"]}}]})
@@ -153,12 +154,15 @@ def render_caddy_config(routes) -> dict:
         servers["vigil-http"] = {"listen": [":80"], "routes": redirect_routes + plain_routes}
     if https_routes:
         servers["vigil-https"] = {"listen": [":443"], "routes": https_routes}
-    http_app: dict = {"servers": servers}
+    apps: dict = {"http": {"servers": servers}}
     if email := acme_email():
-        http_app["email"] = email
+        # Caddy has no global ACME email: it belongs to an ACME issuer. A
+        # policy with no subjects is the catch-all for automatic HTTPS.
+        apps["tls"] = {"automation": {"policies": [
+            {"issuers": [{"module": "acme", "email": email}]}]}}
     # admin.listen is one address (a string) in Caddy's schema, not a list.
     return {"admin": {"listen": f"unix/{EDGE_ADMIN_SOCKET}"},
-            "apps": {"http": http_app}}
+            "apps": apps}
 
 
 def edge_services(domains) -> list[dict]:

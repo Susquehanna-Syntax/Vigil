@@ -14,7 +14,7 @@ from apps.accounts.models import Role, UserProfile
 from apps.hosts.models import DockerContainer, Host
 from vigil.schema_check import assert_shape
 
-from . import edge
+from . import caddy_schema, edge
 from .api_schema import (
     StacksDomainsListSerializer,
     StacksEdgeStatusSerializer,
@@ -87,10 +87,29 @@ class RenderTests(SimpleTestCase):
         cfg = edge.render_caddy_config([])
         self.assertEqual(cfg["apps"]["http"]["servers"], {})
 
-    def test_the_acme_email_lands_on_the_http_app(self):
+    def test_every_render_uses_only_fields_caddy_has(self):
+        """Caddy refuses a config with an unknown field, so one wrong key
+        fails every route on the host."""
+        with self.settings(VIGIL_EDGE_ACME_EMAIL="ops@example.com"):
+            for n, routes in enumerate((ROUTES_0, ROUTES_1, ROUTES_2)):
+                with self.subTest(routes=n):
+                    self.assertEqual(
+                        caddy_schema.problems(edge.render_caddy_config(routes)), [])
+
+    def test_the_acme_email_goes_on_the_default_acme_issuer(self):
         with self.settings(VIGIL_EDGE_ACME_EMAIL="ops@example.com"):
             cfg = edge.render_caddy_config(ROUTES_1)
-        self.assertEqual(cfg["apps"]["http"]["email"], "ops@example.com")
+        self.assertNotIn("email", cfg["apps"]["http"])
+        policies = cfg["apps"]["tls"]["automation"]["policies"]
+        # The catch-all policy (no subjects) is the last one.
+        self.assertNotIn("subjects", policies[-1])
+        self.assertEqual(policies[-1]["issuers"],
+                         [{"module": "acme", "email": "ops@example.com"}])
+
+    def test_no_acme_email_adds_no_tls_app(self):
+        with self.settings(VIGIL_EDGE_ACME_EMAIL=""):
+            cfg = edge.render_caddy_config(ROUTES_1)
+        self.assertNotIn("tls", cfg["apps"])
 
     def test_the_edge_compose_is_a_valid_stack(self):
         validate_compose(edge.edge_compose_yaml())
@@ -272,7 +291,7 @@ class EdgeApiTests(TestCase):
         self.assertEqual(params["network"], "vigil-edge")
         config = json.loads(params["config"])
         servers = config["apps"]["http"]["servers"]
-        self.assertEqual(servers["vigil-https"]["routes"][0]["match"]["host"],
+        self.assertEqual(servers["vigil-https"]["routes"][0]["match"][0]["host"],
                          ["api.example.com"])
         self.assertEqual(
             servers["vigil-https"]["routes"][0]["handle"][0]["upstreams"][0]["dial"],
@@ -337,5 +356,5 @@ class EdgeApiTests(TestCase):
         self.assertFalse(StackDomain.objects.filter(pk=domain_id).exists())
         task = Task.objects.get(pk=resp.json()["task"])
         config = json.loads(task.params["steps"][0]["params"]["config"])
-        hosts = [r["match"]["host"][0] for r in config["apps"]["http"]["servers"]["vigil-https"]["routes"]]
+        hosts = [r["match"][0]["host"][0] for r in config["apps"]["http"]["servers"]["vigil-https"]["routes"]]
         self.assertEqual(hosts, ["other.example.com"])
