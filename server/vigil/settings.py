@@ -111,6 +111,7 @@ INSTALLED_APPS = [
     "apps.catalog",
     "apps.policies",
     "apps.stacks",
+    "apps.escrow",
     "apps.reports",
     "apps.relays",
     "apps.remote",
@@ -605,6 +606,12 @@ CELERY_BEAT_SCHEDULE = {
     "check-db-disk-usage": {
         "task": "metrics.check_db_disk_usage",
         "schedule": 3600.0,  # every hour — storage safety valve (self-monitoring)
+    },
+    "collect-recovery-keys": {
+        "task": "escrow.weekly_collect",
+        # Weekly (esc.1b). Hosts whose agent never advertised recovery_escrow
+        # or never set allow_recovery_escrow are skipped inside the task.
+        "schedule": 7 * 86400.0,
     },
 }
 

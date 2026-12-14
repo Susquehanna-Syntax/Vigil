@@ -279,3 +279,13 @@
    styles they replaced had them. */
 .detail-depends-select { font-size: 12px; padding: 7px 10px; }
 .confirm-hint.detail-depends-hint { margin-top: 6px; }
+
+/* Encryption card (esc.1b), the host drawer's recovery-key section: the
+   volume table and the per-key rows escrowCardHtml renders. */
+.escrow-card { font-size: 13px; }
+.escrow-vols { width: 100%; border-collapse: collapse; margin: 6px 0; }
+.escrow-vols th { text-align: left; font-weight: 500; color: var(--text-3); font-size: 11px; padding: 2px 8px 2px 0; }
+.escrow-vols td { padding: 2px 8px 2px 0; }
+.escrow-col-note { color: var(--text-3); font-size: 11px; }
+.escrow-key-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.escrow-key-meta { color: var(--text-3); font-size: 11px; flex: 1; }

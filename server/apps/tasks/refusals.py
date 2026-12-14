@@ -77,6 +77,7 @@ AGENT_ACTIONS = frozenset({
     "remove_firewall_rule",
     "remove_package",
     "remove_tag",
+    "recovery_keys_collect",
     "reprovision_preflight",
     "request_nessus_scan",
     "request_network_scan",
@@ -119,6 +120,7 @@ AGENT_ACTIONS = frozenset({
     "reprovision_cleanup",
 })
 _REPROVISION = frozenset({"reprovision_stage", "reprovision_commit", "reprovision_cleanup"})
+_RECOVERY = frozenset({"recovery_keys_collect"})
 
 
 def refused_actions(host, action_types: set[str]) -> list[str]:
@@ -138,6 +140,8 @@ def refused_actions(host, action_types: set[str]) -> list[str]:
     for action in sorted(set(action_types) & AGENT_ACTIONS):
         if action in _REPROVISION:
             ok = host.agent_allow_reprovision and mode != "monitor"
+        elif action in _RECOVERY:
+            ok = host.agent_allow_recovery_escrow and mode != "monitor"
         elif mode == "monitor":
             ok = False
         elif mode == "full_control":

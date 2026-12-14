@@ -277,6 +277,8 @@ def checkin(request):
         host.agent_allow_remote_shell = data["allow_remote_shell"]
     if isinstance(data.get("allow_remote_desktop"), bool):
         host.agent_allow_remote_desktop = data["allow_remote_desktop"]
+    if isinstance(data.get("allow_recovery_escrow"), bool):
+        host.agent_allow_recovery_escrow = data["allow_recovery_escrow"]
     # Absent means an agent too old to report it (or Windows) — keep what we knew.
     if isinstance(data.get("runs_as_root"), bool):
         host.agent_runs_as_root = data["runs_as_root"]
@@ -574,7 +576,12 @@ def checkin(request):
         # An agent that understands v2 gets a signature over the dispatch time
         # and its own identity too (SEC-4), and refuses anything less.
         signed_v2 = "signed_v2" in set(host.agent_features or [])
+        from apps.escrow.tasks import wire_params
+
         for task in eligible:
+            # A sealed credential opens only here, into the in-memory params
+            # that are signed and sent; the row keeps the sealed form.
+            task.params = wire_params(task)
             if signed_v2:
                 signature = sign_task_v2(task, dispatch_iso, host.token_fingerprint)
             else:

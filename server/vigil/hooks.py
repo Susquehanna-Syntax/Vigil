@@ -76,6 +76,10 @@ KNOWN_EVENTS = frozenset({
     # digest matched, at the result's time. Business config backup keeps it;
     # on Free nothing listens and the text is dropped.
     "device_config_fetched",  # payload: check, time, output, sha256
+    # Recovery-key escrow (esc.1b). The reveal event names who unsealed a
+    # key and when — the plaintext itself never touches the bus.
+    "recovery_key_revealed",   # payload: host, user, key_id, volume
+    "recovery_keys_rotated",   # payload: host, user, task
 })
 
 _subscribers: dict[str, list[Callable]] = defaultdict(list)

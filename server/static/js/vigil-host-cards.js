@@ -105,6 +105,10 @@ function openHostDetail(card) {
   // Security score — hidden until we know the host has a summary.
   _loadDetailScore(d.id);
 
+  // Encryption (recovery-key escrow, esc.1b) — hidden for hosts whose
+  // agent never reported and for operators the API will not answer.
+  loadHostEncryption(d.id);
+
   // What Jackil links to this host — its own section, hidden until asked.
   loadJackilRelated('host', d.id);
 }

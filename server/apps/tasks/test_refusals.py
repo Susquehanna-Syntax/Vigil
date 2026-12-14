@@ -59,6 +59,27 @@ class RefusedActionsTests(TestCase):
         # An agent that never reported an allowlist is unknown, not refusing.
         self.assertEqual(refused_actions(_host("m6", allowlist=None), wanted), [])
 
+    def test_recovery_keys_collect_follows_its_own_opt_in(self):
+        # esc.1b: like the reprovision trio, agent.yml consent is the gate —
+        # not the allowlist, which must not be able to carry it either.
+        wanted = {"recovery_keys_collect"}
+        self.assertEqual(refused_actions(_host("r1"), wanted),
+                         ["recovery_keys_collect"])
+        self.assertEqual(refused_actions(_host("r2", allowlist=("recovery_keys_collect",)),
+                                                wanted), ["recovery_keys_collect"])
+        opted_in = _host("r3")
+        opted_in.agent_allow_recovery_escrow = True
+        opted_in.save()
+        self.assertEqual(refused_actions(opted_in, wanted), [])
+        # full_control grants everything else on the mode alone; not this.
+        full = _host("r4", mode="full_control")
+        self.assertEqual(refused_actions(full, wanted), ["recovery_keys_collect"])
+        full.agent_allow_recovery_escrow = True
+        full.save()
+        self.assertEqual(refused_actions(full, wanted), [])
+        self.assertEqual(refused_actions(_host("r5", mode="monitor"), wanted),
+                         ["recovery_keys_collect"])
+
     def test_unprivileged_managed_host_refuses_everything(self):
         """QA-08: an agent still running under the monitor-mode unit's sandbox
         fails every task it accepts, so it refuses all of them up front."""
@@ -88,7 +109,7 @@ class RefusedActionsTests(TestCase):
         block = re.search(r"_ALL_ACTIONS = \{(.*?)\n\}", src, re.S).group(1)
         agent = set(re.findall(r'"([a-z_]+)"', block))
         self.assertEqual(AGENT_ACTIONS - {"run_command", "reprovision_stage", "reprovision_commit",
-                                          "reprovision_cleanup"}, agent)
+                                          "reprovision_cleanup", "recovery_keys_collect"}, agent)
 
 
 class DeploySkipsRefusingHostsTests(TestCase):
