@@ -159,6 +159,7 @@ class AccountsSettingsAccessSerializer(serializers.Serializer):
     display = serializers.CharField()
     retention = serializers.CharField()
     relays = serializers.CharField()
+    remote = serializers.CharField()
     distribution = serializers.CharField()
     images = serializers.CharField()
     license = serializers.CharField()

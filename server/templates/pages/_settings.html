@@ -22,6 +22,7 @@
           <button class="settings-nav-item" data-pane="branding"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>{% translate "Branding" %}</button>
           <button class="settings-nav-item" data-pane="scanners"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>{% translate "Vulnerability Scanners" %}</button>
           <button class="settings-nav-item" data-pane="jackil"><svg viewBox="0 0 24 24"><path d="M21 8V6a2 2 0 00-2-2H5a2 2 0 00-2 2v2a2 2 0 010 4v2a2 2 0 002 2h14a2 2 0 002-2v-2a2 2 0 010-4z"/><path d="M13 4v3M13 11v2M13 17v3"/></svg>{% translate "Jackil Tickets" %}</button>
+          <button class="settings-nav-item" data-pane="remote"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>{% translate "Remote Control" %}</button>
           <button class="settings-nav-item" data-pane="api"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>{% translate "API &amp; Webhooks" %}</button>
           <button class="settings-nav-item" data-pane="notifications"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>{% translate "Notifications" %}</button>
           <button class="settings-nav-item" data-pane="email"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="22 6 12 13 2 6"/></svg>{% translate "Email" %}</button>
@@ -533,6 +534,10 @@
         <div id="maintenance-list"><p class="muted">{% translate "Loading…" %}</p></div>
         <button class="btn btn-accent btn-sm" data-act="addMaintenance">{% translate "Add a maintenance window" %}</button>
       </div>
+        </div>
+        <div class="settings-pane" data-pane="remote">
+      <div class="section-label set-label-far">{% translate "Remote Control (RustDesk)" %}</div>
+      <div class="is-group" data-group="remote"></div>
         </div>
         <div class="settings-pane" data-pane="email">
       <div class="section-label set-label-far">{% translate "Outgoing Mail" %}</div>

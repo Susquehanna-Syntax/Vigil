@@ -16,6 +16,10 @@
 #   POSTGRES_USER          — default: vigil
 #   VIGIL_TIMEZONE         — IANA tz name, e.g. America/New_York (default: UTC)
 #   VIGIL_GUACD_ADDR=guacd:4822  — set with --profile rdp to turn on Web RDP
+#   --profile rustdesk     — RustDesk ID/relay server for attended remote
+#                            control. Off unless you name the profile; the
+#                            relay host and key live in Vigil's settings, not
+#                            here (docs/rustdesk.md).
 #
 # No longer used:
 #   VIGIL_AGENT_VERSION    — ignored. The expected agent version is detected
@@ -276,6 +280,38 @@ services:
     depends_on:
       - web
 
+  # RustDesk ID and relay server — OPTIONAL attended remote control
+  # (docs/rustdesk.md). Starts only with:
+  #   docker compose --profile rustdesk up -d
+  # hbbs answers the ID lookups and coordinates the hole punch; hbbr carries
+  # the desktop bytes when no direct route exists. Nothing here dials Vigil
+  # and Vigil dials nothing here: the link between them is the host and key
+  # set under Settings -> Remote control.
+  rustdesk-server:
+    # rustdesk/rustdesk-server-s6 runs hbbs and hbbr in one container; the
+    # tag is the newest multi-arch release verified on Docker Hub.
+    image: rustdesk/rustdesk-server-s6:1.1.16
+    restart: unless-stopped
+    profiles: ["rustdesk"]
+    environment:
+      # Refuse clients that do not present the server's public key: without
+      # it, anyone who can reach the ports can use this relay.
+      - ENCRYPTED_ONLY=1
+      # Where clients find the relay half (hbbr); defaults to the ID server's
+      # own address, which is right when both are published on one host.
+      - RELAY=${RUSTDESK_RELAY_HOST:-}
+    # Published only inside this project's network. Agents usually dial from
+    # outside it, so the install that wants remote control publishes them in
+    # an override — docs/rustdesk.md has the mapping.
+    expose:
+      - "21115-21119"
+      - "21116/udp"
+    volumes:
+      # hbbs generates the id_ed25519 key pair here on first start; the
+      # public half is what every client is configured with, so this volume
+      # is worth backing up with the database.
+      - rustdesk-data:/data
+
 volumes:
   pgdata:
   media:
@@ -289,3 +325,5 @@ volumes:
   # The generated secrets. Back this up with the database: without it, agents
   # stop trusting the server.
   secrets:
+  # The RustDesk server's key pair and peer table (profile rustdesk only).
+  rustdesk-data:

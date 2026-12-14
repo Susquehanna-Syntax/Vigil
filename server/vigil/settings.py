@@ -500,6 +500,14 @@ VIGIL_GUACD_ADDR = os.environ.get("VIGIL_GUACD_ADDR", "")
 VIGIL_RDP_BRIDGE_HOST = os.environ.get("VIGIL_RDP_BRIDGE_HOST", "web")
 # Where guacd writes recordings, as seen inside the guacd container.
 VIGIL_RDP_RECORDING_PATH = os.environ.get("VIGIL_RDP_RECORDING_PATH", "/recordings")
+# RustDesk remote control (issue #97). Optional and off by default: the relay
+# container only runs under --profile rustdesk (docs/rustdesk.md), and while
+# RUSTDESK_ENABLED is false no RustDesk endpoint or agent instruction is
+# offered. Read at call time through apps.instance.config, so the settings
+# page changes them without a restart.
+RUSTDESK_ENABLED = os.environ.get("RUSTDESK_ENABLED", "false").lower() in ("1", "true", "yes")
+RUSTDESK_RELAY_HOST = os.environ.get("RUSTDESK_RELAY_HOST", "")
+RUSTDESK_RELAY_KEY = os.environ.get("RUSTDESK_RELAY_KEY", "")
 CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", "redis://localhost:6379/0")
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"

@@ -73,6 +73,9 @@ GROUP_PAGE = {
     "backups": "retention",
     "locale": "display",
     "sessions": "retention",
+    # The relay key in this group is a SECRET: a site admin reads nothing of
+    # it, so the page is hidden for them, not greyed (same rule as scanners).
+    "remote": "remote",
 }
 
 

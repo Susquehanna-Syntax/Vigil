@@ -47,6 +47,7 @@ PROBES = {
     "directory": (("get", "/api/v1/hosts/ad/", None), None),
     "scanners": (None, ("post", "/api/v1/instance-settings/", {"values": {"NESSUS_URL": "https://n.example"}})),
     "jackil": (("get", "/api/v1/jackil/integration-keys/", None), None),
+    "remote": (None, ("post", "/api/v1/instance-settings/", {"values": {"RUSTDESK_ENABLED": True}})),
 }
 
 
