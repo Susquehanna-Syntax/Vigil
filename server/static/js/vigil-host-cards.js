@@ -62,30 +62,8 @@ function openHostDetail(card) {
   const updateBtn = /** @type {HTMLElement} */ (document.getElementById('detail-update-agent-btn'));
   if (updateBtn) updateBtn.style.display = (d.mode === 'monitor') ? 'none' : '';
 
-  // Quick actions based on mode
-  const actions = /** @type {HTMLElement} */ (document.getElementById('detail-actions'));
-  if (d.mode === 'monitor') {
-    actions.innerHTML = `<div class="detail-actions-note">${escHtml(t('This host is in monitor mode — no task execution.'))}</div>`;
-  } else {
-    actions.innerHTML = `
-      <button class="btn btn-sm btn-lemon" disabled>
-        <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
-        ${escHtml(t('Restart Service'))}
-      </button>
-      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Clear Temp Files'))}</button>
-      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Run Updates'))}</button>
-      ${d.mode === 'full_control' ? `<button class="btn btn-sm btn-lemon" disabled>${escHtml(t('Reboot'))}</button>` : ''}
-      <button class="btn btn-sm btn-rose" id="detail-rebuild-btn">${escHtml(t('Rebuild OS…'))}</button>
-    `;
-    // Rebuild is offered wherever tasks run. Whether this particular agent
-    // will accept it depends on allow_reprovision in its own agent.yml, and
-    // whether this user may ask depends on the reprovision capability — the
-    // server enforces both; this button only starts the conversation.
-    const rebuildBtn = document.getElementById('detail-rebuild-btn');
-    if (rebuildBtn) {
-      rebuildBtn.onclick = () => openRebuildModal(d.id, d.hostname);
-    }
-  }
+  // Quick actions for this host's mode and state, wired here.
+  _renderDetailActions(d);
 
   // Store host identity on the panel for the delete button.
   panel.dataset.hostId = d.id;
@@ -181,6 +159,65 @@ function _jackilLink(url, label) {
   return url
     ? `<a class="jackil-link" href="${escAttr(url)}" target="_blank" rel="noopener">${text}</a>`
     : text;
+}
+
+/** @param {{id: string, hostname: string, mode: string, status: string}} d @returns {void} */
+function _renderDetailActions(d) {
+  const actions = /** @type {HTMLElement} */ (document.getElementById('detail-actions'));
+  if (!actions) return;
+  if (d.mode === 'monitor') {
+    actions.innerHTML = `<div class="detail-actions-note">${escHtml(t('This host is in monitor mode — no task execution.'))}</div>`;
+  } else {
+    actions.innerHTML = `
+      <button class="btn btn-sm btn-lemon" disabled>
+        <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+        ${escHtml(t('Restart Service'))}
+      </button>
+      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Clear Temp Files'))}</button>
+      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Run Updates'))}</button>
+      ${d.mode === 'full_control' ? `<button class="btn btn-sm btn-lemon" disabled>${escHtml(t('Reboot'))}</button>` : ''}
+      <button class="btn btn-sm btn-rose" id="detail-rebuild-btn">${escHtml(t('Rebuild OS…'))}</button>
+    `;
+  }
+  // A sleeping host cannot run any task yet, but it can be woken: the packet is
+  // sent by an online neighbour, so "offline" is exactly when Wake is offered.
+  if (d.status === 'offline') {
+    actions.innerHTML += `\n      <button class="btn btn-sm btn-outline" id="detail-wake-btn">${escHtml(t('Wake'))}</button>`;
+  }
+  // Rebuild is offered wherever tasks run. Whether this particular agent will
+  // accept it depends on allow_reprovision in its own agent.yml, and whether
+  // this user may ask depends on the reprovision capability — the server
+  // enforces both; this button only starts the conversation.
+  const rebuildBtn = document.getElementById('detail-rebuild-btn');
+  if (rebuildBtn) rebuildBtn.onclick = () => openRebuildModal(d.id, d.hostname);
+  const wakeBtn = document.getElementById('detail-wake-btn');
+  if (wakeBtn) wakeBtn.onclick = () => wakeHost(d.id);
+}
+
+/** @param {string} hostId @returns {Promise<void>} */
+async function wakeHost(hostId) {
+  const btn = document.getElementById('detail-wake-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch(`/api/v1/hosts/${hostId}/wake/`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+    if (body.status === 'sent') {
+      const hosts = (body.via || []).map(v => v.hostname).join(', ');
+      showToast(t('Wake sent via {hosts} — watch for check-in for {minutes} minutes.',
+        { hosts, minutes: body.watch_minutes ?? 10 }), 'success');
+    } else {
+      showToast(body.message || t('No agent could send the wake packet'), 'error');
+    }
+  } catch (e) {
+    showToast(t('Wake failed: {message}', { message: e.message }), 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function forceUpdateAgent() {

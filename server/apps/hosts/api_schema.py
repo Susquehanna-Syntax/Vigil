@@ -243,6 +243,29 @@ class HostsTaskQueuedSerializer(serializers.Serializer):
     task_id = serializers.CharField()
 
 
+class HostsWakeViaSerializer(serializers.Serializer):
+    host_id = serializers.CharField()
+    hostname = serializers.CharField(help_text="The peer that will send the packet.")
+    task_id = serializers.CharField()
+
+
+class HostsWakeSerializer(serializers.Serializer):
+    """The outcome of a Wake request. ``status`` is ``sent`` when at least one
+    peer took the packet and ``no_peer`` when nothing could send it; on
+    ``no_peer`` ``reason`` carries the machine code and ``message`` the operator
+    sentence, and ``via`` is empty."""
+
+    status = serializers.CharField(help_text='"sent" or "no_peer".')
+    reason = serializers.CharField(
+        allow_null=True, required=False,
+        help_text="no_mac, no_subnet, no_wol_agent or no_shared_subnet; null when sent.")
+    message = serializers.CharField()
+    via = serializers.ListField(child=HostsWakeViaSerializer(), allow_empty=True)
+    watch_minutes = serializers.IntegerField(
+        allow_null=True, required=False,
+        help_text="How long to watch for a check-in after a successful send.")
+
+
 class HostsErrorSerializer(serializers.Serializer):
     """The hand-built refusal these views speak: ``error`` with one sentence.
 

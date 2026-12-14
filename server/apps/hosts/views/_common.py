@@ -685,5 +685,81 @@ def _sync_container_stacks(host, containers: list) -> None:
      .update(container_count=0, running_count=0))
 
 
+def _wol_peer_from_host(host):
+    """A host as the pure picker in ``apps.hosts.wol`` sees it: id, site, the
+    WOL rows its agent reported and the features it advertised. A host with no
+    inventory row simply has nothing to match on."""
+    from ..wol import Peer
+
+    try:
+        inv = host.inventory
+    except HostInventory.DoesNotExist:
+        inv = None
+    return Peer(host_id=str(host.id), hostname=host.hostname,
+                site_id=scoping.site_id_of(host), last_seen=host.last_checkin,
+                features=tuple(host.agent_features or ()),
+                interfaces=tuple(inv.interfaces) if inv is not None else (),
+                ip_address=host.ip_address)
+
+
+def wake_offline_host(host, *, user=None, limit=3):
+    """Send a Wake-on-LAN for ``host`` through the agents that can, and return
+    the response body the endpoint hands back.
+
+    Candidates are online, non-monitor hosts in the target's own site advertising
+    ``wol_sender`` — the
+    pure picker then narrows to those on the target's subnet and takes at most
+    ``limit`` (same-site first, then most recently seen). Each chosen peer gets
+    a signed ``wake_on_lan`` task delivered on its next check-in; the target is
+    never its own peer and never carries the task. A peer already holding a
+    live wake for the same MAC is reused rather than sent a second task, so a
+    schedule firing twice inside one window does not pile up.
+    """
+    from datetime import timedelta
+
+    from .. import wol as wolmod
+
+    candidates = [h for h in Host.objects.filter(status=Host.Status.ONLINE)
+                  .exclude(mode=Host.Mode.MONITOR).exclude(id=host.id)
+                  if "wol_sender" in (h.agent_features or [])]
+    scoping.prime_site_ids([host] + candidates)
+    # Only the target's own site may send: two clients often share the same
+    # private range (192.168.1.0/24), and a peer on the other client's LAN
+    # would send the packet there — and be named back to this caller.
+    target_site = scoping.site_id_of(host)
+    candidates = [h for h in candidates if scoping.site_id_of(h) == target_site]
+
+    selection = wolmod.select_peers(_wol_peer_from_host(host),
+                                    [_wol_peer_from_host(h) for h in candidates], limit=limit)
+    if selection.reason is not None:
+        return {"status": "no_peer", "reason": selection.reason, "via": [],
+                "watch_minutes": None, "message": wolmod.reason_message(selection.reason)}
+
+    host_by_id = {str(h.id): h for h in candidates}
+    deadline = now() + timedelta(minutes=wolmod.WAKE_WATCH_MINUTES)
+    live = [Task.State.PENDING, Task.State.DISPATCHED, Task.State.EXECUTING]
+    via = []
+    for peer, params in selection.peers:
+        peer_host = host_by_id.get(str(peer.host_id))
+        if peer_host is None:
+            continue
+        task = next((t for t in Task.objects.filter(
+            host=peer_host, action="wake_on_lan", state__in=live)
+            if (t.params or {}).get("mac") == params["mac"]), None)
+        if task is None:
+            task = Task.objects.create(
+                host=peer_host, requested_by=user, action="wake_on_lan", params=params,
+                risk_level=Task.RiskLevel.LOW, state=Task.State.PENDING,
+                nonce=secrets.token_hex(32), expires_at=deadline)
+        via.append({"host_id": str(peer_host.id), "hostname": peer_host.hostname,
+                    "task_id": str(task.id)})
+    names = ", ".join(v["hostname"] for v in via)
+    message = (f"Wake sent via {names} — watch for check-in for "
+               f"{wolmod.WAKE_WATCH_MINUTES} minutes." if via
+               else wolmod.reason_message(None))
+    return {"status": "sent", "reason": None, "via": via,
+            "watch_minutes": wolmod.WAKE_WATCH_MINUTES, "message": message}
+
+
 # Every name here, private ones included, for the view modules' star import.
-__all__ = ["ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "_wol_interfaces", "adopt_enrolment", "api_view", "authenticate_agent", "can", "encrypt_secret", "get_object_or_404", "get_public_key_b64", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_datetime", "permission_classes", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "zoneinfo"]
+__all__ = ["ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "_wol_interfaces", "_wol_peer_from_host", "adopt_enrolment", "api_view", "authenticate_agent", "can", "encrypt_secret", "get_object_or_404", "get_public_key_b64", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_datetime", "permission_classes", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "wake_offline_host", "zoneinfo"]
