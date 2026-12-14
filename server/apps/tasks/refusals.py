@@ -42,6 +42,7 @@ AGENT_ACTIONS = frozenset({
     "clear_temp_files",
     "container_logs",
     "container_rollback",
+    "container_update",
     "copy_file",
     "create_cron_job",
     "create_directory",

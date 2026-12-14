@@ -112,6 +112,10 @@ class DockerContainerSerializer(serializers.ModelSerializer):
 
     rolled_back = serializers.SerializerMethodField()
     previous_image = serializers.SerializerMethodField()
+    update_policy = serializers.SerializerMethodField()
+
+    def get_update_policy(self, obj):
+        return self.context.get("policies", {}).get(obj.name)
 
     def get_rolled_back(self, obj) -> str:
         return self.context.get("rolled_back", {}).get((obj.host_id, obj.name), "")
@@ -151,6 +155,7 @@ class DockerContainerSerializer(serializers.ModelSerializer):
             "host",
             "host_hostname",
             "outdated",
+            "update_policy",
         ]
         read_only_fields = fields
 

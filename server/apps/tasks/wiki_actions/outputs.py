@@ -20,6 +20,16 @@ OUTPUT_NOTES: dict[str, dict[str, str]] = {
         "old_image_id": "Image id the container ran before the update.",
         "new_image_id": "Image id the container runs now.",
     },
+    "container_update": {
+        "updated": "True when the container was recreated on a new image.",
+        "healthy": "True when the container passed its healthcheck within the wait.",
+        "rolled_back": "True when a failed healthcheck put the old image back.",
+        "via": "How it got there: recreate, none (already current), or pull.",
+        "old_image_id": "Image id the container ran before.",
+        "new_image_id": "Image id the container runs now.",
+        "old_image_digest": "Digest of the image before; empty when the pull failed to resolve one.",
+        "new_image_digest": "Digest of the image now; what a rollback would return to.",
+    },
     "check_docker_updates": {
         "checked": "How many Docker Hub-tagged containers were checked.",
         "outdated": "How many of them have a newer image available.",

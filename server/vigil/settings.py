@@ -590,6 +590,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "alerts.check_docker_image_updates",
         "schedule": 600.0,  # every 10 minutes
     },
+    "container-auto-update-sweep": {
+        "task": "stacks.container_auto_update_sweep",
+        "schedule": 300.0,  # every 5 minutes — windowed auto-updates (upd.1)
+    },
     "check-outdated-agents": {
         "task": "alerts.check_outdated_agents",
         "schedule": 3600.0,  # every hour

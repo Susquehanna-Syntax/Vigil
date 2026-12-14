@@ -20,5 +20,9 @@ it is told to).
 # back if none does, and reports the outcome as ``agent_update``.
 # device_checks (S9): this agent runs the signed device checks it is handed
 # when its own agent.yml says ``poller: true``, and reports ``check_results``.
+# container_update (2027.1): the container_update action pulls, recreates and
+# health-waits a container, rolling it back to its old digest when the new
+# build is unhealthy — what a windowed auto-update policy dispatches.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
-            "remote_sessions", "stack_build", "update_guard", "device_checks")
+            "remote_sessions", "stack_build", "update_guard", "device_checks",
+            "container_update")

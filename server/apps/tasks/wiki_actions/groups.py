@@ -23,6 +23,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
         "docker_compose_up", "docker_compose_down", "clear_docker_logs",
         "check_docker_updates", "stack_restart", "stack_update", "container_logs",
         "stack_deploy", "stack_remove", "stack_read", "container_rollback",
+        "container_update",
         "docker_disk_usage", "image_remove", "image_prune", "volume_remove", "volume_prune",
         "network_remove", "network_prune",
     ]),

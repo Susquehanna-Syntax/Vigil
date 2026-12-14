@@ -238,3 +238,100 @@ class SourceTicket(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
     used_at = models.DateTimeField(null=True, blank=True)
+
+
+class ContainerUpdatePolicy(models.Model):
+    """upd.1: keep some containers on the newest build of their tag — inside a
+    maintenance window, and only as far as ``max_parallel`` at a time.
+
+    The window is the patching window shape (policies.UpdatePolicy): cron
+    fields say when it opens, window_hours how long it stays open. Exactly
+    one target is set: a stack, a host (optionally narrowed by a container
+    name pattern), or a host tag. ``notify`` never dispatches — it exists so
+    the badge can say "watched, not touched"."""
+
+    objects = SiteScopedManager(field="site_id")
+
+    class Mode(models.TextChoices):
+        NOTIFY = "notify", "Notify only"
+        AUTO = "auto", "Auto-update"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120, unique=True)
+    enabled = models.BooleanField(default=True)
+    mode = models.CharField(max_length=10, choices=Mode.choices, default=Mode.AUTO)
+
+    # -- target: exactly one of these three --
+    stack = models.ForeignKey(ManagedStack, null=True, blank=True,
+                              on_delete=models.CASCADE, related_name="update_policies")
+    host = models.ForeignKey("hosts.Host", null=True, blank=True,
+                             on_delete=models.CASCADE, related_name="update_policies")
+    #: fnmatch pattern against container names; only with ``host``.
+    container_pattern = models.CharField(max_length=200, blank=True, default="")
+    #: Host tag; every host carrying it is a target.
+    tag = models.CharField(max_length=120, blank=True, default="")
+    #: business_sites.Site id as a plain UUID (Free never joins the Business
+    #: table). Null = every site.
+    site_id = models.UUIDField(null=True, blank=True)
+
+    # -- the maintenance window, same fields as policies.UpdatePolicy --
+    cron_minute = models.CharField(max_length=64, default="0")
+    cron_hour = models.CharField(max_length=64, default="2")
+    cron_dow = models.CharField(max_length=64, default="*")
+    window_hours = models.PositiveSmallIntegerField(default=4)
+
+    #: How long the new build gets to prove itself before a rollback.
+    health_wait_seconds = models.PositiveSmallIntegerField(default=120)
+    #: Updates in flight at once for this policy.
+    max_parallel = models.PositiveSmallIntegerField(default=1)
+    #: Container names this policy must never touch (fnmatch).
+    exclude_patterns = models.JSONField(default=list, blank=True)
+
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True,
+                                   on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name",)
+
+    def __str__(self) -> str:
+        return f"container-update-policy:{self.name}"
+
+
+class ContainerUpdateRun(models.Model):
+    """One container's turn under a policy — the row the history lists read."""
+
+    objects = SiteScopedManager(path="host__", app="stacks")
+
+    class State(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        SUCCEEDED = "succeeded", "Succeeded"
+        ROLLED_BACK = "rolled_back", "Rolled back"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    policy = models.ForeignKey(ContainerUpdatePolicy, on_delete=models.CASCADE,
+                               related_name="runs")
+    host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE,
+                             related_name="container_update_runs")
+    container = models.CharField(max_length=200)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.QUEUED)
+    #: The signed task carrying the container_update step (once dispatched).
+    task = models.ForeignKey("tasks.Task", null=True, blank=True,
+                             on_delete=models.SET_NULL, related_name="+")
+    old_image_digest = models.CharField(max_length=300, blank=True)
+    new_image_digest = models.CharField(max_length=300, blank=True)
+    #: The agent's step log — why a rollback happened, verbatim.
+    log = models.TextField(blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [models.Index(fields=["policy", "state"])]
+
+    def __str__(self) -> str:
+        return f"{self.container}:{self.state}"
