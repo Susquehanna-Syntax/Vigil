@@ -26,9 +26,17 @@ from vigil import scoping
 from . import bus
 from .models import RemoteSession
 from .tickets import make_ticket, sign_docker_op
-from .ws import (Closed, _close_quietly, _cookie_from_scope, _decode_frame,
-                 _finish, _mark_open, _origin_allowed, _send_json,
-                 _user_from_cookie)
+from .ws import (
+    Closed,
+    _close_quietly,
+    _cookie_from_scope,
+    _decode_frame,
+    _finish,
+    _mark_open,
+    _origin_allowed,
+    _send_json,
+    _user_from_cookie,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +95,7 @@ async def docker_socket(scope, receive, send, host_id):
     reason = "closed"
     try:
         reason = await _relay(receive, send, session, user, host, a2b, b2a, early)
-    except Exception:  # noqa: BLE001 — a dying socket must still close its row.
+    except Exception:
         logger.exception("docker socket for session %s died", session.id)
         reason = "server error"
     finally:
