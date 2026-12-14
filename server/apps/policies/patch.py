@@ -83,8 +83,13 @@ def patch_steps(policy, at=None) -> list[dict]:
                 "when": ('agent.os == "windows" and '
                          "steps.windows_updates.result.reboot_required == True"),
                 "params": reboot})
+    # One package step for both Unix patchers. The when runs on the agent,
+    # where a Mac reports agent.os == "darwin"; "macos" is the name the
+    # product uses, and an agent that ever normalizes to it keeps matching.
+    # security_only is Linux-only — the agent logs and runs a full upgrade
+    # on brew hosts.
     steps.append({"id": "linux_updates", "type": "run_package_updates",
-                  "when": 'agent.os == "linux"',
+                  "when": 'agent.os in ("linux", "macos", "darwin")',
                   "params": {"security_only": policy.linux_updates == policy.LinuxUpdates.SECURITY}})
     return steps
 
