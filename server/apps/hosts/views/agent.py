@@ -581,7 +581,7 @@ def checkin(request):
         for task in eligible:
             # A sealed credential opens only here, into the in-memory params
             # that are signed and sent; the row keeps the sealed form.
-            task.params = wire_params(task)
+            task.params = wire_params(task, host)
             if signed_v2:
                 signature = sign_task_v2(task, dispatch_iso, host.token_fingerprint)
             else:

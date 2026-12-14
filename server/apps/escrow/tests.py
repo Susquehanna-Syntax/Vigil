@@ -188,7 +188,7 @@ class IngestTests(_EscrowTestCase):
         self.assertEqual(row.get_key(), BITLOCKER_C)
         self.assertIsNone(row.revealed_at)
 
-    def test_script_step_output_is_stripped_too(self):
+    def test_script_step_output_is_stripped_but_never_stored(self):
         host = self.make_host()
         task = self.make_task(
             host, action="_script",
@@ -201,7 +201,10 @@ class IngestTests(_EscrowTestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         task.refresh_from_db()
         self.assertNotIn(BITLOCKER_C, json.dumps(task.result_data))
-        self.assertEqual(RecoveryKey.objects.filter(host=host).count(), 2)
+        self.assertNotIn(BITLOCKER_C, task.result_output)
+        # Only a task Vigil queued as the escrow action is evidence: a step of
+        # this name inside a script is stripped but never stored.
+        self.assertFalse(RecoveryKey.objects.filter(host=host).exists())
 
     def test_rotate_result_replaces_the_record(self):
         host = self.make_host(advertised=True)
@@ -399,6 +402,24 @@ class ApiTests(_EscrowTestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertIn("2027.1", resp.json()["error"])
 
+    def test_rotate_refuses_a_host_that_has_not_opted_in(self):
+        unwilling = self.make_host(name="mac-09", allowed=False)
+        with mock.patch(_TOTP, return_value=None):
+            resp = self.api.post(f"/api/v1/escrow/hosts/{unwilling.id}/rotate/",
+                                 {"totp": "1"}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("allow_recovery_escrow", resp.json()["error"])
+        self.assertFalse(Task.objects.filter(host=unwilling).exists())
+
+    def test_queueing_refuses_a_host_that_has_not_opted_in(self):
+        from .tasks import EscrowNotAllowed, queue_recovery_keys
+
+        unwilling = self.make_host(name="mac-10", allowed=False)
+        for action in ("collect", "rotate", "status"):
+            with self.assertRaises(EscrowNotAllowed):
+                queue_recovery_keys(unwilling, action=action)
+        self.assertFalse(Task.objects.filter(host=unwilling).exists())
+
     def test_unknown_host_is_not_found(self):
         resp = self.api.get("/api/v1/escrow/hosts/00000000-0000-0000-0000-000000000000/")
         self.assertEqual(resp.status_code, 404)
@@ -451,16 +472,11 @@ class ReviewFindingsTests(_EscrowTestCase):
 
     def test_every_payload_in_a_transcript_is_sealed_and_stripped(self):
         host = self.make_host("mac-02")
-        task = self.make_task(host, action="_script", params={"steps": [
-            {"id": "rk1", "action": "recovery_keys_collect", "params": {"action": "rotate"}},
-            {"id": "rk2", "action": "recovery_keys_collect", "params": {"action": "rotate"}}]})
+        task = self.make_task(host, params={"action": "rotate"})
         second = macos_rotate_payload(new_key="999999-zzzzzz-888888-yyyyyy-777777")
         output = (f"step 1\n{json.dumps(macos_rotate_payload())}\n"
                   f"step 2\n{json.dumps(second)}\n")
-        steps = [{"id": "rk1", "status": "ok",
-                  "result": {"output": json.dumps(macos_rotate_payload())}},
-                 {"id": "rk2", "status": "ok", "result": {"output": json.dumps(second)}}]
-        self.agent_post_result(host, task, output, steps=steps)
+        self.agent_post_result(host, task, output)
         task.refresh_from_db()
         self.assertNotIn(FILEVAULT_NEW, task.result_output)
         self.assertNotIn("999999-zzzzzz-888888-yyyyyy-777777", task.result_output)
@@ -507,6 +523,19 @@ class ReviewFindingsTests(_EscrowTestCase):
         self.assertNotIn("admin_password", task.params)
         task.params = sent["params"]
         self.assertEqual(sent["signature"], sign_task(task))
+
+    def test_a_withdrawn_opt_in_keeps_the_password_off_the_wire(self):
+        _, host, _task = self._rotate_with_credentials()
+        resp = self.client.post(
+            "/api/v1/checkin",
+            {"hostname": host.hostname, "metrics": {}, "allow_recovery_escrow": False},
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {host.raw_agent_token}")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertNotIn("Pa55-word-ROT", resp.content.decode())
+        for sent in resp.json()["tasks"]:
+            self.assertNotIn("admin_password", sent["params"])
+            self.assertNotIn("admin_password_sealed", sent["params"])
 
     def test_rotate_needs_the_task_run_permission(self):
         from rest_framework.response import Response
@@ -556,7 +585,7 @@ class ReviewFindingsTests(_EscrowTestCase):
         key.refresh_from_db()
         self.assertIsNone(key.revealed_at)
 
-    def test_a_key_only_in_the_step_results_is_sealed_and_stripped(self):
+    def test_a_key_only_in_the_step_results_is_stripped_and_not_stored(self):
         host = self.make_host("mac-04")
         task = self.make_task(host, action="_script", params={"steps": [
             {"id": "s1", "action": "recovery_keys_collect", "params": {}}]})
@@ -570,7 +599,8 @@ class ReviewFindingsTests(_EscrowTestCase):
         self.assertNotIn(FILEVAULT_NEW, json.dumps(task.result_data))
         self.assertNotIn(FILEVAULT_NEW, task.result_output)
         self.assertNotIn(FILEVAULT_NEW, json.dumps(hunt.call_args.args[1]))
-        self.assertEqual(RecoveryKey.objects.get(host=host).get_key(), FILEVAULT_NEW)
+        # A script step is never a source, whatever its action is called.
+        self.assertFalse(RecoveryKey.objects.filter(host=host).exists())
 
 
 class PersistenceSourceTests(_EscrowTestCase):
@@ -641,3 +671,39 @@ class PersistenceSourceTests(_EscrowTestCase):
         self.assertEqual(
             list(RecoveryKey.objects.filter(host=host, volume="C:")
                  .values_list("protector_id", flat=True)), ["{PROT-C2}"])
+
+
+class ServerOnlyActionTests(TestCase):
+    """Only apps.escrow.tasks.queue_recovery_keys creates the escrow action:
+    every path an operator builds a task through refuses it by name."""
+
+    YAML = ("name: grab keys\n"
+            "actions:\n"
+            "  - type: recovery_keys_collect\n")
+
+    def test_the_spec_parser_refuses_it(self):
+        from apps.tasks.spec import SpecError, parse_and_validate
+
+        with self.assertRaisesRegex(SpecError, "queued by Vigil itself"):
+            parse_and_validate(self.YAML)
+
+    def test_the_step_signer_refuses_it_from_a_stored_spec(self):
+        # A spec stored before this check, or written around the parser, is
+        # still refused where every deploy, playbook, automation, policy and
+        # rollout builds its signed steps.
+        from apps.tasks.dispatch import task_params
+        from apps.tasks.spec import SpecError
+
+        spec = {"name": "grab keys", "risk": "low",
+                "actions": [{"type": "recovery_keys_collect", "params": {"action": "rotate"}}]}
+        with self.assertRaisesRegex(SpecError, "queued by Vigil itself"):
+            task_params(spec)
+
+    def test_a_deploy_cannot_carry_it(self):
+        user = _admin("srv-only-admin")
+        api = APIClient()
+        api.force_authenticate(user)
+        resp = api.post("/api/v1/tasks/definitions/",
+                        {"yaml_source": self.YAML}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(Task.objects.filter(action="recovery_keys_collect").exists())

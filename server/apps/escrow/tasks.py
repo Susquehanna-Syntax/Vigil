@@ -20,13 +20,19 @@ from .ingest import FEATURE
 SEALED_PASSWORD = "admin_password_sealed"
 
 
-def wire_params(task) -> dict:
+def wire_params(task, host=None) -> dict:
     """The params a task is signed and sent with: its stored params, with a
-    sealed admin password opened into the field the agent reads."""
+    sealed admin password opened into the field the agent reads, but only
+    for a host whose agent still allows escrow. *host* is the check-in's own
+    copy of the task's host, so the consent read is the one just reported."""
     params = task.params or {}
     if task.action != "recovery_keys_collect" or SEALED_PASSWORD not in params:
         return params
     wire = {k: v for k, v in params.items() if k != SEALED_PASSWORD}
+    if not (host or task.host).agent_allow_recovery_escrow:
+        # The host withdrew its consent after the task was queued: the agent
+        # will refuse the action, and the password must not travel to it.
+        return wire
     wire["admin_password"] = decrypt_secret(base64.b64decode(params[SEALED_PASSWORD]))
     return wire
 
@@ -38,6 +44,11 @@ def public_params(params):
     return params
 
 logger = logging.getLogger(__name__)
+
+
+class EscrowNotAllowed(ValueError):
+    """The host's agent has not set allow_recovery_escrow: nothing may be
+    queued for it."""
 
 #: States in which a recovery task is still owed an answer; a host sitting
 #: on one of these does not need a second task telling it the same thing.
@@ -56,6 +67,9 @@ def queue_recovery_keys(host, requested_by=None, *, action="collect",
     the envelope is encrypted to the host, but a collect has no business
     carrying them.
     """
+    if not host.agent_allow_recovery_escrow:
+        raise EscrowNotAllowed(
+            "this host's agent has not opted in to recovery-key escrow")
     params = {"action": action}
     if add_if_missing:
         params["add_if_missing"] = True

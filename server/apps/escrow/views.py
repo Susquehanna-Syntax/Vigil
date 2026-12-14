@@ -43,6 +43,8 @@ def _host_or_none(request, host_id) -> Host | None:
     return host
 
 
+_NOT_OPTED_IN = {"error": "this host's agent has not opted in — set "
+                          "allow_recovery_escrow: true in its agent.yml"}
 _NOT_ADVERTISED = {"error": "needs agent 2027.1 — this host has not reported "
                             "the recovery_escrow feature"}
 
@@ -159,10 +161,7 @@ def collect_now(request, host_id):
     if FEATURE not in (host.agent_features or []):
         return Response(_NOT_ADVERTISED, status=status.HTTP_400_BAD_REQUEST)
     if not host.agent_allow_recovery_escrow:
-        return Response(
-            {"error": "this host's agent has not opted in — set "
-                      "allow_recovery_escrow: true in its agent.yml"},
-            status=status.HTTP_400_BAD_REQUEST)
+        return Response(_NOT_OPTED_IN, status=status.HTTP_400_BAD_REQUEST)
     task = queue_recovery_keys(host, request.user, action="collect",
                                add_if_missing=True)
     return Response({"task": str(task.id)}, status=status.HTTP_202_ACCEPTED)
@@ -228,6 +227,8 @@ def rotate_keys(request, host_id):
         return err
     if FEATURE not in (host.agent_features or []):
         return Response(_NOT_ADVERTISED, status=status.HTTP_400_BAD_REQUEST)
+    if not host.agent_allow_recovery_escrow:
+        return Response(_NOT_OPTED_IN, status=status.HTTP_400_BAD_REQUEST)
     task = queue_recovery_keys(host, request.user, action="rotate",
                                add_if_missing=True,
                                admin_credentials=_sealed_local_admin(host))

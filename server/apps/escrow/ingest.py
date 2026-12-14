@@ -6,8 +6,9 @@ them: every key is sealed into a RecoveryKey, and the output string — plus
 any playbook step result that echoed it — comes back with the key material
 replaced before anything saves or logs it.
 
-Detection mirrors the firewall/Trivy ingest hooks: ``task.action`` for a
-single-step task, ``task.params.steps`` for a task run through ``_script``.
+Keys are stored only from a task whose own action is the escrow action, which
+only Vigil queues. A key that turns up anywhere else (another task, a step of
+a ``_script``) is still stripped from the text, but never stored.
 
 Nothing here may raise into the task-result endpoint: a host's result must
 land even when escrow is broken. A sealing failure is therefore reported in
@@ -208,26 +209,15 @@ def _redact_steps(steps, sealed: list[str]):
 
 
 def _persist_sources(task, output, steps) -> list[tuple[str, object]]:
-    """(mode, value) pairs whose payloads may be stored: the task's own output
-    when the task itself is the escrow action, and the results of the steps
-    the server signed as the escrow action, matched by step id. Any other
-    task's or step's output can be stripped but is never evidence."""
-    params = task.params or {}
-    sources: list[tuple[str, object]] = []
-    if task.action == ACTION:
-        sources.append((signed_mode(params), output or ""))
-    signed = {}
-    for step in params.get("steps") or []:
-        if (isinstance(step, dict) and step.get("action") == ACTION
-                and isinstance(step.get("id"), str)):
-            signed[step["id"]] = step
-    if signed and isinstance(steps, list):
-        for entry in steps:
-            if isinstance(entry, dict) and entry.get("id") in signed:
-                step_params = signed[entry["id"]].get("params")
-                sources.append((signed_mode(step_params if isinstance(step_params, dict)
-                                            else {}), entry.get("result")))
-    return sources
+    """(mode, value) pairs whose payloads may be stored: only the output of a
+    task that is itself the escrow action. Only Vigil queues one
+    (apps.escrow.tasks.queue_recovery_keys); a step inside an operator-built
+    script is never evidence, whatever its action is called, so its output
+    can be stripped but is never stored."""
+    del steps  # stripped by the caller, never a source
+    if task.action != ACTION:
+        return []
+    return [(signed_mode(task.params or {}), output or "")]
 
 
 def _mentions_payload(value) -> bool:
