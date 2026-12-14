@@ -133,6 +133,17 @@ PERSONAL_TOKEN_PREFIX = "vpt_"
 PERSONAL_TOKEN_HASH_PREFIX = "sha256$"
 
 
+#: How many live personal tokens one account may hold (issue #109, phase 109.2).
+#: A cap, not a quota to fill: an account with twenty tokens is an account whose
+#: owner cannot say which dashboard is holding which one, and revoking the right
+#: one becomes a guess. Retired and expired tokens do not count.
+MAX_PERSONAL_TOKENS = 10
+
+#: The expiry choices the account page offers, in days. ``None`` — no expiry —
+#: is the default and is always allowed alongside these.
+PERSONAL_TOKEN_EXPIRY_DAYS = (30, 90, 365)
+
+
 def hash_personal_token(raw: str) -> str:
     """The stored form of a plaintext token. Always hashes, so a caller
     holding a stored value cannot present it as if it were the token."""

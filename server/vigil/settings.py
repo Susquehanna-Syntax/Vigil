@@ -466,6 +466,11 @@ REST_FRAMEWORK = {
         # Per token, decided on #109: comfortably above any dashboard's poll
         # rate, far below what a person's session traffic needs.
         "personal_token": "600/min",
+        # Per account, on the endpoints that mint (create and regenerate).
+        # Ten tokens is the ceiling on what may exist, so this is nowhere near
+        # a person naming their dashboards — it is the loop that fills the
+        # account with tokens nobody can identify, or spends a stolen session.
+        "personal_token_create": "5/min",
     },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,

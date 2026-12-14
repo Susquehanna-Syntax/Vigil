@@ -400,6 +400,7 @@ document.addEventListener('DOMContentLoaded', () => {
       document.querySelectorAll('#page-settings .settings-pane').forEach((/** @type {HTMLElement} */ p) => p.classList.remove('active'));
       item.classList.add('active');
       const pane = document.querySelector(`#page-settings .settings-pane[data-pane="${item.dataset.pane}"]`);
+      const data = item.dataset;
       if (pane) pane.classList.add('active');
       // Load on reveal rather than on page load: the image catalog is an
       // admin-only fetch most sessions never need.
@@ -428,6 +429,7 @@ document.addEventListener('DOMContentLoaded', () => {
       // The account pane holds the security-keys card (QA-65); it is also what
       // refreshTotpStatus() loads, and that runs on page load from the monitor.
       if (item.dataset.pane === 'identity') loadSecurityKeys();
+      if (data.pane === 'account') loadPersonalTokens();
     });
   });
 
@@ -1140,3 +1142,180 @@ function openMyAccount() {
 }
 
 document.addEventListener('DOMContentLoaded', loadAvatarCard);
+
+/* ══ SETTINGS → ACCOUNT: API TOKENS ──────────────────────────────────────
+   Personal read-only tokens (issue #109): what Home Assistant, n8n and Grafana
+   hold instead of a password. The raw value leaves the server in the create and
+   regenerate answers and nowhere else, so it is shown in a dialog that wipes
+   itself on close — nothing here can get it back afterwards, which is the
+   whole point of a token you have to replace rather than re-read.
+   HTML: templates/pages/_settings.html (data-pane="account")
+   API:  GET/POST /api/v1/accounts/tokens/, DELETE /<id>/, POST /<id>/regenerate/ */
+
+const TOKENS_API = '/api/v1/accounts/tokens/';
+
+//: The server's cap, for the one line the page says about it. The 409 from the
+//: endpoint stays authoritative: this number only saves somebody a failed click.
+const MAX_PERSONAL_TOKENS = 10;
+
+//: Whether a listed token has run out on its own, so the row can say "expired"
+//: rather than offering to rotate a grant that is already dead.
+function _tokenRetired(token) {
+  return !!token.revoked_at || (!!token.expires_at && new Date(token.expires_at) < new Date());
+}
+
+async function loadPersonalTokens() {
+  const list = document.getElementById('personal-tokens-list');
+  if (!list) return;
+  let tokens;
+  try {
+    tokens = await apiJson(TOKENS_API);
+  } catch (e) {
+    list.textContent = t('Could not load your API tokens.');
+    return;
+  }
+
+  const note = document.getElementById('personal-tokens-note');
+  if (note) {
+    // Retired rows are still listed — a token that vanished from the list would
+    // look like a bug, not like something you revoked — so the count is of the
+    // live ones, which is what the cap counts.
+    const live = tokens.filter((token) => !_tokenRetired(token)).length;
+    note.textContent = t('{used} of {max} token slots in use.', { used: live, max: MAX_PERSONAL_TOKENS });
+    note.hidden = false;
+  }
+
+  list.textContent = '';
+  if (!tokens.length) {
+    const empty = document.createElement('div');
+    empty.className = 'totp-sub';
+    empty.textContent = t('No API tokens yet.');
+    list.appendChild(empty);
+    return;
+  }
+  tokens.forEach((token) => list.appendChild(_personalTokenRow(token)));
+}
+
+//: A token row is a Settings row: the same .user-row the users and security-key
+//: lists take. Every value in it is user text or an id, so every one goes
+//: through escHtml / escAttr — a token named `<img onerror=…>` is a request to
+//: run it, and this page is rendered for an authenticated session.
+function _personalTokenRow(token) {
+  const added = token.created_at ? new Date(token.created_at).toLocaleDateString() : '?';
+  const lastUsed = token.last_used_at
+    ? t('last used {ago}', { ago: timeAgo(token.last_used_at) }) : t('never used');
+  const expiry = token.expires_at
+    ? t('expires {date}', { date: new Date(token.expires_at).toLocaleDateString() })
+    : t('never expires');
+  const retired = token.revoked_at
+    ? t('revoked {date}', { date: new Date(token.revoked_at).toLocaleDateString() })
+    : (_tokenRetired(token) ? t('expired') : '');
+  const handle = 'vpt_' + token.prefix + '…';
+  const meta = `${handle} · ${t('added {date}', { date: added })} · ${lastUsed} · ${expiry}`;
+  const actions = retired
+    ? `<span class="user-meta">${escHtml(retired)}</span>`
+    : `<button class="btn btn-outline btn-sm" data-act="regeneratePersonalToken"
+               data-a1="${escAttr(token.id)}" data-a2="${escAttr(token.name)}"
+               title="${escAttr(t('New value, same name and expiry'))}">${escHtml(t('Regenerate'))}</button>
+       <button class="btn btn-rose btn-sm" data-act="revokePersonalToken"
+               data-a1="${escAttr(token.id)}" data-a2="${escAttr(token.name)}">${escHtml(t('Revoke'))}</button>`;
+  const row = document.createElement('div');
+  row.className = 'user-row';
+  row.innerHTML = `<div>
+      <div class="user-name">${escHtml(token.name)}</div>
+      <div class="user-meta">${escHtml(meta)}</div>
+    </div>
+    <div class="key-row-actions">${actions}</div>`;
+  return row;
+}
+
+async function createPersonalToken() {
+  const nameField = /** @type {HTMLInputElement|null} */ (document.getElementById('personal-token-name'));
+  const expiryField = /** @type {HTMLSelectElement|null} */ (document.getElementById('personal-token-expiry'));
+  const button = /** @type {HTMLButtonElement|null} */ (document.getElementById('personal-token-create-btn'));
+  const name = ((nameField && nameField.value) || '').trim();
+  if (!name) {
+    showToast(t('Give the token a name first'), 'error');
+    if (nameField) nameField.focus();
+    return;
+  }
+  const days = (expiryField && expiryField.value) ? Number(expiryField.value) : null;
+  if (button) button.disabled = true;
+  try {
+    const created = await apiJson(TOKENS_API, {
+      method: 'POST', body: JSON.stringify({ name: name, expires_in_days: days }),
+    });
+    if (nameField) nameField.value = '';
+    if (expiryField) expiryField.value = '';
+    _showPersonalToken(created.token, created.name);
+  } catch (e) {
+    showToast(e.message, 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function regeneratePersonalToken(id, name) {
+  if (!await confirmModal(
+        t('Regenerate "{name}"? Its current value stops working immediately and the new one is shown once.', { name }),
+        { title: t('Regenerate token'), confirmText: t('Regenerate') })) return;
+  try {
+    const created = await apiJson(`${TOKENS_API}${encodeURIComponent(id)}/regenerate/`,
+                                  { method: 'POST' });
+    _showPersonalToken(created.token, created.name);
+  } catch (e) {
+    showToast(e.message, 'error');
+  }
+}
+
+async function revokePersonalToken(id, name) {
+  if (!await confirmModal(
+        t('Revoke "{name}"? Anything reading with it stops working straight away.', { name }),
+        { title: t('Revoke token'), confirmText: t('Revoke'), danger: true })) return;
+  try {
+    await apiJson(`${TOKENS_API}${encodeURIComponent(id)}/`, { method: 'DELETE' });
+    showToast(t('Token revoked'), 'success');
+    loadPersonalTokens();
+  } catch (e) {
+    showToast(e.message, 'error');
+  }
+}
+
+//: The one place a raw token is ever seen. It clears itself whatever closed it —
+//: Done, the scrim, Esc — so the value does not sit in a hidden node for the
+//: rest of the session, and the list reloads to show the row it created.
+function _showPersonalToken(raw, name) {
+  const m = mountModal('personal-token-plain', { variant: 'm-pop' });
+  const where = name || t('the dashboard');
+  const warning = t('Paste it into {where} now. Vigil keeps only a hash of a token, so this is the only time it can be shown.', { where });
+  m.setBody(
+    `<div class="modal-title">${escHtml(t('Copy your token now'))}</div>`
+    + `<p class="muted">${escHtml(warning)}</p>`
+    + `<input type="text" class="form-control totp-input ak-secret-field" id="personal-token-plain" readonly`
+      + ` value="${escAttr(raw)}">`
+    + `<div class="is-actions">`
+      + `<button type="button" class="btn btn-accent btn-sm" data-pt-copy>${escHtml(t('Copy'))}</button>`
+      + `<button type="button" class="btn btn-outline btn-sm" data-pt-done>${escHtml(t('Done'))}</button>`
+    + `</div>`);
+  /** @type {HTMLElement} */ (m.modal.querySelector('[data-pt-copy]')).onclick = async () => {
+    const field = /** @type {HTMLInputElement} */ (document.getElementById('personal-token-plain'));
+    try {
+      await navigator.clipboard.writeText(field ? field.value : '');
+      showToast(t('Token copied'), 'success');
+    } catch (e) {
+      showToast(t('Copy failed — select it and copy manually'), 'error');
+    }
+  };
+  /** @type {HTMLElement} */ (m.modal.querySelector('[data-pt-done]')).onclick = () => m.close();
+  const forget = new MutationObserver(() => {
+    if (m.modal.classList.contains('open')) return;
+    forget.disconnect();
+    m.setBody('');
+    loadPersonalTokens();
+  });
+  forget.observe(m.modal, { attributes: true, attributeFilter: ['class'] });
+  m.open();
+}
+
+document.addEventListener('DOMContentLoaded', loadPersonalTokens);
+

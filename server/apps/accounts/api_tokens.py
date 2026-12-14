@@ -72,6 +72,11 @@ DENYLIST_URL_NAMES = frozenset(
         "session-activity",
         "session-status",
         "my-avatar",
+        # Phase 109.2 mounted the minting surface under the reserved names: a
+        # read grant that could mint, rotate or revoke a token is no read grant.
+        "personal-token-list",
+        "personal-token-detail",
+        "personal-token-regenerate",
         # The agent endpoints that answer with a credential: registry-auth hands
         # out a private-registry username/password, and stack-env reveals a
         # stack's raw environment values — to agents holding their own token, so
@@ -82,9 +87,10 @@ DENYLIST_URL_NAMES = frozenset(
     }
 )
 
-#: Reserved for phase 109.2, which mounts the token-management endpoints
-#: under these names. A token minted today must not be able to revoke or
-#: rotate tokens — that is the account surface, reached with a session.
+#: Phase 109.2 mounted the token-management endpoints under these names, and
+#: the three it created are in ``DENYLIST_URL_NAMES`` above. The prefix rule
+#: stays: a fourth name added to that surface later is denied the moment it
+#: exists, before anyone remembers to write it down.
 DENYLIST_URL_PREFIXES = ("personal-token",)
 
 #: Endpoint families that carry ``agent_token`` or a ``*_secret`` / ``*_key``
@@ -203,6 +209,33 @@ class PersonalTokenThrottle(SimpleRateThrottle):
     def get_cache_key(self, request, view):
         if isinstance(request.auth, PersonalToken):
             return self.cache_format % {"scope": self.scope, "ident": request.auth.pk}
+        return None
+
+
+class PersonalTokenMintThrottle(SimpleRateThrottle):
+    """Mint-rate limit, keyed on the *account*: the 10-token cap bounds how many
+    grants exist, this bounds how fast a script — or a stolen session — can
+    churn through them, rotating a token nobody asked for.
+
+    Only the write side of the surface is metered: reading the list is how the
+    account page opens, and a throttled page shows an empty list. Safe methods
+    return early, before any cache key is built or consumed.
+    """
+
+    scope = "personal_token_create"
+
+    def get_rate(self):
+        return api_settings.DEFAULT_THROTTLE_RATES[self.scope]
+
+    def allow_request(self, request, view):
+        if request.method in SAFE_METHODS:
+            return True
+        return super().allow_request(request, view)
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated:
+            return self.cache_format % {"scope": self.scope, "ident": user.pk}
         return None
 
 
