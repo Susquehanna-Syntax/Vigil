@@ -56,6 +56,7 @@ AGENT_ACTIONS = frozenset({
     "enable_firewall",
     "enable_service",
     "execute_script",
+    "fetch_file",
     "hunt_content",
     "hunt_file",
     "hunt_package",

@@ -281,6 +281,7 @@ from .actions.docker_resources import (  # noqa: E402,F401
     _volume_prune,
     _volume_remove,
 )
+from .actions.filetransfer import _fetch_file  # noqa: E402,F401
 from .actions.files import (  # noqa: E402,F401
     _copy_file,
     _create_directory,
@@ -445,6 +446,7 @@ _HANDLERS: dict[str, callable] = {
     "clear_docker_logs": _clear_docker_logs,
     # File / directory operations
     "write_file": _write_file,
+    "fetch_file": _fetch_file,
     "create_directory": _create_directory,
     "delete_path": _delete_path,
     "copy_file": _copy_file,

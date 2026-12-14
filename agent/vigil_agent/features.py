@@ -20,5 +20,8 @@ it is told to).
 # back if none does, and reports the outcome as ``agent_update``.
 # device_checks (S9): this agent runs the signed device checks it is handed
 # when its own agent.yml says ``poller: true``, and reports ``check_results``.
+# file_transfer (issue #98): fetch_file pulls a staged file through a
+# one-time ticket in 8 MiB pieces and writes it only after the sha256 checks.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
-            "remote_sessions", "stack_build", "update_guard", "device_checks")
+            "remote_sessions", "stack_build", "update_guard", "device_checks",
+            "file_transfer")

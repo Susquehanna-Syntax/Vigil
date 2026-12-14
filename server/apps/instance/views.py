@@ -73,6 +73,8 @@ GROUP_PAGE = {
     "backups": "retention",
     "locale": "display",
     "sessions": "retention",
+    # Install-wide upload ceiling, drawn beside the other limits.
+    "files": "retention",
 }
 
 
