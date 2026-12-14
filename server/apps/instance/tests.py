@@ -11,7 +11,7 @@ import os
 from unittest import mock
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
 
 from apps.accounts.models import Role, UserProfile
@@ -403,3 +403,19 @@ class MigrateOnceTests(TestCase):
         from vigil import startup_checks
 
         self.assertIn("migrate_once", startup_checks.NON_SERVING_COMMANDS)
+
+
+class EveryGroupIsDrawnTests(SimpleTestCase):
+    """A registry group with no container on the settings page is a setting
+    nobody can reach: the API serves it and the page never draws it."""
+
+    def test_every_group_has_a_container_on_the_settings_page(self):
+        from pathlib import Path
+
+        from django.conf import settings as django_settings
+
+        from apps.instance.registry import GROUPS
+
+        page = (Path(django_settings.BASE_DIR) / "templates" / "pages" / "_settings.html").read_text()
+        missing = [gid for gid, _title, _help in GROUPS if f'data-group="{gid}"' not in page]
+        self.assertEqual(missing, [])
