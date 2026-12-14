@@ -48,6 +48,17 @@ class RenderTests(SimpleTestCase):
                 expected = json.loads((_FIXTURES / f"edge_caddy_{n}.json").read_text())
                 self.assertEqual(rendered, expected)
 
+    def test_a_longer_path_prefix_is_tried_before_a_shorter_one(self):
+        """Caddy runs routes in order and the proxy ends the chain, so on one
+        host the catch-all route must come after the /api route."""
+        routes = [{"hostname": "app.example.com", "path_prefix": "", "https": True,
+                   "redirect_http": False, "dial": "web:80"},
+                  {"hostname": "app.example.com", "path_prefix": "/api", "https": True,
+                   "redirect_http": False, "dial": "api:80"}]
+        served = edge.render_caddy_config(routes)["apps"]["http"]["servers"]["vigil-https"]
+        dials = [r["handle"][-1]["upstreams"][0]["dial"] for r in served["routes"]]
+        self.assertEqual(dials, ["api:80", "web:80"])
+
     def test_the_render_is_deterministic_in_input_order(self):
         import random
 

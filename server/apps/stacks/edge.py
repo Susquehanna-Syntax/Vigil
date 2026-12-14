@@ -134,7 +134,10 @@ def render_caddy_config(routes) -> dict:
     no routes both servers are simply absent — Caddy holds nothing open.
     """
     https_routes, redirect_routes, plain_routes = [], [], []
-    for r in sorted(routes, key=lambda r: (r["hostname"], r["path_prefix"], r["dial"])):
+    # Caddy tries routes in order and the proxy ends the chain at the first
+    # match, so on one host the longest path prefix goes first.
+    for r in sorted(routes, key=lambda r: (r["hostname"], -len(r["path_prefix"]),
+                                           r["path_prefix"], r["dial"])):
         # A route's match is a list of matcher sets (any one may match).
         route = {"match": [{"host": [r["hostname"]], "path": _path_match(r["path_prefix"])}],
                  "handle": [{"handler": "reverse_proxy",
