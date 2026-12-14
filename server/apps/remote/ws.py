@@ -50,6 +50,7 @@ WATCHDOG_TICK = 5.0
 
 BROWSER_ROUTE = re.compile(r"^/ws/session/(?P<sid>[0-9a-f-]{36})/$")
 AGENT_ROUTE = re.compile(r"^/ws/agent/session/(?P<sid>[0-9a-f-]{36})/$")
+DOCKER_ROUTE = re.compile(r"^/ws/docker/(?P<host_id>[0-9a-f-]{36})/$")
 
 
 class Closed(Exception):
@@ -77,6 +78,12 @@ async def websocket_app(scope, receive, send):
         match = pattern.match(path)
         if match:
             return await handler(scope, receive, send, match.group("sid"))
+    match = DOCKER_ROUTE.match(path)
+    if match:
+        # Imported on the way in: docker_ws imports this module's helpers.
+        from .docker_ws import docker_socket
+
+        return await docker_socket(scope, receive, send, match.group("host_id"))
 
     message = await receive()
     if message["type"] == "websocket.connect":
@@ -305,18 +312,22 @@ async def agent_socket(scope, receive, send, sid):
     if message["type"] != "websocket.connect":
         return
     try:
-        await _authorize_agent(_headers(scope), sid)
+        session = await _authorize_agent(_headers(scope), sid)
     except Closed as exc:
         await _close_quietly(send, exc.code)
         return
 
+    # A docker session carries frames of its own vocabulary — request, reply and
+    # stream events with no "t" at all — which pass through untouched in both
+    # directions. Every other kind keeps the terminal rules exactly as they were.
+    raw = session.kind == RemoteSession.Kind.DOCKER
     await send({"type": "websocket.accept"})
     # Only the server decides a session is open; the agent is told, never asked.
     await bus.push(bus.A2B_KEY.format(sid=sid), {"t": "open"})
 
     tasks = [
-        asyncio.create_task(_agent_reader(receive, bus.A2B_KEY.format(sid=sid))),
-        asyncio.create_task(_agent_writer(send, bus.B2A_KEY.format(sid=sid))),
+        asyncio.create_task(_agent_reader(receive, bus.A2B_KEY.format(sid=sid), raw)),
+        asyncio.create_task(_agent_writer(send, bus.B2A_KEY.format(sid=sid), raw)),
     ]
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -331,7 +342,7 @@ async def agent_socket(scope, receive, send, sid):
     await _close_quietly(send, 1000)
 
 
-async def _agent_reader(receive, a2b):
+async def _agent_reader(receive, a2b, raw=False):
     while True:
         message = await receive()
         kind = message.get("type")
@@ -341,6 +352,12 @@ async def _agent_reader(receive, a2b):
             continue
         frame = _decode_frame(message.get("text"))
         if frame is None:
+            continue
+        if raw:
+            # A docker reply or stream event: untyped JSON, the browser's to
+            # read unchanged. Anything with a "t" is not this channel's.
+            if frame.get("t") is None:
+                await bus.push(a2b, frame)
             continue
         if frame.get("t") == "mode" and isinstance(frame.get("pty"), bool):
             # Whether the agent has a terminal: without one (Windows pipes) the
@@ -355,13 +372,18 @@ async def _agent_reader(receive, a2b):
         await bus.push(a2b, {"t": "out", "d": frame["d"]})
 
 
-async def _agent_writer(send, b2a):
+async def _agent_writer(send, b2a, raw=False):
     while True:
         item = await bus.pop(b2a, 1.0)
         if item is None:
             continue
         t = item.get("t")
-        if t not in ("in", "resize", "close"):
+        if raw:
+            # Untyped docker requests go through as the browser socket built
+            # them — the server already signed what needed signing.
+            if t is not None and t != "close":
+                continue
+        elif t not in ("in", "resize", "close"):
             continue
         await _send_json(send, item)
         if t == "close":
@@ -420,6 +442,8 @@ async def _authorize_agent(headers, sid):
     # get a copy of the browser's keystrokes.
     if not await bus.claim_browser(bus.AGENT_KEY.format(sid=sid)):
         raise Closed(4409)
+    # The caller reads kind off it: docker frames ride this socket untyped.
+    return session
 
 
 def _load_session(sid):
