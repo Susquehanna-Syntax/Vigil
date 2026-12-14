@@ -65,6 +65,10 @@ class NotificationChannel(models.Model):
     #: Rule UUID strings this channel cares about. Empty = any rule. A rule-less
     #: alert (a task's raise_alert, a device check) always passes.
     rule_ids = models.JSONField(default=list, blank=True)
+    #: Re-send a still-FIRING, unacknowledged alert to this channel after this
+    #: many minutes with nothing new about it (issue #95 phase 2). Null = off:
+    #: the alert is announced once, as it was before.
+    renotify_minutes = models.PositiveIntegerField(null=True, blank=True)
     #: May this channel reach private (LAN) addresses? Set when an admin of
     #: the whole install saves its address, cleared when anyone else does.
     allow_private_targets = models.BooleanField(default=False)
@@ -117,6 +121,11 @@ class Alert(models.Model):
     #: When the firing notice went out to the channels. Null when nothing was
     #: sent (the host was in maintenance, or the alert predates this field).
     notified_at = models.DateTimeField(null=True, blank=True)
+    #: Channel id -> ISO time of that channel's last re-send (issue #95 phase
+    #: 2). Each channel keeps its own clock, so a channel re-sending every 10
+    #: minutes never restarts the interval of one re-sending every hour.
+    #: Cleared whenever a fresh firing notice goes out.
+    renotified = models.JSONField(default=dict, blank=True)
 
     #: The alert resolved somewhere that must not send (an agent's check-in) and
     #: its resolved notice is still owed; the stale-host job sends it.
@@ -183,6 +192,11 @@ class DeviceAlert(models.Model):
     acknowledged_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
                                         null=True, blank=True, related_name="+")
     resolved_at = models.DateTimeField(null=True, blank=True)
+    #: When the firing notice went out, as on Alert: the re-notify interval
+    #: (issue #95 phase 2) counts from it. Null when nothing was sent.
+    notified_at = models.DateTimeField(null=True, blank=True)
+    #: Channel id -> ISO time of that channel's last re-send (see Alert).
+    renotified = models.JSONField(default=dict, blank=True)
 
     class Meta:
         ordering = ["-fired_at"]

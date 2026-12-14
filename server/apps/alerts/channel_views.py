@@ -67,6 +67,7 @@ def _row(channel: NotificationChannel, user=None) -> dict:
         "min_severity": channel.min_severity,
         "tags": channel.tags or [],
         "rule_ids": channel.rule_ids or [],
+        "renotify_minutes": channel.renotify_minutes,
         "site_id": str(sid) if (sid := scoping.row_site_id(channel)) else None,
         "last_ok": channel.last_ok,
         "last_status": channel.last_status,
@@ -130,6 +131,20 @@ def _string_list_or_error(raw, what):
     return [x.strip() for x in raw], None
 
 
+def _minutes_or_error(raw):
+    """The re-notify interval (issue #95 phase 2) as a whole number of minutes;
+    null or blank means the channel is announced-once, as before."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None, None
+    try:
+        minutes = int(str(raw).strip())
+    except ValueError:
+        return None, Response({"renotify_minutes": ["Whole minutes only, or blank for off."]}, status=400)
+    if minutes < 1:
+        return None, Response({"renotify_minutes": ["At least one minute, or blank for off."]}, status=400)
+    return minutes, None
+
+
 def _routing(channel, data):
     """Apply the routing filters (issue #95) present in *data*;
     ``(None, None)`` when they are good, else ``(None, response)``. Absent
@@ -158,6 +173,11 @@ def _routing(channel, data):
                 return None, Response(
                     {"rule_ids": [f"{rid!r} is not a rule id (a UUID)."]}, status=400)
         channel.rule_ids = rule_ids
+    if "renotify_minutes" in data:
+        minutes, err = _minutes_or_error(data["renotify_minutes"])
+        if err:
+            return None, err
+        channel.renotify_minutes = minutes
     return None, None
 
 

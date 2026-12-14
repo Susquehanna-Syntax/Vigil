@@ -1,7 +1,8 @@
 import logging
+from datetime import timedelta
 
 from . import channels
-from .models import NotificationChannel
+from .models import DeviceAlert, NotificationChannel
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,99 @@ def _routes_to(channel, alert, host) -> bool:
     return True
 
 
+def _notice_sent(alert, at=None):
+    """Record that *alert*'s firing notice went out. That timestamp is where
+    the re-notify interval counts from (issue #95 phase 2), so every path that
+    sends one writes it: an alert whose notice was never sent has no interval
+    running."""
+    from django.utils.timezone import now
+
+    alert.notified_at = at or now()
+    alert.renotified = {}
+    alert.save(update_fields=["notified_at", "renotified"])
+
+
+def _targets_for(event):
+    """Enabled channels that take *event* notices."""
+    targets = NotificationChannel.objects.filter(enabled=True)
+    if event == "firing":
+        return targets.filter(on_firing=True)
+    if event == "resolved":
+        return targets.filter(on_resolved=True)
+    return targets
+
+
+def channels_for_host_alert(alert, event="firing") -> list:
+    """Every channel that hears *alert*'s *event* notice: the site rule first,
+    then the routing filters. Both dispatch paths and the re-send pick their
+    channels through here, so a channel that heard an alert firing is exactly
+    the channel that hears it again."""
+    return [c for c in _channels_for_host(_targets_for(event), alert.host)
+            if _routes_to(c, alert, alert.host)]
+
+
+def channels_for_device_alert(alert, event="firing") -> list:
+    """The device-alert pair of ``channels_for_host_alert``. A global device
+    reaches global channels only; a site's device also reaches its own site's
+    channels. site_id_of() is None for both "global" cases, so the comparison
+    is exactly that rule. The routing filters are host-bound (tags, rule ids),
+    so as in phase 1 they do not apply here."""
+    from vigil import scoping
+
+    device_site_id = alert.device.site_id
+    return [c for c in _targets_for(event)
+            if scoping.site_id_of(c) in (device_site_id, None)]
+
+
+def renotify_channels(alert, at) -> list:
+    """The channels due for a re-send of *alert*'s firing notice (issue #95
+    phase 2): the ones that would have heard it fire, that set an interval, and
+    whose interval has passed since the last notice went out.
+
+    An alert whose notice never went out (``notified_at`` is null: held back by
+    a parent's outage or a maintenance window) has no interval running. The
+    paths that owe that first notice still send it; re-notifying here would page
+    over a notice nobody was ever sent.
+    """
+    if alert.notified_at is None:
+        return []
+    rows = (channels_for_device_alert(alert) if isinstance(alert, DeviceAlert)
+            else channels_for_host_alert(alert))
+    return [c for c in rows if c.renotify_minutes
+            and at - _last_heard(alert, c) >= timedelta(minutes=c.renotify_minutes)]
+
+
+def _last_heard(alert, channel):
+    """When *channel* last heard *alert*: its own last re-send, or the firing
+    notice when it has not re-sent since."""
+    from datetime import datetime
+
+    raw = (alert.renotified or {}).get(str(channel.pk))
+    try:
+        last = datetime.fromisoformat(raw) if raw else None
+    except (TypeError, ValueError):
+        last = None
+    return max(alert.notified_at, last) if last else alert.notified_at
+
+
+def renotify(alert, at) -> int:
+    """Re-send a still-firing alert to the channels that asked to hear it again,
+    and start the next interval from this notice. Returns how many heard it."""
+    due = renotify_channels(alert, at)
+    if not due:
+        return 0
+    device = isinstance(alert, DeviceAlert)
+    payload = _device_payload(alert, "firing") if device else _build_payload(alert, "firing")
+    message = message_for(payload, None if device else alert.host)
+    heard = dict(alert.renotified or {})
+    for channel in due:
+        deliver(channel, message)
+        heard[str(channel.pk)] = at.isoformat()
+    alert.renotified = heard
+    alert.save(update_fields=["renotified"])
+    return len(due)
+
+
 def dispatch_device_alert(alert, event="firing"):
     """Send a device alert (S9 04b) to the channels allowed to hear about it.
 
@@ -143,29 +237,21 @@ def dispatch_device_alert(alert, event="firing"):
     "alert_resolved" reads ``alert.host``, which a device alert does not have.
     Automations and Jackil learn about device alerts in a later phase.
     """
-    from vigil import scoping
-
+    if event not in ("firing", "resolved"):
+        return
     # Named targets, not channels: that is the channel-types module this file
     # sends through (M7).
-    targets = NotificationChannel.objects.filter(enabled=True)
-    if event == "firing":
-        targets = targets.filter(on_firing=True)
-    elif event == "resolved":
-        targets = targets.filter(on_resolved=True)
-    else:
+    targets = channels_for_device_alert(alert, event)
+    if not targets:
         return
 
     # The same Message every channel type words a host alert from (M7):
     # host carries the device's name, and no link since there is no host page.
     message = message_for(_device_payload(alert, event))
-    # A global device reaches global channels only; a site's device also
-    # reaches its own site's channels. site_id_of() is None for both "global"
-    # cases, so the comparison is exactly that rule.
-    device_site_id = alert.device.site_id
     for channel in targets:
-        if scoping.site_id_of(channel) not in (device_site_id, None):
-            continue
         deliver(channel, message)
+    if event == "firing":
+        _notice_sent(alert)
 
 
 def _device_payload(alert, event):
@@ -201,17 +287,13 @@ def dispatch_alert_notification(alert, event="firing"):
     if alert.host_id and in_maintenance(alert.host):
         return False
 
-    targets = NotificationChannel.objects.filter(enabled=True)
-    if event == "firing":
-        targets = targets.filter(on_firing=True)
-    elif event == "resolved":
-        targets = targets.filter(on_resolved=True)
-
+    targets = channels_for_host_alert(alert, event)
     message = message_for(_build_payload(alert, event), alert.host)
 
-    for channel in _channels_for_host(targets, alert.host):
-        if _routes_to(channel, alert, alert.host):
-            deliver(channel, message)
+    for channel in targets:
+        deliver(channel, message)
+    if event == "firing" and targets:
+        _notice_sent(alert)
 
     # Every alert source funnels through here, so this is the one place the
     # event bus can be fed from. It had two subscribers and no emitter:

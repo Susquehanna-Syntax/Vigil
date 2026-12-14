@@ -546,6 +546,12 @@ CELERY_BEAT_SCHEDULE = {
         "task": "alerts.expire_acknowledgements",
         "schedule": 60.0,  # every 60 seconds — re-fire lapsed timed acks promptly
     },
+    "renotify-unacknowledged": {
+        "task": "alerts.renotify_unacknowledged",
+        # Every 60 seconds so a channel's minutes are met close enough; the
+        # task is a single query and returns when no channel sets an interval.
+        "schedule": 60.0,
+    },
     "mark-stale-hosts-offline": {
         "task": "alerts.mark_stale_hosts_offline",
         "schedule": 120.0,  # every 2 minutes

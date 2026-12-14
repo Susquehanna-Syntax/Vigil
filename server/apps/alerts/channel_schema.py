@@ -41,6 +41,8 @@ class AlertChannelSerializer(serializers.Serializer):
                                  help_text="The channel hears hosts carrying at least one of these tags; empty is any host.")
     rule_ids = serializers.ListField(child=serializers.CharField(),
                                      help_text="Rule UUID strings this channel hears; empty is every rule, and rule-less alerts always pass.")
+    renotify_minutes = serializers.IntegerField(allow_null=True,
+                                                help_text="Re-send a still-firing, unacknowledged alert after this many minutes; null is off.")
     site_id = serializers.UUIDField(allow_null=True)
     last_ok = serializers.BooleanField(allow_null=True)
     last_status = serializers.CharField(allow_blank=True)
@@ -61,6 +63,8 @@ class AlertChannelWriteSerializer(serializers.Serializer):
                                          help_text="info, warning or critical; blank is any.")
     tags = serializers.ListField(child=serializers.CharField(), required=False)
     rule_ids = serializers.ListField(child=serializers.CharField(), required=False)
+    renotify_minutes = serializers.IntegerField(required=False, allow_null=True,
+                                                help_text="Whole minutes between re-sends of a still-firing alert; null or blank is off.")
 
 
 class AlertChannelTestSerializer(serializers.Serializer):
