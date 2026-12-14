@@ -58,8 +58,25 @@ class HostsHostSerializer(serializers.Serializer):
     lost_mode = serializers.DictField(
         required=False, allow_null=True,
         help_text="Lost-device state for the drawer banner: locked, locked_at, "
-                  "skipped_users (accounts the lock left enabled) and "
-                  "wipe_pending (a request awaiting a second admin).")
+                  "skipped_users (accounts the lock left enabled), wipe_pending "
+                  "(a request awaiting a second admin) and wipe_request "
+                  "({id, requester, expires_at} for that request, or null).")
+    #: Single-host read only, like lost_mode: the drawer picks its
+    #: lost-device controls from these (lock.1c).
+    agent_features = serializers.ListField(
+        child=serializers.CharField(), required=False,
+        help_text="Feature strings the agent advertised at check-in, e.g. device_lock.")
+    agent_allow_device_lock = serializers.BooleanField(
+        required=False,
+        help_text="Whether this host's agent accepts device lock and unlock (agent.yml).")
+    agent_allow_device_wipe = serializers.BooleanField(
+        required=False,
+        help_text="Whether this host's agent accepts a remote wipe (agent.yml).")
+    lost_device_permissions = serializers.DictField(
+        child=serializers.BooleanField(), required=False,
+        help_text="What the requesting user may do from the lost-device controls, "
+                  "by the endpoints' own checks: drive (lock and unlock), wipe "
+                  "(request a wipe) and approve (approve another admin's pending wipe).")
 
 
 class HostsDeletedSerializer(serializers.Serializer):

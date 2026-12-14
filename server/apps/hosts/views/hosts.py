@@ -165,20 +165,28 @@ def host_detail(request, host_id):
         hostname = host.hostname
         host.delete()
         return Response({"deleted": hostname}, status=status.HTTP_200_OK)
-    return Response(_host_detail_payload(host))
+    return Response(_host_detail_payload(host, request))
 
 
-def _host_detail_payload(host):
-    """HostSerializer's row plus the lost-device state (lock.1b).
+def _host_detail_payload(host, request=None):
+    """HostSerializer's row plus the lost-device state (lock.1b) and the
+    agent's device-capability fields (lock.1c).
 
     Only the single-host read answers ``lost_mode``: the banner lives in the
-    drawer, and the fleet list would pay a task query per host for it.
+    drawer, and the fleet list would pay a task query per host for it. The
+    three device fields ride the same reasoning — the drawer decides which
+    lost-device controls to offer from them.
     """
-    from .lockdown import lost_mode_state
+    from .lockdown import lost_device_permissions, lost_mode_state
 
     data = HostSerializer(
         host, context={"host_sites": scoping.sites_for_hosts([host.id])}).data
     data["lost_mode"] = lost_mode_state(host)
+    data["agent_features"] = host.agent_features or []
+    data["agent_allow_device_lock"] = host.agent_allow_device_lock
+    data["agent_allow_device_wipe"] = host.agent_allow_device_wipe
+    if request is not None:
+        data["lost_device_permissions"] = lost_device_permissions(request, host)
     return data
 
 

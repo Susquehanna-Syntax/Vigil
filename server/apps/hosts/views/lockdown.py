@@ -246,10 +246,16 @@ def host_wipe_request(request, host_id):
                     status=status.HTTP_201_CREATED)
 
 
-def _pending_wipe(host):
+def _pending_wipe_approval(host):
+    """The one wipe request a second admin still stands behind, if any
+    (lock.1b refuses a second pending request, so there is at most one)."""
     return DangerousActionApproval.objects.filter(
         host=host, action="device_wipe", approved_at__isnull=True,
-        expires_at__gt=now()).exists()
+        expires_at__gt=now()).first()
+
+
+def _pending_wipe(host):
+    return _pending_wipe_approval(host) is not None
 
 
 @extend_schema(request=HostsTotpSerializer,
@@ -342,9 +348,37 @@ def lost_mode_state(host) -> dict:
                                 state=Task.State.COMPLETED)
             .order_by("-completed_at", "-id").first())
     locked = bool(last and last.action == "device_lock")
+    approval = _pending_wipe_approval(host)
     return {
         "locked": locked,
         "locked_at": last.completed_at.isoformat() if locked and last.completed_at else None,
         "skipped_users": _lock_report(last) if locked else [],
-        "wipe_pending": _pending_wipe(host),
+        "wipe_pending": approval is not None,
+        # Who to put on the drawer's Approve button (lock.1c), and who may
+        # not press it: the requester sees the wait, never the button.
+        "wipe_request": None if approval is None else {
+            "id": approval.id,
+            "requester": approval.requester.username,
+            "expires_at": approval.expires_at.isoformat(),
+        },
+    }
+
+
+def lost_device_permissions(request, host) -> dict:
+    """What this user may do from the drawer's lost-device controls (lock.1c).
+
+    The same checks the endpoints apply, so the drawer never offers a button
+    the server would refuse for who the user is: ``drive`` is the lock/unlock
+    capability, ``wipe`` the admin rule behind a wipe request, and
+    ``approve`` that rule for someone other than the requester of the
+    pending wipe.
+    """
+    drive = _capability_denied(request, host) is None
+    admin = drive and _is_admin(request, host)
+    approval = _pending_wipe_approval(host)
+    return {
+        "drive": drive,
+        "wipe": admin,
+        "approve": bool(admin and approval is not None
+                        and approval.requester_id != request.user.id),
     }

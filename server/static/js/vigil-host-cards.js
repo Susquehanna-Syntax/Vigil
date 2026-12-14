@@ -8,7 +8,8 @@
 //   formatBytes, _formatBytesPerSec, groupByLabel, computeRates),
 //   vigil-deploy.js (_deployHostCache invalidated on delete).
 // API: GET/PATCH /api/v1/hosts/{id}/, GET /api/v1/metrics/{id}/...,
-//   POST /api/v1/hosts/{id}/{approve,reject}/, DELETE /api/v1/hosts/{id}/
+//   POST /api/v1/hosts/{id}/{approve,reject}/, DELETE /api/v1/hosts/{id}/,
+//   POST /api/v1/hosts/{id}/{lock,unlock,wipe/request,wipe/approve/<n>}/
 
 /** @typedef {{id: string, hostname: string, os: string, ip: string, kernel: string, status: string,
  *  mode: string, modeDisplay: string, lastCheckin: string, agentVersion: string, tags: string,
@@ -56,6 +57,7 @@ function openHostDetail(card) {
   // refresh below paints the real one.
   _renderDetailAgentUpdate(null);
   _renderDetailLostMode(null);
+  _renderDetailLostDevice(null, null);
   _refreshDetailAgentVersion(d.id);
 
   // Force-update control: only meaningful when the host actually runs
@@ -244,14 +246,15 @@ async function _refreshDetailAgentVersion(hostId) {
     if (panel.dataset.hostId !== hostId) return;
     _renderDetailAgentVersion(data.agent_version || '');
     _renderDetailAgentUpdate(data.agent_update || null);
-    _renderDetailLostMode(data.lost_mode || null);
+    _renderDetailLostMode(data.lost_mode || null, data.lost_device_permissions || null);
+    _renderDetailLostDevice(data.lost_mode || null, data);
   } catch { /* state-ok: the version line keeps the value painted from card data */ }
 }
 
 /** The lost-device banner (lock.1b): locked now, or a wipe waiting on a
  * second admin. Nothing here is trusted markup — the skipped account names
  * come out of agent output and are appended as text nodes only. */
-function _renderDetailLostMode(lost) {
+function _renderDetailLostMode(lost, perms) {
   const el = document.getElementById('detail-lost-mode');
   if (!el) return;
   const locked = Boolean(lost && lost.locked);
@@ -265,11 +268,15 @@ function _renderDetailLostMode(lost) {
   }
   el.hidden = false;
   el.replaceChildren();
+  const req = (lost && lost.wipe_request) || null;
   const line = document.createElement('p');
   line.className = 'detail-lost-mode-line';
   line.textContent = locked
     ? t('Lost mode — this device is locked.')
-    : t('Wipe requested — waiting for a second admin to approve.');
+    : (req
+      ? t('Wipe requested by {requester}, expires {expires} — waiting for a second admin to approve.',
+        { requester: String(req.requester || ''), expires: _lostExpiresText(req.expires_at) })
+      : t('Wipe requested — waiting for a second admin to approve.'));
   el.appendChild(line);
   const skipped = (lost && Array.isArray(lost.skipped_users)) ? lost.skipped_users : [];
   if (locked && skipped.length) {
@@ -284,6 +291,226 @@ function _renderDetailLostMode(lost) {
       el.appendChild(chip);
     }
   }
+  if (pending && req) {
+    // 4-eyes says the admin who asked must not be the one who approves;
+    // the server enforces the same, and the admin-only rule behind it.
+    // Who may press Approve is the server's call (admin of the host's site,
+    // not the requester); everyone else sees the banner line only.
+    if (String(req.requester || '') === _lostUsername()) {
+      const note = document.createElement('p');
+      note.className = 'detail-lost-mode-note';
+      note.textContent = t('Waiting for another admin to approve this wipe.');
+      el.appendChild(note);
+    } else if (perms && perms.approve) {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-rose btn-sm detail-lost-btn detail-lost-btn--approve';
+      btn.textContent = t('Approve wipe');
+      btn.onclick = () => lostDeviceWipeApprove(req.id);
+      el.appendChild(btn);
+    }
+  }
+}
+
+/* ── Lost-device controls (lock.1c) ─────────────────────────────────────── */
+
+function _lostUsername() {
+  return String((typeof window !== 'undefined' && window.VIGIL_CONFIG
+    && window.VIGIL_CONFIG.username) || '');
+}
+
+function _lostExpiresText(iso) {
+  const d = iso ? new Date(iso) : null;
+  return d && !isNaN(d.getTime()) ? d.toLocaleString() : '';
+}
+
+/** The drawer's Lock / Unlock / Wipe controls (lock.1c), in their own
+ * section: only for a host whose agent can be driven at all (the check
+ * behind "Update"), and only as far as the agent's own check-in flags say
+ * it accepts the action. The server re-checks every precondition; a
+ * button shown anyway would only fail with the same sentence. */
+function _renderDetailLostDevice(lost, host) {
+  const section = document.getElementById('detail-lost-device-section');
+  const el = document.getElementById('detail-lost-device');
+  if (!el) return;
+  // Only for a user the server lets drive this agent (lock.1b's capability
+  // check), and only for a host that runs tasks at all.
+  const perms = (host && host.lost_device_permissions) || {};
+  const driveable = Boolean(host) && host.mode !== 'monitor' && Boolean(perms.drive);
+  if (section) section.hidden = !driveable;
+  el.replaceChildren();
+  if (!driveable) return;
+  const features = Array.isArray(host.agent_features) ? host.agent_features : [];
+  if (!features.includes('device_lock')) {
+    const p = document.createElement('p');
+    p.className = 'detail-lost-mode-note';
+    p.textContent = t('Device lock needs agent 2027.1 — this host\'s agent does not advertise device_lock.');
+    el.appendChild(p);
+    return;
+  }
+  if (!host.agent_allow_device_lock) {
+    const p = document.createElement('p');
+    p.className = 'detail-lost-mode-note';
+    p.textContent = t('The host owner must set allow_device_lock: true in agent.yml before the agent will accept a device action.');
+    el.appendChild(p);
+    return;
+  }
+  const locked = Boolean(lost && lost.locked);
+  const lockBtn = document.createElement('button');
+  lockBtn.className = 'btn btn-rose btn-sm detail-lost-btn detail-lost-btn--'
+    + (locked ? 'unlock' : 'lock');
+  lockBtn.textContent = locked ? t('Unlock device…') : t('Lock device…');
+  lockBtn.onclick = locked ? () => lostDeviceUnlock() : () => openLostLockModal();
+  el.appendChild(lockBtn);
+  if (String(host.os || '').toLowerCase().includes('windows')) {
+    if (!perms.wipe) {
+      // Wipes are admins only; a non-admin who may lock sees no wipe control.
+    } else if (lost && lost.wipe_pending) {
+      // One request at a time: the banner above carries the pending one.
+    } else if (host.agent_allow_device_wipe) {
+      const wipeBtn = document.createElement('button');
+      wipeBtn.className = 'btn btn-rose btn-sm detail-lost-btn detail-lost-btn--wipe';
+      wipeBtn.textContent = t('Wipe device…');
+      wipeBtn.onclick = () => openLostWipeModal();
+      el.appendChild(wipeBtn);
+    } else {
+      const p = document.createElement('p');
+      p.className = 'detail-lost-mode-note';
+      p.textContent = t('The agent on this host has not enabled allow_device_wipe in agent.yml — a wipe would be refused there.');
+      el.appendChild(p);
+    }
+  } else {
+    const p = document.createElement('p');
+    p.className = 'detail-lost-mode-note';
+    p.textContent = t('Remote wipe needs Windows. macOS and Linux devices can be locked, not wiped.');
+    el.appendChild(p);
+  }
+}
+
+async function _lostPost(hostId, suffix, payload, okMessage) {
+  let resp;
+  let body = {};
+  try {
+    resp = await fetch(`/api/v1/hosts/${hostId}/${suffix}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': _csrfToken() },
+      body: JSON.stringify(payload),
+    });
+    body = await resp.json().catch(() => ({}));
+  } catch (e) {
+    showToast(t('Request failed: {message}', { message: (e && e.message) || String(e) }), 'error');
+    return;
+  }
+  if (resp.status === 201) {
+    showToast(okMessage || t('Queued — the agent applies it on the next check-in'), 'success');
+    _refreshDetailAgentVersion(hostId);
+  } else if (resp.status === 409 && !body.error) {
+    // lock/unlock answer 409 with the live task rather than queue a second
+    // one; the server checked this before spending the code.
+    showToast(t('A task is already queued for this host'), 'info');
+    _refreshDetailAgentVersion(hostId);
+  } else {
+    // The one sentence every refusal carries — agent not opted in, expired
+    // approval, wrong code. Show it as the server wrote it, as text.
+    showToast(String(body.error || `HTTP ${resp.status}`), 'error');
+  }
+}
+
+async function lostDeviceUnlock() {
+  const hostId = panel.dataset.hostId;
+  if (!hostId) return;
+  const totp = await totpPrompt(t('Unlock this device and leave lost mode.'));
+  if (!totp) return;
+  await _lostPost(hostId, 'unlock/', { totp });
+}
+
+async function lostDeviceWipeApprove(approvalId) {
+  const hostId = panel.dataset.hostId;
+  if (!hostId || approvalId === undefined || approvalId === null) return;
+  const totp = await totpPrompt(t('Approve the pending wipe of this device. It cannot be undone.'));
+  if (!totp) return;
+  await _lostPost(hostId, `wipe/approve/${approvalId}/`, { totp });
+}
+
+function _lostModalShell(id, title, message, extraHtml, okText) {
+  const m = mountModal(id, { variant: 'm-pop' });
+  m.setBody(`
+    <div class="modal-title">
+      <span id="${id}-title"></span>
+      <button class="modal-close" id="${id}-x" aria-label="${escAttr(t('Close'))}">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="confirm-msg" id="${id}-msg"></div>
+    ${extraHtml}
+    <div class="confirm-actions">
+      <button class="btn btn-outline btn-sm" id="${id}-cancel">${escHtml(t('Cancel'))}</button>
+      <button class="btn btn-rose btn-sm" id="${id}-go"></button>
+    </div>`);
+  document.getElementById(`${id}-title`).textContent = title;
+  document.getElementById(`${id}-msg`).textContent = message;
+  document.getElementById(`${id}-go`).textContent = okText;
+  m.open();
+  const close = () => m.close();
+  document.getElementById(`${id}-cancel`).onclick = close;
+  document.getElementById(`${id}-x`).onclick = close;
+  return m;
+}
+
+async function openLostLockModal() {
+  const hostId = panel.dataset.hostId;
+  if (!hostId) return;
+  const m = _lostModalShell('lost-lock', t('Lock this device'),
+    t('The agent locks every session, shows this message on the locked device, and reboots it.'),
+    `<div class="form-group">
+       <label for="lost-lock-message">${escHtml(t('Message shown on the locked device'))}</label>
+       <textarea class="form-control" id="lost-lock-message" maxlength="500" rows="3"></textarea>
+     </div>`,
+    t('Lock device'));
+  const msg = document.getElementById('lost-lock-message');
+  document.getElementById('lost-lock-go').onclick = async () => {
+    const message = String(msg.value || '').trim();
+    if (!message) {
+      showToast(t('A message is required — the agent shows it on the locked device.'), 'error');
+      return;
+    }
+    m.close();
+    // The code itself goes through the one shared prompt (vigil-utils.js) —
+    // no page grows its own code field.
+    const code = await totpPrompt(t('Confirm the lock of {hostname}.',
+      { hostname: panel.dataset.hostname || '' }));
+    if (!code) return;
+    await _lostPost(hostId, 'lock/', { message: message.slice(0, 500), totp: code });
+  };
+}
+
+async function openLostWipeModal() {
+  const hostId = panel.dataset.hostId;
+  const hostname = panel.dataset.hostname || '';
+  if (!hostId) return;
+  const m = _lostModalShell('lost-wipe', t('Request a wipe of this device'),
+    t('This destroys everything on the machine. Nothing runs until a second admin approves; until then the request stands for 24 hours.'),
+    `<div class="form-group">
+       <label for="lost-wipe-hostname">${escHtml(t('Type the hostname to confirm'))}</label>
+       <input type="text" class="form-control mono" id="lost-wipe-hostname" autocomplete="off">
+     </div>`,
+    t('Request wipe'));
+  // placeholder is a property, not interpolated markup: the hostname is
+  // agent-supplied and escHtml does not escape quotes.
+  document.getElementById('lost-wipe-hostname').placeholder = hostname;
+  const typedEl = document.getElementById('lost-wipe-hostname');
+  document.getElementById('lost-wipe-go').onclick = async () => {
+    const typed = String(typedEl.value || '').trim();
+    if (typed !== hostname) {
+      showToast(t('Type the hostname to confirm the wipe.'), 'error');
+      return;
+    }
+    m.close();
+    const code = await totpPrompt(t('Confirm the wipe request for {hostname}.', { hostname }));
+    if (!code) return;
+    await _lostPost(hostId, 'wipe/request/', { confirm_hostname: typed, totp: code },
+      t('Wipe requested — waiting for another admin to approve'));
+  };
 }
 
 async function _renderDetailAgentVersion(reported) {

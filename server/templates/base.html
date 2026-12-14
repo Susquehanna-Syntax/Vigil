@@ -312,6 +312,12 @@
     <div id="detail-lost-mode" class="detail-lost-mode" hidden></div>
   </div>
 
+  <div class="detail-section" id="detail-lost-device-section" hidden>
+    <div class="detail-section-title">{% translate "Lost device" %}</div>
+    {# Lock / unlock / wipe controls (lock.1c) — painted by _renderDetailLostDevice from the host detail read; no server-rendered text. #}
+    <div id="detail-lost-device"></div>
+  </div>
+
   <div class="detail-section" id="detail-jackil-section" style="display:none;">
     <div class="detail-section-title">{% translate "Related in Jackil" %}</div>
     <div id="detail-jackil-body" class="detail-jackil-body"></div>

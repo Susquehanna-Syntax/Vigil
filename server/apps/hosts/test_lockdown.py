@@ -430,3 +430,66 @@ class LostModeBannerTests(TestCase):
         lost = self._lost()
         self.assertEqual(lost["locked"], False)
         self.assertEqual(lost["wipe_pending"], False)
+
+    def test_wipe_request_names_the_requester_while_pending(self):
+        approval = DangerousActionApproval.objects.create(
+            requester=self.user, host=self.host, action="device_wipe",
+            expires_at=timezone.now() + timedelta(hours=12))
+        req = self._lost()["wipe_request"]
+        self.assertEqual(req["id"], approval.id)
+        self.assertEqual(req["requester"], "op-banner")
+        self.assertEqual(req["expires_at"], approval.expires_at.isoformat())
+
+    def test_wipe_request_is_null_when_nothing_is_pending(self):
+        self.assertIsNone(self._lost()["wipe_request"])
+        DangerousActionApproval.objects.create(
+            requester=self.user, host=self.host, action="device_wipe",
+            expires_at=timezone.now() + timedelta(hours=12))
+        DangerousActionApproval.objects.update(approved_at=timezone.now())
+        self.assertIsNone(self._lost()["wipe_request"])
+        DangerousActionApproval.objects.update(approved_at=None,
+                                               expires_at=timezone.now() - timedelta(minutes=5))
+        self.assertIsNone(self._lost()["wipe_request"])
+
+    def test_detail_offers_the_agent_device_fields(self):
+        # The drawer decides which lost-device controls to offer from these
+        # (lock.1c), so the single-host read has to carry them.
+        resp = self.client.get(f"/api/v1/hosts/{self.host.id}/")
+        data = resp.json()
+        self.assertIn("device_lock", data["agent_features"])
+        self.assertTrue(data["agent_allow_device_lock"])
+        self.assertTrue(data["agent_allow_device_wipe"])
+
+
+class LostDevicePermissionsTests(TestCase):
+    """The drawer offers only what the server would allow this user (lock.1c)."""
+
+    def setUp(self):
+        self.host = _host("perm-laptop")
+        self.requester = _admin("asker")
+
+    def _perms(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        resp = client.get(f"/api/v1/hosts/{self.host.id}/")
+        self.assertEqual(resp.status_code, 200)
+        return resp.json()["lost_device_permissions"]
+
+    def test_a_viewer_may_do_nothing(self):
+        self.assertEqual(self._perms(_admin("vic", role=Role.VIEWER)),
+                         {"drive": False, "wipe": False, "approve": False})
+
+    def test_an_operator_without_the_drive_capability_may_do_nothing(self):
+        # hosts/update_agent is granted per site; a default operator lacks it,
+        # and the lock endpoint refuses them the same way.
+        self.assertEqual(self._perms(_admin("olga", role=Role.OPERATOR)),
+                         {"drive": False, "wipe": False, "approve": False})
+
+    def test_only_a_second_admin_may_approve_a_pending_wipe(self):
+        self.assertFalse(self._perms(self.requester)["approve"])
+        DangerousActionApproval.objects.create(
+            requester=self.requester, host=self.host, action="device_wipe",
+            expires_at=timezone.now() + timedelta(hours=12))
+        self.assertFalse(self._perms(self.requester)["approve"])
+        other = self._perms(_admin("second"))
+        self.assertEqual(other, {"drive": True, "wipe": True, "approve": True})
