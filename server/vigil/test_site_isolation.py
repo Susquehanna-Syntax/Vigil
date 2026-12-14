@@ -248,6 +248,11 @@ ALLOWLIST = {
     "api/v1/relays/<uuid:relay_id>/": "instance-wide; a relay carries no site",
     "api/v1/relays/<uuid:relay_id>/rotate-key/": "instance-wide; a relay carries no site",
     "api/v1/reprovision/profiles/<uuid:profile_id>/": "instance-wide; an install profile carries no site",
+    # An alert rule is global config: it names a condition, not a site's row. GET
+    # is open to every signed-in user (the rule picker lists them all); only an
+    # admin may create or change one, and its optional scope is checked against
+    # what the writer may see. Nothing here is behind the site boundary.
+    "api/v1/alerts/rules/<uuid:rule_id>/": "instance-wide; an alert rule carries no owning site",
 }
 
 #: Route -> {kwarg: filler} for routes whose kwarg name means a different
