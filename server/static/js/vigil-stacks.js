@@ -18,7 +18,7 @@
 const stackEd = {
   hostId: null, stack: null, env: [], stacks: [], listed: new Set(), running: new Set(), revisions: [], dirty: false,
   source: 'editor', gitCreds: null, gitSnapshot: null, empty: false,
-  edge: null, domains: [],
+  edge: null, domains: [], dnsCreds: null, sdomOnce: {},
 };
 let _stackCheckSeq = 0;
 let _stackCheckTimer = null;
@@ -821,8 +821,9 @@ const SDOM_CERT = {
   off: { cls: 'sdom-off', label: () => t('proxy off') },
 };
 
-/** The two pills one domain row carries: DNS and certificate. Pure, so the
- *  jstests can see what a row would say without a browser. */
+/** The pills one domain row carries: DNS and certificate first, then one per
+ *  dom.2 option that is actually on. Pure, so the jstests can see what a row
+ *  would say without a browser. */
 function sdomPills(domain) {
   const dns = domain.dns_ok === true
     ? { cls: 'sdom-ok', label: t('DNS points here') }
@@ -830,25 +831,46 @@ function sdomPills(domain) {
       ? { cls: 'sdom-bad', label: t('DNS is elsewhere') }
       : { cls: 'sdom-off', label: t('DNS unchecked') };
   const cert = SDOM_CERT[domain.cert_state] || { cls: 'sdom-off', label: domain.cert_state };
-  return [dns, { cls: cert.cls, label: typeof cert.label === 'function' ? cert.label() : cert.label }];
+  const pills = [dns, { cls: cert.cls, label: typeof cert.label === 'function' ? cert.label() : cert.label }];
+  if (domain.tls_mode === 'dns01') pills.push({ cls: 'sdom-off', label: t('DNS-01 issuance') });
+  else if (domain.tls_mode === 'internal') pills.push({ cls: 'sdom-off', label: t('internal CA') });
+  if (domain.wildcard) pills.push({ cls: 'sdom-off', label: t('wildcard') });
+  if (domain.needs_edge_image) {
+    pills.push({ cls: 'sdom-bad', label: t('needs edge image with {provider}', { provider: domain.needs_edge_image }) });
+  }
+  if ((domain.basic_auth_usernames || []).length) pills.push({ cls: 'sdom-off', label: t('basic auth') });
+  const allowed = (domain.ip_allowlist || []).length;
+  if (allowed) pills.push({ cls: 'sdom-off', label: t('allowlist') + ' ' + allowed });
+  return pills;
 }
 
-function _domainsListHtml(rows) {
+function _domainsListHtml(rows, once) {
   if (!rows.length) {
     return '<div class="bl-hint">' + escHtml(t('No domains yet — the one you add below gets a route within seconds.')) + '</div>';
   }
+  const seen = once || {};
   return rows.map((d) => {
     const pills = sdomPills(d)
       .map((pill) => `<span class="sdom-pill ${pill.cls}">${escHtml(pill.label)}</span>`).join('');
+    const host = d.wildcard ? '*.' + escHtml(d.hostname) : escHtml(d.hostname);
     const prefix = d.path_prefix ? `<span class="sdom-prefix">${escHtml(d.path_prefix)}</span>` : '';
     const err = d.last_error ? `<div class="sdom-lasterr">${escHtml(d.last_error)}</div>` : '';
+    const users = (d.basic_auth_usernames || []).map((u) => `<span class="sdom-pill sdom-off">${escHtml(u)} `
+      + `<button class="btn btn-ghost btn-xs" type="button" data-sdom-deluser="${escAttr(d.id)}" `
+      + `data-sdom-deluser-name="${escAttr(u)}" aria-label="${escAttr(t('Remove {user}', { user: u }))}">×</button></span>`).join('');
+    const addBtn = `<button class="btn btn-ghost btn-xs" type="button" data-sdom-user="${escAttr(d.id)}">${escHtml(t('Add user'))}</button>`;
+    const shownOnce = seen[d.id]
+      ? `<div class="bl-hint">${escHtml(t('Basic-auth password for {user} — shown once, copy it now:', { user: seen[d.id].user }))} `
+        + `<code>${escHtml(seen[d.id].password)}</code></div>`
+      : '';
     return `<div class="sdom-row">
       <div class="sdom-head">
-        <span class="sdom-host">${escHtml(d.hostname)}${prefix}</span>
+        <span class="sdom-host">${host}${prefix}</span>
         <span class="sdom-target">${escHtml(String(d.service))}:${d.port}</span>${pills}
         <button class="btn btn-ghost btn-xs" type="button" data-sdom-remove="${escAttr(d.id)}">${escHtml(t('Remove'))}</button>
       </div>
-      <div class="sdom-hint">${escHtml(d.dns_hint || '')}</div>${err}
+      <div class="sdom-head">${users}${addBtn}</div>
+      <div class="sdom-hint">${escHtml(d.dns_hint || '')}</div>${shownOnce}${err}
     </div>`;
   }).join('');
 }
@@ -903,11 +925,49 @@ async function loadDomains() {
   } catch (e) { _sdomError(e.message); return; }
   stackEd.domains = body.results || [];
   _renderDomainServices();
-  _stedEl('sdom-list').innerHTML = _domainsListHtml(stackEd.domains);
+  // A one-time basic-auth password rides along to this one render, then is
+  // dropped — the server bcrypts it and never sends it again.
+  _stedEl('sdom-list').innerHTML = _domainsListHtml(stackEd.domains, stackEd.sdomOnce);
+  stackEd.sdomOnce = {};
+}
+
+/* The DNS-01 credential picker (dom.2). A host whose edge image predates the
+   DNS modules, or an install that never made one, returns a 404 — tolerated by
+   leaving the select empty rather than failing the whole Domains tab. */
+async function _loadSdomCredentials() {
+  if (stackEd.dnsCreds === null) {
+    stackEd.dnsCreds = [];
+    try {
+      stackEd.dnsCreds = (await apiJson('/api/v1/stacks/dns-credentials/')).results || [];
+    } catch { /* state-ok: no DNS credentials endpoint, or none yet — empty picker */ stackEd.dnsCreds = []; }
+  }
+  _renderSdomCredentials();
+}
+
+function _renderSdomCredentials() {
+  const sel = _stedEl('sdom-credential');
+  if (!sel) return;
+  sel.innerHTML = `<option value="">${escHtml(t('(no DNS credential)'))}</option>`
+    + (stackEd.dnsCreds || []).map((c) => `<option value="${escAttr(c.id)}">${escHtml(c.name)} — ${escHtml(c.provider)}</option>`).join('');
+}
+
+/** TLS mode drives the two dependent fields: only DNS-01 has a credential to
+ *  pick, and only DNS-01 or the internal CA can issue a wildcard. */
+function _sdomTlsChange() {
+  const mode = _stedEl('sdom-tls').value;
+  const credField = _stedEl('sdom-credential-field');
+  if (credField) credField.hidden = mode !== 'dns01';
+  const wildcard = /** @type {HTMLInputElement} */ (_stedEl('sdom-wildcard'));
+  if (wildcard) {
+    wildcard.disabled = !(mode === 'dns01' || mode === 'internal');
+    if (wildcard.disabled) wildcard.checked = false;
+  }
 }
 
 async function sdomRefresh() {
   await loadEdgeStatus();
+  await _loadSdomCredentials();
+  _sdomTlsChange();
   await loadDomains();
 }
 
@@ -930,27 +990,104 @@ async function addStackDomain() {
   const port = parseInt(/** @type {HTMLInputElement} */ (_stedEl('sdom-port')).value, 10);
   const hostname = /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value.trim();
   const pathPrefix = /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value.trim();
+  const tlsMode = _stedEl('sdom-tls').value;
+  const credential = _stedEl('sdom-credential') ? _stedEl('sdom-credential').value : '';
+  const wildcard = /** @type {HTMLInputElement} */ (_stedEl('sdom-wildcard')).checked;
+  const allowlist = /** @type {HTMLInputElement} */ (_stedEl('sdom-allowlist')).value
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  const maxBody = parseInt(/** @type {HTMLInputElement} */ (_stedEl('sdom-maxbody')).value, 10);
+  const headers = _sdomHeaders();
   _sdomError('');
   if (!service) { _sdomError(t('Pick the service this domain routes to.')); return; }
   if (!port || port < 1 || port > 65535) { _sdomError(t('The container port must be between 1 and 65535.')); return; }
   if (!hostname) { _sdomError(t('Enter the hostname, like app.example.com.')); return; }
+  if (tlsMode === 'dns01' && !credential) { _sdomError(t('DNS-01 needs a DNS credential — add one first.')); return; }
   const code = await totpPrompt(
     t('This rewrites the whole host\'s proxy config, as root on {hostname}.', { hostname: stackEd.stack.hostname }),
     { title: t('Add domain'), confirmText: t('Add') });
   if (!code) return;
+  // The dom.1 keys stay first and `totp` last, so a request that turns on none
+  // of the dom.2 options is byte-identical to the one dom.1 sent.
+  /** @type {Record<string, any>} */
+  const payload = {
+    service, port, hostname, path_prefix: pathPrefix,
+    https: /** @type {HTMLInputElement} */ (_stedEl('sdom-https')).checked,
+    redirect_http: /** @type {HTMLInputElement} */ (_stedEl('sdom-redirect')).checked,
+  };
+  if (tlsMode !== 'http01') payload.tls_mode = tlsMode;
+  if (wildcard) payload.wildcard = true;
+  if (tlsMode === 'dns01' && credential) payload.dns_credential = credential;
+  if (allowlist.length) payload.ip_allowlist = allowlist;
+  if (Object.keys(headers).length) payload.headers = headers;
+  if (maxBody > 0) payload.max_body_bytes = maxBody * 1024 * 1024;
+  payload.totp = code.trim();
   try {
-    await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/`, {
-      method: 'POST',
-      body: JSON.stringify({
-        service, port, hostname, path_prefix: pathPrefix,
-        https: /** @type {HTMLInputElement} */ (_stedEl('sdom-https')).checked,
-        redirect_http: /** @type {HTMLInputElement} */ (_stedEl('sdom-redirect')).checked,
-        totp: code.trim(),
-      }),
-    });
-    /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value = '';
-    /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value = '';
+    await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/`, { method: 'POST', body: JSON.stringify(payload) });
+    _sdomResetAddForm();
     showToast(t('Adding {hostname} — the routes reload at the next check-in', { hostname }), 'success');
+    await loadDomains();
+  } catch (e) { _sdomError(e.message); }
+}
+
+/** The four security-header toggles, or an empty object when none is on. */
+function _sdomHeaders() {
+  const on = (/** @type {string} */ id) => {
+    const el = _stedEl(id);
+    return !!el && /** @type {HTMLInputElement} */ (el).checked;
+  };
+  const headers = { hsts: on('sdom-hsts'), frame: on('sdom-frame'), nosniff: on('sdom-nosniff'), referrer: on('sdom-referrer') };
+  return Object.values(headers).some(Boolean) ? headers : {};
+}
+
+/** Back to a blank add-domain form, dom.1 fields and the dom.2 options alike. */
+function _sdomResetAddForm() {
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value = '';
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value = '';
+  _stedEl('sdom-tls').value = 'http01';
+  if (_stedEl('sdom-credential')) _stedEl('sdom-credential').value = '';
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-wildcard')).checked = false;
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-allowlist')).value = '';
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-maxbody')).value = '';
+  ['sdom-hsts', 'sdom-frame', 'sdom-nosniff', 'sdom-referrer'].forEach((id) => {
+    /** @type {HTMLInputElement} */ (_stedEl(id)).checked = false;
+  });
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-authuser')).value = '';
+  _sdomTlsChange();
+}
+
+async function addSdomUser(domainId) {
+  if (!stackEd.stack) return;
+  const username = /** @type {HTMLInputElement} */ (_stedEl('sdom-authuser')).value.trim();
+  _sdomError('');
+  if (!username) { _sdomError(t('Enter the basic-auth username to add.')); return; }
+  const code = await totpPrompt(
+    t('This rewrites the whole host\'s proxy config, as root on {hostname}.', { hostname: stackEd.stack.hostname }),
+    { title: t('Add basic-auth user'), confirmText: t('Add') });
+  if (!code) return;
+  try {
+    const res = await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/${domainId}/auth/`,
+      { method: 'POST', body: JSON.stringify({ username, totp: code.trim() }) });
+    // The plaintext password exists only in this response; it rides into the
+    // next render and is then dropped, so it is shown exactly once.
+    stackEd.sdomOnce[domainId] = { user: res.username || username, password: res.password || '' };
+    /** @type {HTMLInputElement} */ (_stedEl('sdom-authuser')).value = '';
+    showToast(t('Added {user} — the password is shown once, copy it now', { user: username }), 'success');
+    await loadDomains();
+  } catch (e) { _sdomError(e.message); }
+}
+
+async function removeSdomUser(domainId, username) {
+  if (!stackEd.stack) return;
+  const go = await confirmModal(
+    t('Stop {user} from signing in to this route?', { user: username }),
+    { danger: true, confirmText: t('Remove') });
+  if (!go) return;
+  const code = await totpPrompt(t('This rewrites the whole host\'s proxy config, as root.'));
+  if (!code) return;
+  try {
+    await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/${domainId}/auth/${encodeURIComponent(username)}/`,
+      { method: 'DELETE', body: JSON.stringify({ totp: code.trim() }) });
+    showToast(t('Removed {user}', { user: username }), 'success');
     await loadDomains();
   } catch (e) { _sdomError(e.message); }
 }
@@ -974,9 +1111,11 @@ async function removeStackDomain(domainId) {
 function _sdomReset(editing) {
   stackEd.edge = null;
   stackEd.domains = [];
+  stackEd.sdomOnce = {};
   _stedEl('sdom-off').hidden = true;
   _stedEl('sdom-live').hidden = true;
   _sdomError('');
+  _sdomResetAddForm();
   /** @type {HTMLElement} */ (_stedEl('sted-domains-tab')).hidden = !editing;
   const domainsPane = _stedEl('sted-pane-domains');
   if (!editing && domainsPane.classList.contains('active')) {
@@ -998,6 +1137,8 @@ delegateClick('[data-tab="sted-pane-domains"]', () => { if (stackEd.stack) sdomR
 delegateClick('[data-sdom-enable]', () => enableEdgeDomains());
 delegateClick('[data-sdom-add]', () => addStackDomain());
 delegateClick('[data-sdom-remove]', (el) => removeStackDomain(el.dataset.sdomRemove));
+delegateClick('[data-sdom-user]', (el) => addSdomUser(el.dataset.sdomUser));
+delegateClick('[data-sdom-deluser]', (el) => removeSdomUser(el.dataset.sdomDeluser, el.dataset.sdomDeluserName));
 delegateClick('[data-stack-env-add]', () => {
   stackEd.env.push({ key: '', value: '', stored: false });
   _renderStackEnv();
@@ -1092,6 +1233,8 @@ document.addEventListener('keydown', (ev) => {
   const wire = () => {
     const sel = /** @type {HTMLSelectElement} */ (_stedEl('sted-git-cred'));
     if (sel) sel.addEventListener('change', () => _pickGitCredential());
+    const tls = /** @type {HTMLSelectElement} */ (_stedEl('sdom-tls'));
+    if (tls) tls.addEventListener('change', () => _sdomTlsChange());
   };
   document.addEventListener('DOMContentLoaded', wire);
   if (document.readyState !== 'loading') wire();

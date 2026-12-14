@@ -10,7 +10,11 @@ signed task. This action makes it live:
 * POST the config to Caddy's admin API ``/load`` **through the unix
   socket only** — the admin endpoint has no auth, so a TCP listen would
   hand the proxy (and ACME) to anything on the network. A socket
-  parameter that is not a plain absolute path is refused.
+  parameter that is not a plain absolute path is refused;
+* with a ``dns`` param (dom.2), write the DNS provider tokens to
+  ``EDGE_DNS_ENV`` as a 0600 env file and recreate the edge container
+  when its content changed, so DNS-01 issuance sees them. The values are
+  never logged or reported — only the count.
 
 Certificates are Caddy's business (automatic HTTPS); after loading we
 read them back so the server can show per-domain status.
@@ -42,12 +46,18 @@ EDGE_NETWORK = "vigil-edge"
 EDGE_ADMIN_SOCKET = "/var/lib/vigil-edge/admin.sock"
 EDGE_OVERRIDE = "vigil.edge.override.yml"
 EDGE_PROJECT = "vigil-edge"
+#: DNS provider tokens for the edge container's DNS-01 solver, as KEY=value
+#: lines — the edge stack's compose passes it in as an env_file. Mode 0600:
+#: these are secrets, and they never appear in logs, summaries or results.
+EDGE_DNS_ENV = "/var/lib/vigil-edge/dns.env"
 #: A certificate directory name: a hostname, or Caddy's "wildcard_" form.
 _NAME = re.compile(r"^[a-z0-9_*][a-z0-9_.*-]{0,252}$")
 
 _PROJECT = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 _SERVICE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
 _COMPOSE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml$")
+_DNS_KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+_TICKET = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 class _UnixHTTP(http.client.HTTPConnection):
@@ -146,6 +156,96 @@ def _service_entries(params: dict) -> dict[str, list[dict]]:
     return grouped
 
 
+_EDGE_PARAM_ERROR = ("edge parameter must give the vigil-edge stack's "
+                     "working_dir and compose_file")
+
+
+def _dns_entries(params: dict) -> dict | None:
+    """The ``dns`` param validated, or None when the task carries no dns at
+    all. Errors name the offending key — never the value, which is a token."""
+    raw = params.get("dns")
+    if raw is None:
+        return None
+    entries = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(entries, dict):
+        raise ValueError("dns must be an object of environment variable names to values")  # noqa: TRY004 — bad task param
+    for key, value in entries.items():
+        if not isinstance(key, str) or not _DNS_KEY.match(key):
+            raise ValueError(f"dns key {key!r} must match [A-Z][A-Z0-9_]{{0,63}}")
+        if (not isinstance(value, str) or not 1 <= len(value) <= 4096
+                or "\n" in value or "\r" in value):
+            raise ValueError(f"dns value for {key!r} must be a string of 1..4096 "
+                             "characters with no newlines")
+    return entries
+
+
+def _edge_stack(params: dict) -> tuple[Path, str]:
+    """Where the vigil-edge stack's compose project lives, validated with the
+    same rules as a routed service's."""
+    raw = params.get("edge")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raise ValueError(_EDGE_PARAM_ERROR) from None
+    if not isinstance(raw, dict):
+        raise ValueError(_EDGE_PARAM_ERROR)  # noqa: TRY004 — a bad task param
+    wd, compose_file = str(raw.get("working_dir") or ""), str(raw.get("compose_file") or "")
+    path = Path(wd)
+    if not path.is_absolute() or ".." in path.parts or not _COMPOSE_FILE.match(compose_file):
+        raise ValueError(_EDGE_PARAM_ERROR)
+    return path, compose_file
+
+
+def _read_env_plain(path: Path) -> bytes | None:
+    """The env file's bytes, never through a link: a symlink (or anything
+    else unreadable) reads as absent so it gets replaced, not followed."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read()
+
+
+def _with_dns_ticket(params: dict, config: AgentConfig) -> dict:
+    """*params* with the ``dns`` map filled in from a ``dns_ticket``, which the
+    agent redeems over its own connection (the server keeps the tokens out
+    of the task, where anyone who can see the task could read them)."""
+    ticket = str(params.get("dns_ticket") or "")
+    if not ticket:
+        return params
+    if not _TICKET.match(ticket):
+        raise ValueError("dns_ticket must be a ticket id")
+    from .. import client
+
+    return {**params, "dns": client.fetch_edge_dns(config, ticket)}
+
+
+def _apply_dns_env(params: dict) -> int:
+    """Write the DNS token env file (0600) and recreate the edge container
+    when its content changed, so compose picks the tokens up. Returns the
+    entry count; tokens themselves never leave this function."""
+    entries = _dns_entries(params)
+    if entries is None:
+        return 0
+    text = "".join(f"{key}={entries[key]}\n" for key in sorted(entries))
+    env_path = Path(EDGE_DNS_ENV)
+    existing = _read_env_plain(env_path)
+    if existing == text.encode():
+        log.debug("edge dns env unchanged (%d entries)", len(entries))
+        return len(entries)
+    stack = _edge_stack(params) if (entries or existing) else None
+    _write_new(env_path, text, 0o600)
+    log.info("edge dns env rewritten: %d entries", len(entries))
+    if stack is not None:
+        workdir, compose_file = stack
+        ex._run([*ex._compose_cmd(), "-p", EDGE_PROJECT, "--project-directory", str(workdir),
+                 "-f", str(workdir / compose_file), "up", "-d"],
+                timeout=600, extra_env=ex._compose_env())
+    return len(entries)
+
+
 def _edge_data_dir() -> Path | None:
     """Where the edge Caddy's /data volume lives on the host, from the engine:
     the running container of the vigil-edge compose project, its /data mount."""
@@ -207,6 +307,8 @@ def _edge_apply(params: dict, config: AgentConfig, *, socket_path: str | None = 
                  "-f", str(workdir / entries[0]["compose_file"]), "-f", str(workdir / EDGE_OVERRIDE),
                  "up", "-d"], timeout=600, extra_env=ex._compose_env())
 
+    dns_entries = _apply_dns_env(_with_dns_ticket(params, config))
+
     _admin_request(sock, "POST", "/load", body=json.dumps(cfg).encode())
     try:
         certificates = _certificate_names(_edge_data_dir())
@@ -216,9 +318,15 @@ def _edge_apply(params: dict, config: AgentConfig, *, socket_path: str | None = 
         collector.request_docker_recheck()
     routes = sum(len(s.get("routes") or [])
                  for s in ((cfg.get("apps") or {}).get("http") or {}).get("servers", {}).values())
+    summary = (f"loaded {routes} route(s) into Caddy; "
+               f"{len(certificates)} certificate(s) issued")
+    if params.get("dns") is not None or params.get("dns_ticket"):
+        summary += f"; {dns_entries} DNS env entries"
     return ActionOutput(
-        f"loaded {routes} route(s) into Caddy; {len(certificates)} certificate(s) issued",
+        summary,
         {"loaded": True, "certificates": certificates,
          # The server's step-result store keeps scalars only, so the names
          # ride along joined up too — that is what per-domain cert status reads.
-         "certificate_names": ",".join(certificates)})
+         "certificate_names": ",".join(certificates),
+         # Count only: the tokens themselves are never reported anywhere.
+         "dns_entries": dns_entries})

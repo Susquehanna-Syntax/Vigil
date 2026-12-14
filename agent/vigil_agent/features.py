@@ -23,6 +23,9 @@ it is told to).
 # edge_proxy (dom.1, 2027.1): this agent can run ``edge_apply`` — join routed
 # stack services to the vigil-edge network and load a Caddy config through
 # the admin unix socket.
+# edge_dns (dom.2, 2027.1): edge_apply can write the 0600 DNS token env file
+# into the edge directory and recreate the edge container, which DNS-01
+# routes need.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
-            "edge_proxy")
+            "edge_proxy", "edge_dns")

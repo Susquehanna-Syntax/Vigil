@@ -447,6 +447,34 @@ class StacksDomainSerializer(serializers.Serializer):
         help_text='Route only this path prefix; empty routes the site root.')
     https = serializers.BooleanField(required=False)
     redirect_http = serializers.BooleanField(required=False)
+    tls_mode = serializers.CharField(
+        required=False,
+        help_text="http01 | dns01 | internal — how the certificate is issued.")
+    wildcard = serializers.BooleanField(
+        required=False,
+        help_text="Issue *.hostname; dns01 or internal only.")
+    dns_credential = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True,
+        help_text="POST: the DNS provider credential a dns01 route signs with.")
+    dns_provider = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text="The provider behind that credential ('' when none).")
+    needs_edge_image = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text="A provider the edge image was built without — the route "
+                  "shows 'needs edge image with <provider>'; '' when fine.")
+    basic_auth_usernames = serializers.ListField(
+        child=serializers.CharField(), required=False,
+        help_text="Usernames gated by basic auth — the hashes are never shown.")
+    ip_allowlist = serializers.ListField(
+        child=serializers.CharField(), required=False,
+        help_text="CIDRs allowed to reach the route; empty allows everyone.")
+    headers = serializers.DictField(
+        child=serializers.BooleanField(), required=False,
+        help_text="Security-header toggles among hsts, frame, nosniff, "
+                  "referrer, permissions.")
+    max_body_bytes = serializers.IntegerField(
+        required=False, help_text="Refuse request bodies above this; 0 lifts it.")
     dns_ok = serializers.BooleanField(
         required=False, allow_null=True,
         help_text="Does the name resolve to this host? null = never checked.")
@@ -467,3 +495,82 @@ class StacksDomainQueuedSerializer(serializers.Serializer):
     id = serializers.CharField()
     task = serializers.CharField()
     run = serializers.CharField()
+
+
+# ── DNS provider credentials + basic auth (dom.2) ───────────────────────────
+
+
+class StacksDnsCredentialSerializer(serializers.Serializer):
+    """One provider credential — never a secret. Which half of the secrets
+    it holds shows as booleans; ``access_key_id`` is an identifier, not a
+    secret, so it rides along for route53 rows."""
+
+    id = serializers.CharField()
+    name = serializers.CharField()
+    provider = serializers.CharField(
+        help_text="cloudflare | route53 | digitalocean | hetzner.")
+    has_token = serializers.BooleanField()
+    has_secret = serializers.BooleanField()
+    access_key_id = serializers.CharField(allow_blank=True)
+    region = serializers.CharField(allow_blank=True)
+    site_id = serializers.CharField(allow_null=True)
+    created_at = serializers.DateTimeField()
+
+
+class StacksDnsCredentialListSerializer(serializers.Serializer):
+    results = StacksDnsCredentialSerializer(many=True)
+
+
+class StacksDnsCredentialCreateSerializer(serializers.Serializer):
+    """The POST body: a token for the api_token providers, an AWS key pair
+    for route53; ``totp`` is the confirmation asked before anything is stored."""
+
+    name = serializers.CharField()
+    provider = serializers.CharField(
+        help_text="cloudflare | route53 | digitalocean | hetzner.")
+    token = serializers.CharField(required=False)
+    access_key_id = serializers.CharField(required=False)
+    secret_access_key = serializers.CharField(required=False)
+    region = serializers.CharField(required=False)
+    site_id = serializers.CharField(required=False, allow_null=True)
+    totp = serializers.CharField(required=False)
+
+
+class StacksRevealedDnsCredentialSerializer(serializers.Serializer):
+    """The credential in the clear — only ever after a TOTP step-up, and the
+    reveal writes its own audit row. Unused provider fields come back empty."""
+
+    provider = serializers.CharField()
+    token = serializers.CharField(allow_blank=True)
+    access_key_id = serializers.CharField(allow_blank=True)
+    secret_access_key = serializers.CharField(allow_blank=True)
+    region = serializers.CharField(allow_blank=True)
+
+
+class StacksDomainAuthAddSerializer(StacksTotpSerializer):
+    """Add one basic-auth user to a route. The password is made server-side;
+    the body only names the user."""
+
+    username = serializers.CharField()
+
+
+class StacksDomainAuthAddedSerializer(serializers.Serializer):
+    """The one and only time the generated password leaves the server."""
+
+    username = serializers.CharField()
+    password = serializers.CharField()
+    task = serializers.CharField()
+    run = serializers.CharField()
+
+
+class StacksDomainAuthRemovedSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    task = serializers.CharField()
+    run = serializers.CharField()
+
+
+class StacksAgentEdgeDnsSerializer(serializers.Serializer):
+    """An edge DNS ticket redeemed by its host's agent (dom.2)."""
+
+    dns = serializers.DictField(child=serializers.CharField(),
+                               help_text="Env var name to DNS provider token.")

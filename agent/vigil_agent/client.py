@@ -233,6 +233,20 @@ def fetch_stack_env(config: AgentConfig, ticket: str) -> str:
     return str(resp.json().get("env") or "")
 
 
+def fetch_edge_dns(config: AgentConfig, ticket: str) -> dict:
+    """Redeem an edge_apply's one-time DNS ticket (dom.2) for the provider
+    token map. The tokens never ride in the task itself."""
+    url = f"{config.server_url}/api/v1/agent/edge-dns/{ticket}/"
+    resp = requests.get(url, headers=_headers(config), timeout=_TIMEOUT)
+    if resp.status_code != 200:
+        raise RuntimeError(f"the server would not hand over the DNS tokens "
+                           f"({resp.status_code}) — the ticket is used or expired; apply again")
+    dns = resp.json().get("dns")
+    if not isinstance(dns, dict):
+        raise TypeError("the server's DNS ticket answer carried no token map")
+    return dns
+
+
 #: A Git stack's packed source folder (the server caps it at 20 MB).
 MAX_STACK_SOURCE_BYTES = 20 * 1024 * 1024
 

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import git_views, registries, views, views_edge
+from . import dns_views, git_views, registries, views, views_edge
 
 urlpatterns = [
     path("", views.stack_index, name="stack-index"),
@@ -10,6 +10,11 @@ urlpatterns = [
     path("git-credentials/", git_views.git_credential_index, name="stack-git-credentials"),
     path("git-credentials/<uuid:cred_id>/", git_views.git_credential_detail,
          name="stack-git-credential-detail"),
+    path("dns-credentials/", dns_views.dns_credential_index, name="stack-dns-credentials"),
+    path("dns-credentials/<uuid:cred_id>/", dns_views.dns_credential_detail,
+         name="stack-dns-credential-detail"),
+    path("dns-credentials/<uuid:cred_id>/reveal/", dns_views.dns_credential_reveal,
+         name="stack-dns-credential-reveal"),
     path("registries/", registries.registry_index, name="stack-registries"),
     path("registries/<uuid:cred_id>/", registries.registry_detail, name="stack-registry-detail"),
     path("<uuid:stack_id>/", views.stack_detail, name="stack-detail"),
@@ -23,4 +28,8 @@ urlpatterns = [
     path("<uuid:stack_id>/domains/", views_edge.domains, name="stack-domains"),
     path("<uuid:stack_id>/domains/<uuid:domain_id>/", views_edge.domain_detail,
          name="stack-domain-detail"),
+    path("<uuid:stack_id>/domains/<uuid:domain_id>/auth/", views_edge.domain_auth,
+         name="stack-domain-auth"),
+    path("<uuid:stack_id>/domains/<uuid:domain_id>/auth/<str:username>/",
+         views_edge.domain_auth_user, name="stack-domain-auth-user"),
 ]

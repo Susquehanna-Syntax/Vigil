@@ -92,16 +92,95 @@ class StackRevision(models.Model):
         ordering = ("-number",)
 
 
+class DnsProviderCredential(models.Model):
+    """A DNS provider token that lets the edge solve DNS-01 challenges (dom.2),
+    encrypted at rest.
+
+    Only the server ever decrypts it: the token travels solely inside the
+    signed ``edge_apply`` task for the host that needs it, where the agent
+    writes it into the 0600 env file Caddy reads (see ``edge.py``). It never
+    enters a rendered config, a task result or a log.
+    """
+
+    objects = SiteScopedManager(field="site_id")
+
+    class Provider(models.TextChoices):
+        CLOUDFLARE = "cloudflare", "Cloudflare"
+        ROUTE53 = "route53", "AWS Route 53"
+        DIGITALOCEAN = "digitalocean", "DigitalOcean"
+        HETZNER = "hetzner", "Hetzner"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    #: business_sites.Site id as a plain UUID — Free never joins a Business
+    #: table (see apps/statuspage/models.py). Null = global, every site sees it.
+    site_id = models.UUIDField(null=True, blank=True)
+    name = models.CharField(max_length=120)
+    provider = models.CharField(max_length=20, choices=Provider.choices)
+    #: api_token for the providers whose module takes one; empty for route53,
+    #: which reads the standard AWS_* environment instead.
+    token_encrypted = models.BinaryField(blank=True, default=b"")
+    access_key_id = models.CharField(max_length=255, blank=True, default="")
+    secret_access_key_encrypted = models.BinaryField(blank=True, default=b"")
+    region = models.CharField(max_length=64, blank=True, default="")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("name",)
+
+    def __str__(self):
+        return f"dns-credential:{self.name} ({self.provider})"
+
+    @property
+    def token(self) -> str:
+        from apps.hosts.crypto import decrypt_secret
+
+        return decrypt_secret(bytes(self.token_encrypted))
+
+    @property
+    def secret_access_key(self) -> str:
+        from apps.hosts.crypto import decrypt_secret
+
+        return decrypt_secret(bytes(self.secret_access_key_encrypted))
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        errors = {}
+        if self.provider not in self.Provider.values:
+            errors["provider"] = f"{self.provider!r} is not a supported DNS provider"
+        if self.provider == self.Provider.ROUTE53:
+            if not self.access_key_id.strip() or not bytes(self.secret_access_key_encrypted):
+                errors["secret_access_key"] = "route53 needs an access key id and a secret key"
+            if bytes(self.token_encrypted):
+                errors["token"] = "route53 uses the AWS keys, not an API token"
+        elif not bytes(self.token_encrypted):
+            errors["token"] = f"{self.provider} needs an API token"
+        if errors:
+            raise ValidationError(errors)
+
+
 class StackDomain(models.Model):
     """One hostname routed to one service of a managed stack (dom.1).
 
     The rows are the source of truth for the host's edge proxy: the server
     renders them into a whole Caddy config on every change and hands it to
     the agent (``edge_apply``). A hostname is unique install-wide because two
-    stacks answering one name would fight over the same Caddy route.
+    stacks answering one name would fight over the same Caddy route — with
+    dom.2 the wildcard form of a name may exist beside the exact one, since
+    Caddy serves the exact match first.
     """
 
     objects = SiteScopedManager(path="stack__host__")
+
+    class TlsMode(models.TextChoices):
+        #: Caddy's own automatic HTTPS: needs a public A record.
+        HTTP01 = "http01", "HTTP-01 (public web)"
+        #: Validate through the provider API — wildcards and LAN-only names.
+        DNS01 = "dns01", "DNS-01 (provider API)"
+        #: Caddy's built-in CA; browsers trust it only where its root is.
+        INTERNAL = "internal", "Internal CA (LAN only)"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     stack = models.ForeignKey(ManagedStack, on_delete=models.CASCADE, related_name="domains")
@@ -117,6 +196,24 @@ class StackDomain(models.Model):
     https = models.BooleanField(default=True)
     #: With HTTPS on, also answer :80 with a redirect here.
     redirect_http = models.BooleanField(default=False)
+    tls_mode = models.CharField(max_length=8, choices=TlsMode.choices,
+                                default=TlsMode.HTTP01)
+    #: Issue ``*.hostname``; one certificate then covers every subdomain, and
+    #: Caddy still prefers an exact route for names that have one of their own.
+    wildcard = models.BooleanField(default=False)
+    #: The provider token a DNS-01 route signs its challenges with. PROTECT:
+    #: deleting it under a live route would silently change how it renews.
+    dns_credential = models.ForeignKey(DnsProviderCredential, null=True, blank=True,
+                                       on_delete=models.PROTECT, related_name="domains")
+    #: Basic-auth users as ``[{"username", "hash"}]`` — bcrypt hashes only,
+    #: the passwords are shown once at generation and never stored.
+    basic_auth_users = models.JSONField(default=list, blank=True)
+    #: CIDRs allowed to reach this route; empty allows everyone.
+    ip_allowlist = models.JSONField(default=list, blank=True)
+    #: Security-header preset toggles (see ``edge.HEADER_PRESETS``).
+    headers = models.JSONField(default=dict, blank=True)
+    #: Refuse request bodies above this many bytes; 0 lifts the limit.
+    max_body_bytes = models.BigIntegerField(default=0)
     #: Status cache, refreshed whenever the domains are read: does the name
     #: resolve to this host yet? None = never checked.
     dns_ok = models.BooleanField(null=True, blank=True)
@@ -127,7 +224,7 @@ class StackDomain(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=("hostname", "path_prefix"),
+            models.UniqueConstraint(fields=("hostname", "path_prefix", "wildcard"),
                                     name="uniq_stack_domain_route"),
         ]
         ordering = ("hostname", "path_prefix")
@@ -156,6 +253,36 @@ class StackDomain(models.Model):
             errors["port"] = "port must be between 1 and 65535"
         if self.redirect_http and not self.https:
             errors["redirect_http"] = "redirect_http only means something with https on"
+        if self.tls_mode not in self.TlsMode.values:
+            errors["tls_mode"] = f"{self.tls_mode!r} is not a tls_mode"
+        if self.wildcard and self.tls_mode == self.TlsMode.HTTP01:
+            # HTTP-01 proves one exact name at a time; the wildcard form of a
+            # name only ever comes out of a DNS-01 (or the internal CA).
+            errors["wildcard"] = ("a wildcard certificate needs dns01 or internal — "
+                                  "HTTP-01 validates one exact name at a time")
+        if self.tls_mode == self.TlsMode.DNS01 and not self.dns_credential_id:
+            errors["dns_credential"] = "a dns01 route needs a DNS provider credential"
+        if self.tls_mode != self.TlsMode.HTTP01:
+            # Both alternatives terminate TLS; asking for plain HTTP over a
+            # certificate issuer would only render a confusing route.
+            self.https = True
+        if not isinstance(self.ip_allowlist, list) or not all(
+                self._is_cidr(c) for c in self.ip_allowlist):
+            errors["ip_allowlist"] = "ip_allowlist must be a list of CIDRs like 203.0.113.0/24"
+        from .edge import HEADER_KEYS
+
+        if (not isinstance(self.headers, dict)
+                or not set(self.headers) <= set(HEADER_KEYS)
+                or not all(isinstance(v, bool) for v in self.headers.values())):
+            errors["headers"] = f"headers toggles must be booleans among {list(HEADER_KEYS)}"
+        if isinstance(self.max_body_bytes, bool) or not isinstance(self.max_body_bytes, int) \
+                or self.max_body_bytes < 0:
+            errors["max_body_bytes"] = "max_body_bytes must be a number of bytes, 0 or more"
+        if not isinstance(self.basic_auth_users, list) or not all(
+                isinstance(u, dict) and isinstance(u.get("username"), str)
+                and isinstance(u.get("hash"), str) and u["username"] and u["hash"]
+                for u in self.basic_auth_users):
+            errors["basic_auth_users"] = "basic_auth_users must be [{username, hash}] rows"
         if "hostname" not in errors and self.stack_id:
             # A name points at one host's address and holds one certificate,
             # so it may carry several path prefixes, but all on one host.
@@ -165,6 +292,18 @@ class StackDomain(models.Model):
                 errors["hostname"] = (f"{self.hostname} is already routed on another host")
         if errors:
             raise ValidationError(errors)
+
+    @staticmethod
+    def _is_cidr(value) -> bool:
+        import ipaddress
+
+        if not isinstance(value, str):
+            return False
+        try:
+            ipaddress.ip_network(value.strip(), strict=False)
+        except ValueError:
+            return False
+        return True
 
 
 class EnvTicket(models.Model):
@@ -184,6 +323,27 @@ class EnvTicket(models.Model):
     stack = models.ForeignKey(ManagedStack, on_delete=models.CASCADE, related_name="env_tickets")
     revision = models.PositiveIntegerField()
     host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+
+
+class EdgeDnsTicket(models.Model):
+    """A one-time reference to one host's DNS-01 provider tokens (dom.2).
+
+    Like EnvTicket: the edge_apply task carries only this id, because task
+    params are readable by anyone who can see the task. The agent redeems it
+    once over its own authenticated connection and writes the tokens to the
+    edge's 0600 env file. The map is sealed at rest like the credentials.
+    """
+
+    TTL_HOURS = 24
+
+    objects = SiteScopedManager(path="host__")
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE, related_name="+")
+    entries_encrypted = models.BinaryField(default=b"")
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
     used_at = models.DateTimeField(null=True, blank=True)

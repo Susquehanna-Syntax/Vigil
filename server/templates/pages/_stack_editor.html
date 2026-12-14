@@ -1,5 +1,5 @@
 {% load i18n %}{# Stack editor page section — a full-screen compose editor: highlighted YAML with a line gutter, live validation, masked .env, revisions, plus a Domains tab for the host's edge proxy routes #}
-{# Logic: static/js/vigil-stacks.js (openStackEditor / saveStack / validateStack / deployStack / removeStack / loadEdgeStatus / renderDomains) | Styles: css/vigil/*.css .sted-* .sdom-* (+ .te-editor/.te-highlight/.te-yaml from the task editor) | Data: client-side fetch /api/v1/stacks/ (CRUD), /<id>/revisions/, /<id>/env/reveal/, /<id>/deploy/, /<id>/remove/ (TOTP), POST /api/v1/stacks/validate/, /api/v1/stacks/edge/<host_id>/ (GET status, POST enable TOTP), /api/v1/stacks/<id>/domains/ (GET list, POST add TOTP), /<id>/domains/<domain_id>/ (DELETE TOTP) #}
+{# Logic: static/js/vigil-stacks.js (openStackEditor / saveStack / validateStack / deployStack / removeStack / loadEdgeStatus / renderDomains) | Styles: css/vigil/*.css .sted-* .sdom-* (+ .te-editor/.te-highlight/.te-yaml from the task editor) | Data: client-side fetch /api/v1/stacks/ (CRUD), /<id>/revisions/, /<id>/env/reveal/, /<id>/deploy/, /<id>/remove/ (TOTP), POST /api/v1/stacks/validate/, /api/v1/stacks/edge/<host_id>/ (GET status, POST enable TOTP), /api/v1/stacks/<id>/domains/ (GET list, POST add TOTP), /<id>/domains/<domain_id>/ (DELETE TOTP), /<id>/domains/<domain_id>/auth/ (POST add user TOTP), /<id>/domains/<domain_id>/auth/<username>/ (DELETE TOTP), /api/v1/stacks/dns-credentials/ (GET list) #}
     <section id="page-stack-editor" class="page sted">
 
       <div class="sted-bar">
@@ -147,6 +147,44 @@
                   {% translate "HTTPS" %}</label>
                 <label class="sdom-check"><input type="checkbox" id="sdom-redirect">
                   {% translate "Redirect HTTP to it" %}</label>
+                <div class="sted-field">
+                  <label class="sted-label" for="sdom-tls">{% translate "Certificate" %}</label>
+                  <select class="form-control" id="sdom-tls">
+                    <option value="http01">{% translate "Public HTTPS (HTTP-01)" %}</option>
+                    <option value="dns01">{% translate "DNS-01 (wildcards, LAN-only issuers)" %}</option>
+                    <option value="internal">{% translate "Internal CA (LAN only)" %}</option>
+                  </select>
+                </div>
+                <div class="sted-field" id="sdom-credential-field" hidden>
+                  <label class="sted-label" for="sdom-credential">{% translate "DNS credential" %}</label>
+                  <select class="form-control" id="sdom-credential"></select>
+                </div>
+                <label class="sdom-check"><input type="checkbox" id="sdom-wildcard" disabled>
+                  {% translate "Wildcard (subdomains)" %}</label>
+                <div class="sted-field">
+                  <label class="sted-label" for="sdom-allowlist">{% translate "IP allowlist (comma-separated CIDRs)" %}</label>
+                  <input class="form-control" id="sdom-allowlist"
+                    placeholder="{% translate "10.0.0.0/8, 203.0.113.7/32" %}"
+                    autocomplete="off" autocapitalize="off" spellcheck="false">
+                </div>
+                <div class="sted-field">
+                  <label class="sted-label" for="sdom-maxbody">{% translate "Max body size (MB, blank = unset)" %}</label>
+                  <input class="form-control" id="sdom-maxbody" type="number" min="0" step="1"
+                    placeholder="{% translate "unset" %}" autocomplete="off">
+                </div>
+                <label class="sdom-check"><input type="checkbox" id="sdom-hsts">
+                  {% translate "Strict transport (HSTS)" %}</label>
+                <label class="sdom-check"><input type="checkbox" id="sdom-frame">
+                  {% translate "Deny framing (X-Frame-Options)" %}</label>
+                <label class="sdom-check"><input type="checkbox" id="sdom-nosniff">
+                  {% translate "No MIME sniffing" %}</label>
+                <label class="sdom-check"><input type="checkbox" id="sdom-referrer">
+                  {% translate "Referrer policy" %}</label>
+                <div class="sted-field sdom-wide">
+                  <label class="sted-label" for="sdom-authuser">{% translate "Basic-auth username (for a row's Add user)" %}</label>
+                  <input class="form-control" id="sdom-authuser" placeholder="{% translate "bob" %}"
+                    autocomplete="off" autocapitalize="off" spellcheck="false">
+                </div>
               </div>
               <div class="editor-error" id="sdom-error"></div>
               <button class="btn btn-lav btn-sm" type="button" data-sdom-add>{% translate "Add domain" %}</button>

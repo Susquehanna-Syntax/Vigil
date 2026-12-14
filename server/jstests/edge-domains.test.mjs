@@ -82,3 +82,40 @@ test('a failed reload shows its last error, and everything is escaped', () => {
 test('an empty list tells the operator what to do next', () => {
   assert.match(w._domainsListHtml([]), /No domains yet/);
 });
+
+/* ── dom.2: DNS-01, wildcards, basic auth and headers ─────────────────── */
+
+const pillLabels = (d) => w.sdomPills(d).map((p) => p.label);
+
+test('a dns01 route shows its issuance mode, an internal route its CA', () => {
+  assert.ok(pillLabels(domain({ tls_mode: 'dns01' })).some((l) => /DNS-01/.test(l)));
+  assert.ok(pillLabels(domain({ tls_mode: 'internal' })).some((l) => /internal CA/.test(l)));
+  assert.equal(pillLabels(domain({ tls_mode: 'http01' })).length, 2, 'http01 adds no pill');
+});
+
+test('a route whose edge image lacks the DNS module names the provider', () => {
+  const pill = w.sdomPills(domain({ tls_mode: 'dns01', needs_edge_image: 'cloudflare' }))
+    .find((p) => /edge image/.test(p.label));
+  assert.equal(pill.cls, 'sdom-bad');
+  assert.match(pill.label, /needs edge image with cloudflare/);
+});
+
+test('a wildcard row prints *.example.com and carries a pill', () => {
+  const html = w._domainsListHtml([domain({ hostname: 'example.com', wildcard: true, tls_mode: 'dns01' })]);
+  assert.match(html, /\*\.example\.com/);
+  assert.ok(pillLabels(domain({ wildcard: true })).some((l) => /wildcard/i.test(l)));
+});
+
+test('basic auth and an IP allowlist each add a quiet pill', () => {
+  const ls = pillLabels(domain({
+    basic_auth_usernames: ['bob', 'amy'], ip_allowlist: ['10.0.0.0/8', '203.0.113.7/32'],
+  }));
+  assert.ok(ls.some((l) => /basic auth/.test(l)));
+  assert.ok(ls.some((l) => /allowlist/.test(l) && /2/.test(l)), 'the allowlist pill counts the CIDRs');
+});
+
+test('a provider name with markup stays escaped in the pill', () => {
+  const html = w._domainsListHtml([domain({ needs_edge_image: '<b>cloudflare</b>' })]);
+  assert.ok(!html.includes('<b>'), 'the provider name never opens markup');
+  assert.match(html, /&lt;b&gt;cloudflare&lt;\/b&gt;/);
+});

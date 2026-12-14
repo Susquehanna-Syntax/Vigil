@@ -1,15 +1,20 @@
-"""Edge proxy + stack domains API (dom.1).
+"""Edge proxy + stack domains API (dom.1, dom.2).
 
 ``edge/enable/`` stands the Vigil-owned Caddy stack up on a host; the
 per-stack ``domains/`` endpoints edit the routes and, on every change,
 re-render the host's whole Caddy config and queue an ``edge_apply`` task.
 Enabling and every route change are high-risk signed tasks behind TOTP —
-they run as root and open public ports.
+they run as root and open public ports. dom.2 adds the per-route options
+(DNS-01, wildcards, basic auth, allowlists, headers, body limits); the DNS
+tokens themselves live in dns_views' credentials and travel only inside the
+signed task to a host whose agent advertises ``edge_dns``.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import secrets
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -17,7 +22,7 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from apps.accounts.permissions import IsAdmin
@@ -25,6 +30,10 @@ from vigil import hooks, scoping
 
 from . import edge
 from .api_schema import (
+    StacksAgentEdgeDnsSerializer,
+    StacksDomainAuthAddedSerializer,
+    StacksDomainAuthAddSerializer,
+    StacksDomainAuthRemovedSerializer,
     StacksDomainQueuedSerializer,
     StacksDomainSerializer,
     StacksDomainsListSerializer,
@@ -34,7 +43,13 @@ from .api_schema import (
     StacksTaskSerializer,
     StacksTotpSerializer,
 )
-from .models import ManagedStack, StackDomain, StackRevision
+from .models import (
+    DnsProviderCredential,
+    EdgeDnsTicket,
+    ManagedStack,
+    StackDomain,
+    StackRevision,
+)
 from .views import _confirmed, _dispatch
 
 #: Public ports the edge proxy needs; a container publishing either of these
@@ -43,6 +58,12 @@ EDGE_PORTS = (80, 443)
 
 NEEDS_AGENT = ("{hostname}'s agent needs agent 2027.1 for domains — "
                "update the agent first")
+NEEDS_AGENT_DNS = ("{hostname}'s agent needs agent 2027.1 for DNS-01 routes — "
+                   "update the agent first")
+
+#: Basic-auth usernames: readable, and safe in a Caddy JSON key and in a
+#: htpasswd-style line (Caddy itself would take almost anything; we won't).
+_AUTH_USER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 
 
 def _stack_or_404(request, stack_id):
@@ -144,21 +165,38 @@ def _edge_state(request, host) -> dict:
 
 
 
+def _cert_name(domain) -> str:
+    """The name a certificate for this route is issued under — a wildcard row
+    is served by its ``*.`` form, which is also what Caddy lists."""
+    return f"*.{domain.hostname}" if domain.wildcard else domain.hostname
+
+
 def _domain_row(domain, host, certs: set[str], enabled: bool) -> dict:
     if not enabled:
         cert_state = "off"
-    elif domain.hostname in certs:
+    elif _cert_name(domain) in certs:
         cert_state = "issued"
-    elif domain.dns_ok is False:
+    elif domain.tls_mode == StackDomain.TlsMode.HTTP01 and domain.dns_ok is False:
+        # Only HTTP-01 is gated on the A record; DNS-01 answers at the
+        # provider and internal CA names may never resolve publicly.
         cert_state = "dns"
     elif not domain.https:
         cert_state = "none"
     else:
         cert_state = "pending"
+    dns_provider = domain.dns_credential.provider if domain.dns_credential_id else ""
     return {
         "id": str(domain.id), "service": domain.service, "port": domain.port,
         "hostname": domain.hostname, "path_prefix": domain.path_prefix,
         "https": domain.https, "redirect_http": domain.redirect_http,
+        "tls_mode": domain.tls_mode, "wildcard": domain.wildcard,
+        "dns_provider": dns_provider,
+        "needs_edge_image": (dns_provider
+                             if dns_provider and not edge.image_has_dns_provider(dns_provider)
+                             else ""),
+        "basic_auth_usernames": [u["username"] for u in domain.basic_auth_users],
+        "ip_allowlist": domain.ip_allowlist, "headers": domain.headers,
+        "max_body_bytes": domain.max_body_bytes,
         "dns_ok": domain.dns_ok, "cert_state": cert_state,
         "last_error": domain.last_error,
         "dns_hint": edge.dns_hint(host, domain.hostname),
@@ -197,9 +235,10 @@ def domains(request, stack_id):
         return Response(status=status.HTTP_404_NOT_FOUND)
     host = stack.host
     edge_stack = _edge_stack(host)
-    rows = StackDomain.objects.filter(stack=stack).select_related("stack")
+    rows = StackDomain.objects.filter(stack=stack).select_related("stack", "dns_credential")
     if request.method == "GET":
-        all_rows = list(StackDomain.objects.filter(stack__host=host).select_related("stack"))
+        all_rows = list(StackDomain.objects.filter(stack__host=host)
+                        .select_related("stack", "dns_credential"))
         _refresh_dns(host, all_rows)
         err = edge.edge_last_error(host)
         for d in all_rows:
@@ -223,6 +262,46 @@ def domains(request, stack_id):
     except (TypeError, ValueError):
         return Response({"detail": "port must be a number"},
                         status=status.HTTP_400_BAD_REQUEST)
+    try:
+        max_body_bytes = int(request.data.get("max_body_bytes") or 0)
+    except (TypeError, ValueError):
+        return Response({"detail": "max_body_bytes must be a number of bytes"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    tls_mode = str(request.data.get("tls_mode") or "http01")
+    credential = None
+    if cred_id := str(request.data.get("dns_credential") or "").strip():
+        try:
+            credential = DnsProviderCredential.objects.filter(pk=cred_id).first()
+        except ValidationError:
+            credential = None
+        # Using a credential writes its token onto this host, where the
+        # host's own admins can read it: allow only a credential this user
+        # could edit, and only one that is install-wide or from the host's
+        # own site. Anything else answers as if it did not exist.
+        if credential is not None and (
+                scoping.write_denied(request.user, credential) is not None
+                or credential.site_id not in (None, scoping.row_site_id(host))):
+            credential = None
+    if tls_mode == StackDomain.TlsMode.DNS01:
+        # Writing the token env file is agent-side; without edge_dns the
+        # route would render an issuer whose variable is never filled.
+        if "edge_dns" not in set(host.agent_features or []):
+            return Response({"detail": NEEDS_AGENT_DNS.format(hostname=host.hostname)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if credential is None:
+            return Response({"detail": "a dns01 route needs a DNS provider credential "
+                                       "from stacks/dns-credentials/"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if credential.provider == DnsProviderCredential.Provider.ROUTE53 and \
+                StackDomain.objects.filter(
+                    stack__host=host, tls_mode=StackDomain.TlsMode.DNS01,
+                    dns_credential__provider=DnsProviderCredential.Provider.ROUTE53
+                ).exclude(dns_credential=credential).exists():
+            # Both would write the same AWS_* variables into one dns.env;
+            # the later one silently renews the earlier's certificates.
+            return Response({"detail": "this host already has a route53 credential — "
+                                       "the AWS environment fits one per host"},
+                            status=status.HTTP_400_BAD_REQUEST)
     domain = StackDomain(
         stack=stack,
         service=str(request.data.get("service") or "").strip(),
@@ -231,6 +310,12 @@ def domains(request, stack_id):
         path_prefix=str(request.data.get("path_prefix") or "").strip(),
         https=bool(request.data.get("https", True)),
         redirect_http=bool(request.data.get("redirect_http", False)),
+        tls_mode=tls_mode,
+        wildcard=bool(request.data.get("wildcard", False)),
+        dns_credential=credential,
+        ip_allowlist=request.data.get("ip_allowlist") or [],
+        headers=request.data.get("headers") or {},
+        max_body_bytes=max_body_bytes,
     )
     try:
         domain.full_clean()
@@ -273,7 +358,8 @@ def _apply_routes(request, host, edge_stack):
 
     Always the whole set, never a delta: a load that drops a stale route is
     exactly as important as one that adds the new one."""
-    domains_here = StackDomain.objects.filter(stack__host=host).select_related("stack")
+    domains_here = StackDomain.objects.filter(stack__host=host).select_related(
+        "stack", "dns_credential")
     routes = [edge.route_for(d) for d in domains_here]
     # Task params stay primitive (spec language), so the config and the
     # service list travel as JSON text — the agent parses both back.
@@ -283,7 +369,128 @@ def _apply_routes(request, host, edge_stack):
         "network": edge.EDGE_NETWORK,
         "socket": edge.EDGE_ADMIN_SOCKET,
     }
+    if "edge_dns" in set(host.agent_features or []):
+        # Task params are readable by anyone who can see the task, so the
+        # tokens stay sealed behind a one-time ticket this host redeems for
+        # itself (agent_edge_dns). An empty map still goes out: it clears
+        # the env file once the last DNS-01 route is gone.
+        from datetime import timedelta
+
+        from django.utils.timezone import now
+
+        from apps.hosts.crypto import encrypt_secret
+
+        ticket = EdgeDnsTicket.objects.create(
+            host=host,
+            entries_encrypted=encrypt_secret(
+                json.dumps(edge.dns_env_entries(domains_here), sort_keys=True)),
+            expires_at=now() + timedelta(hours=EdgeDnsTicket.TTL_HOURS))
+        params["dns_ticket"] = str(ticket.id)
+        params["edge"] = json.dumps({"working_dir": edge.EDGE_WORKING_DIR,
+                                     "compose_file": edge.EDGE_COMPOSE_FILE})
     return _dispatch(
         request, edge_stack,
         [{"id": "edge", "type": "edge_apply", "params": params}],
         f"Update edge routes for {host.hostname}")
+
+
+@extend_schema(
+    request=StacksDomainAuthAddSerializer,
+    responses={201: StacksDomainAuthAddedSerializer,
+               400: StacksErrorSerializer, 401: StacksErrorSerializer},
+)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def domain_auth(request, stack_id, domain_id):
+    """Put a basic-auth gate on one route. The password is generated here and
+    returned exactly once — only its bcrypt hash is stored, and that hash is
+    what rides into the reloaded Caddy config."""
+    stack = _stack_or_404(request, stack_id)
+    if stack is None:
+        return Response(status=status.HTTP_404_NOT_FOUND)
+    domain = get_object_or_404(StackDomain, pk=domain_id, stack=stack)
+    if denied := _confirmed(request):
+        return denied
+    host = stack.host
+    edge_stack = _edge_stack(host)
+    if edge_stack is None:
+        return Response({"detail": f"enable domains on {host.hostname} first"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    username = str(request.data.get("username") or "").strip()
+    if not _AUTH_USER.match(username):
+        return Response({"detail": "username may use letters, digits and . _ @ - "
+                                   "and must start with a letter or digit"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    if any(u["username"] == username for u in domain.basic_auth_users):
+        return Response({"detail": f"{username} already guards this route — remove "
+                                   f"the user first for a new password"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    import bcrypt
+
+    password = secrets.token_urlsafe(18)
+    users = list(domain.basic_auth_users)
+    users.append({"username": username,
+                  "hash": bcrypt.hashpw(password.encode(), bcrypt.gensalt(12)).decode()})
+    domain.basic_auth_users = users
+    domain.save(update_fields=["basic_auth_users", "updated_at"])
+    task = _apply_routes(request, host, edge_stack)
+    hooks.emit("stack_domain_auth_added", stack=stack, domain=str(domain),
+               username=username, user=request.user, task=task)
+    return Response({"username": username, "password": password,
+                     "task": str(task.id), "run": str(task.run_id)},
+                    status=status.HTTP_201_CREATED)
+
+
+@extend_schema(
+    request=StacksTotpSerializer,
+    responses={200: StacksDomainAuthRemovedSerializer, 401: StacksErrorSerializer},
+)
+@api_view(["DELETE"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def domain_auth_user(request, stack_id, domain_id, username):
+    stack = _stack_or_404(request, stack_id)
+    if stack is None:
+        return Response(status=status.HTTP_404_NOT_FOUND)
+    domain = get_object_or_404(StackDomain, pk=domain_id, stack=stack)
+    if denied := _confirmed(request):
+        return denied
+    host = stack.host
+    edge_stack = _edge_stack(host)
+    kept = [u for u in domain.basic_auth_users if u["username"] != username]
+    if len(kept) == len(domain.basic_auth_users):
+        return Response(status=status.HTTP_404_NOT_FOUND)
+    domain.basic_auth_users = kept
+    domain.save(update_fields=["basic_auth_users", "updated_at"])
+    task = _apply_routes(request, host, edge_stack) if edge_stack else None
+    return Response({"username": username,
+                     "task": str(task.id) if task else "",
+                     "run": str(task.run_id) if task else ""})
+
+
+@extend_schema(request=None, responses={200: StacksAgentEdgeDnsSerializer})
+@scoping.system_view(
+    reason="agent API: the caller is a host, authenticated by its agent token"
+)
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def agent_edge_dns(request, ticket_id):
+    """The agent redeems an edge_apply's DNS ticket — once, before it
+    expires, and only for its own host."""
+    from django.utils.timezone import now
+
+    from apps.hosts.authentication import authenticate_agent
+    from apps.hosts.crypto import decrypt_secret
+
+    host, err = authenticate_agent(request)
+    if err:
+        return err
+    with transaction.atomic():
+        ticket = (EdgeDnsTicket.objects.select_for_update()
+                  .filter(pk=ticket_id, host=host).first())
+        if ticket is None or ticket.used_at is not None or ticket.expires_at <= now():
+            return Response({"detail": "ticket unknown, used or expired"},
+                            status=status.HTTP_404_NOT_FOUND)
+        ticket.used_at = now()
+        ticket.save(update_fields=["used_at"])
+        entries = json.loads(decrypt_secret(bytes(ticket.entries_encrypted)) or "{}")
+    return Response({"dns": entries})

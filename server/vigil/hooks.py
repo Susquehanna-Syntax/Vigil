@@ -61,6 +61,12 @@ KNOWN_EVENTS = frozenset({
     "edge_enabled",         # payload: host, stack, user, task
     "stack_domain_added",   # payload: stack, domain, user, task
     "stack_domain_removed",  # payload: stack, domain, user
+    # DNS-01 credentials and route basic auth (dom.2). Audit subscribes; the
+    # payloads name rows, never secrets — a revealed token is not audited by
+    # value on purpose.
+    "dns_credential_added",    # payload: credential, user
+    "dns_credential_revealed",  # payload: credential, user
+    "stack_domain_auth_added",  # payload: stack, domain, username, user, task
     # Reprovisioning (docs/reprovisioning.md §4.5). Audit subscribes to these
     # rather than reprovision importing apps_business.audits — reprovision is
     # Free, audits is Business, and the bus is the seam for exactly that.
