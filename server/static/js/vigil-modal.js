@@ -3,7 +3,8 @@
 // Owns: the behaviour every dialog and drawer shares (M12, SQSY design
 //   language): focus moves in on open, Tab stays inside, Esc closes the top
 //   one only, the page behind is inert, focus returns to whatever opened it,
-//   and a dialog opened over another makes the lower one step back.
+//   a dialog opened over another makes the lower one step back, and the header
+//   wears a colour band (data-band).
 // HTML: any .modal or .detail-panel; its scrim is the sibling whose id swaps
 //   "-modal"/"-panel" for "-overlay".
 // Depends on: vigil-utils.js (_closeFnFor). Loads straight after it.
@@ -89,6 +90,30 @@ function _focusInto(el) {
   });
 }
 
+//: The pastels a band can wear (.modal[data-band] in 17-modal-band.css).
+const _BAND_TONES = ['rose', 'lavender', 'mint', 'peach', 'sky', 'lemon', 'coral', 'teal'];
+
+//: The colour of a dialog's header: its own data-tone, else rose when its main
+//: action is destructive, else the data-tone of whatever opened it, else the
+//: page's sidebar group ("page"). A dialog opened over another gets none: one
+//: band at a time, so the colour still belongs to the dialog underneath.
+function bandTone(own, danger, lent, nested) {
+  if (nested) return '';
+  const tone = own || (danger ? 'rose' : lent);
+  return _BAND_TONES.includes(tone) ? tone : 'page';
+}
+
+function _band(el, trigger, nested) {
+  const tone = bandTone(
+    el.dataset.tone,
+    !!el.querySelector('.confirm-actions .btn-rose'),
+    trigger?.closest?.('[data-tone]')?.dataset.tone,
+    nested,
+  );
+  if (tone) el.dataset.band = tone;
+  else delete el.dataset.band;
+}
+
 //: Bring the stack in line with the DOM: drop what closed, push what opened.
 function _syncModals() {
   let changed = false;
@@ -119,6 +144,7 @@ function _syncModals() {
     }
     _modalStack.push({ el, trigger: _openerOf(el) });
     _resizableInit(el);
+    _band(el, _modalStack[_modalStack.length - 1].trigger, !!below);
     _focusInto(el);
     changed = true;
   });
@@ -165,7 +191,8 @@ new MutationObserver((records) => {
 function closeModalEl(el) {
   const fn = el.id ? _closeFnFor(el.id) : null;
   if (fn) { fn(); return; }
-  const closeBtn = el.querySelector('.modal-title .modal-close, .detail-close');
+  // Not the window buttons: Minimise and Pop out sit before Close and share its class.
+  const closeBtn = el.querySelector('.modal-title .modal-close:not(.modal-winbtn), .detail-close');
   if (closeBtn) { closeBtn.click(); return; }
   const overlay = _overlayFor(el);
   const act = overlay && overlay.dataset.act;
