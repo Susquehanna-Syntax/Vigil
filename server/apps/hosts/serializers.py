@@ -18,6 +18,8 @@ class HostSerializer(serializers.ModelSerializer):
         fields = [
             "windows_updates",
             "windows_updates_at",
+            "security_posture",
+            "security_posture_at",
             "container_engines",
             "id",
             "hostname",

@@ -20,5 +20,8 @@ it is told to).
 # back if none does, and reports the outcome as ``agent_update``.
 # device_checks (S9): this agent runs the signed device checks it is handed
 # when its own agent.yml says ``poller: true``, and reports ``check_results``.
+# security_posture (2027.1.0): this agent reports antivirus, disk encryption
+# and local administrator membership as ``security_posture`` on its check-in.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
-            "remote_sessions", "stack_build", "update_guard", "device_checks")
+            "remote_sessions", "stack_build", "update_guard", "device_checks",
+            "security_posture")
