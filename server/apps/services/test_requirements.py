@@ -173,7 +173,7 @@ class EvaluatorTests(TestCase):
         self.assertEqual(alert.severity, "critical")
         from apps.alerts.models import Alert
         from apps.alerts.tasks import _service_alert_source_key
-        self.assertEqual(alert.source_key, _service_alert_source_key(self.req, self.host))
+        self.assertEqual(alert.source_key, _service_alert_source_key(self.req.id, self.host.id))
         self.assertLessEqual(
             len(alert.source_key),
             Alert._meta.get_field("source_key").max_length)
@@ -254,6 +254,33 @@ class EvaluatorTests(TestCase):
                 self.assertEqual(alert.state, "resolved")
                 notify.assert_called_once_with(alert, event="resolved")
                 alert.delete()
+
+    def test_an_alert_a_task_raised_is_left_alone(self):
+        # A task author picks their own key, and may well pick one like ours.
+        from uuid import uuid4
+
+        from apps.alerts.models import Alert
+
+        theirs = [
+            Alert.objects.create(host=self.host, severity="warning", source_key=key,
+                                 message="theirs", metric_value=0)
+            for key in ("service:nginx", "service:", f"service:{uuid4()}",
+                        f"service:{uuid4()}:other")]
+        ours = self._page_second_service()
+        with patch("apps.alerts.tasks.dispatch_alert_notification"):
+            self.evaluate()
+        for alert in theirs:
+            alert.refresh_from_db()
+            self.assertEqual(alert.state, "firing", alert.source_key)
+        self.assertTrue(Alert.objects.filter(
+            host=self.host, message__contains=ours, state="firing").exists())
+
+    def _page_second_service(self):
+        req = ServiceRequirement.objects.create(name="caddy", grace_seconds=60)
+        _down(self.host, "caddy", 0)
+        ServiceWatchState.objects.create(
+            requirement=req, host=self.host, down_since=now() - timedelta(seconds=61))
+        return "caddy"
 
     def test_an_offline_hosts_alert_stays_open(self):
         alert = self._page()

@@ -1,6 +1,7 @@
 import logging
 import operator as op
 from datetime import timedelta
+from uuid import UUID
 
 from celery import shared_task
 from django.conf import settings
@@ -243,7 +244,7 @@ def _evaluate_alert_rules():
     return f"Evaluated {rules.count()} rules × {online_hosts.count()} hosts: {fired} fired, {resolved} resolved"
 
 
-def _service_alert_source_key(req, host) -> str:
+def _service_alert_source_key(req_id, host_id) -> str:
     """The alert's dedup key: one problem, this requirement on this host.
 
     ``service:`` plus two UUIDs runs past ``Alert.source_key``, and an over-long
@@ -251,8 +252,20 @@ def _service_alert_source_key(req, host) -> str:
     requirement id sits inside the prefix and the host is a separate query
     filter, so the tail that falls off never merges two distinct episodes.
     """
-    key = f"service:{req.id}:{host.id}"
+    key = f"service:{req_id}:{host_id}"
     return key[:Alert._meta.get_field("source_key").max_length]
+
+
+def _alerted_requirement(alert):
+    """The requirement id a service alert's key names, or None when the key is
+    not one of ours. A task's raise_alert step picks its own key, and that may
+    start with ``service:`` too."""
+    try:
+        req_id = UUID(alert.source_key.split(":")[1])
+    except (IndexError, ValueError):
+        return None
+    ours = alert.source_key == _service_alert_source_key(req_id, alert.host_id)
+    return req_id if ours else None
 
 
 def _close_unwatched_service_alerts(current_time) -> int:
@@ -260,13 +273,15 @@ def _close_unwatched_service_alerts(current_time) -> int:
     was deleted or turned off, or its tags or site no longer cover the host. A
     host that is only offline or in maintenance keeps its alert."""
     closed = 0
-    covered: dict[str, set] = {}
+    covered: dict[UUID, set] = {}
     open_alerts = Alert.objects.filter(
         rule__isnull=True, source_key__startswith="service:",
         state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
     ).select_related("host")
     for alert in open_alerts:
-        req_id = alert.source_key.split(":")[1]
+        req_id = _alerted_requirement(alert)
+        if req_id is None:
+            continue
         if req_id not in covered:
             req = ServiceRequirement.objects.filter(pk=req_id, enabled=True).first()
             covered[req_id] = set(requirement_hosts(req).values_list("pk", flat=True)) if req else set()
@@ -284,7 +299,7 @@ def _close_unwatched_service_alerts(current_time) -> int:
 def _open_service_alert(req, host):
     return Alert.objects.filter(
         host=host,
-        source_key=_service_alert_source_key(req, host),
+        source_key=_service_alert_source_key(req.id, host.id),
         state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
     ).first()
 
@@ -360,7 +375,7 @@ def _evaluate_service_requirements():
                         severity=req.severity,
                         metric_value=latest.value,
                         message=f"Service {req.name} is not running on {host.hostname}",
-                        source_key=_service_alert_source_key(req, host),
+                        source_key=_service_alert_source_key(req.id, host.id),
                     )
                     fired += 1
                     logger.info("Service alert fired: %s on %s (down %.0fs)",
