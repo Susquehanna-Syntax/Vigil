@@ -38,6 +38,29 @@ class InstanceSetting(models.Model):
         return f"{self.key}={shown}"
 
 
+class SetupChecklist(models.Model):
+    """The shared first-run checklist state for the install.
+
+    A single row holds the two human decisions on the checklist: dismissal and
+    the default-rules review. They are not per-browser state: every admin sees
+    the same dismissed or reviewed answer.
+    """
+
+    dismissed_at = models.DateTimeField(null=True, blank=True)
+    reviewed_default_rules_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "setup checklist"
+
+    @classmethod
+    def load(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def __str__(self) -> str:
+        return "SetupChecklist(pk=1)"
+
+
 class BackupRun(models.Model):
     """One backup run (the phase 04b task writes these rows; the
     Settings page reads them). Install-wide: no site."""

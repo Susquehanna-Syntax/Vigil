@@ -13,7 +13,9 @@ from rest_framework.response import Response
 
 from apps.accounts import login_mfa
 from apps.accounts.views import login_view, logout_view, setup_view
+from apps.instance import first_run
 from apps.instance.config import setting
+from apps.instance.urls import first_run_urlpatterns as _instance_first_run_urls
 from apps.alerts.models import Alert
 from apps.hosts.models import Host
 from apps.hosts import views as hosts_views
@@ -106,6 +108,8 @@ def dashboard(request):
     for _h in pending_hosts:
         _h.replaces = replacement_candidate(_h)
 
+    first_run_context = first_run.card_context(request)
+
     return render(request, "dashboard.html", {
         "hosts": list(hosts),
         "host_count": hosts.count(),
@@ -115,6 +119,7 @@ def dashboard(request):
             Alert.objects.filter(state=Alert.State.FIRING), request.user, path="host__"
         ).count(),
         "pending_hosts": pending_hosts,
+        "first_run": first_run_context,
         "vigil_timezone": setting("VIGIL_TIMEZONE"),
         "vigil_time_format": setting("VIGIL_TIME_FORMAT"),
         "vigil_username": request.user.username,
@@ -171,6 +176,7 @@ urlpatterns = [
     path("api/v1/vulns/", include("apps.vulns.urls")),
     path("api/v1/accounts/", include("apps.accounts.urls")),
     path("api/v1/instance-settings/", include("apps.instance.urls")),
+    path("api/v1/instance/first-run/", include(_instance_first_run_urls)),
     path("api/v1/jackil/", include("apps.jackil.urls")),
     path("api/v1/license/", include("apps.licensing.urls")),
     path("api/v1/playbooks/", include("apps.playbooks.urls")),

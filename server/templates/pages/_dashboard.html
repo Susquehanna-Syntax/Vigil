@@ -14,6 +14,40 @@
         </button>
       </div>
 
+      {% if first_run %}
+      <section id="first-run-card" class="sp-card first-run-card fade-in d1" role="region" aria-label="{% translate "First-run checklist" %}">
+        <div class="first-run-head">
+          <div>
+            <div class="first-run-title">{% translate "First run" %}</div>
+            <div class="first-run-progress">{% blocktranslate with done=first_run.done_count total=first_run.total_count %}{{ done }} of {{ total }} done{% endblocktranslate %}</div>
+          </div>
+          <button class="btn" type="button" data-act="firstRunDismiss">{% translate "Dismiss" %}</button>
+        </div>
+        <ol class="first-run-list">
+          {% for step in first_run.steps %}
+          <li class="first-run-step{% if step.done %} is-done{% endif %}" data-step="{{ step.id }}">
+            <div class="first-run-main">
+              <div class="first-run-step-head">
+                <span class="first-run-tick" role="img" aria-label="{% translate "Done" %}">✓</span>
+                {% if step.id == "public_url" %}
+                  <span class="first-run-label">{{ step.label }}</span>
+                  <code class="first-run-copy" title="{{ step.href }}">{{ step.href }}</code>
+                  <button class="btn btn-ghost" type="button" data-act="firstRunCopy" data-a1="{{ step.href }}">{% translate "Copy" %}</button>
+                {% else %}
+                  <a class="first-run-label" href="{{ step.href }}" data-act="firstRunGo" data-a1="{{ step.id }}" data-a2="$event">{{ step.label }}</a>
+                {% endif %}
+                {% if step.id == "review_rules" and not step.done %}
+                  <button class="btn btn-ghost" type="button" data-act="firstRunReviewed">{% translate "Mark reviewed" %}</button>
+                {% endif %}
+              </div>
+              <div class="first-run-detail">{{ step.detail }}</div>
+            </div>
+          </li>
+          {% endfor %}
+        </ol>
+      </section>
+      {% endif %}
+
       {# Widget grid. Owns static/js/vigil-dashboards.js + vigil-widgets.js and #}
       {# the layout at /api/v1/dashboards/.                                    #}
       <div id="dash-root" class="dash-root fade-in d2"></div>

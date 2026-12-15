@@ -35,6 +35,7 @@ JS_TRANSLATED: list[str] = [
     "static/js/vigil-containers.js",
     "static/js/vigil-rdp.js",
     "static/js/vigil-firewall.js",
+    "static/js/vigil-first-run.js",
     "static/js/vigil-sites.js",
     "static/js/vigil-deeplink.js",
     "static/js/vigil-host-reboot.js",

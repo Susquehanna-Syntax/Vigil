@@ -465,3 +465,33 @@
 /* Maintenance windows (rc2): the tag field and its Pick… button on one line. */
 .mwf-tag-row { display: flex; align-items: center; }
 .mwf-tag-row .tag-pick-btn { margin: 0 0 0 8px; }
+
+/* ── First-run checklist ─────────────────────────────────────────────────── */
+.first-run-card { margin-bottom: 18px; }
+.first-run-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  flex-wrap: wrap; gap: 16px; margin-bottom: 14px;
+}
+.first-run-title { font-weight: 700; color: var(--text); }
+.first-run-progress { margin-top: 3px; font-size: 12px; color: var(--text-2); }
+.first-run-list {
+  margin: 0; padding: 0; list-style: none;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.first-run-step-head {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.first-run-label {
+  font-weight: 700; color: var(--text); text-decoration: none;
+}
+a.first-run-label:hover { color: var(--sky-ink); text-decoration: underline; }
+.first-run-copy {
+  max-width: min(520px, 100%); overflow-wrap: anywhere;
+  padding: 3px 6px; border-radius: var(--r-sm);
+  background: var(--s2); color: var(--text-2); font-size: 12px;
+}
+.first-run-detail { margin-top: 4px; font-size: 12px; color: var(--text-2); }
+/* Done reads from the tick, not from fading the text below readable contrast. */
+.first-run-tick { display: none; color: var(--mint-ink); font-weight: 700; }
+.first-run-step.is-done .first-run-tick { display: inline; }
+.first-run-step.is-done .first-run-label { color: var(--text-2); font-weight: 500; }
