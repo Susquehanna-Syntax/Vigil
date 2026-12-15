@@ -30,6 +30,7 @@ urlpatterns = [
     # Before any <uuid:host_id>/ path: "topology/" must not be swallowed by
     # the host-detail route, whose converter would reject it with a 404.
     path("topology/", topology.topology, name="host-topology"),
+    path("bulk-approve/", views.host_bulk_approve, name="host-bulk-approve"),
     path("<uuid:host_id>/firewall/", views.host_firewall, name="host-firewall"),
     path("<uuid:host_id>/firewall/refresh/", views.host_firewall_refresh,
          name="host-firewall-refresh"),

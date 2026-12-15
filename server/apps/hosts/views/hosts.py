@@ -19,6 +19,8 @@ from ..api_schema import (
     HostsAdSyncInlineSerializer,
     HostsAdSyncQueuedSerializer,
     HostsAgentVersionsSerializer,
+    HostsBulkApproveResultSerializer,
+    HostsBulkApproveSerializer,
     HostsDeletedSerializer,
     HostsDependsOnWriteSerializer,
     HostsDeviceCheckInterfaceSeriesSerializer,
@@ -969,6 +971,33 @@ def host_update_agent(request, host_id):
     return Response({"status": "queued", "task_id": str(task.id)}, status=status.HTTP_201_CREATED)
 
 
+def _approve_host(request, host, approved_by):
+    """Bring a pending host online: replacement adoption, duplicate sweep,
+    the host_approved hook.
+
+    Single approve and bulk approve share this, and so does an auto-approve
+    enrollment key (issue #99): fleet onboarding must not diverge from
+    clicking Approve.
+    """
+    candidate = replacement_candidate(host)
+    if candidate is not None:
+        host = adopt_enrolment(host, candidate)
+    else:
+        host.status = Host.Status.ONLINE
+        host.save()
+
+    if host.machine_id:
+        Host.objects.filter(
+            machine_id=host.machine_id, status=Host.Status.PENDING
+        ).exclude(pk=host.pk).delete()
+
+    # Extension seam: Pro playbooks auto-dispatch on this event; Enterprise
+    # audit logs record the approval. No-op in Community. See vigil/hooks.py.
+    from vigil.hooks import emit
+    emit("host_approved", host=host, approved_by=approved_by)
+    return host
+
+
 @extend_schema(request=HostsTotpSerializer,
                responses={200: HostsHostSerializer,
                           401: HostsErrorSerializer,
@@ -998,24 +1027,63 @@ def host_approve(request, host_id):
     if error:
         return Response({"error": error}, status=status.HTTP_401_UNAUTHORIZED)
 
-    candidate = replacement_candidate(host)
-    if candidate is not None:
-        host = adopt_enrolment(host, candidate)
-    else:
-        host.status = Host.Status.ONLINE
-        host.save()
-
-    if host.machine_id:
-        Host.objects.filter(
-            machine_id=host.machine_id, status=Host.Status.PENDING
-        ).exclude(pk=host.pk).delete()
-
-    # Extension seam: Pro playbooks auto-dispatch on this event; Enterprise
-    # audit logs record the approval. No-op in Community. See vigil/hooks.py.
-    from vigil.hooks import emit
-    emit("host_approved", host=host, approved_by=request.user)
-
+    host = _approve_host(request, host, approved_by=request.user)
     return Response(HostSerializer(host).data)
+
+
+#: Bulk approve is one TOTP check for a fleet install's whole queue; the
+#: cap keeps a single gated action inside one request's working set.
+_BULK_APPROVE_MAX = 500
+
+
+@extend_schema(request=HostsBulkApproveSerializer,
+               responses={200: HostsBulkApproveResultSerializer,
+                          400: HostsErrorSerializer,
+                          401: HostsErrorSerializer,
+                          403: HostsErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+def host_bulk_approve(request):
+    """Approve up to 500 pending hosts with one TOTP check (issue #99).
+
+    The gate is the same single-host gate — an approved host is immediately
+    eligible for signed tasks — applied once for the batch. Hosts that are
+    not there (gone, not visible to you, no longer pending) are skipped and
+    named in the answer; a wrong or missing code approves nothing.
+    """
+    from uuid import UUID
+
+    from apps.accounts.totp import require_totp_confirmation
+
+    raw_ids = request.data.get("host_ids")
+    if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= _BULK_APPROVE_MAX:
+        return Response({"error": "host_ids must be a list of 1-500 host ids"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    host_ids = []
+    for entry in raw_ids:
+        try:
+            host_ids.append(UUID(str(entry)))
+        except (ValueError, TypeError):
+            return Response({"error": "host_ids must be host ids"},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+    error = require_totp_confirmation(
+        request.user, {"totp": request.data.get("totp_code")})
+    if error:
+        return Response({"error": error}, status=status.HTTP_401_UNAUTHORIZED)
+
+    approved, skipped = [], []
+    for host_id in host_ids:
+        host, denied = scoping.host_or_404(request, host_id)
+        if denied is not None:
+            skipped.append({"id": str(host_id), "reason": "not found or not visible"})
+            continue
+        if host.status != Host.Status.PENDING:
+            skipped.append({"id": str(host.id), "reason": "not pending"})
+            continue
+        host = _approve_host(request, host, approved_by=request.user)
+        approved.append({"id": str(host.id), "hostname": host.hostname})
+    return Response({"approved": approved, "skipped": skipped})
 
 
 @extend_schema(request=None,

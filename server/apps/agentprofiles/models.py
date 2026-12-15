@@ -93,3 +93,44 @@ class EnrollConfig(models.Model):
 
     def __str__(self):
         return f"enroll-config {str(self.id)[:8]}"
+
+
+class EnrollmentKey(models.Model):
+    """A reusable enrollment credential (issue #99).
+
+    Where ``EnrollConfig`` is a one-time offer of a rendered agent.yml, an
+    enrollment key is the standing permission for many hosts to register:
+    one key, up to ``max_uses`` hosts, optionally auto-approved. Only the
+    SHA-256 of the plaintext is stored (same hashing as ``EnrollConfig``),
+    so a database read never yields a usable key, and each registration
+    claims a use with a conditional UPDATE whose rowcount is the lock.
+
+    ``site_id`` is a plain UUID — Community never joins a Business table
+    (see ``AgentProfile.site_id``) — and is only ever set when the sites
+    feature is licensed.
+    """
+
+    objects = SiteScopedManager(field="site_id")
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120)
+    token_hash = models.CharField(max_length=64, unique=True)
+    site_id = models.UUIDField(null=True, blank=True)
+    #: OFF by default for every key: skipping the approval queue is an
+    #: explicit per-key decision, never an inherited or implied one.
+    auto_approve = models.BooleanField(default=False)
+    #: Null means unlimited uses; otherwise the key dies at this many hosts.
+    max_uses = models.PositiveIntegerField(null=True, blank=True)
+    uses = models.PositiveIntegerField(default=0)
+    #: Null means the key does not expire; revoked_at ends it either way.
+    expires_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(django_settings.AUTH_USER_MODEL, null=True,
+                                   on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]  # noqa: RUF012
+
+    def __str__(self):
+        return f"enrollment-key {self.name}"

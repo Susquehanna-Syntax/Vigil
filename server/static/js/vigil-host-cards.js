@@ -648,6 +648,53 @@ async function rejectHost(hostId, btn) {
   }
 }
 
+/* ── Bulk approval — checkbox selection, one TOTP for the whole batch ──── */
+function _enrollPicks() {
+  return [...document.querySelectorAll('.enroll-pick')];
+}
+
+function syncEnrollBulkBar() {
+  const boxes = _enrollPicks();
+  const picked = boxes.filter((b) => b.checked);
+  const btn = document.getElementById('enroll-approve-selected');
+  if (btn) btn.disabled = picked.length === 0;
+  const all = document.getElementById('enroll-select-all');
+  if (all) {
+    all.checked = picked.length > 0 && picked.length === boxes.length;
+    all.indeterminate = picked.length > 0 && picked.length < boxes.length;
+  }
+}
+
+function selectAllEnrollPicks(checked) {
+  _enrollPicks().forEach((b) => { b.checked = !!checked; });
+  syncEnrollBulkBar();
+}
+
+async function approveSelectedHosts(btn) {
+  const ids = _enrollPicks().filter((b) => b.checked).map((b) => b.dataset.hostId);
+  if (!ids.length) return;
+  const totp = await totpPrompt(t('Approve {count} hosts.', { count: String(ids.length) }));
+  if (!totp) return;
+  try {
+    btn.disabled = true;
+    const res = await apiJson('/api/v1/hosts/bulk-approve/', {
+      method: 'POST',
+      body: JSON.stringify({ host_ids: ids, totp_code: totp }),
+    });
+    const approved = (res.approved || []).length;
+    const skipped = (res.skipped || []).length;
+    showToast(skipped
+      ? t('Approved {approved}, skipped {skipped}.', { approved: String(approved), skipped: String(skipped) })
+      : t('Approved {approved} hosts.', { approved: String(approved) }),
+      skipped ? 'error' : 'success');
+    document.querySelectorAll('.enroll-card').forEach((c) => { c.style.opacity = '0.4'; });
+    setTimeout(() => location.reload(), 800);
+  } catch (e) {
+    showToast(t('Failed: {message}', { message: e.message }), 'error');
+    btn.disabled = !_enrollPicks().some((b) => b.checked);
+  }
+}
+
 async function deleteHost(hostId, hostname, btn) {
   if (!hostId) return;
   // Two-step confirm: first click arms, second click fires.

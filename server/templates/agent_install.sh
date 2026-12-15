@@ -111,6 +111,12 @@ if [ -n "${VIGIL_TOKEN:-}" ] && ! printf '%s' "$VIGIL_TOKEN" | grep -Eq '^[A-Za-
   exit 1
 fi
 
+# The enrollment key lands in agent.yml and in a sed replacement too.
+if [ -n "${VIGIL_ENROLL_KEY:-}" ] && ! printf '%s' "$VIGIL_ENROLL_KEY" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'; then
+  echo "ERROR: VIGIL_ENROLL_KEY must be 16-128 letters, digits, '-' or '_'." >&2
+  exit 1
+fi
+
 # A config the unprivileged service account could write is not trusted at all
 # (SEC-3). Monitor-mode installs used to hand agent.yml to vigil-agent, and
 # everything in it (server_url, mode, allowlist, paths) would otherwise flow
@@ -285,6 +291,16 @@ if [ -n "${VIGIL_CONFIG_TOKEN:-}" ]; then
   P_SERVER="$(sed -n 's/^server_url:[[:space:]]*//p' "$CONF_DIR"/agent.yml | head -1 | tr -d '"'"'"' ')"
   P_FALLBACKS="$(awk '/^fallback_urls:/{f=1;next} /^[^ -]/{f=0} f&&/^[ ]*- /{n++} END{print n+0}' "$CONF_DIR"/agent.yml)"
   echo "Profile applied: mode ${CFG_MODE}, checks in with ${P_SERVER}, ${P_FALLBACKS} fallback address(es)."
+fi
+
+# Reusable enrollment key (issue #99): the agent sends it with its
+# registration, so a fleet installs with one standing key.
+if [ -n "${VIGIL_ENROLL_KEY:-}" ]; then
+  if grep -q '^enroll_key:' $CONF_DIR/agent.yml; then
+    sed -i.bak "s|^enroll_key:.*|enroll_key: \"${VIGIL_ENROLL_KEY}\"|" $CONF_DIR/agent.yml && rm -f $CONF_DIR/agent.yml.bak
+  else
+    printf 'enroll_key: "%s"\n' "$VIGIL_ENROLL_KEY" >> $CONF_DIR/agent.yml
+  fi
 fi
 
 # ── Service installation ────────────────────────────────────────────────────

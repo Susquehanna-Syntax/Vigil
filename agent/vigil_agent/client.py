@@ -42,6 +42,10 @@ def register(config: AgentConfig) -> dict:
     }
     if config.tags:
         payload["tags"] = list(config.tags)
+    # Additive (issue #99): sent only when the config carries a key, so an
+    # agent without one registers exactly as before, against an old server too.
+    if config.enroll_key:
+        payload["enroll_key"] = config.enroll_key
     url = f"{config.server_url}/api/v1/register"
     resp = requests.post(url, json=payload, timeout=_TIMEOUT)
     resp.raise_for_status()
