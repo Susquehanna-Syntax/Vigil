@@ -926,7 +926,7 @@ async function enableEdgeDomains() {
 
 async function addStackDomain() {
   if (!stackEd.stack) return;
-  const service = _stedEl('sdom-service').value;
+  const service = /** @type {HTMLSelectElement} */ (_stedEl('sdom-service')).value;
   const port = parseInt(/** @type {HTMLInputElement} */ (_stedEl('sdom-port')).value, 10);
   const hostname = /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value.trim();
   const pathPrefix = /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value.trim();
@@ -980,7 +980,7 @@ function _sdomReset(editing) {
   /** @type {HTMLElement} */ (_stedEl('sted-domains-tab')).hidden = !editing;
   const domainsPane = _stedEl('sted-pane-domains');
   if (!editing && domainsPane.classList.contains('active')) {
-    document.querySelector('.sted [data-tab="sted-pane-compose"]').click();
+    /** @type {HTMLElement} */ (document.querySelector('.sted [data-tab="sted-pane-compose"]')).click();
   }
 }
 
