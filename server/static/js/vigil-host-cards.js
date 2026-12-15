@@ -649,16 +649,17 @@ async function rejectHost(hostId, btn) {
 }
 
 /* ── Bulk approval — checkbox selection, one TOTP for the whole batch ──── */
+/** @returns {HTMLInputElement[]} */
 function _enrollPicks() {
-  return [...document.querySelectorAll('.enroll-pick')];
+  return [.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('.enroll-pick'))];
 }
 
 function syncEnrollBulkBar() {
   const boxes = _enrollPicks();
   const picked = boxes.filter((b) => b.checked);
-  const btn = document.getElementById('enroll-approve-selected');
+  const btn = /** @type {HTMLButtonElement} */ (document.getElementById('enroll-approve-selected'));
   if (btn) btn.disabled = picked.length === 0;
-  const all = document.getElementById('enroll-select-all');
+  const all = /** @type {HTMLInputElement} */ (document.getElementById('enroll-select-all'));
   if (all) {
     all.checked = picked.length > 0 && picked.length === boxes.length;
     all.indeterminate = picked.length > 0 && picked.length < boxes.length;
@@ -687,7 +688,7 @@ async function approveSelectedHosts(btn) {
       ? t('Approved {approved}, skipped {skipped}.', { approved: String(approved), skipped: String(skipped) })
       : t('Approved {approved} hosts.', { approved: String(approved) }),
       skipped ? 'error' : 'success');
-    document.querySelectorAll('.enroll-card').forEach((c) => { c.style.opacity = '0.4'; });
+    document.querySelectorAll('.enroll-card').forEach((c) => { /** @type {HTMLElement} */ (c).style.opacity = '0.4'; });
     setTimeout(() => location.reload(), 800);
   } catch (e) {
     showToast(t('Failed: {message}', { message: e.message }), 'error');
