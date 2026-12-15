@@ -156,6 +156,52 @@ class HostsDeviceWriteSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False)
 
 
+class HostsLifecycleSerializer(serializers.Serializer):
+    """One host's asset record, as ``HostLifecycleSerializer`` renders it.
+
+    A host nobody has recorded anything for answers with the defaults."""
+
+    host = serializers.CharField()
+    serial = serializers.CharField(
+        help_text="``HostInventory.service_tag`` — what the agent reported, read "
+                  "through for display. Empty when the inventory has none, and "
+                  "never stored on the lifecycle record.")
+    purchase_date = serializers.DateField(allow_null=True)
+    warranty_end = serializers.DateField(allow_null=True)
+    warranty_provider = serializers.CharField(
+        help_text="'manual', a vendor, 'other', or empty when nothing has "
+                  "filled the warranty date yet.")
+    assigned_user = serializers.CharField()
+    state = serializers.CharField()
+    state_label = serializers.CharField(help_text="The human name of the state.")
+    notes = serializers.CharField()
+    warranty_checked_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the vendor lookup last answered — "
+                                   "always null until that lookup ships.")
+    warranty_status = serializers.CharField(
+        help_text="What the vendor lookup last said — empty until it ships.")
+    updated_at = serializers.DateTimeField(
+        allow_null=True, help_text="Null until somebody saves the record.")
+
+
+class HostsLifecycleWriteSerializer(serializers.Serializer):
+    """The PUT body. A key left out keeps the value it has; null clears a date.
+
+    ``state`` and ``warranty_provider`` are checked against their fixed lists,
+    so a name outside one is refused rather than stored."""
+
+    purchase_date = serializers.DateField(required=False, allow_null=True)
+    warranty_end = serializers.DateField(required=False, allow_null=True)
+    warranty_provider = serializers.CharField(
+        required=False, help_text="One of: manual, dell, lenovo, hp, apple, "
+                                  "framework, microsoft, other. Left empty with a "
+                                  "warranty date, it becomes manual.")
+    assigned_user = serializers.CharField(required=False)
+    state = serializers.CharField(required=False,
+                                  help_text="One of: in_stock, deployed, retiring, retired.")
+    notes = serializers.CharField(required=False)
+
+
 class HostsValidationErrorSerializer(serializers.Serializer):
     """DRF's field errors: a key per rejected field with its messages.
 

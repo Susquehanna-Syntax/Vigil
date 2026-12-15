@@ -98,6 +98,7 @@ function openHostDetail(card) {
   _renderDetailTags(d.id, (d.tags || '').split(',').filter(Boolean));
   _refreshDetailTags(d.id);
   _loadDetailDependsOn(d.id);
+  _loadDetailLifecycle(d.id);
 
   // Fetch live metrics for this host
   loadDetailMetrics(d.id);
@@ -459,6 +460,121 @@ async function saveDetailDependsOn(select) {
     showToast(t('Could not save: {message}', { message: e.message }), 'error');
   } finally {
     select.disabled = false;
+  }
+}
+
+/* ── Lifecycle (the drawer) ───────────────────────────────────────────── */
+
+// The record itself is not the agent's to report, so nothing about it arrives
+// with the card data: the drawer asks for it, and the fields stay hidden until
+// the answer is in hand.
+const _detailLifecycleState = { hostId: null };
+
+/** Field name → the element holding it. */
+const _LIFECYCLE_FIELDS = {
+  state: 'detail-lifecycle-state',
+  purchase_date: 'detail-lifecycle-purchase',
+  warranty_end: 'detail-lifecycle-warranty',
+  warranty_provider: 'detail-lifecycle-provider',
+  assigned_user: 'detail-lifecycle-owner',
+  notes: 'detail-lifecycle-notes',
+};
+
+/** @param {string} id */
+function _lifecycleField(id) {
+  return /** @type {HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|null} */ (document.getElementById(id));
+}
+
+/** @param {Record<string, any>} data */
+function _renderDetailLifecycle(data) {
+  for (const [key, id] of Object.entries(_LIFECYCLE_FIELDS)) {
+    const el = _lifecycleField(id);
+    if (el) el.value = data[key] == null ? '' : String(data[key]);
+  }
+}
+
+/** The "Saved …" line under the button; blank when nothing is recorded yet. */
+function _renderDetailLifecycleUpdated(data) {
+  const stamp = document.getElementById('detail-lifecycle-updated');
+  if (!stamp) return;
+  stamp.textContent = data && data.updated_at
+    ? t('Updated {when}', { when: timeAgo(data.updated_at) })
+    : '';
+}
+
+/** The inventory's serial, labelled as such: the card cannot edit it, so an
+ *  operator who finds it blank is sent to the inventory rather than to this box. */
+function _renderDetailLifecycleSerial(text, missing = false) {
+  const el = document.getElementById('detail-lifecycle-serial');
+  if (!el) return;
+  if (!text) {
+    el.textContent = missing ? t('no serial in inventory') : '';
+    return;
+  }
+  el.innerHTML = `<span class="detail-lifecycle-serial-label">${escHtml(t('Serial (from inventory)'))}</span>`
+    + `<span class="detail-lifecycle-serial-value">${escHtml(text)}</span>`;
+}
+
+async function _loadDetailLifecycle(hostId) {
+  _detailLifecycleState.hostId = hostId;
+  const fields = document.getElementById('detail-lifecycle-fields');
+  const save = /** @type {HTMLButtonElement|null} */ (document.getElementById('detail-lifecycle-save'));
+  if (!fields) return;
+  // The previous host's serial and notes never stay on screen while this one
+  // loads, and a save cannot be aimed at the host the drawer left.
+  _renderDetailLifecycleSerial('');
+  _renderDetailLifecycleUpdated(null);
+  fields.hidden = true;
+  if (save) save.disabled = true;
+  let data;
+  try {
+    data = await apiJson(`/api/v1/hosts/${hostId}/lifecycle/`);
+  } catch (e) {
+    if (_detailLifecycleState.hostId === hostId) {
+      const serial = document.getElementById('detail-lifecycle-serial');
+      if (serial) serial.textContent = t('Could not load the lifecycle record');
+    }
+    return;
+  }
+  if (_detailLifecycleState.hostId !== hostId) return;
+  // The serial is the inventory's, read-only here: an operator who finds it
+  // blank goes to the inventory, not to this card.
+  _renderDetailLifecycleSerial(data.serial ? String(data.serial) : '', !data.serial);
+  _renderDetailLifecycle(data);
+  _renderDetailLifecycleUpdated(data);
+  fields.hidden = false;
+  if (save) save.disabled = false;
+}
+
+async function saveDetailLifecycle() {
+  const hostId = _detailLifecycleState.hostId;
+  if (!hostId) return;
+  /** @type {Record<string, any>} */
+  const body = {};
+  for (const [key, id] of Object.entries(_LIFECYCLE_FIELDS)) {
+    const el = _lifecycleField(id);
+    if (!el) continue;
+    // An emptied date box means "not recorded", which the endpoint reads as
+    // null; an empty string there would be a date that is not one.
+    body[key] = (el.type === 'date' && el.value === '') ? null : el.value;
+  }
+  const save = /** @type {HTMLButtonElement|null} */ (document.getElementById('detail-lifecycle-save'));
+  if (save) save.disabled = true;
+  try {
+    const data = await apiJson(`/api/v1/hosts/${hostId}/lifecycle/`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+    showToast(t('Lifecycle saved'), 'success');
+    // The drawer may be showing another host by now; this answer is not its.
+    if (_detailLifecycleState.hostId !== hostId) return;
+    _renderDetailLifecycle(data);
+    _renderDetailLifecycleUpdated(data);
+  } catch (e) {
+    // What was typed stays in the boxes, so it can be put right and sent again.
+    showToast(t('Could not save: {message}', { message: e.message }), 'error');
+  } finally {
+    if (save && _detailLifecycleState.hostId === hostId) save.disabled = false;
   }
 }
 
@@ -1135,3 +1251,4 @@ function deleteHostFromDetailPanel(btn) {
 }
 
 document.getElementById('detail-depends-on')?.addEventListener('change', (e) => saveDetailDependsOn(/** @type {HTMLSelectElement} */ (e.target)));
+document.getElementById('detail-lifecycle-save')?.addEventListener('click', () => saveDetailLifecycle());

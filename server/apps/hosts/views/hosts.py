@@ -30,6 +30,8 @@ from ..api_schema import (
     HostsDeviceWriteSerializer,
     HostsErrorSerializer,
     HostsHostSerializer,
+    HostsLifecycleSerializer,
+    HostsLifecycleWriteSerializer,
     HostsTagsWriteSerializer,
     HostsTaskQueuedSerializer,
     HostsTotpSerializer,
@@ -40,7 +42,7 @@ from apps.alerts.tasks import _is_older, _version_key
 from ..crypto import encrypt_secret
 from ..device_checks import (DEFAULT_SSH_INTERVAL, MIN_SSH_INTERVAL, device_states, ssh_private_key,
                              stored_v3_passwords, validate_interval, validate_params)
-from ..models import DeviceCheck, Host
+from ..models import DeviceCheck, Host, HostLifecycle
 from ._common import *  # noqa: F401,F403
 
 
@@ -814,6 +816,47 @@ def host_tags(request, host_id):
         host.save(update_fields=["tags", "updated_at"])
     return Response(HostSerializer(host, context={
         "host_sites": scoping.sites_for_hosts([host.id])}).data)
+
+
+@extend_schema(methods=["GET"], responses={200: HostsLifecycleSerializer,
+                                           404: HostsErrorSerializer})
+@extend_schema(methods=["PUT"], request=HostsLifecycleWriteSerializer,
+               responses={200: HostsLifecycleSerializer,
+                          400: HostsValidationErrorSerializer,
+                          403: HostsErrorSerializer,
+                          404: HostsErrorSerializer})
+@api_view(["GET", "PUT"])
+@permission_classes([IsAuthenticated])
+def host_lifecycle(request, host_id):
+    """The asset record of an agent host: purchased, covered until, whose, and
+    how far through its life. Nothing the agent reports can fill these, so the
+    console holds them. A host nobody has recorded anything for answers with
+    the defaults; the row is made by the first save.
+
+    The PUT is partial by intent: the card sends the fields an operator
+    touched, and a key left out keeps what it was. Absent is not "clear" —
+    clearing a date says so with null."""
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    if request.method == "PUT":
+        # The bar for retagging a host (host_tags): the warranty date drives
+        # the refresh plan, so deciding when a machine is due is a fleet call,
+        # not a note.
+        if not can(request.user, scoping.scope_of(host), "hosts", "edit"):
+            return Response({"error": "Not permitted"}, status=status.HTTP_403_FORBIDDEN)
+        # get_or_create: two first saves at once must not turn one into a 500.
+        lifecycle, _ = HostLifecycle.objects.get_or_create(host=host)
+        serializer = HostLifecycleSerializer(lifecycle, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        fields = serializer.validated_data
+        if fields.get("warranty_end") and not fields.get(
+                "warranty_provider", lifecycle.warranty_provider):
+            fields["warranty_provider"] = HostLifecycle.Provider.MANUAL
+        serializer.save()
+        return Response(serializer.data)
+    lifecycle = HostLifecycle.objects.filter(host=host).first() or HostLifecycle(host=host)
+    return Response(HostLifecycleSerializer(lifecycle).data)
 
 
 @extend_schema(request=HostsDependsOnWriteSerializer,

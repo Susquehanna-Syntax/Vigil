@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import DockerContainer, Host, HostInventory, UnmanagedDevice
+from .models import DockerContainer, Host, HostInventory, HostLifecycle, UnmanagedDevice
 
 
 class HostSerializer(serializers.ModelSerializer):
@@ -104,6 +104,44 @@ class HostInventorySerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
+
+
+class HostLifecycleSerializer(serializers.ModelSerializer):
+    """The asset record of an agent host.
+
+    ``serial`` is the inventory's service tag, read through for display: the
+    lifecycle keeps no copy of it, so the card cannot disagree with what the
+    agent reported."""
+
+    serial = serializers.SerializerMethodField()
+    state_label = serializers.CharField(source="get_state_display", read_only=True)
+
+    class Meta:
+        model = HostLifecycle
+        fields = [
+            "host",
+            "serial",
+            "purchase_date",
+            "warranty_end",
+            "warranty_provider",
+            "assigned_user",
+            "state",
+            "state_label",
+            "notes",
+            "warranty_checked_at",
+            "warranty_status",
+            "updated_at",
+        ]
+        # What the vendor lookup (later) and the inventory own is not this
+        # endpoint's to write.
+        read_only_fields = ["host", "warranty_checked_at", "warranty_status", "updated_at"]
+
+    def get_serial(self, obj) -> str:
+        # Through the host's own one-to-one rather than HostInventory.objects:
+        # a host with no inventory row has no serial, and reading it this way
+        # does not start a query in the inventory module's scope.
+        inv = getattr(obj.host, "inventory", None)
+        return inv.service_tag if inv is not None else ""
 
 
 class DockerContainerSerializer(serializers.ModelSerializer):
