@@ -118,3 +118,38 @@ class ApproveSiteTests(TestCase):
                 "machine_id": "m-3", "enroll_key": raw}, format="json")
         self.assertEqual(resp.json()["status"], Host.Status.ONLINE)
         self.assertEqual(self._status(lab), Host.Status.PENDING)
+
+    def test_the_record_checked_is_the_record_replaced(self):
+        # A waiting agent can register again and change its machine_id while
+        # the approval is under way; what is replaced is checked at that point.
+        from unittest import mock
+
+        known = self._host("db", self.lab, "m-1", Host.Status.ONLINE)
+        claim = self._host("claim", self.west, "m-other")
+
+        def change_id(user, payload):
+            Host.objects.unscoped(reason="test").filter(pk=claim.pk).update(
+                machine_id="m-1")
+
+        with mock.patch("apps.accounts.totp.require_totp_confirmation",
+                        side_effect=change_id):
+            resp = self._approve(claim)
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertEqual(self._status(claim), Host.Status.PENDING)
+        row = Host.objects.unscoped(reason="test").get(pk=known.pk)
+        self.assertEqual(row.agent_token, hash_agent_token("db".ljust(24, "x")))
+
+    def test_a_host_decided_meanwhile_is_not_approved_again(self):
+        from unittest import mock
+
+        claim = self._host("claim", self.west)
+
+        def rejected(user, payload):
+            Host.objects.unscoped(reason="test").filter(pk=claim.pk).update(
+                status=Host.Status.REJECTED)
+
+        with mock.patch("apps.accounts.totp.require_totp_confirmation",
+                        side_effect=rejected):
+            resp = self._approve(claim)
+        self.assertEqual(resp.status_code, 404, resp.content)
+        self.assertEqual(self._status(claim), Host.Status.REJECTED)

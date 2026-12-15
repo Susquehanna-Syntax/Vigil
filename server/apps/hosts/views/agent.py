@@ -260,14 +260,9 @@ def register(request):
             host.tags = _normalize_tags(host.tags + [f"key:{enrollment_key.name}"])
             host.save(update_fields=["tags"])
         if enrollment_key.auto_approve:
-            # Fleet installs skip the queue, but not the approve path. The
-            # one thing a key may not do is replace a host that is already
-            # approved: machine_id is the caller's own claim, so adopting that
-            # record waits in the queue for a person.
-            from ..enrollment import replacement_candidate
+            # Fleet installs skip the queue, but not the approve path.
             from .hosts import _approve_host
-            if replacement_candidate(host) is None:
-                host = _approve_host(request, host, approved_by=None)
+            host, _ = _approve_host(request, host, approved_by=None)
 
     return Response(
         {"id": str(host.id), "status": host.status},

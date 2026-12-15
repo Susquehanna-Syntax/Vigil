@@ -980,17 +980,11 @@ def _decision_denied(user, host):
     return scoping.write_denied(user, host, "hosts", "approve")
 
 
-def _approval_denied(user, host):
-    """None when *user* may approve *host*, else the response.
-
-    Approving a machine the install already knows moves that machine's record
-    onto the new credentials, so it takes authority over that record as well.
-    The answer does not say where the record is.
-    """
-    if denied := _decision_denied(user, host):
-        return denied
-    known = replacement_candidate(host)
-    if known is not None and scoping.write_denied(user, known, "hosts", "approve"):
+def _replace_denied(user, known):
+    """None when *user* may move the approved record *known* onto a newly
+    enrolled machine's credentials, else the response. It does not say where
+    the record is."""
+    if scoping.write_denied(user, known, "hosts", "approve"):
         return Response(
             {"error": "An administrator of the whole install must approve this host."},
             status=status.HTTP_403_FORBIDDEN)
@@ -1007,33 +1001,51 @@ def _may_sweep(host, duplicate, approved_by) -> bool:
 
 def _approve_host(request, host, approved_by):
     """Bring a pending host online: replacement adoption, duplicate sweep,
-    the host_approved hook.
+    the host_approved hook. Returns ``(host, None)``, or ``(host, response)``
+    when the approval is refused and nothing changed.
 
     Single approve and bulk approve share this, and so does an auto-approve
-    enrollment key (issue #99): fleet onboarding must not diverge from
-    clicking Approve. Callers check _approval_denied first; a key calls this
-    only for a machine with no approved record.
-    """
-    candidate = replacement_candidate(host)
-    if candidate is not None:
-        host = adopt_enrolment(host, candidate)
-    else:
-        host.status = Host.Status.ONLINE
-        host.save()
+    enrollment key (issue #99, *approved_by* None): fleet onboarding must not
+    diverge from clicking Approve. The one thing a key may not do is replace a
+    host that is already approved: machine_id is the caller's own claim, so
+    that host stays in the queue for a person.
 
-    if host.machine_id:
-        duplicates = scoping.with_sites(Host.objects.filter(
-            machine_id=host.machine_id, status=Host.Status.PENDING,
-        ).exclude(pk=host.pk))
-        Host.objects.filter(pk__in=[
-            row.pk for row in duplicates if _may_sweep(host, row, approved_by)
-        ]).delete()
+    A waiting agent can register again at any time and change its machine_id,
+    so the rows are locked and the record that is checked is the one replaced.
+    """
+    with transaction.atomic():
+        locked = Host.objects.select_for_update(of=("self",)).filter(pk=host.pk).first()
+        if locked is None or locked.status != Host.Status.PENDING:
+            return host, Response({"error": "Host not found or not pending"},
+                                  status=status.HTTP_404_NOT_FOUND)
+        host = locked
+        if approved_by is not None and (denied := _decision_denied(approved_by, host)):
+            return host, denied
+
+        candidate = replacement_candidate(host, lock=True)
+        if candidate is not None:
+            if approved_by is None:
+                return host, None
+            if denied := _replace_denied(approved_by, candidate):
+                return host, denied
+            host = adopt_enrolment(host, candidate)
+        else:
+            host.status = Host.Status.ONLINE
+            host.save()
+
+        if host.machine_id:
+            duplicates = scoping.with_sites(Host.objects.filter(
+                machine_id=host.machine_id, status=Host.Status.PENDING,
+            ).exclude(pk=host.pk))
+            Host.objects.filter(pk__in=[
+                row.pk for row in duplicates if _may_sweep(host, row, approved_by)
+            ]).delete()
 
     # Extension seam: Pro playbooks auto-dispatch on this event; Enterprise
     # audit logs record the approval. No-op in Community. See vigil/hooks.py.
     from vigil.hooks import emit
     emit("host_approved", host=host, approved_by=approved_by)
-    return host
+    return host, None
 
 
 @extend_schema(request=HostsTotpSerializer,
@@ -1061,14 +1073,16 @@ def host_approve(request, host_id):
             status=status.HTTP_404_NOT_FOUND,
         )
 
-    if denied := _approval_denied(request.user, host):
+    if denied := _decision_denied(request.user, host):
         return denied
 
     error = require_totp_confirmation(request.user, request.data)
     if error:
         return Response({"error": error}, status=status.HTTP_401_UNAUTHORIZED)
 
-    host = _approve_host(request, host, approved_by=request.user)
+    host, denied = _approve_host(request, host, approved_by=request.user)
+    if denied:
+        return denied
     return Response(HostSerializer(host).data)
 
 
@@ -1122,11 +1136,11 @@ def host_bulk_approve(request):
         if host.status != Host.Status.PENDING:
             skipped.append({"id": str(host.id), "reason": "not pending"})
             continue
-        if denied := _approval_denied(request.user, host):
+        host, denied = _approve_host(request, host, approved_by=request.user)
+        if denied:
             skipped.append({"id": str(host.id),
                             "reason": denied.data.get("error") or denied.data["detail"]})
             continue
-        host = _approve_host(request, host, approved_by=request.user)
         approved.append({"id": str(host.id), "hostname": host.hostname})
     return Response({"approved": approved, "skipped": skipped})
 
