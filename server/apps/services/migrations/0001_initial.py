@@ -19,7 +19,7 @@ class Migration(migrations.Migration):
             name='ServiceRequirement',
             fields=[
                 ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('name', models.CharField(max_length=120, validators=[django.core.validators.RegexValidator('^[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,119}$')])),
+                ('name', models.CharField(max_length=120, validators=[django.core.validators.RegexValidator('^[A-Za-z0-9_.@](?:[A-Za-z0-9_.@$() -]{0,118}[A-Za-z0-9_.@$()-])?\\Z')])),
                 ('target_tags', models.JSONField(blank=True, default=list)),
                 ('site_id', models.UUIDField(blank=True, null=True)),
                 ('enabled', models.BooleanField(default=True)),

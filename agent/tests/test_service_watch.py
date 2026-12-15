@@ -7,15 +7,19 @@ for that loop: nothing here is written back to ``config`` or ``agent.yml``.
 """
 
 import tests._safety_net  # noqa: F401 — the guard, even when this file is run alone
+import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import psutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vigil_agent import __main__ as agent_main
 from vigil_agent import collector
+from vigil_agent.collector import services
 from vigil_agent.collector.services import collect_service_state
 from vigil_agent.config import AgentConfig
 from vigil_agent.features import FEATURES
@@ -71,7 +75,8 @@ class AdvertisedFeatureTests(unittest.TestCase):
 
     def _supported(self, **patches):
         from vigil_agent import features
-        with patch.object(features, "_systemd_running", **patches):
+        with patch.object(features.sys, "platform", "linux"), \
+             patch.object(features, "_systemd_running", **patches):
             return features.supported()
 
     def test_a_systemd_host_advertises_it(self):
@@ -81,6 +86,134 @@ class AdvertisedFeatureTests(unittest.TestCase):
         without = self._supported(return_value=False)
         self.assertNotIn("service_watch", without)
         self.assertEqual(without, [f for f in FEATURES if f != "service_watch"])
+
+    def test_windows_and_macos_advertise_it(self):
+        from vigil_agent import features
+        for platform in ("win32", "darwin"):
+            with patch.object(features.sys, "platform", platform), \
+                 patch.object(features, "_systemd_running", return_value=False):
+                self.assertIn("service_watch", features.supported(), platform)
+
+    def test_freebsd_does_not(self):
+        from vigil_agent import features
+        with patch.object(features.sys, "platform", "freebsd14"), \
+             patch.object(features, "_systemd_running", return_value=False):
+            self.assertNotIn("service_watch", features.supported())
+
+
+class WindowsServiceStateTests(unittest.TestCase):
+    """The answer comes from the Service Control Manager through psutil, which
+    only has the call on Windows; it is put there for the test."""
+
+    def _state(self, **get):
+        get = Mock(**get)
+        with patch.object(services.sys, "platform", "win32"), \
+             patch.object(services.psutil, "win_service_get", get, create=True):
+            return services._service_state("Spooler")
+
+    def _with_status(self, status):
+        return self._state(return_value=Mock(status=Mock(return_value=status)))
+
+    def test_running(self):
+        self.assertIs(self._with_status("running"), True)
+
+    def test_every_other_status_is_not_running(self):
+        for status in ("stopped", "paused", "start_pending", "stop_pending",
+                       "continue_pending", "pause_pending"):
+            self.assertIs(self._with_status(status), False, status)
+
+    def test_a_service_that_is_not_installed_is_not_running(self):
+        self.assertIs(self._state(side_effect=psutil.NoSuchProcess(None, "Spooler")), False)
+
+    def test_a_service_the_agent_may_not_read_is_unknown(self):
+        # The monitor-mode agent is not an administrator, and a few services
+        # refuse everyone else. "May not look" is not "stopped".
+        self.assertIsNone(self._state(side_effect=psutil.AccessDenied(None, "Spooler")))
+        self.assertIsNone(self._state(side_effect=OSError("RPC server unavailable")))
+
+
+def _job(state, properties="", last_exit="(never exited)", extra=""):
+    """What ``launchctl print system/<label>`` says, cut to the shape that
+    matters: the job's own keys sit one tab in, other blocks' keys deeper."""
+    return (
+        "system/com.example.backup = {\n"
+        "\tactive count = 1\n"
+        "\ttype = LaunchDaemon\n"
+        f"\tstate = {state}\n"
+        "\tresource coalition = {\n\t\tstate = active\n\t\tname = com.example.backup\n\t}\n"
+        f"\tlast exit code = {last_exit}\n"
+        f"{extra}"
+        f"\tproperties = {properties}\n"
+        "}\n")
+
+
+class LaunchdServiceStateTests(unittest.TestCase):
+    NOT_FOUND = (113, "", 'Could not find service "com.example.backup" in domain for system')
+
+    def _state(self, *answers, console_uid=0):
+        calls = []
+        answers = list(answers)
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            code, out, err = answer
+            return subprocess.CompletedProcess(argv, code, out, err)
+
+        with patch.object(services.sys, "platform", "darwin"), \
+             patch.object(services, "_console_uid", return_value=console_uid), \
+             patch.object(services.subprocess, "run", side_effect=run):
+            return services._service_state("com.example.backup"), calls
+
+    def test_running(self):
+        state, calls = self._state((0, _job("running", "keepalive | runatload"), ""))
+        self.assertIs(state, True)
+        self.assertEqual(calls, [["/bin/launchctl", "print", "system/com.example.backup"]])
+
+    def test_a_stopped_job_that_should_stay_up_is_not_running(self):
+        for properties in ("keepalive | runatload", "runatload", "keepalive"):
+            state, _ = self._state((0, _job("not running", properties), ""))
+            self.assertIs(state, False, properties)
+
+    def test_a_nested_state_is_not_the_jobs(self):
+        out = _job("not running", "keepalive").replace("state = active", "state = running")
+        self.assertIs(self._state((0, out, ""))[0], False)
+
+    def test_an_idle_on_demand_job_is_healthy(self):
+        # launchd starts it when something asks for it (sshd, for one) and lets
+        # it go again. Not running is how it is meant to look in between.
+        for last_exit in ("(never exited)", "0"):
+            state, _ = self._state((0, _job("not running", "inferred program", last_exit), ""))
+            self.assertIs(state, True, last_exit)
+
+    def test_an_on_demand_job_that_failed_is_not(self):
+        state, _ = self._state((0, _job("not running", "inferred program", "78: EX_CONFIG"), ""))
+        self.assertIs(state, False)
+        state, _ = self._state((0, _job(
+            "not running", "inferred program", "(never exited)",
+            extra="\tlast terminating signal = Segmentation fault: 11\n"), ""))
+        self.assertIs(state, False)
+
+    def test_a_job_launchd_does_not_know_is_not_running(self):
+        self.assertIs(self._state(self.NOT_FOUND)[0], False)
+
+    def test_the_signed_in_users_jobs_count_too(self):
+        # Homebrew starts its services in the user's session unless run with sudo.
+        state, calls = self._state(
+            self.NOT_FOUND, (0, _job("running", "keepalive"), ""), console_uid=501)
+        self.assertIs(state, True)
+        self.assertEqual(calls[1][2], "gui/501/com.example.backup")
+
+    def test_no_answer_is_unknown(self):
+        self.assertIsNone(self._state(OSError("no launchctl"))[0])
+        self.assertIsNone(self._state(subprocess.TimeoutExpired("launchctl", 10))[0])
+        self.assertIsNone(self._state((1, "", "Operation not permitted"))[0])
+        self.assertIsNone(self._state((0, "something else entirely", ""))[0])
+        # Not in the system domain, and the user's could not be read.
+        self.assertIsNone(self._state(
+            self.NOT_FOUND, (1, "", "Operation not permitted"), console_uid=501)[0])
 
 
 class CollectAllWiringTests(unittest.TestCase):
@@ -128,10 +261,16 @@ class ServiceWatchNameHandlingTests(unittest.TestCase):
 
     def test_malformed_entries_are_dropped(self):
         config = _config()
-        # Non-strings, a space, a shell metacharacter and an over-long name all go.
+        # Non-strings, a shell metacharacter, a path, a glob and an over-long name all go.
         self.assertEqual(agent_main._service_watch_names(
-            [{"a": 1}, "bad name", "nginx; rm -rf /", "x" * 121, "nginx"], config),
+            [{"a": 1}, "nginx; rm -rf /", "../x", "ngin*", " nginx", "nginx ", "x" * 121,
+             "nginx"], config),
             ["nginx"])
+
+    def test_windows_service_names_are_accepted(self):
+        names = ["MSSQL$SQLEXPRESS", "Sophos MCS Agent",
+                 "ScreenConnect Client (0123456789abcdef)", "Spooler"]
+        self.assertEqual(agent_main._service_watch_names(names, _config()), names)
 
     def test_a_name_never_reads_as_an_option(self):
         # systemctl would take "-Hexample.org" as "ask that machine instead".

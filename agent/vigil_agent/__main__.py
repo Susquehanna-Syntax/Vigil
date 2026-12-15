@@ -750,11 +750,16 @@ def main() -> None:
 
 
 # Service watch (#101): names the server pushes down in the check-in response.
-# Each is passed to ``systemctl is-active`` as one argv element, never through a
-# shell, but a space or metacharacter is a malformed entry rather than something
-# to run, so anything outside this set is dropped on the floor. A leading dash
-# is out too: systemctl reads "-Hsome.host" as "ask that machine instead".
-_SERVICE_NAME_RE = re.compile(r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,119}")
+# Each reaches the service manager as one argument, never through a shell, so
+# the spaces, "$" and parentheses Windows service names use are safe; anything
+# outside this set is dropped on the floor. A leading dash is out: systemctl
+# reads "-Hsome.host" as "ask that machine instead". Matches SERVICE_NAME_RE in
+# the server's apps/services/models.py.
+_SERVICE_NAME_RE = re.compile(
+    r"[A-Za-z0-9_.@](?:[A-Za-z0-9_.@$() -]{0,118}[A-Za-z0-9_.@$()-])?")
+# The local watch list holds process names; one like "Google Chrome" is not a
+# service, so these keep to the narrower set.
+_LOCAL_SERVICE_NAME_RE = re.compile(r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,119}")
 _MAX_SERVICE_WATCH = 200
 
 
@@ -771,7 +776,7 @@ def _service_watch_names(server_names, config) -> list[str]:
                 names.append(entry)
     for entry in (getattr(config, "process_watch", None) or []):
         # A process name that cannot be a service name has no state to report.
-        if (isinstance(entry, str) and _SERVICE_NAME_RE.fullmatch(entry)
+        if (isinstance(entry, str) and _LOCAL_SERVICE_NAME_RE.fullmatch(entry)
                 and entry not in names):
             names.append(entry)
     return names

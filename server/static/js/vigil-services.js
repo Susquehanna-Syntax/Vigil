@@ -4,8 +4,8 @@
          — all admin-only.
 
    A requirement names a SERVICE and the host tags (and site) it must run on.
-   The agent matches it the way check_service does — by systemd unit, never by
-   process name. A host only reports it once its agent advertises service_watch, so a
+   The agent matches it by the name its service manager uses — a systemd unit, a
+   Windows service name or a launchd label — never by process name. A host only reports it once its agent advertises service_watch, so a
    covered host whose agent has not is named as unsupported in the row, never
    shown as a silent OK. Rows reuse the relay row styles, like the maintenance
    card above. */
@@ -117,7 +117,7 @@ function openServiceForm(req) {
     <div class="form-group"><label class="form-label" for="svf-name">${escHtml(t('Service name'))}</label>
       <input type="text" class="form-control" id="svf-name" maxlength="120" autocomplete="off"
              placeholder="${escAttr(t('nginx'))}">
-      <div class="totp-sub">${escHtml(t("The systemd unit's name, not a process name. Only Linux hosts running systemd can report it."))}</div></div>
+      <div class="totp-sub">${escHtml(t("The name the system's service manager uses, not a process name: nginx on Linux (systemd), Spooler on Windows (the Service name, not the Display name), com.example.backup on macOS (launchd)."))}</div></div>
     <div class="form-group"><label class="form-label" for="svf-tags">${escHtml(t('Hosts tagged'))}</label>
       <input type="text" class="form-control" id="svf-tags" autocomplete="off"
              placeholder="${escAttr(t('web, edge'))}">

@@ -8,6 +8,7 @@ it is told to).
 
 import os
 import shutil
+import sys
 
 # signed_v2 (SEC-4): the server signs when it sent a task and to which agent,
 # and this agent refuses any task that is not signed that way.
@@ -26,7 +27,8 @@ import shutil
 # service_watch (#101): the server may push a list of service names in the
 # check-in response; this agent reports each one's state as a ``service/running``
 # point. An agent without it is simply never sent the list. The state comes from
-# systemd, so only a host running it says so (see ``supported``).
+# systemd, Windows' service manager or launchd, so a host with none of them
+# leaves it out (see ``supported``).
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "service_watch")
@@ -39,8 +41,8 @@ def _systemd_running() -> bool:
 
 def supported() -> list[str]:
     """FEATURES, less what this host cannot do. The server shows a host as
-    watched on this word, so a Windows, macOS or non-systemd host leaves
+    watched on this word, so one with no service manager we can ask leaves
     service_watch out rather than look watched and never report."""
-    if _systemd_running():
+    if sys.platform in ("win32", "darwin") or _systemd_running():
         return list(FEATURES)
     return [name for name in FEATURES if name != "service_watch"]

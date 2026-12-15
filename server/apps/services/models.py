@@ -3,9 +3,10 @@
 A requirement names a service and the hosts it must run on (by tag and site).
 The agent reports each watched service's state as a ``service/running`` point,
 and ``alerts.evaluate_service_requirements`` turns a sustained zero into a
-rule-less alert. The check matches the systemd unit's name — not a process
-name — the same way ``check_service`` does. A host without systemd does not
-advertise the feature and is listed as unsupported.
+rule-less alert. The check matches the name the host's service manager uses — a
+systemd unit, a Windows service name, a launchd label — not a process name. A
+host with none of those does not advertise the feature and is listed as
+unsupported.
 """
 
 import uuid
@@ -17,10 +18,12 @@ from apps.hosts.models import Host
 from vigil.scoping import SiteScopedManager
 
 #: The name an operator gives a service, and the agent passes to its service
-#: manager. Safe as a single argv element (no shell metacharacters, no spaces,
-#: no path separators, no leading dash to read as an option) and short enough
-#: to fit the manager's own limits.
-SERVICE_NAME_RE = r"^[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,119}$"
+#: manager. Spaces, "$" and parentheses are there for Windows ("MSSQL$SQLEXPRESS",
+#: "Sophos MCS Agent"); it is only ever one argument, never part of a command
+#: line. No path separators, no globs, no leading dash to read as an option.
+#: Matches _SERVICE_NAME_RE in the agent's __main__.py.
+SERVICE_NAME_RE = (
+    r"^[A-Za-z0-9_.@](?:[A-Za-z0-9_.@$() -]{0,118}[A-Za-z0-9_.@$()-])?\Z")
 
 
 class ServiceRequirement(models.Model):

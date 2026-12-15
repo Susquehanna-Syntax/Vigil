@@ -391,10 +391,17 @@ class AdminApiTests(TestCase):
         self.assertEqual(flags, {"new-1": True, "old-1": False})
 
     def test_a_bad_name_is_rejected(self):
-        for bad in ["has space", "bad/name", "", "-Hexample.org", "--user"]:
+        for bad in ["bad;name", "bad/name", "ngin*", "", "-Hexample.org", "--user", "x" * 121]:
             self.assertEqual(
                 self._post(self.admin, name=bad, target_tags=["web"]).status_code, 400,
                 f"{bad!r} should not be accepted")
+
+    def test_windows_service_names_are_accepted(self):
+        for name in ["MSSQL$SQLEXPRESS", "Sophos MCS Agent",
+                     "ScreenConnect Client (0123456789abcdef)"]:
+            response = self._post(self.admin, name=name, target_tags=["web"])
+            self.assertEqual(response.status_code, 201, name)
+            self.assertEqual(response.json()["name"], name)
 
     def test_a_grace_below_the_floor_is_rejected(self):
         self.assertEqual(
