@@ -6,6 +6,9 @@ pre-phase-04 agent would ignore ``relevant:`` and run the fix on every host
 it is told to).
 """
 
+import os
+import shutil
+
 # signed_v2 (SEC-4): the server signs when it sent a task and to which agent,
 # and this agent refuses any task that is not signed that way.
 # stack_source (2026.14.1): stack_deploy places a Git stack's source folder
@@ -20,5 +23,24 @@ it is told to).
 # back if none does, and reports the outcome as ``agent_update``.
 # device_checks (S9): this agent runs the signed device checks it is handed
 # when its own agent.yml says ``poller: true``, and reports ``check_results``.
+# service_watch (#101): the server may push a list of service names in the
+# check-in response; this agent reports each one's state as a ``service/running``
+# point. An agent without it is simply never sent the list. The state comes from
+# systemd, so only a host running it says so (see ``supported``).
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
-            "remote_sessions", "stack_build", "update_guard", "device_checks")
+            "remote_sessions", "stack_build", "update_guard", "device_checks",
+            "service_watch")
+
+
+def _systemd_running() -> bool:
+    """The test sd_booted(3) documents: is systemd this host's init?"""
+    return os.path.isdir("/run/systemd/system") and shutil.which("systemctl") is not None
+
+
+def supported() -> list[str]:
+    """FEATURES, less what this host cannot do. The server shows a host as
+    watched on this word, so a Windows, macOS or non-systemd host leaves
+    service_watch out rather than look watched and never report."""
+    if _systemd_running():
+        return list(FEATURES)
+    return [name for name in FEATURES if name != "service_watch"]

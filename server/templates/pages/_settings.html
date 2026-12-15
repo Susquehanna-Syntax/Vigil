@@ -533,6 +533,13 @@
         <div id="maintenance-list"><p class="muted">{% translate "Loading…" %}</p></div>
         <button class="btn btn-accent btn-sm" data-act="addMaintenance">{% translate "Add a maintenance window" %}</button>
       </div>
+      {# Logic: static/js/vigil-services.js | API: /api/v1/services/ #}
+      <div class="section-label set-label-far">{% translate "Service requirements" %}</div>
+      <div class="totp-card">
+        <p class="totp-sub">{% blocktranslate %}A service that must keep running, and the hosts that must keep it running. The check uses the systemd unit's name, never a process name. Only Linux hosts running systemd can report it; any other host is listed as unsupported, never as watched.{% endblocktranslate %}</p>
+        <div id="services-list"><p class="muted">{% translate "Loading…" %}</p></div>
+        <button class="btn btn-accent btn-sm" data-act="addService">{% translate "Add a service requirement" %}</button>
+      </div>
         </div>
         <div class="settings-pane" data-pane="email">
       <div class="section-label set-label-far">{% translate "Outgoing Mail" %}</div>

@@ -110,6 +110,7 @@ INSTALLED_APPS = [
     "apps.software",
     "apps.catalog",
     "apps.policies",
+    "apps.services",
     "apps.stacks",
     "apps.reports",
     "apps.relays",
@@ -532,6 +533,10 @@ CELERY_BEAT_SCHEDULE = {
     "evaluate-alert-rules": {
         "task": "alerts.evaluate_alert_rules",
         "schedule": 60.0,  # every 60 seconds
+    },
+    "evaluate-service-requirements": {
+        "task": "alerts.evaluate_service_requirements",
+        "schedule": 60.0,  # every 60 seconds — #101 service-not-running checks
     },
     "sweep-remote-sessions": {
         "task": "remote.sweep_stale",

@@ -290,6 +290,18 @@
 /* Maintenance window form: the seven weekday boxes, spaced so each label reads with its own box. */
 .maint-days { display: flex; flex-wrap: wrap; gap: 8px 18px; }
 
+/* Service requirements (#101): each host a requirement covers, as a chip. A
+   supported one is tinted mint like the watched-OK it means; an unsupported one
+   is grey and carries the reason in its own text, so a host that will never
+   report the service can never be skimmed as a clean, watched row. */
+.svc-hosts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.svc-host {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px;
+  background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink);
+  font-size: 0.72rem; font-weight: 600; line-height: 1.6;
+}
+.svc-host--unsupported { background: var(--s2); color: var(--text-3); font-weight: 500; }
+
 
 /* Commands and the compose snippet are set with textContent, so they keep the
    server's line breaks. */

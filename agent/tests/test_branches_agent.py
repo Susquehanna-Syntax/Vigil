@@ -313,15 +313,16 @@ class BranchFeaturesTests(unittest.TestCase):
 
     def test_features_include_branches(self):
         self.assertIn("branches", features.FEATURES)
-        self.assertEqual(features.FEATURES, ("relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks"))
+        self.assertEqual(features.FEATURES, ("relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks", "service_watch"))
 
     def test_checkin_sends_branches(self):
         resp = MagicMock()
         resp.json.return_value = {"status": "online", "tasks": []}
-        with patch.object(client.requests, "post", return_value=resp) as post:
+        with patch.object(client.requests, "post", return_value=resp) as post, \
+             patch("vigil_agent.features._systemd_running", return_value=True):
             client.checkin(self.config, {})
         payload = post.call_args.kwargs["json"]
-        self.assertEqual(payload["features"], ["relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks"])
+        self.assertEqual(payload["features"], ["relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks", "service_watch"])
 
 
 if __name__ == "__main__":
