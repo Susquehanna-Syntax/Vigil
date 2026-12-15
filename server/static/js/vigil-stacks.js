@@ -954,7 +954,7 @@ function _renderSdomCredentials() {
 /** TLS mode drives the two dependent fields: only DNS-01 has a credential to
  *  pick, and only DNS-01 or the internal CA can issue a wildcard. */
 function _sdomTlsChange() {
-  const mode = _stedEl('sdom-tls').value;
+  const mode = /** @type {HTMLSelectElement} */ (_stedEl('sdom-tls')).value;
   const credField = _stedEl('sdom-credential-field');
   if (credField) credField.hidden = mode !== 'dns01';
   const wildcard = /** @type {HTMLInputElement} */ (_stedEl('sdom-wildcard'));
@@ -986,12 +986,12 @@ async function enableEdgeDomains() {
 
 async function addStackDomain() {
   if (!stackEd.stack) return;
-  const service = _stedEl('sdom-service').value;
+  const service = /** @type {HTMLSelectElement} */ (_stedEl('sdom-service')).value;
   const port = parseInt(/** @type {HTMLInputElement} */ (_stedEl('sdom-port')).value, 10);
   const hostname = /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value.trim();
   const pathPrefix = /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value.trim();
-  const tlsMode = _stedEl('sdom-tls').value;
-  const credential = _stedEl('sdom-credential') ? _stedEl('sdom-credential').value : '';
+  const tlsMode = /** @type {HTMLSelectElement} */ (_stedEl('sdom-tls')).value;
+  const credential = _stedEl('sdom-credential') ? /** @type {HTMLSelectElement} */ (_stedEl('sdom-credential')).value : '';
   const wildcard = /** @type {HTMLInputElement} */ (_stedEl('sdom-wildcard')).checked;
   const allowlist = /** @type {HTMLInputElement} */ (_stedEl('sdom-allowlist')).value
     .split(',').map((s) => s.trim()).filter(Boolean);
@@ -1043,8 +1043,8 @@ function _sdomHeaders() {
 function _sdomResetAddForm() {
   /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value = '';
   /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value = '';
-  _stedEl('sdom-tls').value = 'http01';
-  if (_stedEl('sdom-credential')) _stedEl('sdom-credential').value = '';
+  /** @type {HTMLSelectElement} */ (_stedEl('sdom-tls')).value = 'http01';
+  if (_stedEl('sdom-credential')) /** @type {HTMLSelectElement} */ (_stedEl('sdom-credential')).value = '';
   /** @type {HTMLInputElement} */ (_stedEl('sdom-wildcard')).checked = false;
   /** @type {HTMLInputElement} */ (_stedEl('sdom-allowlist')).value = '';
   /** @type {HTMLInputElement} */ (_stedEl('sdom-maxbody')).value = '';
@@ -1119,7 +1119,7 @@ function _sdomReset(editing) {
   /** @type {HTMLElement} */ (_stedEl('sted-domains-tab')).hidden = !editing;
   const domainsPane = _stedEl('sted-pane-domains');
   if (!editing && domainsPane.classList.contains('active')) {
-    document.querySelector('.sted [data-tab="sted-pane-compose"]').click();
+    /** @type {HTMLElement} */ (document.querySelector('.sted [data-tab="sted-pane-compose"]')).click();
   }
 }
 
