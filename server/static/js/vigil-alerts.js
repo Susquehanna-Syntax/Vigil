@@ -374,7 +374,7 @@ async function openRuleForm(rule) {
       <button class="btn btn-outline btn-sm" id="arf-cancel">${escHtml(t('Cancel'))}</button>
       <button class="btn btn-mint btn-sm" id="arf-save">${escHtml(t('Save'))}</button>
     </div>`);
-  const $ = (/** @type {string} */ sel) => m.modal.querySelector(sel);
+  const $ = (/** @type {string} */ sel) => /** @type {any} */ (m.modal.querySelector(sel));
   $('#arf-title').textContent = editing ? t('Edit {name}', { name: rule.name }) : t('New alert rule');
   if (editing) {
     $('#arf-operator').value = rule.operator;
