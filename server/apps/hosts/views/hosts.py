@@ -40,6 +40,7 @@ from apps.alerts.tasks import _is_older, _version_key
 from ..crypto import encrypt_secret
 from ..device_checks import (DEFAULT_SSH_INTERVAL, MIN_SSH_INTERVAL, device_states, ssh_private_key,
                              stored_v3_passwords, validate_interval, validate_params)
+from ..hostnames import is_valid_hostname
 from ..models import DeviceCheck, Host
 from ._common import *  # noqa: F401,F403
 
@@ -1071,6 +1072,11 @@ def host_rdp(request, host_id):
     target = host.ip_address or host.hostname
     if not target:
         return Response({"error": "Host has no address"}, status=status.HTTP_400_BAD_REQUEST)
+    if not host.ip_address and not is_valid_hostname(target):
+        # Rows written before registration checked the name can still carry a
+        # hostname that would break the file's one-instruction-per-line format.
+        return Response({"error": "Host has no usable address"},
+                        status=status.HTTP_400_BAD_REQUEST)
 
     port = request.GET.get("port", "3389")
     try:

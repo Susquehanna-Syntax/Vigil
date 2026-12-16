@@ -1,3 +1,5 @@
+from apps.hosts.hostnames import safe_hostname
+
 from .base import Renderer, enrolment_script, merged_packages, password_hash
 
 
@@ -38,7 +40,7 @@ class DebianRenderer(Renderer):
             f"d-i debian-installer/locale string {p.locale}\n"
             f"d-i keyboard-configuration/xkb-keymap select {p.keyboard}\n"
             f"{network}"
-            f"d-i netcfg/get_hostname string {job.host.hostname}\n"
+            f"d-i netcfg/get_hostname string {safe_hostname(job.host)}\n"
             f"d-i time/zone string {p.timezone}\n"
             "d-i clock-setup/utc boolean true\n"
             f"d-i partman-auto/disk string {p.disk_target}\n"
