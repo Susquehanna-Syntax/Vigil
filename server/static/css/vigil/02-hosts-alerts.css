@@ -26,7 +26,10 @@
 .host-card-id-row {
   display: flex; align-items: center; gap: 10px;
 }
-.host-card-id-row .host-name { font-size: 14px; font-weight: 600; }
+/* A flex item's automatic minimum size is its content, so a name longer than the
+   card set its own floor and pushed the badge off the edge (issue #80). This is
+   what lets the ellipsis on .host-name further down this file engage. */
+.host-card-id-row .host-name { font-size: 14px; font-weight: 600; min-width: 0; }
 .host-card-id-meta { font-size: 11px; color: var(--text-3); font-family: 'IBM Plex Mono', monospace; display: flex; align-items: center; gap: 5px; }
 .host-os-logo { display: inline-flex; align-items: center; flex-shrink: 0; opacity: 0.85; }
 .host-tag-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
@@ -59,9 +62,32 @@
   padding: 3px 10px; border-radius: 20px;
   letter-spacing: 0.3px; text-transform: uppercase;
 }
+/* The card row is the narrowest place a badge appears (issue #80): with five
+   metric bars below it the card cannot grow, so a wrapping badge was clipped to
+   "MANAGE". It may not shrink or wrap — the drawer keeps the roomy version.
+   After .mode-badge above: these two rules share no declaration today, and an
+   override that loses the cascade fails silently rather than loudly. */
+.host-card-id-row .mode-badge { white-space: nowrap; flex: 0 0 auto; }
+
+/* A FQDN is longer than a card. One line with an ellipsis, and the tooltip the
+   card sets carries the whole hostname (issue #80). */
+.host-card-id-row .host-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+}
+
 .mode-managed { background: rgba(var(--rgb-sky), var(--tint-a)); color: var(--sky-ink); }
 .mode-monitor { background: rgba(var(--rgb-lavender), var(--tint-a)); color: var(--lavender-ink); }
 .mode-full_control { background: rgba(var(--rgb-peach), var(--tint-a)); color: var(--peach-ink); }
+/* The drawer's agent-state pill (issue #67) sits in the mode badge's slot and
+   reuses its shape, with a colour of its own — so "this server wants the agent
+   updated" reads differently from "this host is managed". The unknown variant
+   is grey because there is nothing to compare: it reports a gap, not a fault. */
+.mode-badge.agent-support-update-required {
+  background: rgba(var(--rgb-peach), var(--tint-a)); color: var(--peach-ink);
+}
+.mode-badge.agent-support-unknown {
+  background: var(--s3); color: var(--text-2);
+}
 
 .host-os { font-size: 12px; color: var(--text-3); }
 

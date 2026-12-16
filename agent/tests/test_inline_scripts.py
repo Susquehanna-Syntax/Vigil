@@ -34,6 +34,22 @@ def _managed(*hashes):
                    allowed_script_hashes=set(hashes))
 
 
+VECTOR_BODY = "echo harmless; exit 0\n"
+#: sha256 of "shell:sh\necho harmless; exit 0\n". Also asserted in
+#: server/apps/tasks/test_inline_script_spec.py — the two copies of
+#: scripthash.py must agree on it.
+SHELL_BOUND_VECTOR = (
+    "sha256:"
+    "1fc3d4b135f4ed72b8823d793f4a798125f573aa9650ca52e36b37f264196853"
+)
+
+#: sha256 of "echo hi\n" on its own — what `allow-script` wrote before --shell.
+_LEGACY_ECHO_HI = (
+    "sha256:"
+    "ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e"
+)
+
+
 def _run_body(body, cfg, shell="sh", inputs=None):
     return executor.execute_action(
         "execute_script", {"shell": shell, "script": body}, cfg, inputs=inputs)
@@ -46,25 +62,45 @@ class HashTests(unittest.TestCase):
         self.assertEqual(a, scripthash.script_hash("echo hi\n\n"))
         self.assertTrue(a.startswith("sha256:"))
 
+    def test_shell_is_bound_into_the_hash(self):
+        body = "echo hi"
+        self.assertNotEqual(scripthash.script_hash(body, "bash"),
+                            scripthash.script_hash(body, "sh"))
+        self.assertEqual(scripthash.script_hash("echo hi\r\n", "sh"),
+                         scripthash.script_hash("echo hi", "sh"))
+
+    def test_legacy_hash_is_the_body_only_form(self):
+        # The digest the pre-shell binding CLI wrote for this body.
+        self.assertEqual(scripthash.legacy_hash("echo hi"), _LEGACY_ECHO_HI)
+        self.assertEqual(scripthash.script_hash("echo hi", ""),
+                         scripthash.legacy_hash("echo hi"))
+
+    def test_shared_test_vector(self):
+        # The same vector is asserted server-side (apps.tasks). Pinning the
+        # digest here means a re-sync of the two copies can't quietly change
+        # what an existing approval means.
+        self.assertEqual(scripthash.script_hash(VECTOR_BODY, "sh"),
+                         SHELL_BOUND_VECTOR)
+
 
 @unittest.skipUnless(os.name == "posix", "runs a real sh script")
 class GateTests(unittest.TestCase):
     def test_full_control_runs_any_body(self):
         self.assertTrue(_run_body("echo ok", _config()).endswith("ok"))
 
-    def test_managed_refuses_an_unlisted_body(self):
-        digest = scripthash.script_hash("echo ok")
+    def test_hash_is_the_shell_bound_form(self):
+        digest = scripthash.script_hash("echo ok", "sh")
         with self.assertRaises(ValueError) as ctx:
             _run_body("echo ok", _managed())
         self.assertTrue("script hash not allowlisted" in str(ctx.exception))
         self.assertTrue(digest in str(ctx.exception))
 
     def test_managed_runs_a_listed_body(self):
-        cfg = _managed(scripthash.script_hash("echo ok"))
+        cfg = _managed(scripthash.script_hash("echo ok", "sh"))
         self.assertTrue(_run_body("echo ok", cfg).endswith("ok"))
 
     def test_editing_the_body_needs_a_new_hash(self):
-        cfg = _managed(scripthash.script_hash("echo ok"))
+        cfg = _managed(scripthash.script_hash("echo ok", "sh"))
         with self.assertRaises(ValueError):
             _run_body("echo ok2", cfg)
 
@@ -79,13 +115,66 @@ class GateTests(unittest.TestCase):
 
     def test_output_names_the_body_that_ran(self):
         out = _run_body("echo ok", _config())
-        self.assertEqual(out.splitlines()[0], f"[{scripthash.script_hash('echo ok')}]")
+        self.assertEqual(out.splitlines()[0],
+                         f"[{scripthash.script_hash('echo ok', 'sh')}]")
 
     def test_temp_dir_is_removed(self):
         tmp = tempfile.mkdtemp(prefix="vigil-test-")
         with patch.object(executor.tempfile, "mkdtemp", return_value=tmp):
             _run_body("echo ok", _config())
         self.assertFalse(os.path.exists(tmp))
+
+
+@unittest.skipUnless(os.name == "posix", "runs a real sh script")
+class ShellApprovalTests(unittest.TestCase):
+    """The approval covers the shell as well as the body (issue #90)."""
+
+    def test_a_task_with_no_shell_is_still_refused(self):
+        cfg = _managed(scripthash.legacy_hash("echo ok"))
+        with self.assertRaises(ValueError) as ctx:
+            executor.execute_action("execute_script", {"script": "echo ok"}, cfg)
+        self.assertIn("shell must be one of", str(ctx.exception))
+
+    def test_legacy_hash_still_runs_under_any_shell_with_a_warning(self):
+        # 2027.1 is a transition release: approvals made by 2026.x keep
+        # working so mixed fleets do not break, but each use is logged.
+        cfg = _managed(scripthash.legacy_hash("echo ok"))
+        for shell in ("bash", "sh"):
+            with self.assertLogs("vigil.executor", "WARNING") as logs:
+                self.assertTrue(_run_body("echo ok", cfg, shell=shell).endswith("ok"))
+            self.assertIn(scripthash.script_hash("echo ok", shell), logs.output[0])
+
+    def test_shell_bound_hash_runs_without_a_warning(self):
+        cfg = _managed(scripthash.script_hash("echo ok", "sh"))
+        with self.assertNoLogs("vigil.executor", "WARNING"):
+            self.assertTrue(_run_body("echo ok", cfg, shell="sh").endswith("ok"))
+
+    def test_one_approved_body_two_shells_take_two_paths(self):
+        # The issue's repro: the body prints one thing under bash and another
+        # under sh. Approving it as reviewed-for-bash must not let sh run it.
+        body = ('if [ -n "$BASH_VERSION" ]; then echo harmless path; '
+                'else echo other branch; fi\n')
+        cfg = _managed(scripthash.script_hash(body, "bash"))
+        self.assertTrue(_run_body(body, cfg, shell="bash").endswith("harmless path"))
+        with self.assertRaises(ValueError):
+            _run_body(body, cfg, shell="sh")
+
+    def test_shell_bound_hash_runs_only_for_that_shell(self):
+        body = "echo ok\n"
+        cfg = _managed(scripthash.script_hash(body, "sh"))
+        self.assertTrue(_run_body(body, cfg, shell="sh").endswith("ok"))
+        with self.assertRaises(ValueError):
+            _run_body(body, cfg, shell="bash")
+
+    def test_refusal_names_the_shell_bound_hash(self):
+        body = "echo ok\n"
+        wanted = scripthash.script_hash(body, "sh")
+        with self.assertRaises(ValueError) as ctx:
+            _run_body(body, _managed(), shell="sh")
+        message = str(ctx.exception)
+        self.assertIn(wanted, message)
+        self.assertNotIn(scripthash.legacy_hash(body), message)
+        self.assertIn("--shell sh", message)
 
 
 class ParamTests(unittest.TestCase):

@@ -54,6 +54,10 @@ class OSImage(models.Model):
                                    on_delete=models.SET_NULL,
                                    related_name="os_images")
     created_at = models.DateTimeField(auto_now_add=True)
+    # When the current download/import attempt started. A failed pull is
+    # retried on the same row, so created_at cannot tell the stall sweep how
+    # long *this* attempt has been running.
+    job_started_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["os_family", "-version"]

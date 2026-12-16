@@ -4,6 +4,7 @@ from ._params import *  # noqa: F401,F403
 from ._flow import *  # noqa: F401,F403
 from ._inputs import *  # noqa: F401,F403
 from ._detect import *  # noqa: F401,F403
+from ..registry import SERVER_ONLY_ACTIONS
 
 
 def parse_and_validate(yaml_source: str) -> dict[str, Any]:
@@ -130,6 +131,11 @@ def parse_and_validate(yaml_source: str) -> dict[str, Any]:
             raise SpecError(f"action #{index + 1} missing 'type'")
         action_type = LEGACY_ACTION_ALIASES.get(action_type, action_type)
         entry["type"] = action_type
+        if action_type in SERVER_ONLY_ACTIONS:
+            raise SpecError(
+                f"action #{index + 1}: {action_type!r} is queued by Vigil "
+                "itself and can't be used in a task"
+            )
         if action_type not in ACTION_REGISTRY:
             raise SpecError(
                 f"action #{index + 1}: unknown type {action_type!r} — "
@@ -333,7 +339,12 @@ def parse_and_validate(yaml_source: str) -> dict[str, Any]:
             "branch": entry.get("branch"),
         })
         if action_type == "execute_script" and "script" in params:
-            parsed_actions[-1]["script_sha256"] = script_hash(params["script"])
+            # The hash the host owner approves names the shell too (see
+            # scripthash.py); `shell:` is required, so it is always there.
+            # 2026.x agents only know the body-only form, so show that too.
+            parsed_actions[-1]["script_sha256"] = script_hash(
+                params["script"], str(params["shell"]))
+            parsed_actions[-1]["script_sha256_legacy"] = legacy_hash(params["script"])
 
         derived_risk_level = max(derived_risk_level, _RISK_ORDER[spec["risk"]])
 

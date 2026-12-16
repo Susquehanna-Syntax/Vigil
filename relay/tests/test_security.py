@@ -5,6 +5,8 @@ proved a gap before its fix."""
 import asyncio
 import base64
 import hashlib
+import json
+import os
 import shutil
 import tempfile
 
@@ -13,7 +15,7 @@ from aiohttp.test_utils import AioHTTPTestCase, unittest_run_loop
 from vigil_relay import paths
 from vigil_relay.app import _filtered_headers, _response_from, make_app, tenant_for_key
 from vigil_relay.config import Config, from_env
-from vigil_relay.queue import DiskQueue
+from vigil_relay.queue import NEWLINE, DiskQueue
 
 KEY = "relay-key-one"
 OTHER = "relay-key-two"
@@ -23,11 +25,20 @@ def _sha(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+def _tagged(path: str, owner: str) -> bool:
+    tag = hashlib.sha256(owner.encode()).hexdigest()[:12]
+    return os.path.basename(path).split("-")[1:2] == [tag]
+
+
 class PathTests(AioHTTPTestCase):
     async def get_application(self) -> web.Application:
         self.tmp = tempfile.mkdtemp(prefix="vigil-relay-sec-")
         self.addAsyncCleanup(self._cleanup)
-        return make_app(Config(tenants={"default": _sha(KEY)}, queue_dir=self.tmp, request_timeout=2.0))
+        return make_app(
+            Config(
+                tenants={"default": _sha(KEY)}, queue_dir=self.tmp, request_timeout=2.0
+            )
+        )
 
     async def _cleanup(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -73,19 +84,28 @@ class PathTests(AioHTTPTestCase):
     def test_method_override_and_url_rewrite_headers_are_not_forwarded(self) -> None:
         # Fixed in this phase: these reached the dashboard, where a framework
         # that honours them could turn an agent POST into something else.
-        request = _fake_request({
-            "X-HTTP-Method-Override": "DELETE",
-            "X-Method-Override": "PUT",
-            "X-Original-URL": "/api/v1/hosts/",
-            "X-Rewrite-URL": "/admin/",
-            "X-Forwarded-Host": "evil.example",
-            "X-Forwarded-Proto": "http",
-            "X-Forwarded-Prefix": "/admin",
-            "Authorization": "Bearer agent-token-abcdefghijkl",
-        })
+        request = _fake_request(
+            {
+                "X-HTTP-Method-Override": "DELETE",
+                "X-Method-Override": "PUT",
+                "X-Original-URL": "/api/v1/hosts/",
+                "X-Rewrite-URL": "/admin/",
+                "X-Forwarded-Host": "evil.example",
+                "X-Forwarded-Proto": "http",
+                "X-Forwarded-Prefix": "/admin",
+                "Authorization": "Bearer agent-token-abcdefghijkl",
+            }
+        )
         out = {k.lower() for k in _filtered_headers(request)}
-        for name in ("x-http-method-override", "x-method-override", "x-original-url", "x-rewrite-url",
-                     "x-forwarded-host", "x-forwarded-proto", "x-forwarded-prefix"):
+        for name in (
+            "x-http-method-override",
+            "x-method-override",
+            "x-original-url",
+            "x-rewrite-url",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "x-forwarded-prefix",
+        ):
             self.assertNotIn(name, out)
         self.assertIn("authorization", out)
 
@@ -94,15 +114,24 @@ class PathTests(AioHTTPTestCase):
     @unittest_run_loop
     async def test_uplink_refuses_missing_wrong_and_same_length_keys(self) -> None:
         wrong_same_length = "x" * len(KEY)
-        for header in ({}, {"Authorization": "Bearer nope"}, {"Authorization": f"Bearer {wrong_same_length}"},
-                       {"Authorization": f"Basic {KEY}"}, {"Authorization": f"bearer {KEY}"}):
+        for header in (
+            {},
+            {"Authorization": "Bearer nope"},
+            {"Authorization": f"Bearer {wrong_same_length}"},
+            {"Authorization": f"Basic {KEY}"},
+            {"Authorization": f"bearer {KEY}"},
+        ):
             resp = await self.client.get("/relay/uplink", headers=header)
             self.assertEqual(resp.status, 401, header)
 
     @unittest_run_loop
     async def test_second_uplink_replaces_the_first(self) -> None:
-        first = await self.client.ws_connect("/relay/uplink", headers={"Authorization": f"Bearer {KEY}"})
-        second = await self.client.ws_connect("/relay/uplink", headers={"Authorization": f"Bearer {KEY}"})
+        first = await self.client.ws_connect(
+            "/relay/uplink", headers={"Authorization": f"Bearer {KEY}"}
+        )
+        second = await self.client.ws_connect(
+            "/relay/uplink", headers={"Authorization": f"Bearer {KEY}"}
+        )
         msg = await asyncio.wait_for(first.receive(), 2)
         self.assertTrue(first.closed or msg.type.name in ("CLOSE", "CLOSED", "CLOSING"))
         self.assertFalse(second.closed)
@@ -110,40 +139,82 @@ class PathTests(AioHTTPTestCase):
 
     # 4. Headers -----------------------------------------------------------------
 
-    def test_relay_cannot_be_used_to_forge_dashboard_attestation_or_client_ip(self) -> None:
-        request = _fake_request({"X-Vigil-Link": "forged", "X-Forwarded-For": "1.2.3.4",
-                                 "Forwarded": "for=1.2.3.4", "X-Real-IP": "1.2.3.4", "Host": "relay"})
+    def test_relay_cannot_be_used_to_forge_dashboard_attestation_or_client_ip(
+        self,
+    ) -> None:
+        request = _fake_request(
+            {
+                "X-Vigil-Link": "forged",
+                "X-Forwarded-For": "1.2.3.4",
+                "Forwarded": "for=1.2.3.4",
+                "X-Real-IP": "1.2.3.4",
+                "Host": "relay",
+            }
+        )
         out = {k.lower() for k in _filtered_headers(request)}
-        self.assertFalse(out & {"x-vigil-link", "x-forwarded-for", "forwarded", "x-real-ip", "host"})
+        self.assertFalse(
+            out & {"x-vigil-link", "x-forwarded-for", "forwarded", "x-real-ip", "host"}
+        )
 
     # 5. Resource limits ---------------------------------------------------------
 
     @unittest_run_loop
     async def test_body_over_the_limit_is_refused(self) -> None:
         big = b"x" * (10 * 1024 * 1024 + 1)
-        resp = await self.client.post("/api/v1/checkin", data=big,
-                                      headers={"Authorization": "Bearer agent-token-abcdefghijkl"})
+        resp = await self.client.post(
+            "/api/v1/checkin",
+            data=big,
+            headers={"Authorization": "Bearer agent-token-abcdefghijkl"},
+        )
         self.assertEqual(resp.status, 413)
 
     def test_one_sender_cannot_push_everyone_else_out_of_the_queue(self) -> None:
         queue = DiskQueue(self.tmp + "/fair", max_bytes=10_000_000, max_items=10_000)
-        accepted = sum(queue.put({"n": i}, owner="203.0.113.9") for i in range(queue.PER_OWNER + 50))
-        self.assertEqual(accepted, queue.PER_OWNER)
-        self.assertTrue(queue.put({"n": "other"}, owner="198.51.100.4"))
+        # Frames at the largest size the buffer keeps, sent far past what one
+        # address may hold: an honest sender's frames are never what pays for it.
+        big = {
+            "body": "x"
+            * (DiskQueue.MAX_ITEM_BYTES - len(json.dumps({"body": ""})) - NEWLINE)
+        }
+        before = []
+        for i in range(5):
+            self.assertTrue(queue.put({"honest": i}, owner="198.51.100.4"))
+            before = list(queue.items())
+        for _ in range(20):
+            queue.put(dict(big), owner="203.0.113.9")
+        self.assertEqual(
+            [p for p in queue.items() if not _tagged(p, "203.0.113.9")], before
+        )
+        self.assertLessEqual(
+            queue.owner_bytes("203.0.113.9"), DiskQueue.PER_OWNER_BYTES
+        )
 
     # 6. Responses ---------------------------------------------------------------
 
     def test_dashboard_cookies_never_reach_agents_on_the_relay_domain(self) -> None:
         # Fixed in this phase: a Set-Cookie from the dashboard (a CSRF or session
         # cookie on an install script, say) was handed to whoever asked the relay.
-        resp = _response_from({"status": 200, "body": "",
-                               "headers": {"Set-Cookie": "sessionid=abc", "Content-Type": "text/plain"}})
+        resp = _response_from(
+            {
+                "status": 200,
+                "body": "",
+                "headers": {
+                    "Set-Cookie": "sessionid=abc",
+                    "Content-Type": "text/plain",
+                },
+            }
+        )
         self.assertNotIn("Set-Cookie", resp.headers)
         self.assertEqual(resp.headers["Content-Type"], "text/plain")
 
     def test_hop_by_hop_response_headers_are_dropped(self) -> None:
-        resp = _response_from({"status": 200, "body": base64.b64encode(b"hi").decode(),
-                               "headers": {"Transfer-Encoding": "chunked", "Connection": "close"}})
+        resp = _response_from(
+            {
+                "status": 200,
+                "body": base64.b64encode(b"hi").decode(),
+                "headers": {"Transfer-Encoding": "chunked", "Connection": "close"},
+            }
+        )
         self.assertNotIn("Connection", resp.headers)
         self.assertEqual(resp.body, b"hi")
 
@@ -163,7 +234,7 @@ class PathTests(AioHTTPTestCase):
         queue.put({"path": "/../../etc/passwd"}, owner="../../etc")
         for path in queue.items():
             self.assertTrue(path.startswith(self.tmp + "/names/"))
-            self.assertNotIn("..", path[len(self.tmp):])
+            self.assertNotIn("..", path[len(self.tmp) :])
 
     # 8. Config ------------------------------------------------------------------
 
@@ -173,7 +244,13 @@ class PathTests(AioHTTPTestCase):
                 from_env({"RELAY_TENANTS": '{"%s": "%s"}' % (slug, _sha(KEY))})
 
     def test_malformed_tenants_and_hashes_are_refused(self) -> None:
-        for raw in ("not json", "[]", "{}", '{"a": "short"}', '{"a": "%s"}' % ("Z" * 64)):
+        for raw in (
+            "not json",
+            "[]",
+            "{}",
+            '{"a": "short"}',
+            '{"a": "%s"}' % ("Z" * 64),
+        ):
             with self.assertRaises(SystemExit, msg=raw):
                 from_env({"RELAY_TENANTS": raw})
 
@@ -188,7 +265,11 @@ class WebSocketPathTests(AioHTTPTestCase):
     async def get_application(self) -> web.Application:
         self.tmp = tempfile.mkdtemp(prefix="vigil-relay-sec-ws-")
         self.addAsyncCleanup(self._cleanup)
-        return make_app(Config(tenants={"default": _sha(KEY)}, queue_dir=self.tmp, request_timeout=2.0))
+        return make_app(
+            Config(
+                tenants={"default": _sha(KEY)}, queue_dir=self.tmp, request_timeout=2.0
+            )
+        )
 
     async def _cleanup(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -197,7 +278,13 @@ class WebSocketPathTests(AioHTTPTestCase):
         # Fixed in this phase: the WebSocket branch only refused "..", so a
         # path with "%", "\" or "@" went down the link as an agent socket.
         self.assertTrue(paths.ws_allowed("/ws/agent/abc123/"))
-        for path in ("/ws/agent/%2e%2e/", "/ws/agent/a\\b", "/ws/agent/a@b", "/ws/agent/../x", "/ws/other/"):
+        for path in (
+            "/ws/agent/%2e%2e/",
+            "/ws/agent/a\\b",
+            "/ws/agent/a@b",
+            "/ws/agent/../x",
+            "/ws/other/",
+        ):
             self.assertFalse(paths.ws_allowed(path), path)
 
 

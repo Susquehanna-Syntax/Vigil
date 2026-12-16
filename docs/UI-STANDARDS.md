@@ -20,10 +20,11 @@ for, and what not to do, when you add a page, dialog or widget.
 
 ## Themes
 
-There are four themes, set on `<html data-theme>`: `dark` (the default),
-`light` (Paper, a warm #ede8bb ground), `river` (navy) and `ink` (a warm
+There are five themes, set on `<html data-theme>`: `dark` (the default),
+`classic` (Light, a traditional #f4f5f7 ground with white cards), `light`
+(Paper, a warm #ede8bb ground), `river` (navy) and `ink` (a warm
 near-black, still experimental). There is also a System option that switches
-between Dark and Paper with the OS. The choice lives in `localStorage`
+between Dark and Light with the OS. The choice lives in `localStorage`
 (`vigil-theme`). It is applied before first paint by the inline script in
 `base.html`, and changed through `setTheme()` in `vigil-utils.js`. The wiki
 reads the same key.
@@ -115,10 +116,10 @@ Leaving is 0.7× as long as arriving.
 ## Checking a change
 
 Admins can open `/ui-kit/` to see every shared component in the current theme,
-with a switch for the other three. Check a change to a shared component there in
-all four themes before checking it on a page that happens to use it.
+with a switch for the other four. Check a change to a shared component there in
+all five themes before checking it on a page that happens to use it.
 
-Look at the page in all four themes at 1440 and 420 pixels wide: Settings →
+Look at the page in all five themes at 1440 and 420 pixels wide: Settings →
 Display, or the theme icon in the sidebar. There should be no horizontal
 scroll, and every word should be readable on Paper. For a dialog, also check:
 focus moves in, Tab wraps, Esc closes only the top one, a scrim click closes

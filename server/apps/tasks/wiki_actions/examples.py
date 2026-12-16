@@ -207,6 +207,23 @@ def example_yaml(action: str) -> str:
             "            image: jellyfin/jellyfin:10.9",
             "            env_file: .env",
         ]) + "\n"
+    if action == "fetch_file":
+        # Queued by a push, one per host; shown so the shape is known. The
+        # bytes are never in the task — the ticket is the whole payload.
+        return "\n".join([
+            "name: Push note.bin",
+            "description: \"What Vigil queues when you push a staged file to a host.\"",
+            "risk: high",
+            "actions:",
+            "  - id: fetch-file",
+            "    type: fetch_file",
+            "    params:",
+            "      ticket_id: 6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "      sha256: 6f3c1e0d9a2b47c8e5d1f0a3b9c7e2d4a8f6b1c3e5d7a9f2b4c6e8d0a1f3b5c7",
+            "      size: 2048576",
+            "      dest: /srv/note.bin",
+            "      mode: \"0644\"",
+        ]) + "\n"
     if action == "stack_read":
         return "\n".join([
             "name: Adopt shop",

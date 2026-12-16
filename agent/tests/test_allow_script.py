@@ -130,5 +130,50 @@ class AllowScriptTests(unittest.TestCase):
             self.assertIn(_HASH, config.allowed_script_hashes)
 
 
+class AllowScriptShellTests(unittest.TestCase):
+    """``--shell`` writes the shell-bound approval (issue #90)."""
+
+    def test_shell_binds_into_the_hash(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmpdir = Path(d)
+            cfg = _config_path(tmpdir, BASE)
+            script = tmpdir / "cleanup.sh"
+            script.write_text("echo hi\n", encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = allowscript.main([str(script), "--shell", "sh",
+                                       "--no-restart", "-c", str(cfg)], None)
+            self.assertEqual(rc, 0)
+            wanted = scripthash.script_hash("echo hi\n", "sh")
+            self.assertEqual(buf.getvalue().splitlines()[0], wanted)
+            data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+            self.assertIn(wanted, data["allowed_script_hashes"])
+
+    def test_without_shell_the_file_is_hashed_body_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmpdir = Path(d)
+            cfg = _config_path(tmpdir, BASE)
+            script = tmpdir / "cleanup.sh"
+            script.write_text("echo hi\n", encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = allowscript.main([str(script), "--no-restart",
+                                       "-c", str(cfg)], None)
+            self.assertEqual(rc, 0)
+            self.assertEqual(buf.getvalue().splitlines()[0],
+                             scripthash.legacy_hash("echo hi\n"))
+            self.assertNotIn("for bash only", buf.getvalue())
+
+    def test_unknown_shell_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmpdir = Path(d)
+            cfg = _config_path(tmpdir, BASE)
+            script = tmpdir / "cleanup.sh"
+            script.write_text("echo hi\n", encoding="utf-8")
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                allowscript.main([str(script), "--shell", "csh",
+                                  "--no-restart", "-c", str(cfg)], None)
+
+
 if __name__ == "__main__":
     unittest.main()

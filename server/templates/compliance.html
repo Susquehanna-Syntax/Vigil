@@ -1,0 +1,28 @@
+{% load static i18n %}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% translate "Vigil" %} — {% translate "Compliance" %}</title>
+{% include "_stylesheets.html" %}
+</head>
+<body>
+{% csrf_token %}
+{# A page of its own rather than one more section inside dashboard.html: the   #}
+{# fleet's compliance position is a report an operator opens on its own, and  #}
+{# nothing here shares state with the host grid. Same design language, same    #}
+{# data sources — vigil-compliance.js fills this shell from /api/v1/compliance.#}
+<main class="main">
+  {% include "pages/_compliance.html" %}
+  <div id="vigil-footer" class="vigil-footer"></div>
+</main>
+{# mountModal builds any dialog it needs, so this page ships only the one   #}
+{# element every shared helper writes into — no picker or confirm markup.    #}
+<div class="toast-container" id="toast-container"></div>
+<script src="{% url 'javascript-catalog' %}"></script>
+<script src="{% static 'js/vigil-utils.js' %}"></script>
+<script src="{% static 'js/vigil-modal.js' %}"></script>
+<script src="{% static 'js/vigil-pickers.js' %}"></script>
+<script src="{% static 'js/vigil-compliance.js' %}"></script>
+</body>
+</html>

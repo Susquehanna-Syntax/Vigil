@@ -9,9 +9,11 @@ import hashlib
 import logging
 import os
 import shutil
+from datetime import timedelta
 from pathlib import Path
 
 from django.conf import settings
+from django.utils.timezone import now
 
 logger = logging.getLogger("vigil.reprovision")
 
@@ -133,6 +135,75 @@ def image_root() -> Path:
     inside their error handling, so a bad path cannot raise past a caller
     that promised not to."""
     return Path(getattr(settings, "VIGIL_IMAGE_ROOT", "/var/lib/vigil/images"))
+
+
+def stalled_images(timeout_seconds: int | None = None):
+    """Images whose in-flight state outlived any job that could finish it.
+
+    A worker killed mid-fetch or mid-import takes its task with it: nothing
+    reports the outcome, so the row is indistinguishable from a job still
+    running. This is the candidate set for :func:`sweep_stalled_images`.
+    """
+    from django.db.models import Q
+
+    from .models import OSImage
+
+    deadline = now() - timedelta(seconds=(timeout_seconds if timeout_seconds is not None
+                                          else settings.VIGIL_IMAGE_STALL_TIMEOUT_SECONDS))
+    # Measured from the current attempt; rows from before job_started_at
+    # existed fall back to when they were created.
+    return OSImage.objects.filter(
+        Q(job_started_at__lt=deadline)
+        | Q(job_started_at__isnull=True, created_at__lt=deadline),
+        status__in=[OSImage.Status.DOWNLOADING, OSImage.Status.IMPORTING])
+
+
+def sweep_stalled_images(timeout_seconds: int | None = None) -> int:
+    """Fail images stuck in DOWNLOADING/IMPORTING past the stall deadline.
+
+    Returns how many moved. Mirrors ``jobs.sweep_deadlines`` for rebuilds:
+    without a sweep, an interrupted image job is permanent. The conditional
+    update is the concurrency guard — two sweeps (or a sweep racing the worker
+    that did come back) cannot both land FAILED, and a row already at READY or
+    FAILED is left exactly as it is. Never raises past the database.
+    """
+    from .models import OSImage
+
+    stalled = list(stalled_images(timeout_seconds))
+    if not stalled:
+        return 0
+
+    hours = (timeout_seconds if timeout_seconds is not None
+             else settings.VIGIL_IMAGE_STALL_TIMEOUT_SECONDS) // 3600
+    reason = ("Stalled: nothing finished this image in "
+              f"{hours} hour{'s' if hours != 1 else ''} — its worker went away "
+              "without reporting an outcome. Retry the pull, or upload the ISO "
+              "again.")
+    moved = 0
+    for image in stalled:
+        # Both temp names are in play: `.download-` for a pull whose worker
+        # died, `.upload-` for an interrupted request that left its spool (or
+        # a retried pull sitting on the same row) behind. A FAILED row must not
+        # be the one thing in the library that keeps gigabytes on disk.
+        root = image_root()
+        for name in (f".download-{image.id}.iso", f".upload-{image.id}.iso"):
+            try:
+                (root / name).unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Image %s: could not remove temp file %s (%s)",
+                               image.id, name, exc)
+        # Guarded by status so a sweep that raced a returning worker (or each
+        # other) cannot overwrite a row that already reached its real outcome.
+        failed = OSImage.objects.filter(
+            pk=image.pk,
+            status__in=[OSImage.Status.DOWNLOADING, OSImage.Status.IMPORTING],
+        ).update(status=OSImage.Status.FAILED, import_error=reason)
+        if not failed:
+            continue
+        moved += 1
+        logger.warning("Image %s was stuck in %s and is now failed",
+                       image.id, image.status)
+    return moved
 
 
 def verify_checksum(path: Path, expected: str) -> None:

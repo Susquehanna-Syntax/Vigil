@@ -73,6 +73,7 @@ BUSINESS_FEATURES = frozenset({
     "sso",              # external IdPs (SAML/OIDC) only — Civil SSO is free on both tiers
     "dashboard_sharing",  # read-only sharing of a dashboard; the flag lives in core
     "compliance_reports",  # per-site patch compliance, CSV export, branded report
+    "client_reports",      # scheduled client-facing health reports (apps_business.clientreports)
     "jackil",             # bundled ticketing; the Jackil side verifies this same blob
     "api_keys",           # scoped API keys on the general API (apps_business.apikeys)
     "webhooks",           # signed event webhooks (apps_business.webhooks)

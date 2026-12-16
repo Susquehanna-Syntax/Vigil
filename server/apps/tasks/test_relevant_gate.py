@@ -80,6 +80,59 @@ class FeatureGateTests(TestCase):
         self.assertEqual(self.host.agent_features, [])
 
 
+class ActionFeatureGateTests(TestCase):
+    """The same gate for actions, not task-language blocks (issue #98):
+    ``fetch_file`` runs only on an agent advertising ``file_transfer``."""
+
+    FETCH_PARAMS = {"ticket_id": "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+                    "sha256": "a" * 64, "size": 2048, "dest": "/srv/note.bin"}
+
+    def setUp(self):
+        self.client = APIClient()
+        self.host = Host.objects.create(
+            hostname="web-03", agent_token="tok-" + "t" * 32,
+            status=Host.Status.ONLINE, mode=Host.Mode.MANAGED,
+        )
+
+    def _fetch_task(self, action="fetch_file", params=None):
+        return Task.objects.create(
+            host=self.host, action=action,
+            params=params or self.FETCH_PARAMS, state=Task.State.PENDING,
+            nonce=secrets.token_hex(32),
+        )
+
+    def _checkin(self, **extra):
+        return self.client.post(
+            _CHECKIN, {"hostname": self.host.hostname, **extra}, format="json",
+            HTTP_AUTHORIZATION=f"Bearer {self.host.raw_agent_token}",
+        )
+
+    def test_fetch_file_without_the_feature_is_refused(self):
+        task = self._fetch_task()
+        resp = self._checkin()  # an agent too old to know the action
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["tasks"], [])
+        task.refresh_from_db()
+        self.assertEqual(task.state, Task.State.FAILED)
+        self.assertIn("does not understand the file_transfer feature",
+                      task.result_output)
+
+    def test_fetch_file_with_the_feature_is_dispatched(self):
+        task = self._fetch_task()
+        resp = self._checkin(features=["file_transfer"])
+        self.assertEqual([t["id"] for t in resp.json()["tasks"]], [str(task.id)])
+
+    def test_fetch_file_inside_a_script_is_refused_too(self):
+        task = self._fetch_task(
+            action="_script",
+            params={"steps": [{"id": "get", "action": "fetch_file",
+                               "params": self.FETCH_PARAMS}]})
+        self._checkin(features=["relevant"])  # a newer agent, still without #98
+        task.refresh_from_db()
+        self.assertEqual(task.state, Task.State.FAILED)
+        self.assertIn("file_transfer", task.result_output)
+
+
 class ProbeEvidenceTests(TestCase):
     def setUp(self):
         self.client = APIClient()

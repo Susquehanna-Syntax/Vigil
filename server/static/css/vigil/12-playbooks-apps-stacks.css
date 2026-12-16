@@ -44,10 +44,10 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 }
 .fcn-step.fc-none { background: var(--s2); border-color: var(--border); }
 /* On a light canvas the pastels need more of themselves to read as colour. */
-:root[data-theme="light"] .fcn-step { background: color-mix(in srgb, var(--fc) 34%, var(--s1)); border-color: color-mix(in srgb, var(--fc) 90%, var(--mix-ink) 10%); }
-:root[data-theme="light"] .fcn-step.fc-none { background: var(--s1); border-color: var(--border); }
-:root[data-theme="light"] .fce.t-then { stroke: color-mix(in srgb, var(--mint) 70%, var(--mix-ink) 30%); }
-:root[data-theme="light"] .fce.t-else { stroke: color-mix(in srgb, var(--lavender) 75%, var(--mix-ink) 25%); }
+:root[data-theme="light"] .fcn-step, :root[data-theme="classic"] .fcn-step { background: color-mix(in srgb, var(--fc) 34%, var(--s1)); border-color: color-mix(in srgb, var(--fc) 90%, var(--mix-ink) 10%); }
+:root[data-theme="light"] .fcn-step.fc-none, :root[data-theme="classic"] .fcn-step.fc-none { background: var(--s1); border-color: var(--border); }
+:root[data-theme="light"] .fce.t-then, :root[data-theme="classic"] .fce.t-then { stroke: color-mix(in srgb, var(--mint) 70%, var(--mix-ink) 30%); }
+:root[data-theme="light"] .fce.t-else, :root[data-theme="classic"] .fce.t-else { stroke: color-mix(in srgb, var(--lavender) 75%, var(--mix-ink) 25%); }
 .fcn-step.fcn-bad { border-color: var(--rose); border-style: dashed; }
 .fcn-unreached, .fcn-dim { opacity: .38; }
 .fcn-row { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
@@ -689,3 +689,26 @@ td.rlt-host-state { font-weight: 600; }
 .sted-status:empty { visibility: hidden; }
 .managed-stack-chip .apps-zero { margin-left: 4px; }
 
+
+/* Domains tab (dom.1): the host's managed edge proxy routes. */
+.sdom-panel { max-width: 880px; display: flex; flex-direction: column; gap: 14px; }
+.sdom-list { display: flex; flex-direction: column; gap: 10px; }
+.sdom-row { background: var(--s2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.sdom-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sdom-host { font-weight: 600; font-family: var(--font-mono); }
+.sdom-prefix { color: var(--text-3); font-weight: 400; }
+.sdom-target { color: var(--text-2); font-family: var(--font-mono); font-size: 12px; }
+.sdom-head .btn { margin-left: auto; }
+.sdom-pill { border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 600; }
+.sdom-pill.sdom-ok { background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink); }
+.sdom-pill.sdom-bad { background: var(--chip-rose-bg); color: var(--rose-ink); }
+.sdom-pill.sdom-wait { background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); }
+.sdom-pill.sdom-off { background: var(--s3); color: var(--text-3); }
+.sdom-hint { color: var(--text-3); font-size: 12px; }
+.sdom-lasterr { color: var(--rose-ink); font-size: 12px; font-family: var(--font-mono); white-space: pre-wrap; }
+.sdom-add-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-bottom: 10px; }
+.sdom-add-grid .sdom-wide { grid-column: 1 / -1; }
+.sdom-check { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); }
+@media (max-width: 700px) {
+  .sdom-add-grid { grid-template-columns: minmax(0, 1fr); }
+}

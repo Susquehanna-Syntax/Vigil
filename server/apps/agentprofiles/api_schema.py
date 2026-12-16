@@ -120,3 +120,46 @@ class AgentProfileErrorsSerializer(serializers.Serializer):
     instead of the bare message, so every bad setting gets its own complaint."""
 
     errors = serializers.DictField(child=serializers.CharField())
+
+
+class AgentEnrollmentKeySerializer(serializers.Serializer):
+    """One reusable enrollment key (issue #99). The plaintext is never here."""
+
+    id = serializers.CharField()
+    name = serializers.CharField()
+    #: Only ever set with the sites feature licensed; null on Community.
+    site_id = serializers.CharField(allow_null=True)
+    auto_approve = serializers.BooleanField()
+    #: Null means unlimited.
+    max_uses = serializers.IntegerField(allow_null=True)
+    uses = serializers.IntegerField()
+    #: Null means the key does not expire.
+    expires_at = serializers.DateTimeField(allow_null=True)
+    #: Null means still live; set means no further registration claims it.
+    revoked_at = serializers.DateTimeField(allow_null=True)
+    created_at = serializers.DateTimeField(allow_null=True)
+
+
+class AgentEnrollmentKeyCreatedSerializer(AgentEnrollmentKeySerializer):
+    #: The raw key: this response is the only place it exists.
+    token = serializers.CharField()
+
+
+class AgentEnrollmentKeyWriteSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=120, help_text="1-120 characters.")
+    auto_approve = serializers.BooleanField(
+        required=False,
+        help_text="Default false: skipping the approval queue is an "
+                  "explicit per-key decision.")
+    totp = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text="Authenticator code. Required when auto_approve is true.")
+    max_uses = serializers.IntegerField(
+        required=False, allow_null=True, min_value=1,
+        help_text="Null means unlimited.")
+    expires_at = serializers.DateTimeField(
+        required=False, allow_null=True, help_text="Null means never.")
+    site_id = serializers.CharField(
+        required=False, allow_null=True,
+        help_text="Stored only when the sites feature is licensed; "
+                  "ignored otherwise.")

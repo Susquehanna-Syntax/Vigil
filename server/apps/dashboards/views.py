@@ -18,11 +18,16 @@ from .api_schema import (
     DashboardUpgradeSerializer,
 )
 from .models import Dashboard, DashboardWidget, starter_dashboard
-from .widgets import GRID_COLUMNS, GRID_MAX_ROWS, WIDGET_REGISTRY
+from .widgets import GRID_COLUMNS, GRID_MAX_ROWS, WIDGET_REGISTRY, stat_title
 
 
 def _serialize(dashboard, request_user):
-    """A dashboard plus its widgets, in the shape the API returns."""
+    """A dashboard plus its widgets, in the shape the API returns.
+
+    ``stat_label`` is carried so an untitled tile can be named by the number it
+    counts ("Alerts firing") rather than by its kind ("Stat tile"). Rendered
+    from here, not written back to the widget's stored settings.
+    """
     return {
         "id": str(dashboard.id),
         "name": dashboard.name,
@@ -39,6 +44,7 @@ def _serialize(dashboard, request_user):
                 "w": w.w,
                 "h": w.h,
                 "settings": w.settings,
+                "stat_label": stat_title(w.kind, w.settings),
             }
             for w in dashboard.widgets.all()
         ],

@@ -53,6 +53,9 @@ class UpdatePolicy(models.Model):
     cron_hour = models.CharField(max_length=64, default="2")
     cron_dow = models.CharField(max_length=64, default="*")
     window_hours = models.PositiveSmallIntegerField(default=4)
+    #: Wake the policy's offline hosts shortly before its window opens, so a
+    #: desktop that was shut down overnight is up in time to be patched.
+    wake_before_window = models.BooleanField(default=False)
 
     #: Patch-wave ladder to roll out on. Blank = every drifted host at once.
     wave_group_tag = models.CharField(max_length=120, blank=True, default="")

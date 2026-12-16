@@ -21,13 +21,16 @@ from .api_schema import (
     AgentActionSerializer,
     AgentEnrollConfigCreatedSerializer,
     AgentEnrollConfigSerializer,
+    AgentEnrollmentKeyCreatedSerializer,
+    AgentEnrollmentKeySerializer,
+    AgentEnrollmentKeyWriteSerializer,
     AgentProfileDetailSerializer,
     AgentProfileErrorSerializer,
     AgentProfileErrorsSerializer,
     AgentProfileSerializer,
     AgentProfileWriteSerializer,
 )
-from .models import AgentProfile, EnrollConfig
+from .models import AgentProfile, EnrollConfig, EnrollmentKey
 from .render import NEVER_ALLOWLISTABLE
 
 CONFIG_TOKEN_TTL = timedelta(hours=24)
@@ -281,3 +284,92 @@ def enroll_config(request):
         "settings": settings_out,
         "notes": clean.get("_notes", []),
     }, status=201)
+
+
+def _key_out(key: EnrollmentKey) -> dict:
+    return {
+        "id": str(key.id),
+        "name": key.name,
+        "site_id": str(key.site_id) if key.site_id else None,
+        "auto_approve": key.auto_approve,
+        "max_uses": key.max_uses,
+        "uses": key.uses,
+        "expires_at": key.expires_at.isoformat() if key.expires_at else None,
+        "revoked_at": key.revoked_at.isoformat() if key.revoked_at else None,
+        "created_at": key.created_at.isoformat() if key.created_at else None,
+    }
+
+
+def _write_errors(serializer) -> dict:
+    return {field: (details[0] if isinstance(details, list) and details else str(details))
+            for field, details in serializer.errors.items()}
+
+
+@extend_schema(methods=["GET"], responses=AgentEnrollmentKeySerializer(many=True))
+@extend_schema(methods=["POST"], request=AgentEnrollmentKeyWriteSerializer,
+               responses={201: AgentEnrollmentKeyCreatedSerializer,
+                          400: AgentProfileErrorsSerializer,
+                          401: AgentProfileErrorSerializer,
+                          403: AgentProfileDetailSerializer})
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def enrollment_keys(request):
+    """List the reusable enrollment keys, or mint a new one (issue #99)."""
+    if request.method == "GET":
+        return Response([_key_out(key) for key in EnrollmentKey.objects.all()])
+
+    serializer = AgentEnrollmentKeyWriteSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({"errors": _write_errors(serializer)}, status=400)
+    data = serializer.validated_data
+    name = (data.get("name") or "").strip()
+    if not name:
+        return Response({"errors": {"name": "must not be blank"}}, status=400)
+
+    # A key belongs to one site, or to the whole install when an install-wide
+    # admin makes it. site_id only ever lands with the sites feature.
+    from vigil.licensing import has_feature
+    site_id, denied = scoping.site_for_write(
+        request.user, data.get("site_id") if has_feature("sites") else None)
+    if denied:
+        return denied
+
+    auto_approve = bool(data.get("auto_approve", False))
+    if auto_approve:
+        # Approving one host takes a code; this key approves every host that
+        # presents it, so making one takes the same code.
+        from apps.accounts.totp import require_totp_confirmation
+        error = require_totp_confirmation(request.user, {"totp": data.get("totp")})
+        if error:
+            return Response({"error": error}, status=401)
+
+    token = secrets.token_urlsafe(32)
+    key = EnrollmentKey.objects.create(
+        name=name,
+        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        site_id=site_id,
+        auto_approve=auto_approve,
+        max_uses=data.get("max_uses"),
+        expires_at=data.get("expires_at"),
+        created_by=request.user if request.user.is_authenticated else None)
+    _audit(request, "enrollment_key.created", key.name)
+    # The raw key exists in this response and nowhere else.
+    out = _key_out(key)
+    out["token"] = token
+    return Response(out, status=201)
+
+
+@extend_schema(methods=["POST"], request=None, responses={200: AgentEnrollmentKeySerializer,
+                                            403: AgentProfileDetailSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def enrollment_key_revoke(request, key_id):
+    """End a key: registration stops claiming it, hosts it made keep."""
+    key = get_object_or_404(EnrollmentKey, pk=key_id)
+    if denied := scoping.write_denied(request.user, key):
+        return denied
+    if key.revoked_at is None:
+        key.revoked_at = now()
+        key.save(update_fields=["revoked_at"])
+        _audit(request, "enrollment_key.revoked", key.name)
+    return Response(_key_out(key))

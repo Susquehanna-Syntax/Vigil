@@ -27,8 +27,8 @@ Conn = namedtuple("Conn", "fd family type laddr raddr status pid")
 Stats = namedtuple("Stats", "isup duplex speed mtu flags")
 
 
-def v4(address, netmask="255.255.255.0"):
-    return Addr(socket.AF_INET, address, netmask, None, None)
+def v4(address, netmask="255.255.255.0", broadcast=None):
+    return Addr(socket.AF_INET, address, netmask, broadcast, None)
 
 
 def v6(address, netmask="ffff:ffff:ffff:ffff::"):
@@ -86,9 +86,11 @@ class NetmapTests(unittest.TestCase):
         eth0 = out["interfaces"][0]
         self.assertTrue(eth0["up"])
         self.assertEqual(eth0["mac"], "aa:bb:cc:dd:ee:ff")
-        self.assertEqual(eth0["addrs"], [{"family": "ipv4", "address": "10.0.0.5", "prefix": 24},
-                                         {"family": "ipv6", "address": "fe80::12", "prefix": 64}],
-                         "the %zone suffix is stripped")
+        self.assertEqual(eth0["addrs"], [{"family": "ipv4", "address": "10.0.0.5",
+                                          "prefix": 24, "broadcast": "10.0.0.255"},
+                                         {"family": "ipv6", "address": "fe80::12",
+                                          "prefix": 64}],
+                         "the %zone suffix is stripped; broadcast is derived from the prefix")
         self.assertEqual(out["interfaces"][1]["addrs"], [], "127.0.0.1 and ::1 are not topology")
         self.assertEqual(out["interfaces"][1]["mac"], "", "lo has no hardware address here")
 

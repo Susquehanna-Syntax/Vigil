@@ -21,7 +21,6 @@ can fail the scan.
 
 from __future__ import annotations
 
-import base64
 import concurrent.futures
 import ipaddress
 import logging
@@ -30,9 +29,7 @@ import socket
 import threading
 import time
 
-from nacl.exceptions import BadSignatureError
-
-from vigil_agent import netcheck
+from vigil_agent import netcheck, verify
 from vigil_agent.failover import _canonical
 from vigil_agent.snmp import SnmpError, V2cClient
 from vigil_agent.verify import agent_fingerprint
@@ -283,8 +280,12 @@ class Scanner:
 
     # ── the scan ─────────────────────────────────────────────────────────
 
-    def learn(self, response: dict, verify_key) -> None:
-        """Start the scan the dashboard signed for this agent, if it verifies."""
+    def learn(self, response: dict, verify_key, pq_key=None) -> None:
+        """Start the scan the dashboard signed for this agent, if it verifies.
+
+        ``pq_key`` (pq.3): with the server's ML-DSA key pinned, ``scan_sig_pq`` is
+        required over the same bytes and its absence ignores the scan exactly as
+        a failed Ed25519 signature does."""
         if not self._config.poller or verify_key is None or not isinstance(response, dict):
             return
         if not {"scan", "scan_issued", "scan_sig"} <= set(response):
@@ -302,10 +303,11 @@ class Scanner:
             "issued": issued,
             "scan": entry,
         }
-        try:
-            verify_key.verify(_canonical(payload), base64.b64decode(signature))
-        except (BadSignatureError, ValueError, TypeError):
-            self._warn_once(("unsigned", issued), "ignored a scan that does not verify")
+        reason = verify.learn_signed_payload(
+            verify_key, _canonical(payload), signature, pq_key,
+            verify.PQ_CTX_SCAN, response.get("scan_sig_pq"))
+        if reason:
+            self._warn_once(("unsigned", issued), f"ignored a scan that {reason}")
             return
         # A genuine issue older than the one in use is a replay: a scan that was
         # cancelled could otherwise start again.

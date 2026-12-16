@@ -6,7 +6,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.accounts.models import Role, UserProfile
-from apps.hosts.models import Host, HostNetwork
+from apps.hosts.models import Host, HostInventory, HostNetwork
 
 NETWORK = {
     "interfaces": [
@@ -102,3 +102,47 @@ class NetworkIngestTests(TestCase):
         row = HostNetwork.objects.get(host=self.host)
         self.assertEqual(row.interfaces, [])
         self.assertTrue(row.partial)
+
+    def test_the_broadcast_lands_so_a_peer_can_wake_on_this_subnet(self):
+        """WOL (2027.1 wol.1a): the Wake task sends to the target's subnet
+        broadcast, so an agent that reports one must have it stored; one that
+        doesn't keeps the old three-key row rather than a null."""
+        self._checkin({"network": {
+            "interfaces": [{"name": "eth0", "up": True, "mac": "aa:bb:cc:dd:ee:ff",
+                            "addrs": [{"family": "ipv4", "address": "10.0.0.5",
+                                       "prefix": 24, "broadcast": "10.0.0.255"},
+                                      {"family": "ipv4", "address": "10.9.9.9",
+                                       "prefix": None}]}],
+            "listening": [], "connections": [], "partial": False}})
+        row = HostNetwork.objects.get(host=self.host)
+        self.assertEqual(row.interfaces[0]["addrs"][0]["broadcast"], "10.0.0.255")
+        self.assertNotIn("broadcast", row.interfaces[0]["addrs"][1])
+
+    def test_a_bogus_broadcast_is_dropped_not_stored(self):
+        self._checkin({"network": {
+            "interfaces": [{"name": "eth0", "up": True, "mac": "",
+                            "addrs": [{"family": "ipv4", "address": "10.0.0.5",
+                                       "prefix": 24, "broadcast": "any"}]}],
+            "listening": [], "connections": [], "partial": False}})
+        row = HostNetwork.objects.get(host=self.host)
+        self.assertEqual(row.interfaces[0]["addrs"],
+                         [{"family": "ipv4", "address": "10.0.0.5", "prefix": 24}])
+
+    def test_the_inventory_carries_the_wol_interface_rows(self):
+        """The peer picker reads these rows (MAC, IPv4, prefix, broadcast) off
+        the inventory, which arrives hourly rather than every check-in."""
+        self._checkin({"inventory": {"mac_addresses": {"eth0": "aa:bb:cc:dd:ee:ff"},
+                                     "interfaces": [
+                                         {"name": "eth0", "mac": "aa:bb:cc:dd:ee:ff",
+                                          "ipv4": "10.0.0.5", "prefix": 24,
+                                          "broadcast": "10.0.0.255"},
+                                         "junk"]}})
+        inv = HostInventory.objects.get(host=self.host)
+        self.assertEqual(inv.interfaces[0]["broadcast"], "10.0.0.255")
+        self.assertEqual(len(inv.interfaces), 1, "a non-dict row is dropped")
+
+    def test_an_older_agent_without_interfaces_gets_empty_ones(self):
+        HostInventory.objects.create(host=self.host, interfaces=[{"name": "eth0"}])
+        self._checkin({"inventory": {"mac_addresses": {}, "os_name": "Linux"}})
+        inv = HostInventory.objects.get(host=self.host)
+        self.assertEqual(inv.interfaces, [], "absent is empty, not the stale rows")

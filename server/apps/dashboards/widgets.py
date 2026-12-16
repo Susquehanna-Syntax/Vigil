@@ -344,6 +344,34 @@ WIDGET_REGISTRY: dict[str, dict] = {
     },
 }
 
+#: What a stat tile counts, phrased as the name of the number. A tile with no
+#: operator-set title is otherwise named after its kind — "Stat tile" — which
+#: says nothing about which of the five numbers is on the card. The labels are
+#: these and not new ones: they are what the tile's own body already prints.
+STAT_LABELS: dict[str, str] = {
+    "hosts": "Total hosts",
+    "online": "Online",
+    "offline": "Offline",
+    "alerts_firing": "Alerts firing",
+    "pending": "Pending approval",
+}
+
+
+def stat_title(kind: str, settings) -> str:
+    """The card title a widget is named by when its operator left it blank.
+
+    Only the stat tile has one: every other kind's registry label already says
+    what it draws, whereas four stat tiles side by side are four copies of
+    "Stat tile". Applied at render time — the stored settings JSON is never
+    rewritten, so a dashboard saved before this still keeps an empty title.
+    """
+    if kind != "stat_tile":
+        return ""
+    raw = settings if isinstance(settings, dict) else {}
+    stat = str(raw.get("stat") or "hosts")
+    return STAT_LABELS.get(stat, STAT_LABELS["hosts"])
+
+
 #: Settings every widget has, whatever its kind. The card title lives here
 #: rather than in each of the twenty-eight entries: a dashboard may hold three
 #: CPU charts, and "Metric chart" three times over names none of them.

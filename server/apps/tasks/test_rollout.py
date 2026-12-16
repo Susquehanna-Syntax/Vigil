@@ -15,6 +15,7 @@ from django.utils.timezone import now
 from apps.accounts.models import Role, UserProfile
 from apps.accounts.totp import generate_secret, generate_totp
 from apps.hosts.models import Host
+from apps.playbooks.models import Playbook, PlaybookStep
 from apps.tasks.models import (
     PatchWave,
     PatchRollout,
@@ -31,6 +32,7 @@ from apps.tasks.rollout import (
     start_rollout,
 )
 from apps.tasks.spec import parse_and_validate
+from apps.tasks.views import _advance_run_sequence
 
 PATCH_YAML = (
     "name: Patch OS\nrisk: low\nactions:\n"
@@ -45,6 +47,18 @@ def make_definition(user, name="Patch OS"):
         name=name,
         yaml_source=PATCH_YAML,
         parsed_spec=parse_and_validate(PATCH_YAML),
+    )
+
+
+def make_other_definition(user, name="Check cron", service="cron"):
+    other = (
+        f"name: {name}\nrisk: low\nactions:\n"
+        "  - type: check_service\n    params:\n"
+        f"      service_name: {service}\n"
+    )
+    return TaskDefinition.objects.create(
+        owner=user, name=name, yaml_source=other,
+        parsed_spec=parse_and_validate(other),
     )
 
 
@@ -401,6 +415,142 @@ class HaltResumeTests(TestCase):
     def test_resume_non_halted_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "not halted"):
             resume_rollout(self.rollout, user=self.user)
+
+
+class PlaybookRolloutResumeTests(TestCase):
+    """A playbook wave gives each host a chain of per-step tasks (issue #116).
+
+    One failure rejects every step after it, so a resume that retried only the
+    head left those rejections behind: the retry succeeded, nothing was left
+    blocked to release, the host still counted as failed, and the gate halted
+    again on the same numbers. A chain now retries its first failed step and
+    puts every failure after it back to blocked; the normal chain walk releases
+    them one at a time as the retry finishes.
+    """
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("op", password="pw")
+        PatchWave.objects.create(name="Canary", order=1, tags=["patch:canary"],
+                                 validation_hours=0)
+        self.host = make_host("canary-1", ["patch:canary"])
+        self.playbook = Playbook.objects.create(name="PB", created_by=self.user)
+        PlaybookStep.objects.create(playbook=self.playbook, order=0,
+                                    definition=make_definition(self.user))
+        PlaybookStep.objects.create(playbook=self.playbook, order=1,
+                                    definition=make_other_definition(self.user))
+        self.rollout = start_rollout(playbook=self.playbook, user=self.user)
+
+    def _chain(self):
+        return list(Task.objects.filter(run__rollout=self.rollout)
+                    .order_by("step_order"))
+
+    def _states(self):
+        return [t.state for t in self._chain()]
+
+    def _fail(self, index):
+        """Report step *index* as failed the way an agent result does: the
+        chain itself rejects every later blocked step on that host."""
+        failing = self._chain()[index]
+        set_task_states([failing], [Task.State.DISPATCHED])
+        failing.refresh_from_db()
+        failing.state = Task.State.FAILED
+        failing.completed_at = now()
+        failing.save(update_fields=["state", "completed_at"])
+        _advance_run_sequence(failing)
+
+    # The issue's repro: halted ['failed','rejected'] → resume retries the whole
+    # chain → the retry succeeds and nothing is failed left, so the wave moves.
+    def test_resume_releases_the_chain_after_a_failed_first_step(self):
+        self._fail(0)
+        halt_rollout(self.rollout, user=self.user, reason="bad patch")
+        self.assertEqual(self._states(), [Task.State.FAILED, Task.State.REJECTED])
+
+        resume_rollout(self.rollout, user=self.user)
+        # The chain restarts at its head, and the rest waits blocked exactly
+        # as a fresh dispatch leaves it: one step of a chain in flight at a time.
+        self.assertEqual(self._states(), [Task.State.PENDING, Task.State.BLOCKED])
+
+        first = self._chain()[0]
+        set_task_states([first], [Task.State.COMPLETED])
+        _advance_run_sequence(first)
+        # The retry's success releases the next step; its own result walks the
+        # chain on, so the wave ends with nothing failed left to halt on.
+        second = self._chain()[1]
+        set_task_states([second], [Task.State.COMPLETED])
+        _advance_run_sequence(second)
+        evaluate_rollout(self.rollout)
+        self.rollout.refresh_from_db()
+        # The whole chain finished: the wave passed, so it advances instead of
+        # halting on a host that still carried a rejection.
+        self.assertEqual(self._states(), [Task.State.COMPLETED, Task.State.COMPLETED])
+        self.assertNotEqual(self.rollout.state, PatchRollout.State.HALTED)
+
+    def test_resume_retries_a_chain_that_stopped_further_on(self):
+        # A chain whose head completed and whose later step failed retries that
+        # step — the one whose own result ended the chain. The head was run and
+        # is not run a second time, and everything after the retry goes back to
+        # blocked for the walk to judge again, as a fresh dispatch leaves it.
+        chain = self._chain()
+        set_task_states([chain[0]], [Task.State.COMPLETED])
+        _advance_run_sequence(chain[0])
+        self._fail(1)
+        halt_rollout(self.rollout, user=self.user, reason="bad patch")
+        self.assertEqual(self._states(), [Task.State.COMPLETED, Task.State.FAILED])
+
+        resume_rollout(self.rollout, user=self.user)
+        self.rollout.refresh_from_db()
+        # The finished head keeps its result; the failure is what runs again.
+        self.assertEqual(self.rollout.state, PatchRollout.State.RUNNING)
+        self.assertEqual(self._states(), [Task.State.COMPLETED, Task.State.PENDING])
+
+    def test_resume_retries_a_step_the_server_gave_up_on(self):
+        # A step can also be given up on by the server rather than reporting —
+        # its stays_open elapsed before any agent picked it up. That is the
+        # result that stopped this chain, so it is what a resume runs again, and
+        # the host is back in motion instead of halting the wave on the same
+        # numbers. Here it is the only step the chain ever got to.
+        rollout = start_rollout(playbook=self.playbook, user=self.user)
+        head = Task.objects.filter(run__rollout=rollout).order_by("step_order").first()
+        set_task_states([head], [Task.State.EXPIRED])
+        halt_rollout(rollout, user=self.user, reason="bad patch")
+
+        resume_rollout(rollout, user=self.user)
+        head.refresh_from_db()
+        self.assertEqual(head.state, Task.State.PENDING)
+
+    def test_resume_leaves_a_host_with_a_step_still_in_flight(self):
+        # Nothing on this host has ended yet — a step is out with an agent — so
+        # resuming does not disturb its chain. That result ends the chain one
+        # way or the other, and the wave's judge follows it.
+        chain = self._chain()
+        set_task_states([chain[0]], [Task.State.FAILED])
+        set_task_states([chain[1]], [Task.State.DISPATCHED])
+        halt_rollout(self.rollout, user=self.user, reason="bad patch")
+
+        resume_rollout(self.rollout, user=self.user)
+        self.assertEqual(self._states(), [Task.State.FAILED, Task.State.DISPATCHED])
+
+    def test_resume_lets_every_host_on_the_wave_finish(self):
+        # A second host joins the wave's tag after the first one's chain
+        # failed; its chain is built on the same run. Resume reopens the failed
+        # chain and leaves the fresh one as dispatch built it.
+        second = make_host("canary-2", ["patch:canary"])
+        self._fail(0)
+        halt_rollout(self.rollout, user=self.user, reason="bad patch")
+        from apps.tasks.dispatch import build_playbook_steps, create_chain
+        create_chain(self._chain()[0].run, second,
+                     build_playbook_steps(self.playbook, user=self.user),
+                     requested_by=self.user, label=self.playbook.name)
+
+        resume_rollout(self.rollout, user=self.user)
+        # Each chain has exactly one step in flight, as a fresh dispatch
+        # leaves it; a second pending step would run out of order beside it.
+        for host in (self.host, second):
+            self.assertEqual(
+                [t.state for t in Task.objects.filter(host=host)
+                 .order_by("step_order")],
+                [Task.State.PENDING, Task.State.BLOCKED],
+            )
 
 
 class ConcurrencyTests(TestCase):

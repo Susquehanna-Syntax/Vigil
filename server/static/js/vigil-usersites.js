@@ -21,6 +21,12 @@ const USER_SITE_ROLES = ['viewer', 'operator', 'admin'];
 
 async function openUserSites(user) {
   if (!user) return;
+  if (!vigilHasRoute('sites')) {
+    // Issue #79: the whole modal is Business-only — without it the user
+    // simply has their profile role everywhere. Say so instead of 404-ing.
+    showToast(t('Sites is a Business feature — Free installs use the single default site.'), 'error');
+    return;
+  }
 
   // Open first, fetch second. Two requests behind an unopened modal meant
   // nothing appeared on click until both had landed.

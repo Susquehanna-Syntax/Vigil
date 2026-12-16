@@ -57,6 +57,17 @@
 .detail-agent-update--bad { color: var(--rose-ink); background: rgba(var(--rgb-rose), var(--tint-a)); }
 .detail-agent-update-reason { display: block; color: var(--text-3); margin-top: 2px; word-break: break-word; }
 
+.detail-lost-mode { font-size: 12px; border-radius: 8px; padding: 6px 10px; margin-top: 2px; }
+.detail-lost-mode--locked { color: var(--rose-ink); background: rgba(var(--rgb-rose), var(--tint-a)); }
+.detail-lost-mode--pending { color: var(--peach-ink); background: rgba(var(--rgb-peach), var(--tint-a)); }
+.detail-lost-mode-line { margin: 0; }
+.detail-lost-mode-note { margin: 4px 0 0; color: var(--text-3); }
+.detail-lost-mode-user {
+  display: inline-block; font-family: 'JetBrains Mono', monospace; font-size: 11px;
+  color: var(--text-1); background: var(--s2); border-radius: 6px;
+  padding: 1px 6px; margin: 3px 4px 0 0; word-break: break-word;
+}
+
 .detail-section { margin-bottom: 28px; }
 .detail-section-title {
   font-size: 11px; font-weight: 700;
@@ -105,6 +116,11 @@
 .detail-status-text { font-size: 14px; font-weight: 500; }
 /* The script resets the badge's className, so the row places it. */
 .detail-status-row .mode-badge { margin-left: auto; }
+/* Two badges in one row share the right edge, and with margin-left:auto on
+   both the auto margins split the free space — the mode pill would drift to
+   the middle of nothing. The first badge keeps the push; after it the badges
+   sit together at the end. */
+.detail-status-row .mode-badge + .mode-badge { margin-left: 0; }
 .detail-sub-line { font-size: 12px; color: var(--text-3); }
 .detail-agent-line { display: flex; align-items: center; gap: 8px; }
 .btn-sm.detail-agent-btn, .btn-ghost:hover.detail-agent-btn { padding: 2px 8px; }
@@ -279,3 +295,24 @@
    styles they replaced had them. */
 .detail-depends-select { font-size: 12px; padding: 7px 10px; }
 .confirm-hint.detail-depends-hint { margin-top: 6px; }
+
+/* Encryption card (esc.1b), the host drawer's recovery-key section: the
+   volume table and the per-key rows escrowCardHtml renders. */
+.escrow-card { font-size: 13px; }
+.escrow-vols { width: 100%; border-collapse: collapse; margin: 6px 0; }
+.escrow-vols th { text-align: left; font-weight: 500; color: var(--text-3); font-size: 11px; padding: 2px 8px 2px 0; }
+.escrow-vols td { padding: 2px 8px 2px 0; }
+.escrow-col-note { color: var(--text-3); font-size: 11px; }
+.escrow-key-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.escrow-key-meta { color: var(--text-3); font-size: 11px; flex: 1; }
+
+/* Lifecycle, in the host drawer (#107): the serial the script writes reads as
+   the inventory's because it is set in the metric value's face; the hand-filled
+   fields below it keep the drawer's compact control size. */
+.detail-lifecycle-serial { margin-bottom: 12px; font-size: 12px; color: var(--text-3); }
+.detail-lifecycle-serial-label { margin-right: 6px; }
+.detail-lifecycle-serial-value { font-family: 'IBM Plex Mono', monospace; color: var(--text-1); word-break: break-all; }
+.detail-lifecycle-fields .form-group { margin-bottom: 12px; }
+.detail-lifecycle-fields .form-label { margin-bottom: 4px; }
+.detail-lifecycle-fields .form-control { font-size: 12px; padding: 7px 10px; }
+.detail-lifecycle-actions { display: flex; align-items: center; gap: 10px; }

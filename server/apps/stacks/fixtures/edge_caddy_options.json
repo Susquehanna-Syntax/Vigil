@@ -1,0 +1,103 @@
+{
+  "admin": {
+    "listen": "unix//var/lib/vigil-edge/admin.sock"
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "vigil-https": {
+          "listen": [
+            ":443"
+          ],
+          "routes": [
+            {
+              "match": [
+                {
+                  "host": [
+                    "secure.example.com"
+                  ],
+                  "path": [
+                    "/*"
+                  ],
+                  "not": [
+                    {
+                      "remote_ip": {
+                        "ranges": [
+                          "203.0.113.0/24",
+                          "198.51.100.7"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": 403,
+                  "body": "forbidden"
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "match": [
+                {
+                  "host": [
+                    "secure.example.com"
+                  ],
+                  "path": [
+                    "/*"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "authentication",
+                  "providers": {
+                    "http_basic": {
+                      "accounts": [
+                        {
+                          "username": "admin",
+                          "password": "$2b$12$abcdefghijklmnopqrstuv"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "handler": "headers",
+                  "response": {
+                    "set": {
+                      "Strict-Transport-Security": [
+                        "max-age=31536000; includeSubDomains"
+                      ],
+                      "X-Frame-Options": [
+                        "DENY"
+                      ],
+                      "Referrer-Policy": [
+                        "strict-origin-when-cross-origin"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "handler": "request_body",
+                  "max_size": 10485760
+                },
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [
+                    {
+                      "dial": "secure-app:8443"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

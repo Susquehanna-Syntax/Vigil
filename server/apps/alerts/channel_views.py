@@ -6,6 +6,8 @@ does not change when a type is added. Site rules are the playbooks' ones: a
 global channel is an instance admin's, a site admin manages their own site's,
 and every admin sees the global channels that also notify their site.
 """
+import uuid
+
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
@@ -27,7 +29,7 @@ from .channel_schema import (
     AlertChannelTypeSerializer,
     AlertChannelWriteSerializer,
 )
-from .models import NotificationChannel
+from .models import AlertRule, NotificationChannel
 from .notifications import deliver
 
 _NAME_UNIQUE = "channel names are unique across the install: tasks name a channel to notify"
@@ -62,6 +64,10 @@ def _row(channel: NotificationChannel, user=None) -> dict:
         "on_firing": channel.on_firing,
         "on_resolved": channel.on_resolved,
         "enabled": channel.enabled,
+        "min_severity": channel.min_severity,
+        "tags": channel.tags or [],
+        "rule_ids": channel.rule_ids or [],
+        "renotify_minutes": channel.renotify_minutes,
         "site_id": str(sid) if (sid := scoping.row_site_id(channel)) else None,
         "last_ok": channel.last_ok,
         "last_status": channel.last_status,
@@ -116,6 +122,65 @@ def _flags(channel, data):
             setattr(channel, flag, bool(data[flag]))
 
 
+_SEVERITIES = dict(AlertRule.Severity.choices)
+
+
+def _string_list_or_error(raw, what):
+    if not isinstance(raw, list) or any(not isinstance(x, str) or not x.strip() for x in raw):
+        return None, Response({what: [f"{what} must be a list of strings."]}, status=400)
+    return [x.strip() for x in raw], None
+
+
+def _minutes_or_error(raw):
+    """The re-notify interval (issue #95 phase 2) as a whole number of minutes;
+    null or blank means the channel is announced-once, as before."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None, None
+    try:
+        minutes = int(str(raw).strip())
+    except ValueError:
+        return None, Response({"renotify_minutes": ["Whole minutes only, or blank for off."]}, status=400)
+    if minutes < 1:
+        return None, Response({"renotify_minutes": ["At least one minute, or blank for off."]}, status=400)
+    return minutes, None
+
+
+def _routing(channel, data):
+    """Apply the routing filters (issue #95) present in *data*;
+    ``(None, None)`` when they are good, else ``(None, response)``. Absent
+    keys leave the channel's own settings alone."""
+    if "min_severity" in data:
+        sev = str(data["min_severity"] or "")
+        if sev and sev not in _SEVERITIES:
+            return None, Response(
+                {"min_severity": [(f"unknown severity {sev!r}: use "
+                                   f"{', '.join(_SEVERITIES)} or blank for any.")]},
+                status=400)
+        channel.min_severity = sev
+    if "tags" in data:
+        tags, err = _string_list_or_error(data["tags"], "tags")
+        if err:
+            return None, err
+        channel.tags = tags
+    if "rule_ids" in data:
+        rule_ids, err = _string_list_or_error(data["rule_ids"], "rule_ids")
+        if err:
+            return None, err
+        for rid in rule_ids:
+            try:
+                uuid.UUID(rid)
+            except ValueError:
+                return None, Response(
+                    {"rule_ids": [f"{rid!r} is not a rule id (a UUID)."]}, status=400)
+        channel.rule_ids = rule_ids
+    if "renotify_minutes" in data:
+        minutes, err = _minutes_or_error(data["renotify_minutes"])
+        if err:
+            return None, err
+        channel.renotify_minutes = minutes
+    return None, None
+
+
 @extend_schema(responses=AlertChannelTypeSerializer(many=True))
 @api_view(["GET"])
 @permission_classes([IsAuthenticated, IsAdmin])
@@ -152,6 +217,9 @@ def channel_index(request):
     channel = NotificationChannel(name=name, kind=kind.kind, config=config,
                                   allow_private_targets=private_ok)
     _flags(channel, data)
+    _, err = _routing(channel, data)
+    if err:
+        return err
     with transaction.atomic():
         channel.save()
         scoping.place(channel, site_id)
@@ -200,6 +268,9 @@ def channel_detail(request, channel_id):
         channel.config = config
         channel.allow_private_targets = private_ok
     _flags(channel, data)
+    _, err = _routing(channel, data)
+    if err:
+        return err
     with transaction.atomic():
         channel.save()
         if "site_id" in data:

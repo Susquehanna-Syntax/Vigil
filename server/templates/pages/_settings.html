@@ -1,6 +1,6 @@
 {% load i18n %}
 {# Settings page section — TOTP, AD import, enrollment queue, agent table #}
-{# Logic: static/js/vigil-settings.js (TOTP) + vigil-inventory.js (AD config) + vigil-host-cards.js (approve/reject) | Styles: css/vigil/*.css .totp-*, .enroll-*, .agent-table | Data: pending_hosts, hosts, vigil_timezone from dashboard() view #}
+{# Logic: static/js/vigil-settings.js (TOTP) + vigil-inventory.js (AD config) + vigil-host-cards.js (approve/reject/bulk approve) + vigil-enrollment-keys.js (enrollment keys) | Styles: css/vigil/*.css .totp-*, .enroll-*, .agent-table | Data: pending_hosts, hosts, vigil_timezone from dashboard() view #}
     <section id="page-settings" class="page">
 
       <div class="page-header">
@@ -16,12 +16,14 @@
           <button class="settings-nav-item" data-pane="identity"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 016-6h4a6 6 0 016 6v1"/></svg>{% translate "Shared Identity" %}</button>
           <button class="settings-nav-item" data-pane="directory"><svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v10l9 4 9-4V7"/></svg>{% translate "Directory Import" %}</button>
           <button class="settings-nav-item" data-pane="agents"><svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 3v4M8 3v4"/></svg>{% translate "Agents" %}</button>
+          <button class="settings-nav-item" data-pane="enroll-keys"><svg viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 11-7.778 7.778 5.5 5.5 0 017.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>{% translate "Enrollment Keys" %}</button>
           <button class="settings-nav-item" data-pane="relays"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 010 8.49M7.76 16.24a6 6 0 010-8.49"/><path d="M19.07 4.93a10 10 0 010 14.14M4.93 19.07a10 10 0 010-14.14"/></svg>{% translate "Relays" %}</button>
           <button class="settings-nav-item" data-pane="users"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>{% translate "Users &amp; Roles" %}</button>
           <button class="settings-nav-item" data-pane="sites"><svg viewBox="0 0 24 24"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/></svg>{% translate "Sites" %}</button>
           <button class="settings-nav-item" data-pane="branding"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>{% translate "Branding" %}</button>
           <button class="settings-nav-item" data-pane="scanners"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>{% translate "Vulnerability Scanners" %}</button>
           <button class="settings-nav-item" data-pane="jackil"><svg viewBox="0 0 24 24"><path d="M21 8V6a2 2 0 00-2-2H5a2 2 0 00-2 2v2a2 2 0 010 4v2a2 2 0 002 2h14a2 2 0 002-2v-2a2 2 0 010-4z"/><path d="M13 4v3M13 11v2M13 17v3"/></svg>{% translate "Jackil Tickets" %}</button>
+          <button class="settings-nav-item" data-pane="remote"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>{% translate "Remote Control" %}</button>
           <button class="settings-nav-item" data-pane="api"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>{% translate "API &amp; Webhooks" %}</button>
           <button class="settings-nav-item" data-pane="notifications"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>{% translate "Notifications" %}</button>
           <button class="settings-nav-item" data-pane="email"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="22 6 12 13 2 6"/></svg>{% translate "Email" %}</button>
@@ -29,6 +31,7 @@
           <button class="settings-nav-item" data-pane="display"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/></svg>{% translate "Display" %}</button>
           <button class="settings-nav-item" data-pane="distribution"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>{% translate "Agent Binary" %}</button>
           <button class="settings-nav-item" data-pane="images"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>{% translate "OS Images" %}</button>
+          <button class="settings-nav-item" data-pane="upgrade"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>{% translate "Upgrade to 2027.1" %}</button>
         </nav>
         <div class="settings-content">
         <div class="settings-pane active" data-pane="account">
@@ -117,6 +120,32 @@
         });
       })();
       </script>
+
+      {# Logic: static/js/vigil-settings.js (loadPersonalTokens / createPersonalToken) #}
+      <div class="section-label set-label-far">{% translate "API token" %}</div>
+      <div class="totp-card" id="personal-tokens-card">
+        <div class="totp-sub">
+          {% blocktranslate %}A read-only token for Home Assistant, n8n, Grafana and anything else
+          that only needs to look. It reads as your account does, and it can never
+          write, never reach a credential, and never manage another token.
+          Copy a new one now: Vigil keeps only a hash, so it cannot be shown again.{% endblocktranslate %}
+        </div>
+        <div class="totp-key-error" id="personal-tokens-note" hidden></div>
+        <div id="personal-tokens-list"></div>
+        <div class="totp-actions totp-actions-below">
+          <input type="text" class="form-control" id="personal-token-name" maxlength="80"
+                 aria-label='{% translate "Token name" %}'
+                 placeholder='{% translate "What reads with this token?" %}'>
+          <select class="form-control" id="personal-token-expiry" aria-label='{% translate "Token expiry" %}'>
+            <option value="">{% translate "Never expires" %}</option>
+            <option value="30">{% translate "Expires in 30 days" %}</option>
+            <option value="90">{% translate "Expires in 90 days" %}</option>
+            <option value="365">{% translate "Expires in 365 days" %}</option>
+          </select>
+          <button class="btn btn-sky btn-sm" id="personal-token-create-btn"
+                  data-act="createPersonalToken">{% translate "Create token" %}</button>
+        </div>
+      </div>
 
       <div class="section-label set-label-far">{% translate "Sign-in sessions" %}</div>
       <div class="is-group" data-group="sessions"></div>
@@ -282,8 +311,13 @@
         <div class="settings-pane" data-pane="agents">
       <div class="section-label">{% translate "Enrollment Queue" %}{% if pending_count %} ({{ pending_count }}){% endif %}</div>
       {% if pending_hosts %}
+        <div class="enroll-bulk">
+          <label class="enroll-select-all"><input type="checkbox" id="enroll-select-all" data-change="selectAllEnrollPicks" data-a1="$checked">{% translate "Select all" %}</label>
+          <button class="btn btn-sm btn-mint" id="enroll-approve-selected" data-act="approveSelectedHosts" data-a1="$el" disabled>{% translate "Approve selected" %}</button>
+        </div>
         {% for host in pending_hosts %}
         <div class="enroll-card" data-host-id="{{ host.id }}">
+          <input type="checkbox" class="enroll-pick" data-host-id="{{ host.id }}" data-change="syncEnrollBulkBar" aria-label="{% translate 'Select this host for bulk approval' %}">
           <div class="status-dot pending"></div>
           <div class="enroll-info">
             <div class="enroll-hostname">{{ host.hostname }}</div>
@@ -334,6 +368,10 @@
       </div>
       {% endif %}
 
+        </div>
+        <div class="settings-pane" data-pane="enroll-keys">
+      <div class="section-label">{% translate "Enrollment Keys" %}</div>
+      <div id="enrollment-keys"></div>
         </div>
         <div class="settings-pane" data-pane="relays">
       <div class="section-label">{% translate "Relays" %}</div>
@@ -399,6 +437,62 @@
         <div id="images-list"></div>
       </div>
         </div>
+        {# mig.3: the 2027.1 upgrade wizard. The four steps are server-rendered so the page reads correctly before any JS; the check cards, host table and wave progress draw themselves in vigil-upgrade-wizard.js. #}
+        <div class="settings-pane" data-pane="upgrade" data-settings-page="images">
+      <div class="section-label">{% translate "Upgrade to 2027.1" %}</div>
+      <div class="totp-card">
+        <div class="totp-sub ad-sub-flush">
+          {% blocktranslate %}Vigil 2027.1 changes how agents authenticate, how containers are
+          described, and what the server keeps on disk. Work the four steps below in
+          order: the checks run live, automatic fixes apply on the spot, and agent
+          upgrades roll out in waves. Every change has a deadline — 2027.2 stops
+          accepting the old ways.{% endblocktranslate %}
+          <a href="https://github.com/Susquehanna-Syntax/Vigil/blob/main/docs/upgrading-to-2027.1.md" target="_blank" rel="noopener">{% translate "Read the upgrade guide" %}</a>
+        </div>
+
+        <div class="uw-stepper" role="tablist" aria-label="{% translate 'Upgrade steps' %}">
+          <button type="button" class="uw-step-btn active" data-step="server" role="tab">{% translate "Server" %}</button>
+          <button type="button" class="uw-step-btn" data-step="containers" role="tab">{% translate "Containers" %}</button>
+          <button type="button" class="uw-step-btn" data-step="agents" role="tab">{% translate "Agents" %}</button>
+          <button type="button" class="uw-step-btn" data-step="done" role="tab">{% translate "Done" %}</button>
+        </div>
+
+        <div class="uw-step-panel active" data-step="server" role="tabpanel">
+          <div id="uw-checks-server" class="uw-checks"></div>
+          <button type="button" class="btn btn-outline btn-sm uw-recheck" data-area="server">{% translate "Re-check" %}</button>
+        </div>
+        <div class="uw-step-panel" data-step="containers" role="tabpanel">
+          <div id="uw-checks-containers" class="uw-checks"></div>
+          <button type="button" class="btn btn-outline btn-sm uw-recheck" data-area="containers">{% translate "Re-check" %}</button>
+        </div>
+        <div class="uw-step-panel" data-step="agents" role="tabpanel">
+          <div id="uw-checks-agents" class="uw-checks"></div>
+          <div id="uw-agent-tools" class="uw-agent-tools" hidden>
+            <label class="uw-filter">{% translate "Site" %} <select class="form-control uw-site-filter"></select></label>
+            <label class="uw-filter">{% translate "Tag" %} <select class="form-control uw-tag-filter"></select></label>
+            <label class="uw-filter uw-check-all"><input type="checkbox" class="uw-select-all"> {% translate "Select all" %}</label>
+          </div>
+          <div id="uw-agent-table"></div>
+          <button type="button" class="btn btn-mint btn-sm" id="uw-open-wave" disabled>{% translate "Upgrade selected agents" %}</button>
+        </div>
+        <div class="uw-step-panel" data-step="done" role="tabpanel">
+          <div id="uw-done-summary" class="totp-sub"></div>
+          <p class="totp-sub">{% translate "The 2027.2 deadline: bearer-only agents and body-only task approvals are refused there. Clear every item above before then." %}</p>
+          <button type="button" class="btn btn-outline btn-sm" id="uw-download-report">{% translate "Download report" %}</button>
+        </div>
+
+        <div id="uw-wave-progress" class="uw-wave-progress" hidden>
+          <div class="section-label">{% translate "Upgrade wave" %}</div>
+          <div class="uw-wave-status">
+            <span id="uw-wave-state"></span>
+            <button type="button" class="btn btn-outline btn-sm" id="uw-wave-pause">{% translate "Pause" %}</button>
+            <button type="button" class="btn btn-mint btn-sm" id="uw-wave-resume" hidden>{% translate "Resume" %}</button>
+            <button type="button" class="btn btn-outline btn-sm" id="uw-wave-stop">{% translate "Stop" %}</button>
+          </div>
+          <div id="uw-progress-rows" class="uw-progress-rows"></div>
+        </div>
+      </div>
+        </div>
         <div class="settings-pane" data-pane="sites">
       <div class="section-label">{% translate "Sites" %}</div>
       <div class="totp-card">
@@ -452,7 +546,7 @@
       <div class="totp-card">
         <div class="totp-sub theme-sub-flush">
           {% blocktranslate %}Every colour that means something keeps it in every theme: mint is healthy,
-          rose is critical, lemon is a warning. System switches between Dark and Paper
+          rose is critical, lemon is a warning. System switches between Dark and Light
           with your operating system. Applies instantly and is remembered on this browser.{% endblocktranslate %}
         </div>
         {% comment %}The previews are pictures of the other themes, so their colours
@@ -462,6 +556,10 @@
           <button type="button" class="theme-card" id="theme-dark" data-act="setTheme" data-a1="dark" aria-pressed="false">
             <span class="theme-prev theme-prev--dark"><span class="tp-side"></span><span class="tp-body"><span class="tp-line tp-line--long"></span><span class="tp-line tp-line--short"></span><span class="tp-chips"><i></i><i></i><i></i></span></span></span>
             <span class="theme-name">{% translate "Dark" %}</span>
+          </button>
+          <button type="button" class="theme-card" id="theme-classic" data-act="setTheme" data-a1="classic" aria-pressed="false">
+            <span class="theme-prev theme-prev--classic"><span class="tp-side"></span><span class="tp-body"><span class="tp-line tp-line--long"></span><span class="tp-line tp-line--short"></span><span class="tp-chips"><i></i><i></i><i></i></span></span></span>
+            <span class="theme-name">{% translate "Light" %}</span>
           </button>
           <button type="button" class="theme-card" id="theme-light" data-act="setTheme" data-a1="light" aria-pressed="false">
             <span class="theme-prev theme-prev--light"><span class="tp-side"></span><span class="tp-body"><span class="tp-line tp-line--long"></span><span class="tp-line tp-line--short"></span><span class="tp-chips"><i></i><i></i><i></i></span></span></span>
@@ -477,7 +575,7 @@
           </button>
         </div>
         <div class="set-row">
-          <div><b>{% translate "Follow system" %}</b><small>{% translate "Dark or Paper, with your operating system" %}</small></div>
+          <div><b>{% translate "Follow system" %}</b><small>{% translate "Dark or Light, with your operating system" %}</small></div>
           <button type="button" class="btn btn-outline btn-sm" id="theme-system" data-act="setTheme" data-a1="system" aria-pressed="false">{% translate "System" %}</button>
         </div>
         <div class="set-row">
@@ -533,6 +631,17 @@
         <div id="maintenance-list"><p class="muted">{% translate "Loading…" %}</p></div>
         <button class="btn btn-accent btn-sm" data-act="addMaintenance">{% translate "Add a maintenance window" %}</button>
       </div>
+      {# Logic: static/js/vigil-services.js | API: /api/v1/services/ #}
+      <div class="section-label set-label-far">{% translate "Service requirements" %}</div>
+      <div class="totp-card">
+        <p class="totp-sub">{% blocktranslate %}A service that must keep running, and the hosts that must keep it running. Works on Linux hosts running systemd, on Windows and on macOS; any other host is listed as unsupported, never as watched. On macOS, a service that only starts when it is needed counts as running while it waits, unless its last run failed.{% endblocktranslate %}</p>
+        <div id="services-list"><p class="muted">{% translate "Loading…" %}</p></div>
+        <button class="btn btn-accent btn-sm" data-act="addService">{% translate "Add a service requirement" %}</button>
+      </div>
+        </div>
+        <div class="settings-pane" data-pane="remote">
+      <div class="section-label set-label-far">{% translate "Remote Control (RustDesk)" %}</div>
+      <div class="is-group" data-group="remote"></div>
         </div>
         <div class="settings-pane" data-pane="email">
       <div class="section-label set-label-far">{% translate "Outgoing Mail" %}</div>
@@ -543,6 +652,8 @@
       <div class="is-group" data-group="retention"></div>
       <div class="section-label set-label-far">{% translate "Backups" %}</div>
       <div class="is-group" data-group="backups"></div>
+      <div class="section-label set-label-far">{% translate "File Transfers" %}</div>
+      <div class="is-group" data-group="files"></div>
       <div class="totp-card" id="backup-runs" hidden>
         <div class="totp-label">{% translate "Recent backups" %}</div>
         <div id="backup-runs-list" class="muted">{% translate "Loading…" %}</div>

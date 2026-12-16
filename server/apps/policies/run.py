@@ -18,18 +18,30 @@ from django.utils.timezone import now
 
 from apps.tasks.models import Task, TaskRun
 
-from .compile import compile_policy
+from .compile import compile_policy, window_close
 from .drift import policy_drift
 
 logger = logging.getLogger("vigil.policies")
 
 
 def window_end(policy, started=None):
+    """When a direct run's tasks stop being dispatchable: *started* (now, when it
+    has none) plus the policy's hours. Beat fires a scheduled policy as its
+    window opens, and an immediate run means to start now."""
     return (started or now()) + timedelta(hours=policy.window_hours)
 
 
-def dispatch_to_hosts(policy, definition, hosts, *, user, started=None) -> TaskRun | None:
-    """One signed task per host, grouped under a run, expiring at window end."""
+def dispatch_to_hosts(policy, definition, hosts, *, user, started=None,
+                      schedule: dict | None = None,
+                      expires_at_window_close: bool = False) -> TaskRun | None:
+    """One signed task per host, grouped under a run, expiring at window end.
+
+    A *schedule* is the policy's window as a checkin gate: an approved change
+    carries one so its tasks wait for the window to open instead of going out on
+    the next check-in. Tasks gated that way have to outlive the wait, which is
+    what *expires_at_window_close* says — see ``compile.window_close``. A policy
+    whose cron says no window has neither: it dispatches as it always did.
+    """
     from apps.tasks.dispatch import resolve_task_spec, task_params
 
     if not hosts:
@@ -39,7 +51,8 @@ def dispatch_to_hosts(policy, definition, hosts, *, user, started=None) -> TaskR
     with including_from(owning_site_id(policy)):
         spec = resolve_task_spec(definition, user=user)
     params, risk, expires_at = task_params(spec)
-    closes = window_end(policy, started)
+    closes = (window_close(policy, started) if expires_at_window_close
+              else window_end(policy, started)) or window_end(policy, started)
     expires_at = min(expires_at, closes) if expires_at else closes
     with transaction.atomic():
         run = TaskRun.objects.create(
@@ -56,7 +69,7 @@ def dispatch_to_hosts(policy, definition, hosts, *, user, started=None) -> TaskR
                 host=host, run=run, requested_by=user, step_order=0,
                 step_label=definition.name, action="_script", params=params,
                 risk_level=risk, state=Task.State.PENDING, expires_at=expires_at,
-                nonce=secrets.token_hex(32),
+                nonce=secrets.token_hex(32), schedule=schedule or {},
             )
     return run
 

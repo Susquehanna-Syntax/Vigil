@@ -111,6 +111,12 @@ if [ -n "${VIGIL_TOKEN:-}" ] && ! printf '%s' "$VIGIL_TOKEN" | grep -Eq '^[A-Za-
   exit 1
 fi
 
+# The enrollment key lands in agent.yml and in a sed replacement too.
+if [ -n "${VIGIL_ENROLL_KEY:-}" ] && ! printf '%s' "$VIGIL_ENROLL_KEY" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'; then
+  echo "ERROR: VIGIL_ENROLL_KEY must be 16-128 letters, digits, '-' or '_'." >&2
+  exit 1
+fi
+
 # A config the unprivileged service account could write is not trusted at all
 # (SEC-3). Monitor-mode installs used to hand agent.yml to vigil-agent, and
 # everything in it (server_url, mode, allowlist, paths) would otherwise flow
@@ -287,6 +293,16 @@ if [ -n "${VIGIL_CONFIG_TOKEN:-}" ]; then
   echo "Profile applied: mode ${CFG_MODE}, checks in with ${P_SERVER}, ${P_FALLBACKS} fallback address(es)."
 fi
 
+# Reusable enrollment key (issue #99): the agent sends it with its
+# registration, so a fleet installs with one standing key.
+if [ -n "${VIGIL_ENROLL_KEY:-}" ]; then
+  if grep -q '^enroll_key:' $CONF_DIR/agent.yml; then
+    sed -i.bak "s|^enroll_key:.*|enroll_key: \"${VIGIL_ENROLL_KEY}\"|" $CONF_DIR/agent.yml && rm -f $CONF_DIR/agent.yml.bak
+  else
+    printf 'enroll_key: "%s"\n' "$VIGIL_ENROLL_KEY" >> $CONF_DIR/agent.yml
+  fi
+fi
+
 # ── Service installation ────────────────────────────────────────────────────
 
 if [ "$OS" = "linux" ] && command -v systemctl >/dev/null 2>&1; then
@@ -400,6 +416,22 @@ LockPersonality=yes"
     echo "  Switch to monitor mode to run it unprivileged."
   fi
 
+  # A one-file build unpacks its bundle under $TMPDIR at every start. /tmp is
+  # noexec on some hosts and endpoint tools watch it, so unpack under the
+  # agent data dir instead (issue #72). 0700: the folder holds the agent's own
+  # code and only the service account runs it. The agent never cleans it up;
+  # PyInstaller removes its own _MEI* folders. It belongs to the account the
+  # service runs as and no other: a root agent must never run code from a
+  # folder an unprivileged user owns, even one left by an earlier monitor-mode
+  # install.
+  mkdir -p /var/lib/vigil-agent/tmp
+  chmod 700 /var/lib/vigil-agent/tmp
+  if [ "$RUN_AS" = "User=vigil-agent" ]; then
+    chown vigil-agent:root /var/lib/vigil-agent/tmp
+  else
+    chown root:root /var/lib/vigil-agent/tmp
+  fi
+
   cat > /etc/systemd/system/vigil-agent.service << EOF
 [Unit]
 Description=Vigil Monitoring Agent
@@ -411,6 +443,7 @@ Type=simple
 ExecStart=/usr/local/bin/vigil-agent
 Restart=always
 RestartSec=10
+Environment=TMPDIR=/var/lib/vigil-agent/tmp
 ${RUN_AS}
 ${HARDENING}
 ${PROXY_LINES}
