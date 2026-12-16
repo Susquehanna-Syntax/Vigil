@@ -146,6 +146,26 @@ class VolumeReadonlyDetectionTests(TestCase):
         self.assertIn(path, [item["path"] for item in result.items])
 
 
+class MigrationsSquashTests(TestCase):
+    """The boot gate asks this on a new, a half-migrated and a current database;
+    Django finishes the first two itself, so none of them may stop a boot."""
+
+    def _status(self, applied):
+        with mock.patch.object(upgrade, "_applied_migrations", return_value=applied):
+            return upgrade.migrations_squash("migrations_squash")
+
+    def test_the_squashes_on_disk_are_seen(self):
+        labels = {label for label, _name, _replaces in upgrade._squash_nodes()}
+        self.assertLessEqual({"alerts", "hosts", "tasks", "vulns"}, labels)
+
+    def test_no_database_state_blocks_the_boot(self):
+        current = upgrade._applied_migrations()
+        half = {name for name in current if not name.startswith("hosts.002")}
+        for label, applied in (("new", set()), ("half", half), ("current", current)):
+            with self.subTest(label):
+                self.assertEqual(self._status(applied).status, upgrade.OK)
+
+
 class VolumeOwnershipPlatformTests(TestCase):
     def test_a_system_without_user_ids_is_n_a(self):
         """Windows has no os.getuid; the check is about the Linux image."""

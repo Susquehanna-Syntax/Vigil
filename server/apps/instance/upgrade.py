@@ -766,12 +766,8 @@ def _squash_nodes() -> list[tuple[str, str, list[list[str]]]]:
 
     nodes = []
     for app_config in apps.get_app_configs():
-        module = getattr(app_config, "module", None)
-        migrations = getattr(module, "migrations", None)
-        directory = getattr(migrations, "__path__", None)
-        if not directory:
-            continue
-        for path in sorted(Path(directory[0]).glob("*.py")):
+        # From the disk: `module.migrations` exists only once something imported it.
+        for path in sorted((Path(app_config.path) / "migrations").glob("*.py")):
             replaces = _replaces_literal(path)
             if replaces is not None:
                 nodes.append((app_config.label, path.stem, replaces))
@@ -843,13 +839,9 @@ def migrations_squash(check_id: str) -> Check:
 
 def _applied_migrations() -> set[str]:
     from django.db import connection
+    from django.db.migrations.recorder import MigrationRecorder
 
-    try:
-        recorder = connection.ops.migration_executor_class(connection).recorder
-    except AttributeError:
-        from django.db.migrations.executor import MigrationExecutor
-
-        recorder = MigrationExecutor(connection).loader.recorder
+    recorder = MigrationRecorder(connection)
     if not recorder.has_table():
         return set()
     return {f"{app}.{name}" for app, name in recorder.applied_migrations()}
@@ -859,11 +851,8 @@ def _prior_names(app_label: str, name: str) -> list[str]:
     """Migration names in the same app that sort before *name*."""
     from django.apps import apps
 
-    module = getattr(apps.get_app_config(app_label).module, "migrations", None)
-    directory = getattr(module, "__path__", None)
-    if not directory:
-        return []
-    return [path.stem for path in Path(directory[0]).glob("*.py")
+    directory = Path(apps.get_app_config(app_label).path) / "migrations"
+    return [path.stem for path in directory.glob("*.py")
             if path.stem != name and not path.stem.startswith("__")]
 
 
