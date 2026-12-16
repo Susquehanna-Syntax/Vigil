@@ -10,12 +10,13 @@ from __future__ import annotations
 import os
 from unittest import mock
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
 
 from apps.accounts.models import Role, UserProfile
-from apps.instance import config
+from apps.instance import config, registry
 from apps.instance.models import InstanceSetting
 
 from vigil.testsupport import requires_business
@@ -129,6 +130,16 @@ class SecretTests(TestCase):
         self.assertEqual(field["value"], "")
         self.assertTrue(field["is_set"])
 
+    def test_relay_key_never_comes_back_from_the_api(self):
+        """The RustDesk relay key is public material, but it is still
+        configuration: a SECRET kind does not walk out of the API."""
+        config.write("RUSTDESK_RELAY_KEY", "hF7k2Qz3XwR9tB4mN8cV6dL1sP0aY5gE")
+        body = self.client.get(URL).json()
+        self.assertNotIn("hF7k2Qz3XwR9tB4mN8cV6dL1sP0aY5gE", str(body))
+        field = self._field(body, "RUSTDESK_RELAY_KEY")
+        self.assertEqual(field["value"], "")
+        self.assertTrue(field["is_set"])
+
     def test_blank_secret_leaves_the_stored_one_alone(self):
         """The form posts back an empty password box when it was not retyped;
         that must not wipe the credential."""
@@ -152,6 +163,40 @@ class SecretTests(TestCase):
                 if field["name"] == name:
                     return field
         raise AssertionError(f"{name} not in response")
+
+
+class RustDeskSettingsTests(TestCase):
+    """The optional RustDesk relay (issue #97): the keys exist, typed, off."""
+
+    def setUp(self):
+        config.invalidate()
+
+    def tearDown(self):
+        config.invalidate()
+
+    def test_the_three_keys_are_registered(self):
+        expected = {"RUSTDESK_ENABLED": registry.BOOL,
+                    "RUSTDESK_RELAY_HOST": registry.STR,
+                    "RUSTDESK_RELAY_KEY": registry.SECRET}
+        self.assertEqual(set(expected) - set(registry.BY_NAME), set())
+        for name, kind in expected.items():
+            with self.subTest(name=name):
+                self.assertEqual(registry.BY_NAME[name].kind, kind)
+                self.assertEqual(registry.BY_NAME[name].group, "remote")
+
+    def test_the_relay_group_is_served_to_an_admin(self):
+        client = APIClient()
+        client.force_authenticate(_admin("rd-admin"))
+        groups = {g["id"]: g for g in client.get(URL).json()["groups"]}
+        self.assertIn("remote", groups)
+        self.assertEqual(sorted(f["name"] for f in groups["remote"]["fields"]),
+                         ["RUSTDESK_ENABLED", "RUSTDESK_RELAY_HOST", "RUSTDESK_RELAY_KEY"])
+
+    def test_the_relay_is_off_until_an_operator_turns_it_on(self):
+        self.assertIs(settings.RUSTDESK_ENABLED, False)
+        self.assertIs(config.setting("RUSTDESK_ENABLED"), False)
+        self.assertFalse(config.is_set("RUSTDESK_RELAY_HOST"))
+        self.assertFalse(config.is_set("RUSTDESK_RELAY_KEY"))
 
 
 class ApiTests(TestCase):

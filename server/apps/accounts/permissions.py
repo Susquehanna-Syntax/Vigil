@@ -202,6 +202,9 @@ SETTINGS_ACCESS = {
     "display": "greyed",
     "retention": "greyed",
     "relays": "greyed",
+    # RustDesk relay settings: the group holds a SECRET, so a site admin may
+    # not even read it — the same rule that hides SMTP and scanner keys.
+    "remote": "hidden",
     "distribution": "greyed",
     "images": "greyed",
     "license": "greyed",

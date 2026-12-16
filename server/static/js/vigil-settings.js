@@ -428,7 +428,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       // Same reasoning for the instance-settings panes: an admin-only fetch
       // that also tells the caller which scanner credentials exist.
-      if (['scanners', 'jackil', 'email', 'retention', 'display'].includes(item.dataset.pane)
+      if (['scanners', 'jackil', 'remote', 'email', 'retention', 'display'].includes(item.dataset.pane)
           && typeof loadInstanceSettings === 'function') {
         loadInstanceSettings();
       }
