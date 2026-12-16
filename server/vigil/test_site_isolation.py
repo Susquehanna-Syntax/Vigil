@@ -34,7 +34,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from apps.accounts.models import Role
-from apps.agentprofiles.models import AgentProfile
+from apps.agentprofiles.models import AgentProfile, EnrollmentKey
 from apps.alerts.models import Alert, AlertRule, DeviceAlert, MaintenanceWindow, NotificationChannel
 from apps.automations.models import Automation
 from apps.compliance.models import ComplianceException
@@ -278,6 +278,7 @@ ROUTE_FILLERS = {
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/": {"scan_id": lambda o: o["scan"].id},
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/adopt/": {"scan_id": lambda o: o["scan"].id},
     "api/v1/agent-profiles/<uuid:profile_id>/": {"profile_id": lambda o: o["profile"].id},
+    "api/v1/enrollment-keys/<uuid:key_id>/revoke/": {"key_id": lambda o: o["enroll_key"].id},
     "api/v1/reprovision/profiles/<uuid:profile_id>/preview/": {
         "profile_id": lambda o: o["install_profile"].id},
     "api/v1/stacks/git-credentials/<uuid:cred_id>/": {"cred_id": lambda o: o["git_cred"].id},
@@ -614,6 +615,8 @@ class SiteIsolationTests(TestCase):
             o["relay"] = Relay.objects.create(name=f"shared-{shared}-relay")
             # Per site since 04d-1 (decisions-06 item 5).
             o["profile"] = AgentProfile.objects.create(name=f"{tag}-profile", site_id=site.pk)
+            o["enroll_key"] = EnrollmentKey.objects.create(
+                name=f"{tag}-enroll-key", token_hash=f"{tag}-enroll-key", site_id=site.pk)
             o["device"] = UnmanagedDevice.objects.create(name=f"{tag}-device", site_id=site.pk)
             o["check"] = DeviceCheck.objects.create(
                 device=o["device"], kind="icmp", params={"host": "10.0.0.1"})

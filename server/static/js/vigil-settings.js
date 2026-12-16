@@ -441,6 +441,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (item.dataset.pane === 'api' && typeof loadApiPane === 'function') {
         loadApiPane();
       }
+      if (item.dataset.pane === 'enroll-keys' && typeof loadEnrollmentKeys === 'function') {
+        loadEnrollmentKeys();
+      }
       // Relays too: the list is admin-only, and it polls while you look at it.
       if (item.dataset.pane === 'relays' && typeof loadRelays === 'function') loadRelays();
       if (item.dataset.pane === 'notifications' && typeof loadChannels === 'function') loadChannels();

@@ -138,15 +138,60 @@ def _record_agent_update_outcome(host, outcome: dict) -> None:
         ).update(state=_Alert.State.RESOLVED, resolved_at=now())
 
 
+def _resolve_enrollment_key(raw: str):
+    """The live EnrollmentKey for a presented plaintext key, else None.
+
+    Shape, hash lookup and liveness in one go: every miss answers the same
+    403 at the caller, so the response never says which part failed.
+    """
+    import hashlib
+
+    from apps.agentprofiles.models import EnrollmentKey
+    from ..models import TOKEN_RE
+
+    if not raw or not TOKEN_RE.match(raw):
+        return None
+    key = EnrollmentKey.objects.filter(
+        token_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest()).first()
+    if key is None or key.revoked_at is not None:
+        return None
+    if key.expires_at is not None and key.expires_at <= now():
+        return None
+    return key
+
+
+def _claim_enrollment_key(key) -> bool:
+    """Consume one use of the key; False when the row no longer allows it.
+
+    A fleet installs in parallel, so the claim is a conditional UPDATE and
+    its rowcount is the lock: two hosts can never share the last use of a
+    capped key, the same way EnrollConfig claims its one-time token.
+    """
+    from django.db.models import F, Q
+
+    from apps.agentprofiles.models import EnrollmentKey
+
+    return EnrollmentKey.objects.filter(
+        pk=key.pk, revoked_at__isnull=True,
+    ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now())).filter(
+        Q(max_uses__isnull=True) | Q(uses__lt=F("max_uses")),
+    ).update(uses=F("uses") + 1) == 1
+
+
 @scoping.system_view(reason="agent enrolment: a new host registers with no user")
 @extend_schema(request=HostsRegisterSerializer, responses={
     201: HostsRegisterResponseSerializer, 200: HostsRegisterResponseSerializer,
-    400: HostsErrorSerializer})
+    400: HostsErrorSerializer, 403: HostsErrorSerializer})
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([_RegisterRateThrottle])
 def register(request):
-    """Register a new agent. Creates a pending Host awaiting admin approval."""
+    """Register a new agent. Creates a pending Host awaiting admin approval.
+
+    ``enroll_key`` (issue #99) is optional and additive: an old agent sends
+    nothing and behaves exactly as before. A live key claims one use and, if
+    it is an auto-approve key, the host skips the queue.
+    """
     token = request.data.get("agent_token", "").strip()
     hostname = request.data.get("hostname", "").strip()
 
@@ -224,6 +269,22 @@ def register(request):
             status=status.HTTP_200_OK,
         )
 
+    # Only a new host needs its key. An agent registers on every start with
+    # whatever agent.yml holds, so the hosts a key enrolled returned above
+    # and keep working after the key is revoked or runs out.
+    enroll_key_raw = str(request.data.get("enroll_key") or "").strip()
+    enrollment_key = None
+    if enroll_key_raw:
+        enrollment_key = _resolve_enrollment_key(enroll_key_raw)
+        if enrollment_key is None:
+            return Response({"error": "enrollment key is not valid"},
+                            status=status.HTTP_403_FORBIDDEN)
+
+    # If the claim loses a race, nothing was created.
+    if enrollment_key is not None and not _claim_enrollment_key(enrollment_key):
+        return Response({"error": "enrollment key is not valid"},
+                        status=status.HTTP_403_FORBIDDEN)
+
     seed_tags = _normalize_tags(_namespace_agent_tags(request.data.get("tags")))
 
     host = Host.objects.create(
@@ -243,6 +304,22 @@ def register(request):
         agent_key_registered_at=now() if incoming_key else None,
         agent_key_enrol_open=incoming_key is None,
     )
+
+    if enrollment_key is not None:
+        # The key's site lands the host there only with the sites feature
+        # licensed; on Community the row stays unassigned and carries the
+        # key's name as a provenance tag instead.
+        from vigil.licensing import has_feature
+        if enrollment_key.site_id and has_feature("sites"):
+            scoping.place(host, enrollment_key.site_id)
+        else:
+            host.tags = _normalize_tags(host.tags + [f"key:{enrollment_key.name}"])
+            host.save(update_fields=["tags"])
+        if enrollment_key.auto_approve:
+            # Fleet installs skip the queue, but not the approve path.
+            from .hosts import _approve_host
+            host, _ = _approve_host(request, host, approved_by=None)
+
     return Response(
         {"id": str(host.id), "status": host.status},
         status=status.HTTP_201_CREATED,

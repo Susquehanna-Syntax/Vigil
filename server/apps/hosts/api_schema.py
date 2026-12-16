@@ -277,6 +277,26 @@ class HostsTotpSerializer(serializers.Serializer):
                   "from a WebAuthn assertion.")
 
 
+class HostsBulkApproveSerializer(serializers.Serializer):
+    """A batch approve: up to 500 pending host ids behind one TOTP check."""
+
+    host_ids = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="1-500 pending host ids; more than 500 is refused as a whole.")
+    totp_code = serializers.CharField(
+        required=False,
+        help_text="The current 6-digit code, or a one-time `wa_…` key token.")
+
+
+class HostsBulkApproveResultSerializer(serializers.Serializer):
+    """What came in, and what did not."""
+
+    approved = serializers.ListField(
+        child=serializers.DictField(child=serializers.CharField()))
+    skipped = serializers.ListField(
+        child=serializers.DictField(child=serializers.CharField()))
+
+
 class HostsTaskQueuedSerializer(serializers.Serializer):
     status = serializers.CharField(help_text='"queued" or "already_queued".')
     task_id = serializers.CharField()
@@ -472,11 +492,16 @@ class HostsRegisterSerializer(serializers.Serializer):
                                                  "Ed25519 public key.")
     key_id = serializers.CharField(required=False,
                                    help_text="First 16 hex of SHA-256 over those bytes.")
+    enroll_key = serializers.CharField(
+        required=False,
+        help_text="Optional reusable enrollment key (issue #99). Absent or "
+                  "empty means the old per-host flow; an invalid one is 403.")
 
 
 class HostsRegisterResponseSerializer(serializers.Serializer):
-    """The host's id and its status, which is ``pending`` until an admin
-    approves it — an already-known token answers 200 with the same shape."""
+    """The host's id and its status — ``pending`` until an admin approves
+    it, ``online`` at once under an auto-approve enrollment key; an
+    already-known token answers 200 with the same shape."""
 
     id = serializers.CharField()
     status = serializers.CharField()

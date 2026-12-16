@@ -1,6 +1,6 @@
 {% load i18n %}
 {# Settings page section — TOTP, AD import, enrollment queue, agent table #}
-{# Logic: static/js/vigil-settings.js (TOTP) + vigil-inventory.js (AD config) + vigil-host-cards.js (approve/reject) | Styles: css/vigil/*.css .totp-*, .enroll-*, .agent-table | Data: pending_hosts, hosts, vigil_timezone from dashboard() view #}
+{# Logic: static/js/vigil-settings.js (TOTP) + vigil-inventory.js (AD config) + vigil-host-cards.js (approve/reject/bulk approve) + vigil-enrollment-keys.js (enrollment keys) | Styles: css/vigil/*.css .totp-*, .enroll-*, .agent-table | Data: pending_hosts, hosts, vigil_timezone from dashboard() view #}
     <section id="page-settings" class="page">
 
       <div class="page-header">
@@ -16,6 +16,7 @@
           <button class="settings-nav-item" data-pane="identity"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 016-6h4a6 6 0 016 6v1"/></svg>{% translate "Shared Identity" %}</button>
           <button class="settings-nav-item" data-pane="directory"><svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v10l9 4 9-4V7"/></svg>{% translate "Directory Import" %}</button>
           <button class="settings-nav-item" data-pane="agents"><svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 3v4M8 3v4"/></svg>{% translate "Agents" %}</button>
+          <button class="settings-nav-item" data-pane="enroll-keys"><svg viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 11-7.778 7.778 5.5 5.5 0 017.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>{% translate "Enrollment Keys" %}</button>
           <button class="settings-nav-item" data-pane="relays"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 010 8.49M7.76 16.24a6 6 0 010-8.49"/><path d="M19.07 4.93a10 10 0 010 14.14M4.93 19.07a10 10 0 010-14.14"/></svg>{% translate "Relays" %}</button>
           <button class="settings-nav-item" data-pane="users"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>{% translate "Users &amp; Roles" %}</button>
           <button class="settings-nav-item" data-pane="sites"><svg viewBox="0 0 24 24"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/></svg>{% translate "Sites" %}</button>
@@ -308,8 +309,13 @@
         <div class="settings-pane" data-pane="agents">
       <div class="section-label">{% translate "Enrollment Queue" %}{% if pending_count %} ({{ pending_count }}){% endif %}</div>
       {% if pending_hosts %}
+        <div class="enroll-bulk">
+          <label class="enroll-select-all"><input type="checkbox" id="enroll-select-all" data-change="selectAllEnrollPicks" data-a1="$checked">{% translate "Select all" %}</label>
+          <button class="btn btn-sm btn-mint" id="enroll-approve-selected" data-act="approveSelectedHosts" data-a1="$el" disabled>{% translate "Approve selected" %}</button>
+        </div>
         {% for host in pending_hosts %}
         <div class="enroll-card" data-host-id="{{ host.id }}">
+          <input type="checkbox" class="enroll-pick" data-host-id="{{ host.id }}" data-change="syncEnrollBulkBar" aria-label="{% translate 'Select this host for bulk approval' %}">
           <div class="status-dot pending"></div>
           <div class="enroll-info">
             <div class="enroll-hostname">{{ host.hostname }}</div>
@@ -360,6 +366,10 @@
       </div>
       {% endif %}
 
+        </div>
+        <div class="settings-pane" data-pane="enroll-keys">
+      <div class="section-label">{% translate "Enrollment Keys" %}</div>
+      <div id="enrollment-keys"></div>
         </div>
         <div class="settings-pane" data-pane="relays">
       <div class="section-label">{% translate "Relays" %}</div>

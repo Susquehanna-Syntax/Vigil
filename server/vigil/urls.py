@@ -233,6 +233,7 @@ urlpatterns = [
     path("api/v1/relays/", include("apps.relays.urls")),
     path("api/v1/sessions/", include("apps.remote.urls")),
     path("api/v1/agent-profiles/", include("apps.agentprofiles.urls")),
+    path("api/v1/enrollment-keys/", include("apps.agentprofiles.enrollment_urls")),
     path("api/v1/reprovision/", include("apps.reprovision.urls")),
     path("api/v1/escrow/", include("apps.escrow.urls")),
     # Unauthenticated by necessity — the installer and the freshly-installed

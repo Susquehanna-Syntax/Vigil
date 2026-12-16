@@ -212,6 +212,10 @@ DEFAULT_CONFIG_PATHS = _default_config_paths()
 class AgentConfig:
     server_url: str
     agent_token: str
+    # Reusable enrollment key (issue #99): lets a fleet register against one
+    # admin-minted key instead of one approval per host. Sent at register only,
+    # and only when set — an empty value keeps today's registration unchanged.
+    enroll_key: str = ""
     # Addresses to move to when server_url stops answering (QA-54b), in the
     # order the agent should try them. The dashboard's own list arrives signed
     # at check-in and is appended after these; see vigil_agent.failover.
@@ -498,6 +502,10 @@ def load_config(path: Path | None = None) -> AgentConfig:
         token_generated = True
         logger.info("Generated new agent token")
 
+    # Optional, unlike agent_token: a host installed without one registers as
+    # it always has — through the pending queue.
+    enroll_key = str(raw.get("enroll_key") or "").strip()
+
     mode = raw.get("mode", "managed")
     allow_reprovision = bool(raw.get("allow_reprovision", False))
     # #89's strict rule, applied to the lost-device switches: only an
@@ -575,6 +583,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
         fallback_urls=fallback_urls,
         primary_url=server_url,
         agent_token=agent_token,
+        enroll_key=enroll_key,
         mode=mode,
         allow_reprovision=allow_reprovision,
         allow_device_lock=allow_device_lock,
