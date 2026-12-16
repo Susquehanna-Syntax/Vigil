@@ -37,6 +37,10 @@ AGENT_ACTIONS = frozenset({
     "app_uninstall",
     "app_upgrade",
     "check_docker_updates",
+    # CIS benchmarking (2027.1): read-only, so an ordinary allowlisted action —
+    # a managed host that has `cis_scan` in its allowlist runs it, one that has
+    # not refuses, which is what makes this refusal path worth having.
+    "cis_scan",
     "check_service",
     "clear_docker_logs",
     "clear_temp_files",

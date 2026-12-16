@@ -23,6 +23,7 @@ from apps.hosts.logtail import agent_log_lines
 from apps.stacks.registries import agent_registry_auth
 from apps.stacks.git_views import agent_stack_source
 from apps.stacks.views import agent_stack_adopt, agent_stack_env
+from apps.compliance.page_views import compliance_page
 from apps.hosts.views import checkin, register
 from apps.playbooks.urls import legacy_urlpatterns as _legacy_playbook_urls
 from apps.reprovision.installer_views import enroll as reprovision_enroll
@@ -213,6 +214,7 @@ urlpatterns = [
     path("api/v1/playbooks/", include("apps.playbooks.urls")),
     path("api/v1/software/", include("apps.software.urls")),
     path("api/v1/policies/", include("apps.policies.urls")),
+    path("api/v1/compliance/", include("apps.compliance.urls")),
     path("api/v1/stacks/", include("apps.stacks.urls")),
     path("api/v1/search/", hosts_search.search, name="search"),
     path("api/v1/catalog/", include("apps.catalog.urls")),
@@ -236,6 +238,8 @@ urlpatterns = [
     # see docs/reprovisioning.md §4.2 and §4.3.
     path("api/v1/reprovision/enroll", reprovision_enroll, name="reprovision-enroll"),
     path("reprovision/", include("apps.reprovision.installer_urls")),
+    # The Compliance page: a URL of its own, not another dashboard section.
+    path("compliance/", compliance_page, name="compliance-page"),
     path("", include("apps.civilsso.urls")),
     # The installer redeems a one-time config token here for its agent.yml.
     # Unauthenticated by necessity, and it must be mounted before /agent/ so

@@ -37,6 +37,11 @@ CAPABILITIES = {
     # verb here: uploading an ISO chooses what runs as root on every rebuilt
     # machine, so it stays admin-only, like agent_dist.upload_agent.
     "reprovision": frozenset({"view", "rebuild"}),
+    # CIS benchmark exceptions (2027.1). The Policies module owns them because
+    # an exception is a policy statement — "this rule does not apply here" —
+    # and not a finding anyone may dismiss. Delegable so a compliance lead can
+    # grant exceptions for their own site without being made an install admin.
+    "policies": frozenset({"view", "edit"}),
 }
 
 #: What an OPERATOR could do before per-site capabilities existed: deploy and
@@ -51,6 +56,10 @@ LEGACY_OPERATOR = frozenset({
     ("automations", "view"), ("automations", "toggle"),
     ("alerts", "view"), ("alerts", "ack"), ("alerts", "silence"),
     ("statuspages", "view"),
+    # Deliberately no ("policies", …): before the matrix existed, an operator
+    # could not edit a policy at all (those endpoints are IsAdmin), so granting
+    # benchmark exceptions to every existing operator would be a widening.
+    # Same reasoning as ("reprovision", …) above.
     # Deliberately no ("reprovision", …): rebuild is destructive and must be
     # granted explicitly per site, never inherited by operators who predate
     # the feature. Same reasoning for ("hosts", "update_agent") and
