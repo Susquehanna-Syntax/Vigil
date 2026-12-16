@@ -32,6 +32,7 @@ CROSSINGS: dict[str, list[str]] = {
     'apps/automations/engine.py': ['automation events fire install-wide, whoever raised them'],
     'apps/automations/tasks.py': ['background job: a scheduled automation fires, bounded by its own reach'],
     'apps/catalog/tasks.py': ['background job: the package catalog is install-wide'],
+    'apps/instance/config.py': ['setting change: beat re-syncs on every site'],
     'apps/instance/tasks.py': ['background job: a backup covers the whole install'],
     'vigil/metrics_endpoint.py': ['Prometheus scrape: no person is behind it; the bearer token is the access control'],
     'vigil/health_view.py': ['instance health: the counts are install-wide'],
