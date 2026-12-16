@@ -63,7 +63,7 @@
 
 /* QA-45: or-if exits */
 .fce.t-elif { stroke: var(--sky-ink); }
-:root[data-theme="light"] .fce.t-elif { stroke: color-mix(in srgb, var(--sky) 70%, var(--mix-ink) 30%); }
+:root[data-theme="light"] .fce.t-elif, :root[data-theme="classic"] .fce.t-elif { stroke: color-mix(in srgb, var(--sky) 70%, var(--mix-ink) 30%); }
 .fce-add.t-elif { border-color: var(--sky); }
 .fcn-port.p-elif { background: var(--sky); }
 .fi-elif { padding: 0 7px; border-radius: 999px; color: var(--on-accent); font-weight: 600; font-size: 12px; background: var(--sky); }

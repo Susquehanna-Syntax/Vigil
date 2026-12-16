@@ -12,8 +12,8 @@
     try {
       var t = localStorage.getItem('vigil-theme') || 'dark';
       if (t === 'system') {
-        t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-      } else if (t !== 'light' && t !== 'river' && t !== 'ink') {
+        t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'classic';
+      } else if (t !== 'classic' && t !== 'light' && t !== 'river' && t !== 'ink') {
         t = 'dark';
       }
       document.documentElement.setAttribute('data-theme', t);
@@ -37,7 +37,7 @@
     --glass: rgba(28, 28, 33, 0.82);
     color-scheme: dark;
   }
-  /* The app's four themes (SQSY design language), chosen in Vigil's Settings
+  /* The app's five themes (SQSY design language), chosen in Vigil's Settings
      and shared through the same browser storage. */
   :root[data-theme="light"] {
     --bg: #ede8bb; --s1: #f7f3d6; --s2: #e4dfae; --s3: #d9d3a0; --s4: #ccc592;
@@ -46,6 +46,18 @@
     --sky-ink: #3a86bd; --lemon-ink: #8f7d14; --coral-ink: #c2564a;
     --glass: rgba(237, 232, 187, 0.8);
     color-scheme: light;
+  }
+  /* Light (stored as "classic"): white cards on a cool off-white ground. */
+  :root[data-theme="classic"] {
+    --bg: #f4f5f7; --s1: #ffffff; --s2: #eceef2; --s3: #e2e5ea; --s4: #d3d8df;
+    --border: #dadee4; --text-1: #1b1d22; --text-2: #4a505c; --text-3: #5f6673;
+    --rose-ink: #8c4059; --lavender-ink: #5f4c99; --mint-ink: #1b6448;
+    --peach-ink: #7d4e27; --sky-ink: #285c82; --lemon-ink: #66590e; --coral-ink: #924038;
+    --tint-a: 0.30; --tint-a-line: 0.60; --tint-a-hover: 0.42;
+    --glass: rgba(244, 245, 247, 0.82); --glass-edge: rgba(17, 24, 39, 0.08);
+    --on-accent: #1b1d22; --wash: rgba(17, 24, 39, 0.05); --scrim: rgba(17, 24, 39, 0.36);
+    --grid-line: rgba(17, 24, 39, 0.07);
+    --rgb-grey: 95,102,115; --st-skipped: #868c96; color-scheme: light;
   }
   :root[data-theme="river"] {
     --bg: #141c2b; --s1: #1b2537; --s2: #222d41; --s3: #2b374d; --s4: #354259;
