@@ -320,6 +320,122 @@ class FlapSuppressionTests(TestCase):
         self.assertEqual(again.call_count, 1)
 
 
+class PerSeriesRuleTests(TestCase):
+    """One metric is many series, and the rule must read them one at a time.
+
+    The agent sends `disk/usage_percent` once per mount and
+    `cpu/usage_percent` once per core plus a total, all under the same
+    category/metric pair. Reading them as one stream meant the "latest point"
+    was whichever mount the agent wrote last and a duration averaged mounts
+    together, so `/` at 97% next to `/boot` at 12% never alerted and the value
+    it reported flapped.
+    """
+
+    def setUp(self):
+        self.host = Host.objects.create(
+            hostname="box", ip_address="10.0.0.30", agent_token="tok-series",
+            mode="managed", status=Host.Status.ONLINE)
+        AlertRule.objects.update(enabled=False)
+
+    def _rule(self, category="disk", metric="usage_percent", name=None, **kw):
+        kw.setdefault("operator", "gt")
+        kw.setdefault("threshold", 90.0)
+        kw.setdefault("severity", "warning")
+        return AlertRule.objects.create(name=name or f"{category}/{metric} probe",
+                                        category=category, metric=metric,
+                                        enabled=True, **kw)
+
+    def _point(self, value, labels=None, seconds_ago=0, category="disk",
+               metric="usage_percent"):
+        MetricPoint.objects.create(
+            host=self.host, time=now() - timedelta(seconds=seconds_ago),
+            category=category, metric=metric, value=value, labels=labels or {})
+
+    def _mount_point(self, mount, value, seconds_ago=0):
+        # What the agent actually sends for a mount: device and fstype ride along.
+        self._point(value, {"mount": mount, "device": "/dev/sda1",
+                            "fstype": "ext4"}, seconds_ago=seconds_ago)
+
+    def _evaluate(self):
+        with patch("apps.alerts.tasks.dispatch_alert_notification") as notify:
+            evaluate_alert_rules()
+        return notify
+
+    def test_one_full_mount_alerts_even_if_another_was_written_last(self):
+        self._rule(duration_seconds=0, name="Disk full")
+        self._mount_point("/", 97.0, seconds_ago=5)
+        self._mount_point("/boot", 12.0)
+
+        notify = self._evaluate()
+
+        self.assertEqual(notify.call_count, 1)
+        alert = Alert.objects.get()
+        self.assertEqual(alert.state, Alert.State.FIRING)
+        self.assertEqual(alert.metric_value, 97.0)
+        self.assertEqual(
+            alert.message,
+            "Disk full: disk/usage_percent is 97.00 on / (threshold: gt 90.0)")
+
+    def test_sustained_rule_does_not_average_across_mounts(self):
+        self._rule(duration_seconds=300)
+        for seconds_ago in (0, 60, 120):
+            self._mount_point("/", 95.0, seconds_ago=seconds_ago)
+            self._mount_point("/boot", 10.0, seconds_ago=seconds_ago)
+
+        notify = self._evaluate()
+
+        self.assertEqual(notify.call_count, 1)
+        alert = Alert.objects.get()
+        self.assertEqual(alert.state, Alert.State.FIRING)
+        self.assertEqual(alert.metric_value, 95.0)
+
+    def test_cpu_rule_uses_total_not_one_core(self):
+        self._rule(category="cpu", metric="usage_percent", duration_seconds=0)
+        self._point(100.0, {"core": "0"}, category="cpu", metric="usage_percent")
+        self._point(30.0, {"core": "total"}, category="cpu", metric="usage_percent")
+
+        notify = self._evaluate()
+        self.assertEqual(notify.call_count, 0)
+        self.assertEqual(Alert.objects.count(), 0)
+
+    def test_cpu_rule_alerts_when_the_total_breaches(self):
+        self._rule(category="cpu", metric="usage_percent", duration_seconds=0)
+        self._point(100.0, {"core": "0"}, category="cpu", metric="usage_percent")
+        self._point(95.0, {"core": "total"}, category="cpu", metric="usage_percent")
+
+        notify = self._evaluate()
+        self.assertEqual(notify.call_count, 1)
+        alert = Alert.objects.get()
+        self.assertEqual(alert.metric_value, 95.0)
+        self.assertNotIn(" on ", alert.message)
+        # A series with no `mount` label is named as a parenthesised label set.
+        self.assertIn("(core=total)", alert.message)
+
+    def test_lt_rule_reports_the_lowest_series(self):
+        self._rule(operator="lt", threshold=10.0, duration_seconds=0)
+        self._mount_point("/", 50.0)
+        self._mount_point("/var", 5.0)
+
+        notify = self._evaluate()
+
+        self.assertEqual(notify.call_count, 1)
+        alert = Alert.objects.get()
+        self.assertEqual(alert.metric_value, 5.0)
+        self.assertIn("on /var", alert.message)
+
+    def test_unlabelled_metric_unchanged(self):
+        self._rule(category="memory", metric="usage_percent", duration_seconds=0)
+        self._point(95.0, category="memory", metric="usage_percent")
+
+        notify = self._evaluate()
+
+        self.assertEqual(notify.call_count, 1)
+        alert = Alert.objects.get()
+        self.assertEqual(alert.metric_value, 95.0)
+        self.assertNotIn(" on ", alert.message)
+        self.assertNotIn("(", alert.message.split("(threshold")[0])
+
+
 class AlertRetentionTests(TestCase):
     """alerts_alert was the one growing table nothing ever trimmed."""
 
