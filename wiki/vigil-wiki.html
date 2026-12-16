@@ -2175,7 +2175,7 @@ actions:
       <p class="prose">Without a wave ladder, every drifted host gets the task at once and it expires when the window closes, so nothing starts late. With one, the run is a normal staged rollout restricted to the drifted hosts, and the task carries the window as its <code>schedule</code>, so later waves still land inside a window.</p>
 
       <h3>The Patching tab</h3>
-      <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
+      <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. macOS hosts get the same window step and run a full Homebrew upgrade — formulae and casks (security-only is Linux-only). The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
       <p class="prose">A pending Linux package says which version would install but not whether it is a security update, so with <em>Security updates only</em> Vigil does not list those packages as drift; switch the policy to <em>All updates</em> to have them counted. The step still installs the security updates the host's own manager reports.</p>
       <p class="prose">A restart follows the policy: <em>in the window</em> when an update asks for one, <em>ask the user</em> (they can postpone a few times), or <em>never</em>. A restart is high risk, so the policy must be allowed to restart unattended — a checkbox that asks for your TOTP code, as automations do. Until then, a run refuses and says why.</p>
 
@@ -2226,14 +2226,14 @@ actions:
     classifications: Critical Updates,Security Updates
 - id: linux_updates
   type: run_package_updates
-  when: agent.os == "linux"
+  when: agent.os in ("linux", "macos", "darwin")
   params:
     security_only: true</pre>
       </div>
       <p class="prose"><code>app_ensure</code> takes <code>app</code> and <code>state</code>, plus optional <code>source</code> and (pinned only) <code>version</code>, and reports <code>changed</code>, <code>action</code> (none, install, upgrade, pin or uninstall), <code>version_before</code> and <code>version_after</code>. It is a normal action: use it in your own tasks too. A rule that names a source runs only where that package manager exists (winget, Chocolatey and Scoop on Windows; dpkg where apt is; rpm where dnf, yum or zypper is; Flatpak and Snap on Linux), so one policy can keep the same app current on every platform.</p>
 
       <h3 id="by-update">By update</h3>
-      <p class="prose"><strong>Apps → By update</strong> turns pending updates inside out: one row per Windows KB or Linux package, with its severity, how many hosts miss it and how long the oldest has. Windows agents send their pending list after each update scan; Linux hosts count every outdated package from their own manager. Select updates and <em>Approve</em> (skip every policy's deferral) or <em>Decline</em> (keep it off every host — it joins every policy's exclude list). Decisions are fleet-wide and can be cleared.</p>
+      <p class="prose"><strong>Apps → By update</strong> turns pending updates inside out: one row per Windows KB or Linux package, with its severity, how many hosts miss it and how long the oldest has. Windows agents send their pending list after each update scan; Linux hosts count every outdated package from their own manager, and macOS hosts every outdated Homebrew formula and cask. Select updates and <em>Approve</em> (skip every policy's deferral) or <em>Decline</em> (keep it off every host — it joins every policy's exclude list). Decisions are fleet-wide and can be cleared.</p>
 
       <h3 id="compliance">Compliance</h3>
       <p class="prose">The Policies page opens with the share of hosts that have no update pending past its SLA. The SLA is the <a href="#vulns">remediation policy</a>'s day tiers by severity; Linux packages, which carry none, are held to the medium tier; a declined update is not counted. These numbers are Free (<code>GET /api/v1/policies/compliance/</code>).</p>

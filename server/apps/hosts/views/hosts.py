@@ -189,6 +189,12 @@ def _host_detail_payload(host, request=None):
         host, context={"host_sites": scoping.sites_for_hosts([host.id]),
                        "pinned_host_ids": _pinned_ids(request.user, [host.id])}).data
     data["lost_mode"] = lost_mode_state(host)
+    data["agent_features"] = host.agent_features or []
+    data["agent_allow_device_lock"] = host.agent_allow_device_lock
+    data["agent_allow_device_wipe"] = host.agent_allow_device_wipe
+    if request is not None:
+        data["lost_device_permissions"] = lost_device_permissions(request, host)
+    return data
 
 
 def _pinned_ids(user, host_ids):
@@ -199,12 +205,6 @@ def _pinned_ids(user, host_ids):
 
 @extend_schema(methods=["PUT", "DELETE"], request=None,
                responses={(204, "application/json"): None, 404: HostsErrorSerializer})
-    data["agent_features"] = host.agent_features or []
-    data["agent_allow_device_lock"] = host.agent_allow_device_lock
-    data["agent_allow_device_wipe"] = host.agent_allow_device_wipe
-    if request is not None:
-        data["lost_device_permissions"] = lost_device_permissions(request, host)
-    return data
 @api_view(["PUT", "DELETE"])
 @permission_classes([IsAuthenticated])
 def host_pin(request, host_id):
