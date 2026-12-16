@@ -182,6 +182,39 @@ reports the window to every agent on every check-in as `agent_support`:
 - An agent newer than `current` is supported: a server rollback must not
   brand a fleet ahead of itself as outdated.
 
+### A check-in that arrives late (a relay's replay)
+
+A relay whose uplink is down answers the agent itself with
+`{"status": "queued", "tasks": []}` and keeps the check-in on disk (`relay/README.md`).
+When the uplink comes back it sends what it buffered, adding one top-level frame
+key of its own, `"replayed": true`; the frame on disk is unchanged, so a queue an
+older relay wrote replays just the same. The dashboard's link turns that key into
+one header on the request it makes upstream, `X-Vigil-Replayed: 1`, written after
+its own attestation — and because it drops every `X-Vigil-*` the agent wrote
+before writing any of its names, an agent cannot claim its own check-in was
+buffered.
+
+The reply nobody is waiting for would otherwise be read as a live check-in: every
+PENDING task signed and marked dispatched to arrive at no one (and expired later
+as if it had run), `last_checkin` moved to now so an OFFLINE host reads ONLINE on
+news from whenever it was recorded, and its offline alert resolved. So a replayed
+check-in stores its `metrics` — those are the host's own readings, taken when the
+agent really did sample them — and changes nothing else about the host: no task
+dispatch, no `last_checkin`, no `status`, no metadata. It answers 200 with
+`{"status": "ok", "tasks": []}` — the two keys of a check-in reply above, with no
+task in it; the relay throws that away and the agent keeps the `queued` answer it
+was given.
+
+A signed check-in is usually older than the
+signature window by the time it is replayed. For a replayed check-in only, the
+server skips that time limit; the signature and its nonce are still checked.
+
+Nothing here needs both ends at once. An older relay sends no `replayed` key, so a
+new server sees an ordinary live check-in; a new relay talking to an older server
+sends a frame key and a header that server ignores, so it behaves as it does
+today. The agent is unchanged and notices nothing: the wire between agent and
+relay, and the reply it reads, are exactly what they were.
+
 ## 3. Task envelope
 
 A task handed out at check-in (`HostsTaskSerializer`):

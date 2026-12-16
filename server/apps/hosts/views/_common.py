@@ -825,5 +825,49 @@ def wake_offline_host(host, *, user=None, limit=3):
             "watch_minutes": wolmod.WAKE_WATCH_MINUTES, "message": message}
 
 
+def _ingest_metrics(host, data) -> None:
+    """Store the metric samples a check-in carried. Called from both the live
+    path and the replayed one (issue-86); the samples are the host's own
+    readings either way."""
+    raw_metrics = data.get("metrics", [])
+    if not raw_metrics:
+        return
+    # A check-in body is whatever the machine sent, and a machine that is
+    # compromised or simply broken can send as much of it as it likes.
+    # Nothing bounded this: every entry became a row, so one host could
+    # write the database full on its own. The agent reports roughly 65
+    # metrics per check-in for an ordinary machine and a few hundred for a
+    # large one, so this ceiling is far above any honest payload and far
+    # below a useful attack.
+    if len(raw_metrics) > MAX_METRICS_PER_CHECKIN:
+        logger.warning(
+            "host %s sent %d metrics in one check-in; keeping the first %d",
+            host.hostname, len(raw_metrics), MAX_METRICS_PER_CHECKIN)
+        raw_metrics = raw_metrics[:MAX_METRICS_PER_CHECKIN]
+
+    points = []
+    for m in raw_metrics:
+        try:
+            time_val = parse_datetime(m["time"]) if m.get("time") else now()
+            points.append(
+                MetricPoint(
+                    host=host,
+                    time=time_val or now(),
+                    # Truncated to the column widths rather than left to
+                    # raise: the model declares max_length and an
+                    # over-long value from an agent used to reach the
+                    # database and fail the whole batch.
+                    category=str(m["category"])[:50],
+                    metric=str(m["metric"])[:100],
+                    value=float(m["value"]),
+                    labels=_bounded_labels(m.get("labels")),
+                )
+            )
+        except (KeyError, ValueError, TypeError):
+            pass  # Skip malformed metric entries silently
+    if points:
+        MetricPoint.objects.bulk_create(points)
+
+
 # Every name here, private ones included, for the view modules' star import.
-__all__ = ["ACTION_FEATURES", "ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostLifecycleSerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_GATE_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "_wol_interfaces", "_wol_peer_from_host", "adopt_enrolment", "agent_key_id", "api_view", "authenticate_agent", "can", "encrypt_secret", "enrol_agent_key", "get_object_or_404", "get_public_key_b64", "host_agent_key", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_agent_pubkey", "parse_datetime", "permission_classes", "pq_key_statement", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_pq", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "wake_offline_host", "zoneinfo"]
+__all__ = ["ACTION_FEATURES", "ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostLifecycleSerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_GATE_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_metrics", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "_wol_interfaces", "_wol_peer_from_host", "adopt_enrolment", "agent_key_id", "api_view", "authenticate_agent", "can", "encrypt_secret", "enrol_agent_key", "get_object_or_404", "get_public_key_b64", "host_agent_key", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_agent_pubkey", "parse_datetime", "permission_classes", "pq_key_statement", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_pq", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "wake_offline_host", "zoneinfo"]

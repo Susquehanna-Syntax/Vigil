@@ -335,7 +335,8 @@ def register(request):
 def checkin(request):
     # A pending host checks in to reach the enrolment queue; rejected hosts
     # are answered just below.
-    host, err = authenticate_agent(request, allow_unapproved=True)
+    replayed = getattr(request, "vigil_replayed", False)
+    host, err = authenticate_agent(request, allow_unapproved=True, allow_late=replayed)
     if err:
         return err
 
@@ -346,6 +347,21 @@ def checkin(request):
         )
 
     data = request.data
+
+    # A buffered check-in the relay is replaying after its uplink came back
+    # (issue-86). Its reply goes to nobody, so dispatching here would sign and
+    # expire tasks that never ran, and stamping last_checkin would call an
+    # offline host online on news from whenever it was recorded. The samples
+    # are still the host's own readings, so those are kept; nothing else about
+    # the host changes. Only RelayGateMiddleware can set this, and only for a
+    # request the dashboard's own link attested. `status` is "ok" rather than a
+    # word of its own because that is what HostsCheckinSerializer documents.
+    if replayed:
+        # A host still awaiting approval stores no metrics live, so none here.
+        if host.status == Host.Status.PENDING:
+            return Response({"status": "pending", "tasks": []})
+        _ingest_metrics(host, data)
+        return Response({"status": "ok", "tasks": []})
 
     # The agent's Ed25519 key (issue #66): a first key may be enrolled here,
     # once, and only while this host's window is open. Nothing enforces a
@@ -660,43 +676,7 @@ def checkin(request):
         return Response({"status": "pending", "tasks": []})
 
     # Ingest metrics
-    raw_metrics = data.get("metrics", [])
-    if raw_metrics:
-        # A check-in body is whatever the machine sent, and a machine that is
-        # compromised or simply broken can send as much of it as it likes.
-        # Nothing bounded this: every entry became a row, so one host could
-        # write the database full on its own. The agent reports roughly 65
-        # metrics per check-in for an ordinary machine and a few hundred for a
-        # large one, so this ceiling is far above any honest payload and far
-        # below a useful attack.
-        if len(raw_metrics) > MAX_METRICS_PER_CHECKIN:
-            logger.warning(
-                "host %s sent %d metrics in one check-in; keeping the first %d",
-                host.hostname, len(raw_metrics), MAX_METRICS_PER_CHECKIN)
-            raw_metrics = raw_metrics[:MAX_METRICS_PER_CHECKIN]
-
-        points = []
-        for m in raw_metrics:
-            try:
-                time_val = parse_datetime(m["time"]) if m.get("time") else now()
-                points.append(
-                    MetricPoint(
-                        host=host,
-                        time=time_val or now(),
-                        # Truncated to the column widths rather than left to
-                        # raise: the model declares max_length and an
-                        # over-long value from an agent used to reach the
-                        # database and fail the whole batch.
-                        category=str(m["category"])[:50],
-                        metric=str(m["metric"])[:100],
-                        value=float(m["value"]),
-                        labels=_bounded_labels(m.get("labels")),
-                    )
-                )
-            except (KeyError, ValueError, TypeError):
-                pass  # Skip malformed metric entries silently
-        if points:
-            MetricPoint.objects.bulk_create(points)
+    _ingest_metrics(host, data)
 
     # Sign and hand off any pending tasks. Two gates apply before dispatch:
     #   1. ``not_before`` — used to space out retries by retry_delay_seconds

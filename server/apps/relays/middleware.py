@@ -18,7 +18,13 @@ import uuid
 from django.http import JsonResponse
 
 from .models import direct_allowed
-from .trust import AGENT_IP_HEADER, RELAY_HEADER, from_link, is_agent_path
+from .trust import (
+    AGENT_IP_HEADER,
+    RELAY_HEADER,
+    REPLAYED_HEADER,
+    from_link,
+    is_agent_path,
+)
 
 
 class RelayGateMiddleware:
@@ -26,6 +32,10 @@ class RelayGateMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        # Always set before any view runs. Only a link-attested request below can
+        # turn it on: an agent can put X-Vigil-Replayed on its own socket, and on
+        # a direct connection nothing buffered anything for it to replay.
+        request.vigil_replayed = False
         if not is_agent_path(request.path):
             # The link only ever carries agent paths. One that arrives through it
             # anyway means the link was bypassed or fooled: refuse it rather than
@@ -40,6 +50,9 @@ class RelayGateMiddleware:
                 request.META["REMOTE_ADDR"] = str(ipaddress.ip_address(ip))
             except ValueError:
                 pass
+            # Only the dashboard's own link can mark a request as a replay: it
+            # strips every X-Vigil-* the agent wrote before stamping its own.
+            request.vigil_replayed = request.META.get(REPLAYED_HEADER) == "1"
             relay_id = self._relay_id(request.META.get(RELAY_HEADER, ""))
             if relay_id is None:
                 return JsonResponse({"error": "Unknown relay"}, status=403)

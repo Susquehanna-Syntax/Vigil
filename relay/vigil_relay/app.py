@@ -411,7 +411,10 @@ async def _replay(app: web.Application, uplink: Uplink) -> None:
                 queue.drop(path)
                 continue
             try:
-                await uplink.request(frame, cfg.request_timeout)
+                # The queue holds the frame exactly as an older relay would have
+                # written it, so the replay marker is added here and not on put:
+                # a buffered check-in must tell the dashboard it is not live.
+                await uplink.request({**frame, "replayed": True}, cfg.request_timeout)
             except (UplinkDown, asyncio.TimeoutError):
                 return
             queue.drop(path)

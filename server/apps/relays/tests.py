@@ -331,7 +331,29 @@ def _claims(seats):
 class MiddlewarePassthroughTests(TestCase):
     """The middleware's own contract, without the whole request stack."""
 
-    def test_non_agent_path_is_untouched(self):
+    def test_a_link_header_without_the_replay_one_is_not_a_replay(self):
+        plenty_of_relays(self)
+        for meta, expected in (({}, False), ({"HTTP_X_VIGIL_REPLAYED": "1"}, True)):
+            request = FakeRequest("/api/v1/checkin",
+                                  {"HTTP_X_VIGIL_LINK": link_token(), **meta})
+            self.assertIs(self._run(request), expected, meta)
+
+    def test_the_replay_header_without_the_link_is_nothing(self):
+        """Only an attested request can be a replay: an agent on a direct
+        connection can put the header on its own socket, and skipping task
+        dispatch is worth forging."""
+        plenty_of_relays(self)
+        for meta in ({"HTTP_X_VIGIL_REPLAYED": "1"},
+                     {"HTTP_X_VIGIL_LINK": "not-the-token", "HTTP_X_VIGIL_REPLAYED": "1"}):
+            request = FakeRequest("/api/v1/checkin", meta)
+            self.assertIs(self._run(request), False, meta)
+
+    def _run(self, request):
+        """The gate's verdict on the request: what it set ``vigil_replayed`` to."""
+        RelayGateMiddleware(lambda req: "ok")(request)
+        return getattr(request, "vigil_replayed", "<unset>")
+
+    def test_a_non_agent_path_carries_nothing_and_is_not_touched(self):
         calls = []
         mw = RelayGateMiddleware(lambda request: calls.append(request) or "ok")
 
@@ -341,6 +363,41 @@ class MiddlewarePassthroughTests(TestCase):
 
         self.assertEqual(mw(Fake()), "ok")
         self.assertEqual(len(calls), 1)
+
+
+class FakeRequest:
+    """Enough of a request for the gate to make its decision on."""
+
+    def __init__(self, path, meta):
+        self.path = path
+        self.META = dict(meta)
+
+
+class MiddlewareAlwaysDecidesTests(TestCase):
+    """Whatever else the gate answers — refused, unknown relay, not an agent
+    path — it sets ``vigil_replayed`` before anything downstream reads it. The
+    views ask with a default; this is what keeps that default from ever being
+    the thing a request is judged on."""
+
+    def setUp(self):
+        plenty_of_relays(self)
+        self.mw = RelayGateMiddleware(lambda request: "ok")
+
+    def test_every_branch_leaves_the_flag_behind(self):
+        Relay.objects.filter(kind=Relay.Kind.BUILTIN).update(enabled=False)
+        unknown = {"HTTP_X_VIGIL_RELAY": "00000000-0000-0000-0000-000000000000"}
+        cases = (
+            ("/api/v1/checkin", {}, "direct, built-in relay off"),
+            ("/api/v1/checkin", {"HTTP_X_VIGIL_REPLAYED": "1"},
+             "direct with a forged replay header"),
+            ("/api/v1/checkin", unknown, "attestation naming no relay we know"),
+            ("/login/", {}, "a dashboard request, not an agent path"),
+        )
+        for path, extra, why in cases:
+            meta = {"HTTP_X_VIGIL_LINK": link_token(), **extra} if "attestation" in why else extra
+            request = FakeRequest(path, meta)
+            self.mw(request)
+            self.assertIs(getattr(request, "vigil_replayed", "<unset>"), False, why)
 
 
 class RelayStepUpTests(TestCase):

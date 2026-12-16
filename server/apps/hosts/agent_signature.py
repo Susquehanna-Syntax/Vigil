@@ -114,12 +114,15 @@ def parse_header(value) -> dict | None:
     return fields
 
 
-def verify_request(request, host) -> tuple[bool, str]:
+def verify_request(request, host, allow_late: bool = False) -> tuple[bool, str]:
     """Check *request*'s agent signature against *host*'s registered key.
 
     Returns ``(True, "")`` or ``(False, reason)``. The nonce is recorded only
     after the signature verifies, so a forged request cannot use up the nonce of
-    a genuine one in flight."""
+    a genuine one in flight.
+
+    *allow_late* is for a check-in a relay buffered while its uplink was down: it
+    may be older than the window, never ahead of it, and all else still applies."""
     fields = parse_header(request.META.get(HEADER_META))
     if fields is None:
         return False, REASON_MALFORMED
@@ -127,7 +130,8 @@ def verify_request(request, host) -> tuple[bool, str]:
         return False, REASON_NO_KEY
     if fields["kid"] != host.agent_key_id:
         return False, REASON_UNKNOWN_KID
-    if abs(time.time() - int(fields["ts"])) > SIGNATURE_WINDOW_SECONDS:
+    age = time.time() - int(fields["ts"])
+    if age < -SIGNATURE_WINDOW_SECONDS or (age > SIGNATURE_WINDOW_SECONDS and not allow_late):
         return False, REASON_WINDOW
     try:
         body = request.body
