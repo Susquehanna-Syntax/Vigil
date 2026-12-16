@@ -239,6 +239,18 @@ if _use_sqlite:
         }
     }
 else:
+    # Reuse each connection for CONN_MAX_AGE seconds instead of opening and
+    # closing one per request (issue #73). 60 s is short enough that a
+    # connection left open between requests is not tying up a Postgres backend
+    # for long. CONN_HEALTH_CHECKS pings a connection before reuse, so one that
+    # Postgres closed across a restart is silently replaced instead of
+    # surfacing as a 500; there is deliberately no switch for it.
+    #
+    # VIGIL_DB_CONN_MAX_AGE overrides the lifetime. A non-integer value raises
+    # here (plain int()) — a typo surfaces as a startup crash, not a silent
+    # fall back to the default, which is the safer failure mode. Sizing against
+    # gunicorn workers, Celery concurrency and Postgres max_connections is
+    # documented in docs/REFERENCE.md ("Database connections").
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
@@ -247,6 +259,8 @@ else:
             "PASSWORD": bootsecrets.value("postgres_password", "vigil"),
             "HOST": os.environ.get("POSTGRES_HOST", "localhost"),
             "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+            "CONN_MAX_AGE": int(os.environ.get("VIGIL_DB_CONN_MAX_AGE", "60")),
+            "CONN_HEALTH_CHECKS": True,
         }
     }
 
