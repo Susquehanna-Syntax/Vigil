@@ -581,7 +581,9 @@ jobs:
   # (and its own Business version), seeds it the way an install looks
   # (scripts/upgrade-seed.py), migrates with this commit, checks that every
   # row came through and reads the way the upgrade notes say
-  # (scripts/upgrade-verify.py), then starts the app.
+  # (scripts/upgrade-verify.py), then starts the app. The last steps also cover
+  # 2027.1.0's breaking change: a volume an older release left owned by root,
+  # which is exactly the state only `volume-init` can repair.
   upgrade:
     name: Upgrade from the previous release
     runs-on: ubuntu-latest
@@ -671,6 +673,36 @@ jobs:
       - name: Every row came through
         working-directory: server
         run: python manage.py shell < ../scripts/upgrade-verify.py
+      # 2027.1.0 runs as uid 1000. An install from an older release arrives
+      # with volumes owned by root; volume-init (as compose declares it) must
+      # hand them over, and the image must then boot and migrate as uid 1000.
+      - name: Build this commit's image
+        run: docker build -q -f server/Dockerfile -t vigil-upgrade .
+      - name: A root-owned volume from an older release is fixed by volume-init
+        run: |
+          docker run --rm vigil-upgrade sh -c 'test "$(id -u)" = 1000'
+          docker volume create vigil_upgrade_media
+          docker run --rm -u 0:0 -v vigil_upgrade_media:/v busybox \
+            sh -c 'mkdir -p /v/uploads && echo old > /v/uploads/a.csv && chown -R 0:0 /v && chmod 755 /v'
+          docker run --rm -u 1000:1000 --cap-drop ALL -v vigil_upgrade_media:/v busybox sh -c 'test ! -w /v'
+          sed -e "s#image: susquehannasyntax/vigil:.*#image: vigil-upgrade#" docker-compose.yml \
+            > "$RUNNER_TEMP/compose.ci.yml"
+          # -f /dev/null keeps the dev override (bind mounts, local build) out.
+          docker compose -f "$RUNNER_TEMP/compose.ci.yml" -f /dev/null run --rm --no-deps \
+            -v vigil_upgrade_media:/app/media volume-init
+          docker run --rm -v vigil_upgrade_media:/app/media vigil-upgrade \
+            sh -c 'test "$(cat /app/media/uploads/a.csv)" = old && touch /app/media/written-as-vigil'
+      - name: The image refuses root and migrates as uid 1000
+        run: |
+          if docker run --rm -u 0 vigil-upgrade true > root.log 2>&1; then
+            echo "the entrypoint ran as root" >&2; exit 1
+          fi
+          grep -q "refusing to run as root" root.log
+          docker run --rm --network host \
+            -e POSTGRES_HOST=localhost -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD \
+            -e DJANGO_SECRET_KEY -e VIGIL_SIGNING_KEY_SEED \
+            -v vigil_upgrade_media:/app/media \
+            vigil-upgrade python manage.py migrate_once
       - name: The upgraded app starts and answers
         working-directory: server
         run: |
