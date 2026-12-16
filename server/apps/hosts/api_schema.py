@@ -53,6 +53,9 @@ class HostsHostSerializer(serializers.Serializer):
         allow_null=True, help_text="The host this one sits behind, or null.")
     site = serializers.CharField(allow_null=True, help_text="Owning site id.")
     site_name = serializers.CharField()
+    pinned = serializers.BooleanField(
+        help_text="True when the requesting user pinned this host (GitHub #81); "
+                  "a payload rendered with no request context reports false.")
 
 
 class HostsDeletedSerializer(serializers.Serializer):

@@ -262,10 +262,16 @@ def security_key_assert(request):
     return Response({"token": token})
 
 
-@extend_schema(methods=["POST"], request=None, responses={
-    200: AccountsTotpEnrollStartSerializer,
-    400: AccountsErrorSerializer,
-})
+#: Session key holding the id of the user whose ``totp_enroll_start`` was
+#: gated by their existing second factor. Confirming a secret requires it, so
+#: an unconfirmed secret cannot be confirmed from another session.
+_TOTP_ENROLL_GATE = "accounts:totp_enroll_gate"
+
+
+@extend_schema(methods=["POST"], request=AccountsRegisterOptionsRequestSerializer,
+               responses={200: AccountsTotpEnrollStartSerializer,
+                          400: AccountsErrorSerializer,
+                          401: AccountsErrorSerializer})
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def totp_enroll_start(request):
@@ -278,6 +284,14 @@ def totp_enroll_start(request):
     profile = _get_or_create_profile(request.user)
     if profile.totp_confirmed_at and profile.totp_secret:
         return Response({"error": "TOTP is already enrolled. Disable it first."}, status=400)
+
+    # Adding a factor costs the one already held, as for security keys: a
+    # stolen session must not be able to enrol the attacker's authenticator.
+    if has_second_factor(request.user):
+        error = require_totp_confirmation(request.user, request.data)
+        if error is not None:
+            return Response({"error": error}, status=401)
+    request.session[_TOTP_ENROLL_GATE] = request.user.pk
 
     secret = generate_secret()
     profile.totp_secret = secret
@@ -296,14 +310,24 @@ def totp_enroll_start(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def totp_enroll_confirm(request):
+    """Confirm a pending secret with the code from the app.
+
+    Only the session that started enrollment can confirm it: ``start`` is what
+    spends the existing factor (or, for a user with none, what means there was
+    nothing to spend), and a secret set without one — in another browser, or
+    left over from before this rule existed — is not yet paid for.
+    """
     code = (request.data.get("code") or "").strip()
     profile = _get_or_create_profile(request.user)
+    if request.session.get(_TOTP_ENROLL_GATE) != request.user.pk:
+        return Response({"error": "Start enrollment again"}, status=400)
     if not profile.totp_secret:
         return Response({"error": "No enrollment in progress"}, status=400)
     if not verify_totp(profile.totp_secret, code):
         return Response({"error": "Invalid code — check your authenticator clock"}, status=400)
     profile.totp_confirmed_at = now()
     profile.save(update_fields=["totp_confirmed_at"])
+    request.session.pop(_TOTP_ENROLL_GATE, None)
     return Response({"enrolled": True})
 
 
@@ -602,8 +626,8 @@ def settings_access_index(request):
     """Each settings page and how this user may use it (S1 04h): the
     settings UI hides and greys panes from this, and the server enforces the
     same map (permissions.SETTINGS_ACCESS)."""
-    from .permissions import SETTINGS_ACCESS, settings_access
-    return Response({page: settings_access(request.user, page) for page in SETTINGS_ACCESS})
+    from .permissions import SETTINGS_ACCESS, settings_visibility
+    return Response({page: settings_visibility(request.user, page) for page in SETTINGS_ACCESS})
 
 
 @extend_schema(methods=["GET"], responses={
@@ -690,11 +714,12 @@ def user_role(request, user_id):
 })
 @api_view(["DELETE"])
 def user_detail(request, user_id):
-    """Delete a user. Admin-only, with two guards: you cannot delete your own
-    account (that is what makes you an admin), and you cannot delete the last
-    administrator (it would lock the install out of settings and enrollment)."""
+    """Delete a user. Admin-only, with four guards: you cannot delete your own
+    account (that is what makes you an admin), only a superuser may delete a
+    superuser, and neither the last superuser nor the last administrator can be
+    deleted (either would lock the install out of settings and enrollment)."""
     from .models import Role
-    from .permissions import IsAdmin, role_of, settings_allows
+    from .permissions import OWNER, IsAdmin, role_of, settings_allows
 
     if not IsAdmin().has_permission(request, None):
         return Response({"detail": IsAdmin.message}, status=403)
@@ -708,12 +733,30 @@ def user_detail(request, user_id):
         return Response(status=404)
     if target.pk == request.user.pk:
         return Response({"detail": "You cannot delete your own account."}, status=400)
-    if role_of(target) == Role.ADMIN:
-        admins = sum(1 for u in User.objects.all() if role_of(u) == Role.ADMIN)
-        if admins <= 1:
-            return Response(
-                {"detail": "Cannot delete the last administrator."}, status=400
-            )
+
+    # Every role that can reach settings and decide enrollments. OWNER is the
+    # effective role of a superuser (docs/rbac.md §1.2), never a stored one, so
+    # both guards below count it alongside ADMIN.
+    admin_roles = (OWNER, Role.ADMIN)
+    # Who would still be here if the target went: an inactive account is already
+    # unable to sign in, so it never counts as someone left to log in as.
+    keepable = list(User.objects.filter(is_active=True).exclude(pk=target.pk))
+
+    if target.is_superuser and not request.user.is_superuser:
+        return Response(
+            {"detail": "Only a superuser can delete a superuser."}, status=403
+        )
+    if target.is_superuser and not any(u.is_superuser for u in keepable):
+        return Response(
+            {"detail": "Cannot delete the last superuser."}, status=400
+        )
+    # `keepable` is everyone but the target, so no administrator left in it
+    # means the target was the last one.
+    if (role_of(target) in admin_roles
+            and not any(role_of(u) in admin_roles for u in keepable)):
+        return Response(
+            {"detail": "Cannot delete the last administrator."}, status=400
+        )
     target.delete()
     return Response(status=204)
 

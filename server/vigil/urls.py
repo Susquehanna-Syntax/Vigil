@@ -106,6 +106,8 @@ def dashboard(request):
     for _h in pending_hosts:
         _h.replaces = replacement_candidate(_h)
 
+    from vigil.editions import active_edition, business_routes, enabled_features
+
     return render(request, "dashboard.html", {
         "hosts": list(hosts),
         "host_count": hosts.count(),
@@ -119,6 +121,16 @@ def dashboard(request):
         "vigil_time_format": setting("VIGIL_TIME_FORMAT"),
         "vigil_username": request.user.username,
         "vigil_public_url": django_settings.VIGIL_PUBLIC_URL,
+        # Issue #79: the same list the license endpoint reports, so scripts gate
+        # their Business-only calls (branding, sites, api-keys) at render time
+        # instead of discovering a 404 on every page load.
+        "vigil_edition": active_edition(),
+        "vigil_features": sorted(enabled_features()),
+        # Which Business route groups this install mounts. A lapsed licence
+        # drops features but keeps the routes, and their reads stay open
+        # (branding still applies, sites still list, old keys stay revocable),
+        # so reads gate on the route and only writes on the feature.
+        "vigil_business_routes": business_routes(),
     })
 
 

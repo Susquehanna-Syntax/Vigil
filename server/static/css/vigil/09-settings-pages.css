@@ -463,6 +463,10 @@ select.form-control:hover { border-color: var(--s4); }
 .theme-prev--dark .tp-side { background: var(--tp-dark-side); }
 .theme-prev--dark .tp-line--long { background: var(--tp-dark-long); }
 .theme-prev--dark .tp-line--short { background: var(--tp-dark-short); }
+.theme-prev--classic { background: var(--tp-classic-bg); }
+.theme-prev--classic .tp-side { background: var(--tp-classic-side); }
+.theme-prev--classic .tp-line--long { background: var(--tp-classic-long); }
+.theme-prev--classic .tp-line--short { background: var(--tp-classic-short); }
 .theme-prev--light { background: var(--tp-light-bg); }
 .theme-prev--light .tp-side { background: var(--tp-light-side); }
 .theme-prev--light .tp-line--long { background: var(--tp-light-long); }

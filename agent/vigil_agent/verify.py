@@ -214,21 +214,31 @@ def verify_task_signature(task: dict, verify_key: VerifyKey, agent_token: str | 
     """Verify the Ed25519 signature on a task payload.
 
     The canonical payload must match exactly what the server signs
-    (see server/vigil/signing.py:sign_task).
-    """
+    (see server/vigil/signing.py:sign_task). A payload the agent cannot read at
+    all is refused as False rather than raised, so one unreadable entry in a
+    check-in reply does not stop the ones after it being processed."""
     signature_b64 = task.get("signature", "")
     if not signature_b64:
         logger.warning("Task %s has no signature — rejecting", task.get("id"))
         return False
 
-    fields = {
-        "id": task["id"],
-        "host_id": task.get("host_id", ""),
-        "action": task["action"],
-        "params": task.get("params", {}),
-        "nonce": task["nonce"],
-        "ttl_seconds": task.get("ttl_seconds", 300),
-    }
+    # The payload is rebuilt from what the server signs: an absent `params` or
+    # `ttl_seconds` under their signing-time defaults, and any other signed field
+    # as the entry carries it. A missing one means there is no signature to
+    # rebuild — reported as False rather than raised out at the caller.
+    try:
+        fields = {
+            "id": task["id"],
+            "host_id": task.get("host_id", ""),
+            "action": task["action"],
+            "params": task.get("params", {}),
+            "nonce": task["nonce"],
+            "ttl_seconds": task.get("ttl_seconds", 300),
+        }
+    except KeyError as exc:
+        logger.warning("Task %s cannot be verified (%s) — rejecting", task.get("id"), exc)
+        return False
+
     if agent_token is not None:
         # This agent advertises signed_v2, so only a v2 signature counts: one
         # covering when the task was sent and that it was sent to this agent.

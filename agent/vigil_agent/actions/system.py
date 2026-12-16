@@ -77,11 +77,23 @@ def _execute_inline_script(params: dict, config: AgentConfig, inputs: dict | Non
     if len(body) > 65536:
         raise ValueError("script body exceeds 65536 characters")
 
-    digest = scripthash.script_hash(body)
-    if config.mode != "full_control" and digest not in config.allowed_script_hashes:
+    # The approval covers the shell as well as the body: the same text run by
+    # another interpreter can take another path. A body-only approval (the
+    # pre-2027.1 form) is still honoured for any shell during the transition,
+    # with a warning; the next release stops accepting it.
+    digest = scripthash.script_hash(body, shell)
+    legacy = scripthash.legacy_hash(body)
+    allowed = config.allowed_script_hashes
+    if config.mode != "full_control" and digest not in allowed and legacy in allowed:
+        logger.warning(
+            "inline script approved by a body-only hash %s; that form is deprecated "
+            "and a future release will refuse it. Approve %s (shell %s) instead: "
+            "vigil-agent allow-script --hash %s", legacy, digest, shell, digest)
+    elif config.mode != "full_control" and digest not in allowed:
         raise ValueError(
             f"script hash not allowlisted: {digest} — approve it on this host with "
-            f"`vigil-agent allow-script` or add it to allowed_script_hashes in agent.yml")
+            f"`vigil-agent allow-script --shell {shell}` or add it to "
+            "allowed_script_hashes in agent.yml")
 
     timeout = int(params.get("timeout", _EXEC_TIMEOUT))
     if timeout < 1 or timeout > 3600:

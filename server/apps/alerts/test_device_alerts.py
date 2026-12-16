@@ -387,14 +387,17 @@ class DeviceAlertApiTests(TestCase):
             self.client.post(f"/api/v1/alerts/devices/{uuid.uuid4()}/acknowledge/", {}).status_code,
             404)
 
-    def test_a_viewer_acknowledges_as_on_a_host_alert(self):
-        """The host acknowledge needs only a login and the alert in scope; same here."""
-        UserProfile.objects.filter(user=self.user).update(role=Role.VIEWER)
+    def test_a_viewer_cannot_acknowledge(self):
+        """Changed expectation: docs/rbac.md keeps Viewer read-only, so the
+        acknowledge answers to ``alerts:ack`` like the host one does. The rule
+        and its per-site form are covered in test_alert_permissions.py."""
+        self.user.profile.role = Role.VIEWER  # the cached profile is what role_of reads
+        self.user.profile.save()
         alert = self._alert()
         resp = self.client.post(f"/api/v1/alerts/devices/{alert.id}/acknowledge/", {})
-        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.status_code, 403, resp.content)
         alert.refresh_from_db()
-        self.assertEqual(alert.state, DeviceAlert.State.ACKNOWLEDGED)
+        self.assertEqual(alert.state, DeviceAlert.State.FIRING)
 
     def test_the_list_needs_only_a_login(self):
         UserProfile.objects.filter(user=self.user).update(role=Role.VIEWER)

@@ -45,6 +45,65 @@ To                         Action      From
 OpenSSH                    ALLOW IN    Anywhere
 """
 
+# PowerShell's other quote characters: U+2018-U+201B close a single-quoted
+# literal and U+201C-U+201E a double-quoted one, so a rule name carrying one
+# (they arrive in a host's own firewall snapshot) ends the literal early. They
+# are written as escapes because this file mixes them into names under test.
+TYPOGRAPHIC_QUOTES = [
+    "\u2018",  # left single quotation mark
+    "\u2019",  # right single quotation mark
+    "\u201a",  # single low-9 quotation mark
+    "\u201b",  # reversed single quotation mark
+    "\u201c",  # left double quotation mark
+    "\u201d",  # right double quotation mark
+    "\u201e",  # double low-9 quotation mark
+]
+
+
+def _record(sink):
+    """A stand-in for firewall._run that records each command it is given."""
+
+    def run(cmd, timeout=None):
+        sink.append(cmd)
+        return "ok"
+
+    return run
+
+
+class RuleNameQuoteCharTests(unittest.TestCase):
+    """A rule name is embedded in a single-quoted PowerShell string, so every
+    character PowerShell reads as a quote must be refused -- not only ASCII."""
+
+    def test_every_typographic_quote_is_refused(self):
+        failures = []
+        for quote in TYPOGRAPHIC_QUOTES:
+            try:
+                firewall.validate_rule_name(f"Vigil{quote}; Remove-Item x")
+            except ValueError:
+                continue
+            failures.append(hex(ord(quote)))
+        self.assertEqual(failures, [], "rule names must not carry a quote")
+
+    def test_removing_such_a_rule_id_refuses_before_running_anything(self):
+        failures = []
+        for quote in TYPOGRAPHIC_QUOTES:
+            calls = []
+            backend = firewall.WindowsBackend()
+            with patch.object(firewall, "_run", _record(calls)):
+                try:
+                    backend.remove_rule(8443, "tcp", rule_id=f"Vigil{quote}")
+                except ValueError:
+                    pass
+                else:
+                    failures.append(hex(ord(quote)))
+            if calls:
+                failures.append(f"{hex(ord(quote))} ran a command")
+        self.assertEqual(failures, [], "must refuse before running anything")
+
+    def test_a_name_with_parentheses_and_slashes_is_still_accepted(self):
+        name = "Core Networking - Multicast Listener Query (ICMPv6-In)"
+        self.assertEqual(firewall.validate_rule_name(name), name)
+
 
 class UfwParseTests(unittest.TestCase):
     def _snapshot(self, output):

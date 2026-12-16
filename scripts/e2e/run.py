@@ -196,6 +196,34 @@ def axe_findings(s: Session, source: str) -> tuple[list[tuple[str, str]], list[d
     return sorted(set(pairs)), cut
 
 
+@flow("a dialog wears one colour band and Escape closes it")
+def dialog_band(s: Session):
+    band = "id => document.getElementById(id + '-modal').dataset.band || ''"
+    s.page.evaluate("navigateTo('inventory')")
+    s.page.evaluate("openEnrollWizard()")
+    s.page.wait_for_selector("#enroll-modal.open")
+    assert s.page.evaluate(band, "enroll") == "page"
+    # Over another dialog: no second band, even for a destructive one.
+    s.page.evaluate("void confirmModal('x', {title: 'Over another', danger: true})")
+    s.page.wait_for_selector("#confirm-modal.open")
+    assert s.page.evaluate(band, "confirm") == ""
+    s.page.keyboard.press("Escape")
+    s.page.wait_for_selector("#confirm-modal:not(.open)", state="attached")
+    # Escape once minimised this dialog: it clicked the first header button.
+    s.page.keyboard.press("Escape")
+    s.page.wait_for_selector("#enroll-modal:not(.open)", state="attached", timeout=3000)
+    s.page.evaluate("void confirmModal('x', {title: 'Delete it?', danger: true})")
+    s.page.wait_for_selector("#confirm-modal.open")
+    assert s.page.evaluate(band, "confirm") == "rose"
+    s.page.keyboard.press("Escape")
+    s.page.wait_for_selector("#confirm-modal:not(.open)", state="attached")
+    # The host drawer fits a phone, so the host's name is on screen.
+    size = s.page.viewport_size
+    s.page.set_viewport_size({"width": 390, "height": 780})
+    assert s.page.evaluate("document.getElementById('detail-panel').offsetWidth") <= 390
+    s.page.set_viewport_size(size)
+
+
 @flow("every page passes axe (WCAG 2.1 AA), apart from the baseline")
 def axe_pages(s: Session):
     source = load_axe()
@@ -423,6 +451,7 @@ def main():
         browser = p.chromium.launch()
         admin = Session(browser, "e2e-admin").login()
         every_page(admin)
+        dialog_band(admin)
         axe_pages(admin)
         keyboard_tabs(admin)
         approve_host(admin)

@@ -16,7 +16,7 @@
   <div class="host-card-id">
     <div class="host-card-id-row">
       <div class="status-dot {{ host.status }}"></div>
-      <div class="host-name">{{ host.hostname }}</div>
+      <div class="host-name" title="{{ host.hostname }}">{{ host.hostname }}</div>
       <div class="mode-badge mode-{{ host.mode }}">{{ host.get_mode_display }}</div>
     </div>
     <div class="host-card-id-meta">

@@ -194,7 +194,7 @@ function _dashHostCard(h) {
     <div class="host-card-id">
       <div class="host-card-id-row">
         <div class="status-dot ${escAttr(h.status)}"></div>
-        <div class="host-name">${escHtml(h.hostname)}</div>
+        <div class="host-name" title="${escAttr(h.hostname)}">${escHtml(h.hostname)}</div>
         <div class="mode-badge mode-${escAttr(h.mode)}">${escHtml(_MODE_LABEL[h.mode] || h.mode)}</div>
         ${h.agent_outdated ? `<span class="chip chip-peach" title="${escAttr(t('Agent v{v} is behind this server', { v: h.agent_version || '' }))}">${escHtml(t('Agent update'))}</span>` : ''}
       </div>
@@ -1083,6 +1083,7 @@ function _wLicensed(body, payload) {
 }
 
 async function _renderSiteSummary(body) {
+  if (!vigilHasRoute('sites')) { _wEmpty(body, 'Sites needs SQSY Business'); return; }   // issue #79
   let payload;
   try { payload = await _wCached('/api/v1/sites/'); }
   catch (e) { _wEmpty(body, 'Sites needs SQSY Business'); return; }
@@ -1459,7 +1460,7 @@ async function openWidgetSettings(widgetId) {
     const shell = document.querySelector(`[data-widget-body="${CSS.escape(String(widget.id))}"]`)
       ?.closest('.dash-widget');
     const heading = shell && shell.querySelector('.dash-widget-title');
-    if (heading) heading.textContent = (next.title || '').trim() || spec.label || widget.kind;
+    if (heading) heading.textContent = _widgetTitle(widget, next);
     // Repaint just this widget so the change is visible without a round trip;
     // the value itself is persisted with the rest of the layout on save.
     _dashPaintAll();

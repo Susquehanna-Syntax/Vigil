@@ -221,9 +221,10 @@ def image_pull(request):
         existing.bytes_downloaded = 0
         existing.source_url = url
         existing.size_bytes = size_bytes
+        existing.job_started_at = now()
         existing.save(update_fields=["status", "import_error",
                                      "bytes_downloaded", "source_url",
-                                     "size_bytes"])
+                                     "size_bytes", "job_started_at"])
         fetch_image.delay(existing.id)
         return Response(OSImageSerializer(existing).data, status=202)
 
@@ -242,6 +243,7 @@ def image_pull(request):
     image = serializer.save(
         status=OSImage.Status.DOWNLOADING, source_url=url,
         size_bytes=size_bytes, created_by=request.user,
+        job_started_at=now(),
     )
     fetch_image.delay(image.id)
     return Response(OSImageSerializer(image).data, status=202)

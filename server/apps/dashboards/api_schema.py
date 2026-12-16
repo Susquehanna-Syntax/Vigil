@@ -17,6 +17,10 @@ class DashboardWidgetSerializer(serializers.Serializer):
     #: Whatever the widget's kind accepts, as the catalog describes it. Keys
     #: and value types are per-kind data, not a fixed field list.
     settings = serializers.DictField(allow_null=True)
+    #: Card title for a stat tile whose operator left the title blank — the
+    #: metric it counts. Empty for every other kind, and absent from a reply
+    #: by an older server.
+    stat_label = serializers.CharField(required=False, allow_blank=True)
 
 
 class DashboardSerializer(serializers.Serializer):

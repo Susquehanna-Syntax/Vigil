@@ -7,7 +7,8 @@
 // Depends on: vigil-utils.js (apiPost, apiJson, showToast, escHtml,
 //   formatBytes, _formatBytesPerSec, groupByLabel, computeRates),
 //   vigil-deploy.js (_deployHostCache invalidated on delete).
-// API: GET/PATCH /api/v1/hosts/{id}/, GET /api/v1/metrics/{id}/...,
+// API: GET/PATCH /api/v1/hosts/{id}/, PUT/DELETE /api/v1/hosts/{id}/pin/,
+//   GET /api/v1/metrics/{id}/...,
 //   POST /api/v1/hosts/{id}/{approve,reject}/, DELETE /api/v1/hosts/{id}/
 
 /** @typedef {{id: string, hostname: string, os: string, ip: string, kernel: string, status: string,
@@ -684,33 +685,93 @@ async function deleteHost(hostId, hostname, btn) {
   }
 }
 
-/* ── Pinned hosts (localStorage) ─────────────────────────────────────── */
-const PIN_KEY = 'vigil-pinned-hosts';
+/* ── Pinned hosts (server-side, per user) ─────────────────────────────── */
+// Pins live on the server now (PUT/DELETE /api/v1/hosts/<id>/pin/, GitHub
+// #81), so they follow the operator to any other browser. _pins mirrors the
+// requester's pins in memory: the host-list `pinned` flag is the read path,
+// the toggle the write path.
+const PIN_KEY = 'vigil-pinned-hosts'; // the old per-browser store, import-only
 
-function getPins() {
-  try { return JSON.parse(localStorage.getItem(PIN_KEY)) || []; }
-  catch { return []; /* state-ok: a blocked storage area simply leaves nothing pinned */ }
-}
-
-function savePins(pins) {
-  localStorage.setItem(PIN_KEY, JSON.stringify(pins));
-}
+/** @type {Map<string, {id: string, hostname: string, status: string}>} */
+const _pins = new Map();
 
 function isPinned(hostId) {
-  return getPins().some(p => p.id === hostId);
+  return _pins.has(hostId);
 }
 
-function togglePin(hostId, hostname, status, btnEl) {
-  let pins = getPins();
-  const idx = pins.findIndex(p => p.id === hostId);
-  if (idx >= 0) {
-    pins.splice(idx, 1);
-    if (btnEl) btnEl.classList.remove('pinned');
-  } else {
-    pins.push({ id: hostId, hostname, status });
-    if (btnEl) btnEl.classList.add('pinned');
+/** The requester's pins, in the order they were added. vigil-monitor.js
+ *  (auto-select) and vigil-containers.js read the bar through this. */
+function getPins() {
+  return [..._pins.values()];
+}
+
+async function togglePin(hostId, hostname, status, btnEl) {
+  const pinning = !_pins.has(hostId);
+  try {
+    const resp = await fetch(`/api/v1/hosts/${hostId}/pin/`, {
+      method: pinning ? 'PUT' : 'DELETE',
+      headers: { 'X-CSRFToken': getCsrf() },
+      credentials: 'same-origin',
+    });
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || t('Request failed'));
+  } catch (e) {
+    // No optimistic flip: the button changes only once the server agrees, so
+    // a refused toggle cannot leave the bar claiming a pin that is not there.
+    showToast(t('Failed: {message}', { message: e.message }), 'error');
+    return;
   }
-  savePins(pins);
+  if (pinning) _pins.set(hostId, { id: hostId, hostname, status });
+  else _pins.delete(hostId);
+  if (btnEl) btnEl.classList.toggle('pinned', pinning);
+  renderPinBar();
+}
+
+/* One-time import of the old per-browser store: every still-visible id gets
+   one PUT, then the key goes away. The endpoint is idempotent, so retrying
+   the import after a hard failure (network, 5xx — the key stays put) never
+   double-pins what already landed. A 404 is not a failure: the host was
+   deleted or lives in a site this user cannot see, so that one entry is
+   simply left behind and the rest of the import goes on. */
+async function importLocalPins() {
+  let raw = null;
+  try { raw = localStorage.getItem(PIN_KEY); }
+  catch { return; /* state-ok: a blocked storage area simply has nothing to import */ }
+  if (raw === null) return;
+  let local = [];
+  try { local = JSON.parse(raw) || []; }
+  catch { /* state-ok: unreadable pins are not pins; the key still goes below */ }
+  let failed = false;
+  for (const pin of local) {
+    const id = pin && pin.id;
+    if (!id) continue;
+    try {
+      const resp = await fetch(`/api/v1/hosts/${id}/pin/`, {
+        method: 'PUT',
+        headers: { 'X-CSRFToken': getCsrf() },
+        credentials: 'same-origin',
+      });
+      if (resp.status === 404) continue;
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      _pins.set(id, { id, hostname: pin.hostname || '', status: pin.status || '' });
+    } catch { failed = true; break; }
+  }
+  if (!failed) {
+    try { localStorage.removeItem(PIN_KEY); }
+    catch { /* state-ok: the import itself landed; the stale key only retries harmlessly */ }
+  }
+}
+
+// The list is the read path for `pinned` (one payload for the whole bar).
+// A failed fetch says so rather than leaving the bar silently empty.
+async function loadPins() {
+  try {
+    const rows = await apiJson('/api/v1/hosts/');
+    for (const h of (Array.isArray(rows) ? rows : (rows.results || []))) {
+      if (h.pinned) _pins.set(h.id, { id: h.id, hostname: h.hostname, status: h.status });
+    }
+  } catch (e) {
+    showToast(t('Could not load pinned hosts: {message}', { message: e.message }), 'error');
+  }
   renderPinBar();
 }
 
@@ -960,8 +1021,13 @@ function downloadHostRdp(hostId, hostname) {
 let _termAssets = null;
 let _rdpAssets = null;
 
-// Initial render of pinned-hosts bar.
+// Initial render of pinned-hosts bar (empty), then any old per-browser pins
+// move up to the server and the real set renders behind _pinsReady.
 renderPinBar();
+const _pinsReady = (async () => {
+  await importLocalPins();
+  await loadPins();
+})().catch(() => { /* state-ok: the bar just stays as the empty render left it */ });
 
 /* ── The Connect menu (QA-58) ──────────────────────────────────────────────
    One button per host, and a server-side answer to "which of these can I

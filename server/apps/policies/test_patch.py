@@ -10,7 +10,8 @@ from apps.tasks.models import Task
 
 from .compile import compile_policy
 from .drift import policy_drift
-from .patch import eligible_kbs, patch_steps
+from .models import PolicyChange, UpdatePolicy
+from .patch import eligible_kbs, patch_changes, patch_steps
 from .run import run_policy
 from .test_drift import make_host
 from .test_policy_api import admin_client
@@ -108,18 +109,53 @@ class PatchDriftAndRunTests(TestCase):
         pending(self.lin, "curl", kind="linux", classification="dpkg")
 
     def test_pending_updates_join_drift(self):
-        policy = make_policy(rules=[], patch_enabled=True, deferral_days=7,
+        # Both kinds of pending row are drift when the policy installs all;
+        # under security-only the Linux half is not, below.
+        policy = make_policy(rules=[], patch_enabled=True, deferral_days=7, linux_updates="all",
                              windows_classifications=["Security Updates"], reboot="never")
         drift = {r["hostname"]: r["changes"] for r in policy_drift(policy)["hosts"]}
         self.assertEqual([c["update"] for c in drift["win-1"]], ["KB1"])
         self.assertEqual([c["update"] for c in drift["lin-1"]], ["curl"])
         UpdateDecision.objects.create(kind="windows", key="KB1", decision="declined")
-        drift = {r["hostname"] for r in policy_drift(policy)["hosts"]}
-        self.assertEqual(drift, {"lin-1"})
+        drift = {r["hostname"]: r["changes"] for r in policy_drift(policy)["hosts"]}
+        self.assertEqual(drift.keys(), {"lin-1"}, "a declined update is not drift")
+
+    def test_linux_rows_count_as_drift_when_the_policy_installs_all(self):
+        policy = make_policy(name="all", rules=[], patch_enabled=True,
+                             deferral_days=7, windows_classifications=["Security Updates"],
+                             reboot="never", linux_updates="all")
+        changes = patch_changes(policy, [self.lin.pk])[str(self.lin.pk)]
+        self.assertEqual([c["update"] for c in changes], ["curl"])
+        self.assertEqual(changes[0]["want"], "")
+
+    def test_security_only_policy_does_not_count_linux_rows_as_drift(self):
+        # The issue's repro: a Linux row has no security marker, so it names
+        # nothing the security-only step would install. Reporting those rows
+        # kept lin-1 drifted however often the policy ran.
+        pending(self.lin, "bash", kind="linux", classification="dpkg")
+        policy = make_policy(rules=[], patch_enabled=True, deferral_days=7,
+                             windows_classifications=["Security Updates"], reboot="never")
+        self.assertEqual(patch_changes(policy, [self.lin.pk]), {},
+                         "no Linux row is drift under security-only")
+        self.assertNotIn("lin-1", {r["hostname"] for r in policy_drift(policy)["hosts"]})
+
+    def test_approve_mode_queues_nothing_for_a_linux_host_with_only_packages(self):
+        # The issue's other half: under security-only, approve mode filed a
+        # change for every Linux host each window — one that can never be
+        # cleared, because the rows cannot name what the step would install.
+        policy = make_policy(name="approve-me", rules=[], patch_enabled=True,
+                             deferral_days=7, windows_classifications=["Security Updates"],
+                             reboot="never",
+                             approval_mode=UpdatePolicy.ApprovalMode.APPROVE)
+        linux = make_host("lin-2")   # its only pending rows are packages
+        pending(linux, "bash", kind="linux", classification="dpkg")
+        result = run_policy(policy, user=self.user)
+        self.assertEqual(result.get("queued", 0), 1, "win-1 is still drifted by KB1")
+        self.assertEqual([c.host.hostname for c in PolicyChange.objects.all()], ["win-1"])
 
     def test_a_reboot_policy_refuses_to_run_until_opted_in(self):
         policy = make_policy(rules=[], patch_enabled=True, deferral_days=0,
-                             reboot="in_window")
+                             linux_updates="all", reboot="in_window")
         result = run_policy(policy, user=self.user)
         self.assertIn("high risk", result["error"])
         self.assertFalse(Task.objects.exists())
