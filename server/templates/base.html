@@ -1046,6 +1046,9 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
     timezone: '{{ vigil_timezone|escapejs }}',
     timeFormat: '{{ vigil_time_format|escapejs }}',
     username: '{{ vigil_username|escapejs }}',
+    edition: '{{ vigil_edition|escapejs }}',
+    features: [{% for feature in vigil_features %}'{{ feature|escapejs }}'{% if not forloop.last %}, {% endif %}{% endfor %}],
+    businessRoutes: [{% for route in vigil_business_routes %}'{{ route|escapejs }}'{% if not forloop.last %}, {% endif %}{% endfor %}],
   };
 </script>
 {% endblock %}

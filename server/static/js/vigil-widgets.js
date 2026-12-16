@@ -1083,6 +1083,7 @@ function _wLicensed(body, payload) {
 }
 
 async function _renderSiteSummary(body) {
+  if (!vigilHasRoute('sites')) { _wEmpty(body, 'Sites needs SQSY Business'); return; }   // issue #79
   let payload;
   try { payload = await _wCached('/api/v1/sites/'); }
   catch (e) { _wEmpty(body, 'Sites needs SQSY Business'); return; }
