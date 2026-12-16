@@ -7,6 +7,7 @@ from django.test import TestCase, override_settings
 from django.utils.timezone import now
 from rest_framework.test import APIClient
 
+from apps.accounts.models import Role, UserProfile
 from apps.hosts.models import Host
 from apps.metrics.models import MetricPoint
 
@@ -19,6 +20,8 @@ class AlertAckLifecycleTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.user = get_user_model().objects.create_user("op", password="pw")
+        # Acknowledging needs alerts:ack, which an operator holds.
+        UserProfile.objects.create(user=self.user, role=Role.OPERATOR)
         self.client.force_authenticate(self.user)
         self.host = Host.objects.create(
             hostname="h", agent_token="t" * 32,
@@ -92,6 +95,8 @@ class AlertBulkActionTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.user = get_user_model().objects.create_user("op", password="pw")
+        # Acknowledging needs alerts:ack, which an operator holds.
+        UserProfile.objects.create(user=self.user, role=Role.OPERATOR)
         self.client.force_authenticate(self.user)
         self.host = Host.objects.create(
             hostname="h", agent_token="t" * 32,
