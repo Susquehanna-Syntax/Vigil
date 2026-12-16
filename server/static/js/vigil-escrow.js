@@ -153,7 +153,8 @@ function _escrowKeyModal(hostId, body) {
       <button class="btn btn-mint btn-sm" id="escrow-key-done">${escHtml(t('Done'))}</button>
     </div>`);
   m.modal.querySelector('#escrow-key-what').textContent = t('Volume {volume}', { volume: body.volume || '' });
-  m.modal.querySelector('#escrow-key-value').value = body.key || '';
+  const key = /** @type {HTMLInputElement} */ (m.modal.querySelector('#escrow-key-value'));
+  key.value = body.key || '';
   /** @type {HTMLButtonElement} */ (m.modal.querySelector('#escrow-key-copy')).onclick =
     () => copyText(body.key || '');
   const done = () => { m.close(); loadHostEncryption(hostId); };
@@ -161,7 +162,7 @@ function _escrowKeyModal(hostId, body) {
   /** @type {HTMLButtonElement} */ (m.modal.querySelector('#escrow-key-x')).onclick = done;
   m.overlay.onclick = done;
   m.open();
-  m.modal.querySelector('#escrow-key-value').select();
+  key.select();
 }
 
 async function escrowRotateKey(hostId, keyId) {

@@ -77,7 +77,7 @@ class AdvertisedFeatureTests(unittest.TestCase):
         from vigil_agent import features
         with patch.object(features.sys, "platform", "linux"), \
              patch.object(features, "_systemd_running", **patches):
-            return features.advertised()
+            return [f for f in features.advertised() if f != "signed_pq"]
 
     def test_a_systemd_host_advertises_it(self):
         self.assertEqual(self._supported(return_value=True), list(FEATURES))

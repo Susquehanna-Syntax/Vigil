@@ -90,7 +90,7 @@ function _focusInto(el) {
   });
 }
 
-//: The pastels a band can wear (.modal[data-band] in 17-modal-band.css).
+//: The pastels a band can wear (.modal[data-band] in 19-modal-band.css).
 const _BAND_TONES = ['rose', 'lavender', 'mint', 'peach', 'sky', 'lemon', 'coral', 'teal'];
 
 //: The colour of a dialog's header: its own data-tone, else rose when its main

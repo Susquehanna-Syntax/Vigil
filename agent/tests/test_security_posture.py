@@ -369,15 +369,18 @@ class CheckinWiringTests(unittest.TestCase):
             tags = []
             allowlist = []
             allow_reprovision = False
+            allow_device_lock = False
+            allow_device_wipe = False
+            allow_recovery_escrow = False
             remote_shell_allowed = False
             remote_desktop_allowed = False
             poller = False
             data_dir = Path("/tmp")
             server_public_key = None
 
-        with patch.object(client, "requests") as requests, \
+        with patch.object(client.requests, "post", fake_post), \
+                patch.object(client, "_auth_headers", return_value={}), \
                 patch("vigil_agent.verify.pending_next_key", return_value=None):
-            requests.post = fake_post
             client.checkin(Cfg(), [])
             self.assertNotIn("security_posture", sent)
             client.checkin(Cfg(), [], security_posture={"local_admins": {"group": "sudo"}})

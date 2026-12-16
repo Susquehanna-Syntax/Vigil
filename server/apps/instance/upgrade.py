@@ -192,9 +192,9 @@ def web_service_name(text: str) -> str:
 
 
 #: #69: the compose environment entries that raise a container's memory limit.
-#: Unknown here until 69.2 merges; an empty list is what makes resource_limits
-#: answer n/a on this base rather than invent a variable name.
-LIMIT_VARS: tuple[str, ...] = ()
+#: The wizard runs in the web container and reads that container's own cgroup, so
+#: the one variable worth naming is the web one.
+LIMIT_VARS: tuple[str, ...] = ("VIGIL_WEB_MEM",)
 
 
 def _env_int(name: str) -> int | None:
@@ -880,42 +880,9 @@ def _agent_keys_present() -> bool:
 
 
 def _supported_agent_minimum() -> str | None:
-    """The oldest agent #67 still supports, or None when no window exists here.
-
-    Exact attribute lookup, never a substring match: the reboot gate's
-    _REBOOT_MIN_AGENT_VERSION says nothing about a support window.
-    """
-    import importlib
-
-    for mod_name in ("apps.hosts.versions", "apps.hosts.models",
-                     "apps.hosts.views._common"):
-        try:
-            mod = importlib.import_module(mod_name)
-        except ImportError:
-            continue
-        window = getattr(mod, "supported_agent_window", None)
-        if callable(window):
-            value = window()
-            if isinstance(value, (tuple, list)) and value:
-                value = value[0]
-            if value:
-                return str(value)
-        minimum = getattr(mod, "MIN_AGENT_VERSION", None)
-        if isinstance(minimum, str) and minimum.strip():
-            return minimum.strip()
-    return None
-
-
-def _shell_bound_approvals() -> bool:
-    """Whether #90 landed: a script hash approved for one named interpreter."""
-    try:
-        from apps.tasks import scripthash
-
-        text = Path(scripthash.__file__).read_text(encoding="utf-8",
-                                                   errors="replace")
-    except OSError:
-        return False
-    return "shell" in text
+    """The oldest agent this release supports (#67), or None when no window
+    is declared."""
+    return str(getattr(django_settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or "").strip() or None
 
 
 def _recent_hosts() -> list:
@@ -963,15 +930,15 @@ def agent_keys(check_id: str) -> Check:
 
     title = "Agents without a registered key"
     hosts = [h for h in _recent_hosts()
-             if getattr(h, "agent_key_id", None) is None]
+             if not getattr(h, "agent_key_id", "")]
     if not hosts:
         return Check(id=check_id, area="agents", title=title, status=OK,
                      detail=f"Every agent seen in the last "
                             f"{AGENT_RECENT_DAYS} days has a registered key.")
     return Check(
         id=check_id, area="agents", title=title, status=ACTION,
-        detail="These agents can only check in and take the agent upgrade in "
-               "2027.1, and no metrics are stored. 2027.2 refuses them.",
+        detail="These agents still work in 2027.1 with their bearer token alone. "
+               "2027.2 refuses them, so upgrade them first.",
         fix_id="upgrade_agents", count=len(hosts), items=_host_items(hosts))
 
 
@@ -981,8 +948,7 @@ def agent_window(check_id: str) -> Check:
     minimum = _supported_agent_minimum()
     if minimum is None:
         return not_applicable(check_id, "agents",
-                              "This build has no supported-agent-window "
-                              "helper (#67).")
+                              "No supported agent window is declared here.")
 
     from apps.hosts.versions import version_at_least
 
@@ -1048,16 +1014,14 @@ def agent_containers_state(check_id: str) -> Check:
     detail = (f"{len(offenders)} agent(s) run in a container with their data "
               f"dir on the container's root overlay filesystem: re-creating "
               f"the container loses the agent's state.")
-    status = ACTION
     if _agent_keys_present():
-        # #66 turns "loses its state" into "loses its host": the new
-        # container enrols a fresh key and the old host drops to pending.
-        detail += (" With agent keys (#66) a re-create means a new key, and "
-                   "the host drops back to pending.")
-        status = BLOCKER
+        # A key on file is never replaced by a check-in, so a blank container
+        # comes back with one the server does not know (#66).
+        detail += (" That includes its agent key, which the server will not "
+                   "recognise when keys become required.")
     data_dir = _agent_data_dir() or "<agent data dir>"
     return Check(
-        id=check_id, area="agents", title=title, status=status,
+        id=check_id, area="agents", title=title, status=ACTION,
         detail=detail,
         fix_text="# give the agent's state a named volume\n"
                  "services:\n"
@@ -1069,42 +1033,46 @@ def agent_containers_state(check_id: str) -> Check:
 
 @check("script_approvals", "agents")
 def script_approvals(check_id: str) -> Check:
-    """#90: an approval names the interpreter. A run that recorded none was
-    approved by body alone, which is what the next release refuses."""
-    if not _shell_bound_approvals():
-        return not_applicable(check_id, "agents",
-                              "This build approves scripts by body alone; "
-                              "shell-bound approvals (#90) have not merged.")
-
+    """#90: an approval now covers the shell as well as the body. A run sent
+    with the body-only hash was approved the old way, which the release after
+    2027.1 refuses."""
     from datetime import timedelta
 
     from django.utils import timezone
 
     from apps.tasks.models import Task
+    from apps.tasks.scripthash import legacy_hash, script_hash
 
     title = "Body-only script approvals"
     cutoff = timezone.now() - timedelta(days=SCRIPT_WINDOW_DAYS)
-    offenders: dict = {}
+    old_form: dict = {}
+    proven = set()
     runs = (Task.objects.filter(created_at__gte=cutoff)
             .exclude(state=Task.State.REJECTED)
             .select_related("host"))
     for task in runs:
         params = task.params if isinstance(task.params, dict) else {}
-        sha = str(params.get("script_sha256") or "")
-        # A #90 run records the shell it dispatched under; an older or
-        # body-only one does not, and its hash approves any interpreter.
-        if not sha or params.get("shell"):
+        body, shell = params.get("script"), params.get("shell")
+        if not (isinstance(body, str) and body and isinstance(shell, str) and shell):
             continue
-        offenders[task.host_id] = (task.host, "bash", sha)
+        bound, sent = script_hash(body, shell), params.get("script_sha256")
+        if sent == bound and task.state == Task.State.COMPLETED:
+            proven.add((task.host_id, bound))
+        elif sent == legacy_hash(body):
+            old_form[(task.host_id, bound)] = task.host
+    offenders: dict = {}
+    for (host_id, bound), host in old_form.items():
+        if (host_id, bound) not in proven:
+            offenders.setdefault(host_id, (host, []))[1].append(bound)
     if not offenders:
         return Check(id=check_id, area="agents", title=title, status=OK,
                      detail=f"No script run in the last {SCRIPT_WINDOW_DAYS} "
                             f"days relies on a body-only approval.")
 
-    hosts = [host for host, _shell, _sha in offenders.values()]
-    commands = [f"# {host.hostname}\nvigil-agent allow-script "
-                f"--shell {shell} {sha}"
-                for host, shell, sha in offenders.values()]
+    hosts = [host for host, _hashes in offenders.values()]
+    commands = ["\n".join([f"# {host.hostname}"]
+                          + [f"vigil-agent allow-script --hash {bound}" for bound in hashes])
+                for host, hashes in offenders.values()]
     return Check(
         id=check_id, area="agents", title=title, status=ACTION,
         detail="2027.1 agents still accept these, with a warning; the next "

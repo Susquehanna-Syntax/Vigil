@@ -71,6 +71,7 @@ function _uwWaveDefaults() {
  *  @param {{batchSize: string, waitMinutes: string, maxFailures: string, canaryTag: string}} v
  *  @returns {Record<string, string>} */
 function _uwWaveErrors(v) {
+  /** @type {Record<string, string>} */
   const errors = {};
   if (!/^\d+$/.test(v.batchSize || '') || parseInt(v.batchSize, 10) < 1) {
     errors.batchSize = t('A whole number of hosts, at least 1.');
@@ -429,7 +430,7 @@ function _uwFilteredHosts() {
 function _uwSyncSelectAll(rows) {
   const all = /** @type {any} */ (document.querySelector('.uw-select-all'));
   if (all) all.checked = rows.length > 0 && rows.every((/** @type {any} */ h) => _uwSelected.has(h.host_id));
-  const btn = document.getElementById('uw-open-wave');
+  const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById('uw-open-wave'));
   if (btn) btn.disabled = _uwSelected.size === 0;
 }
 
@@ -465,17 +466,19 @@ function _uwOpenWaveDialog(hostIds) {
       <button class="btn btn-outline btn-sm" id="uw-w-cancel">${escHtml(t('Cancel'))}</button>
       <button class="btn btn-mint btn-sm" id="uw-w-ok">${escHtml(t('Start wave'))}</button>
     </div>`);
-  m.modal.querySelector('#uw-w-batch').value = d.batchSize;
-  m.modal.querySelector('#uw-w-wait').value = d.waitMinutes;
-  m.modal.querySelector('#uw-w-fail').value = d.maxFailures;
-  m.modal.querySelector('#uw-w-canary').value = d.canaryTag;
+  /** @param {string} sel */
+  const field = (sel) => /** @type {HTMLInputElement} */ (m.modal.querySelector(sel));
+  field('#uw-w-batch').value = d.batchSize;
+  field('#uw-w-wait').value = d.waitMinutes;
+  field('#uw-w-fail').value = d.maxFailures;
+  field('#uw-w-canary').value = d.canaryTag;
   m.modal.querySelector('#uw-w-cancel').addEventListener('click', m.close);
   m.modal.querySelector('#uw-w-ok').addEventListener('click', async () => {
     const v = {
-      batchSize: m.modal.querySelector('#uw-w-batch').value.trim(),
-      waitMinutes: m.modal.querySelector('#uw-w-wait').value.trim(),
-      maxFailures: m.modal.querySelector('#uw-w-fail').value.trim(),
-      canaryTag: m.modal.querySelector('#uw-w-canary').value,
+      batchSize: field('#uw-w-batch').value.trim(),
+      waitMinutes: field('#uw-w-wait').value.trim(),
+      maxFailures: field('#uw-w-fail').value.trim(),
+      canaryTag: field('#uw-w-canary').value,
     };
     const errors = _uwWaveErrors(v);
     [['batchSize', 'batch'], ['waitMinutes', 'wait'], ['maxFailures', 'fail'], ['canaryTag', 'canary']]

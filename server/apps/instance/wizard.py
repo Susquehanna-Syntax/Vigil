@@ -72,12 +72,9 @@ def _binary_sha256_map() -> dict[str, str]:
 
 
 def _host_has_registered_key(host: Host) -> bool:
-    """Whether this host's agent has registered an agent key.
-
-    Reads the column #66 adds through ``getattr`` so the wave runner ships
-    (and reports "unknown") before that migration does.
-    """
-    return getattr(host, "agent_key_id", None) is not None
+    """Whether this host's agent has registered an agent key (#66). The column
+    is "" until it does."""
+    return bool(getattr(host, "agent_key_id", ""))
 
 
 # ── waves ─────────────────────────────────────────────────────────────────

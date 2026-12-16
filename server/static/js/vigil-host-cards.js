@@ -220,7 +220,7 @@ function _renderDetailActions(d) {
 
 /** @param {string} hostId @returns {Promise<void>} */
 async function wakeHost(hostId) {
-  const btn = document.getElementById('detail-wake-btn');
+  const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById('detail-wake-btn'));
   if (btn) btn.disabled = true;
   try {
     const resp = await fetch(`/api/v1/hosts/${hostId}/wake/`, {
@@ -553,7 +553,7 @@ async function openLostLockModal() {
        <textarea class="form-control" id="lost-lock-message" maxlength="500" rows="3"></textarea>
      </div>`,
     t('Lock device'));
-  const msg = document.getElementById('lost-lock-message');
+  const msg = /** @type {HTMLTextAreaElement} */ (document.getElementById('lost-lock-message'));
   document.getElementById('lost-lock-go').onclick = async () => {
     const message = String(msg.value || '').trim();
     if (!message) {
@@ -583,8 +583,8 @@ async function openLostWipeModal() {
     t('Request wipe'));
   // placeholder is a property, not interpolated markup: the hostname is
   // agent-supplied and escHtml does not escape quotes.
-  document.getElementById('lost-wipe-hostname').placeholder = hostname;
-  const typedEl = document.getElementById('lost-wipe-hostname');
+  const typedEl = /** @type {HTMLInputElement} */ (document.getElementById('lost-wipe-hostname'));
+  typedEl.placeholder = hostname;
   document.getElementById('lost-wipe-go').onclick = async () => {
     const typed = String(typedEl.value || '').trim();
     if (typed !== hostname) {

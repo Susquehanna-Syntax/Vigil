@@ -113,7 +113,7 @@ test('asking to wake posts to the wake endpoint and names the peers it went thro
   const { c, toasts } = drawer();
   const calls = [];
   c.fetch = async (url, opts) => {
-    calls.push([url, opts.method]);
+    if (opts?.method === 'POST') calls.push([url, opts.method]);   // not the page's own reads
     return jsonw({ status: 'sent', reason: null, message: null,
       via: [{ host_id: 'p1', hostname: 'peer1' }, { host_id: 'p2', hostname: 'peer2' }],
       watch_minutes: 10 });

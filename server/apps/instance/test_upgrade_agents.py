@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from apps.hosts.models import Host, HostInventory
 from apps.instance import upgrade
+from apps.tasks.scripthash import legacy_hash, script_hash
 
 _NEW_CHECKS = ("agent_keys", "agent_window", "agent_containers_state",
                "script_approvals", "agents_offline")
@@ -45,25 +46,21 @@ class AgentCheckRegistrationTests(TestCase):
             self.assertEqual(registered[check_id], "agents")
 
 
-class NotApplicableOnThisBaseTests(TestCase):
-    """#66, #67 and #90 are not on this base: the wizard must say so, not guess."""
+class TheReleaseAnswersEveryAgentCheckTests(TestCase):
+    """#66, #67 and #90 ship in this release, so none of their checks may still
+    say it does not apply — on the real settings and columns, nothing mocked."""
 
-    def test_agent_keys_is_n_a_without_agent_key_fields(self):
-        self.assertEqual(upgrade.agent_keys("agent_keys").status, upgrade.NA)
-
-    def test_agent_window_is_n_a_without_a_supported_window_helper(self):
-        self.assertEqual(upgrade.agent_window("agent_window").status,
-                         upgrade.NA)
-
-    def test_script_approvals_is_n_a_while_approvals_are_body_only(self):
-        self.assertEqual(upgrade.script_approvals("script_approvals").status,
-                         upgrade.NA)
-
-    def test_the_checks_that_need_no_feature_never_answer_n_a(self):
+    def test_no_agent_check_is_n_a(self):
         _host("quiet-01", seen_days_ago=10)
-        for result in (upgrade.agent_containers_state("agent_containers_state"),
-                       upgrade.agents_offline("agents_offline")):
-            self.assertNotEqual(result.status, upgrade.NA)
+        for name in ("agent_keys", "agent_window", "script_approvals",
+                     "agent_containers_state", "agents_offline"):
+            with self.subTest(name):
+                self.assertNotEqual(getattr(upgrade, name)(name).status, upgrade.NA)
+
+    def test_the_window_is_the_declared_one(self):
+        _host("old-01", agent_version="2025.1.0")
+        result = upgrade.agent_window("agent_window")
+        self.assertEqual([i["name"] for i in result.items], ["old-01"])
 
 
 class AgentKeysTests(TestCase):
@@ -89,6 +86,12 @@ class AgentKeysTests(TestCase):
         timezone.datetime.fromisoformat(item["last_seen"])
         names = [i["name"] for i in result.items]
         self.assertNotIn(older.hostname, names)
+
+    def test_a_host_with_a_registered_key_is_not_listed(self):
+        _host("keyed-01", agent_key_id="0123456789abcdef")
+        _host("bearer-01")
+        result = upgrade.agent_keys("agent_keys")
+        self.assertEqual([i["name"] for i in result.items], ["bearer-01"])
 
     def test_a_fleet_that_is_not_talking_is_clean(self):
         _host("too-quiet", seen_days_ago=45)
@@ -136,20 +139,12 @@ class AgentWindowTests(TestCase):
 class AgentContainersStateTests(TestCase):
     """A re-created container starts blank: the agent's state rides the root."""
 
-    def test_ephemeral_state_is_an_action_on_this_base(self):
+    def test_ephemeral_state_is_an_action(self):
         _agent_runtime(_host("pod-01"), True, False)
         result = upgrade.agent_containers_state("agent_containers_state")
         self.assertEqual(result.status, upgrade.ACTION)
-        self.assertEqual(result.count, 1)
-
-    def test_ephemeral_state_is_a_blocker_once_keys_exist(self):
-        """#66: a recreated container means a new key, and the host drops to pending."""
-        _agent_runtime(_host("pod-01"), True, False)
-        with mock.patch.object(upgrade, "_agent_keys_present",
-                               return_value=True):
-            result = upgrade.agent_containers_state("agent_containers_state")
-        self.assertEqual(result.status, upgrade.BLOCKER)
         self.assertEqual([i["name"] for i in result.items], ["pod-01"])
+        self.assertIn("agent key", result.detail)
 
     def test_the_fix_mounts_a_named_volume_at_the_configured_data_dir(self):
         _agent_runtime(_host("pod-01"), True, False)
@@ -175,66 +170,57 @@ class AgentContainersStateTests(TestCase):
 
 
 class ScriptApprovalsTests(TestCase):
-    """#90: an approval is a hash plus the shell it was tested under.
+    """#90: an approval covers the body and the shell. A run that carried the
+    body-only hash was approved the old way, which a later release refuses."""
 
-    Until the gate helper sees a shell-bound store the check answers n/a;
-    with it simulated, a script that ran with no recorded shell is the
-    body-only approval the next release will refuse.
-    """
+    BODY = "echo hi\n"
 
-    def _run(self, host: Host, *, sha: str, shell: str | None,
-             days_ago: float = 1.0):
+    def _run(self, host: Host, *, sha: str, body: str = BODY,
+             days_ago: float = 1.0, state: str = "completed"):
         from apps.tasks.models import Task
 
-        params: dict = {"script": "echo hi\n", "script_sha256": sha}
-        if shell is not None:
-            params["shell"] = shell
-        task = Task.objects.create(host=host, action="script",
-                                   nonce=f"nonce-{sha[-6:]}-{days_ago}",
-                                   params=params)
-        if days_ago != 1.0:
-            Task.objects.filter(pk=task.pk).update(
-                created_at=timezone.now() - timedelta(days=days_ago))
-        return task
+        task = Task.objects.create(
+            host=host, action="script", nonce=f"nonce-{Task.objects.count()}", state=state,
+            params={"script": body, "shell": "bash", "script_sha256": sha})
+        Task.objects.filter(pk=task.pk).update(
+            created_at=timezone.now() - timedelta(days=days_ago))
 
-    def test_a_recent_body_only_script_run_is_an_action(self):
+    def _check(self):
+        return upgrade.script_approvals("script_approvals")
+
+    def test_a_recent_body_only_run_is_an_action_with_the_new_hash(self):
         host = _host("runner-01")
-        self._run(host, sha="sha256:" + "a" * 64, shell=None)
-        with mock.patch.object(upgrade, "_shell_bound_approvals",
-                               return_value=True):
-            result = upgrade.script_approvals("script_approvals")
+        self._run(host, sha=legacy_hash(self.BODY))
+        result = self._check()
         self.assertEqual(result.status, upgrade.ACTION)
         self.assertEqual(result.count, 1)
         self.assertIn("2027.1 agents still accept these, with a warning; "
                       "the next release refuses them.", result.detail)
-        self.assertIn("vigil-agent allow-script --shell bash "
-                      "sha256:" + "a" * 64, result.fix_text)
+        self.assertIn("# runner-01\nvigil-agent allow-script --hash "
+                      + script_hash(self.BODY, "bash"), result.fix_text)
         self.assertEqual([i["name"] for i in result.items], ["runner-01"])
 
-    def test_a_run_that_recorded_its_shell_is_approved(self):
+    def test_every_script_of_a_host_gets_its_command(self):
         host = _host("runner-01")
-        self._run(host, sha="sha256:" + "b" * 64, shell="bash")
-        with mock.patch.object(upgrade, "_shell_bound_approvals",
-                               return_value=True):
-            result = upgrade.script_approvals("script_approvals")
-        self.assertEqual(result.status, upgrade.OK)
-        self.assertEqual(result.count, 0)
+        for body in (self.BODY, "uptime\n"):
+            self._run(host, sha=legacy_hash(body), body=body)
+        result = self._check()
+        self.assertEqual(result.count, 1)
+        self.assertEqual(result.fix_text.count("allow-script"), 2)
+
+    def test_a_shell_bound_run_is_fine(self):
+        self._run(_host("runner-01"), sha=script_hash(self.BODY, "bash"))
+        self.assertEqual(self._check().status, upgrade.OK)
+
+    def test_approving_the_new_form_clears_the_old_run(self):
+        host = _host("runner-01")
+        self._run(host, sha=legacy_hash(self.BODY), days_ago=5)
+        self._run(host, sha=script_hash(self.BODY, "bash"))
+        self.assertEqual(self._check().status, upgrade.OK)
 
     def test_a_run_outside_the_window_is_history(self):
-        host = _host("runner-01")
-        self._run(host, sha="sha256:" + "c" * 64, shell=None, days_ago=95)
-        with mock.patch.object(upgrade, "_shell_bound_approvals",
-                               return_value=True):
-            result = upgrade.script_approvals("script_approvals")
-        self.assertEqual(result.count, 0)
-
-    def test_no_script_runs_mean_nothing_to_reapprove(self):
-        _host("runner-01")
-        with mock.patch.object(upgrade, "_shell_bound_approvals",
-                               return_value=True):
-            result = upgrade.script_approvals("script_approvals")
-        self.assertEqual(result.status, upgrade.OK)
-        self.assertEqual(result.count, 0)
+        self._run(_host("runner-01"), sha=legacy_hash(self.BODY), days_ago=95)
+        self.assertEqual(self._check().count, 0)
 
 
 class AgentsOfflineTests(TestCase):

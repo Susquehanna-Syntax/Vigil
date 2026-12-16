@@ -36,6 +36,7 @@ class Elem {
   removeAttribute(k) { delete this.attributes[k]; }
   appendChild(c) { this.children.push(c); return c; }
   replaceChildren() { this.children = []; }
+  remove() {}
   addEventListener() {}
   querySelector() { return null; }
   querySelectorAll() { return []; }
@@ -333,8 +334,11 @@ function flowSandbox(response) {
   const prompts = [];
   ctx.totpPrompt = async (reason) => { prompts.push(String(reason)); return '123456'; };
   ctx.fetch = async (url, opts) => {
-    calls.push({ url, opts });
-    if (opts && String(opts.method) === 'POST') return response(url, opts);
+    // The page also reads the host list on load; only the actions are under test.
+    if (opts && String(opts.method) === 'POST') {
+      calls.push({ url, opts });
+      return response(url, opts);
+    }
     return { ok: true, status: 200, json: async () => ({}) };
   };
   return { ctx, ids, toasts, calls, prompts };

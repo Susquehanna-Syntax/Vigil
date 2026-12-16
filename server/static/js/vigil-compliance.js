@@ -235,7 +235,7 @@ function _pickHost(title) {
       .then(rows => { hosts = rows; render(); search.focus(); })
       .catch(e => { list.innerHTML = emptyHtml({ compact: true, title: e.message }); });
     search.oninput = render;
-    m.modal.querySelector('#compl-pick-close').onclick = finish;
+    /** @type {HTMLElement} */ (m.modal.querySelector('#compl-pick-close')).onclick = finish;
     m.overlay.onclick = finish;
     m.open();
   });
@@ -488,7 +488,7 @@ async function pickComplianceExceptionHost() {
 function _syncComplianceExcTargets() {
   const select = /** @type {HTMLSelectElement|null} */ (document.getElementById('compl-exc-scope'));
   const hostMode = !select || select.value !== 'tag';
-  document.querySelectorAll('#compl-exc-form .compl-exc-target').forEach(el => {
+  document.querySelectorAll('#compl-exc-form .compl-exc-target').forEach((/** @type {HTMLElement} */ el) => {
     el.hidden = hostMode ? el.id !== 'compl-exc-host-group' : el.id !== 'compl-exc-tag-group';
   });
 }
