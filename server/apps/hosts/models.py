@@ -328,6 +328,54 @@ class HostInventory(models.Model):
         return f"Inventory: {self.host.hostname}"
 
 
+class HostLifecycle(models.Model):
+    """What an operator knows about a host as an asset: bought, covered,
+    assigned, and where it stands in its life.
+
+    The agent cannot report any of this, so the row is made by the first save
+    and edited by hand from the host's Lifecycle card. The serial is
+    deliberately absent: the agent already reports it as
+    ``HostInventory.service_tag``, and a second copy is a second truth to keep
+    in step. ``warranty_status`` and ``warranty_checked_at`` are filled by the
+    vendor lookup (Business), which nothing writes yet.
+    """
+
+    objects = SiteScopedManager(path="host__", app="hosts")
+
+    class State(models.TextChoices):
+        IN_STOCK = "in_stock", "In Stock"
+        DEPLOYED = "deployed", "Deployed"
+        RETIRING = "retiring", "Retiring"
+        RETIRED = "retired", "Retired"
+
+    class Provider(models.TextChoices):
+        MANUAL = "manual", "Entered by hand"
+        DELL = "dell", "Dell"
+        LENOVO = "lenovo", "Lenovo"
+        HP = "hp", "HP"
+        APPLE = "apple", "Apple"
+        FRAMEWORK = "framework", "Framework"
+        MICROSOFT = "microsoft", "Microsoft"
+        OTHER = "other", "Other"
+
+    host = models.OneToOneField(Host, on_delete=models.CASCADE, related_name="lifecycle")
+    purchase_date = models.DateField(null=True, blank=True)
+    warranty_end = models.DateField(null=True, blank=True)
+    #: Who the warranty date came from: typed in, or which vendor's lookup
+    #: filled it (phase 2).
+    warranty_provider = models.CharField(max_length=40, choices=Provider.choices, blank=True)
+    assigned_user = models.CharField(max_length=200, blank=True,
+                                     help_text="A name or an email address.")
+    state = models.CharField(max_length=20, choices=State.choices, default=State.DEPLOYED)
+    notes = models.TextField(blank=True)
+    warranty_checked_at = models.DateTimeField(null=True, blank=True)
+    warranty_status = models.CharField(max_length=20, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Lifecycle: {self.host.hostname} ({self.state})"
+
+
 class DockerContainer(models.Model):
     """One Docker container running on a host, from the agent's snapshot.
 

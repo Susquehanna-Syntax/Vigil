@@ -444,6 +444,60 @@
   </div>
 
   <div class="detail-section">
+    <div class="detail-section-title">{% translate "Lifecycle" %}</div>
+    <div id="detail-lifecycle">
+      <div class="detail-lifecycle-serial" id="detail-lifecycle-serial"></div>
+      <div class="detail-lifecycle-fields" id="detail-lifecycle-fields" hidden>
+        <div class="form-group">
+          <label class="form-label" for="detail-lifecycle-state">{% translate "State" %}</label>
+          <select class="form-control" id="detail-lifecycle-state">
+            <option value="in_stock">{% translate "In Stock" %}</option>
+            <option value="deployed">{% translate "Deployed" %}</option>
+            <option value="retiring">{% translate "Retiring" %}</option>
+            <option value="retired">{% translate "Retired" %}</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="detail-lifecycle-purchase">{% translate "Purchase date" %}</label>
+          <input type="date" class="form-control" id="detail-lifecycle-purchase">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="detail-lifecycle-warranty">{% translate "Warranty ends" %}</label>
+          <input type="date" class="form-control" id="detail-lifecycle-warranty">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="detail-lifecycle-provider">{% translate "Warranty recorded by" %}</label>
+          <select class="form-control" id="detail-lifecycle-provider">
+            <option value="">{% translate "Not recorded" %}</option>
+            <option value="manual">{% translate "Entered by hand" %}</option>
+            <option value="dell">{% translate "Dell" %}</option>
+            <option value="lenovo">{% translate "Lenovo" %}</option>
+            <option value="hp">{% translate "HP" %}</option>
+            <option value="apple">{% translate "Apple" %}</option>
+            <option value="framework">{% translate "Framework" %}</option>
+            <option value="microsoft">{% translate "Microsoft" %}</option>
+            <option value="other">{% translate "Other" %}</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="detail-lifecycle-owner">{% translate "Assigned to" %}</label>
+          <input type="text" class="form-control" id="detail-lifecycle-owner" maxlength="200"
+                 placeholder="{% translate "Name or email address" %}" aria-label="{% translate "Assigned user" %}">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="detail-lifecycle-notes">{% translate "Notes" %}</label>
+          <textarea class="form-control" id="detail-lifecycle-notes" rows="2"></textarea>
+        </div>
+        <div class="detail-lifecycle-actions">
+          <button class="btn btn-sm btn-outline" id="detail-lifecycle-save" disabled>{% translate "Save" %}</button>
+          <span class="confirm-hint" id="detail-lifecycle-updated"></span>
+        </div>
+      </div>
+    </div>
+    <div class="confirm-hint detail-hint-below">{% translate "Purchased, covered, assigned, and how far through its life this machine is. The agent cannot report any of it; the serial above is the one it did report." %}</div>
+  </div>
+
+  <div class="detail-section">
     <div class="detail-section-title">{% translate "Quick Actions" %}</div>
     <div class="detail-actions" id="detail-actions">
       <!-- populated by JS based on host mode -->

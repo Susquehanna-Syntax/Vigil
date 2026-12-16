@@ -305,3 +305,14 @@
 .escrow-col-note { color: var(--text-3); font-size: 11px; }
 .escrow-key-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .escrow-key-meta { color: var(--text-3); font-size: 11px; flex: 1; }
+
+/* Lifecycle, in the host drawer (#107): the serial the script writes reads as
+   the inventory's because it is set in the metric value's face; the hand-filled
+   fields below it keep the drawer's compact control size. */
+.detail-lifecycle-serial { margin-bottom: 12px; font-size: 12px; color: var(--text-3); }
+.detail-lifecycle-serial-label { margin-right: 6px; }
+.detail-lifecycle-serial-value { font-family: 'IBM Plex Mono', monospace; color: var(--text-1); word-break: break-all; }
+.detail-lifecycle-fields .form-group { margin-bottom: 12px; }
+.detail-lifecycle-fields .form-label { margin-bottom: 4px; }
+.detail-lifecycle-fields .form-control { font-size: 12px; padding: 7px 10px; }
+.detail-lifecycle-actions { display: flex; align-items: center; gap: 10px; }
