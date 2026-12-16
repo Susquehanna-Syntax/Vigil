@@ -1,5 +1,5 @@
-from django.conf import settings as django_settings
 from django.conf import settings
+from django.conf import settings as django_settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.contrib.auth.decorators import login_required
@@ -7,31 +7,31 @@ from django.shortcuts import render
 from django.urls import include, path
 from django.views.i18n import JavaScriptCatalog
 from drf_spectacular.utils import extend_schema
+from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from apps.accounts import login_mfa
 from apps.accounts.views import login_view, logout_view, setup_view
-from apps.instance.config import setting
 from apps.alerts.models import Alert
-from apps.hosts.models import Host
-from apps.hosts import views as hosts_views
 from apps.hosts import search as hosts_search
+from apps.hosts import views as hosts_views
 from apps.hosts.enrollment import replacement_candidate
 from apps.hosts.logtail import agent_log_lines
-from apps.stacks.registries import agent_registry_auth
-from apps.stacks.git_views import agent_stack_source
-from apps.stacks.views import agent_stack_adopt, agent_stack_env
 from apps.compliance.page_views import compliance_page
+from apps.hosts.models import Host
 from apps.hosts.views import checkin, register
+from apps.instance.config import setting
 from apps.playbooks.urls import legacy_urlpatterns as _legacy_playbook_urls
-from apps.reprovision.installer_views import enroll as reprovision_enroll
 from apps.remote.views import agent_wake
+from apps.reprovision.installer_views import enroll as reprovision_enroll
+from apps.stacks.git_views import agent_stack_source
+from apps.stacks.registries import agent_registry_auth
+from apps.stacks.views import agent_stack_adopt, agent_stack_env
+from apps.stacks.views_edge import agent_edge_dns
 from apps.statuspage.views import public_status as status_public_view
 from apps.statuspage.views import public_status_data as status_public_data_view
-from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView
-
 from vigil import api_schema, health_view, metrics_endpoint, scoping, views_scope
 from vigil.ui_kit import ui_kit
 
@@ -194,6 +194,7 @@ urlpatterns = [
     path("api/v1/checkin", checkin, name="checkin"),
     path("api/v1/agent/log-tail/<uuid:session_id>/", agent_log_lines, name="agent-log-tail"),
     path("api/v1/agent/stack-env/<uuid:ticket_id>/", agent_stack_env, name="agent-stack-env"),
+    path("api/v1/agent/edge-dns/<uuid:ticket_id>/", agent_edge_dns, name="agent-edge-dns"),
     path("api/v1/agent/stack-source/<uuid:ticket_id>/", agent_stack_source, name="agent-stack-source"),
     path("api/v1/agent/stack-adopt/<uuid:ticket_id>/", agent_stack_adopt, name="agent-stack-adopt"),
     path("api/v1/agent/registry-auth/", agent_registry_auth, name="agent-registry-auth"),

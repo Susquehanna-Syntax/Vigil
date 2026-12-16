@@ -52,9 +52,11 @@ from apps.reprovision.models import InstallProfile, OSImage, RebuildJob
 from apps.services.models import ServiceRequirement
 from apps.software.models import SoftwareItem
 from apps.stacks.models import (
+    DnsProviderCredential,
     GitCredential,
     ManagedStack,
     RegistryCredential,
+    StackDomain,
     StackRevision,
 )
 from apps.statuspage.models import HostUptimeSample, StatusPage
@@ -158,6 +160,7 @@ ALLOWLIST = {
     "api/v1/checkin": "agent-token auth",
     "api/v1/agent/log-tail/<uuid:session_id>/": "agent-token auth",
     "api/v1/agent/stack-env/<uuid:ticket_id>/": "agent-token auth",
+    "api/v1/agent/edge-dns/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-source/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-adopt/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/registry-auth/": "agent-token auth",
@@ -283,6 +286,14 @@ ROUTE_FILLERS = {
         "profile_id": lambda o: o["install_profile"].id},
     "api/v1/stacks/git-credentials/<uuid:cred_id>/": {"cred_id": lambda o: o["git_cred"].id},
     "api/v1/stacks/registries/<uuid:cred_id>/": {"cred_id": lambda o: o["registry_cred"].id},
+    "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/": {
+        "domain_id": lambda o: o["edge_domain"].id},
+    "api/v1/stacks/dns-credentials/<uuid:cred_id>/": {"cred_id": lambda o: o["dns_cred"].id},
+    "api/v1/stacks/dns-credentials/<uuid:cred_id>/reveal/": {"cred_id": lambda o: o["dns_cred"].id},
+    "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/auth/": {
+        "domain_id": lambda o: o["edge_domain"].id},
+    "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/auth/<str:username>/": {
+        "domain_id": lambda o: o["edge_domain"].id, "username": "ops"},
     "api/v1/jackil/integration/<str:kind>/<str:id>/": {"kind": "host", "id": lambda o: o["host"].id},
     "api/v1/jackil/integration/devices/<str:id>/": {"id": lambda o: o["device"].id},
     "api/v1/jackil/integration/devices/<uuid:id>/": {"id": lambda o: o["device"].id},
@@ -584,6 +595,13 @@ class SiteIsolationTests(TestCase):
             )
             o["logtail"] = LogTailSession.objects.create(
                 host=o["host"], container_name=f"{tag}-container", requested_by=member)
+            o["edge_domain"] = StackDomain.objects.create(
+                stack=o["stack"], service="app", port=80,
+                hostname=f"{tag}-edge.example.com", path_prefix="")
+            o["dns_cred"] = DnsProviderCredential.objects.create(
+                name=f"{tag}-dns", provider="cloudflare", token_encrypted=b"",
+                site_id=site.pk,
+            )
             StackRevision.objects.create(
                 stack=o["stack"], number=1, compose_yaml="services: {}\n",
                 note=f"{tag} revision")

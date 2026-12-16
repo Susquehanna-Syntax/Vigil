@@ -318,6 +318,7 @@ from .actions.docker_resources import (  # noqa: E402,F401
     _volume_remove,
 )
 from .actions.escrow import recovery_keys_collect  # noqa: E402,F401
+from .actions.edge import _edge_apply  # noqa: E402,F401
 from .actions.files import (  # noqa: E402,F401
     _copy_file,
     _create_directory,
@@ -479,6 +480,7 @@ _HANDLERS: dict[str, callable] = {
     "stack_deploy": _stack_deploy,
     "stack_remove": _stack_remove,
     "stack_read": _stack_read,
+    "edge_apply": _edge_apply,
     "container_rollback": _container_rollback,
     "docker_disk_usage": _docker_disk_usage,
     "image_remove": _image_remove,

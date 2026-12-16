@@ -42,12 +42,19 @@ import sys
 # leaves it out (see ``supported``).
 # security_posture (2027.1.0): this agent reports antivirus, disk encryption
 # and local administrator membership as ``security_posture`` on its check-in.
+# edge_proxy (dom.1, 2027.1): this agent can run ``edge_apply`` — join routed
+# stack services to the vigil-edge network and load a Caddy config through
+# the admin unix socket.
+# edge_dns (dom.2, 2027.1): edge_apply can write the 0600 DNS token env file
+# into the edge directory and recreate the edge container, which DNS-01
+# routes need.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
             "device_lock", "device_wipe_windows",
             "recovery_escrow",
-            "service_watch", "security_posture")
+            "service_watch", "security_posture",
+            "edge_proxy", "edge_dns")
 
 
 def _systemd_running() -> bool:
