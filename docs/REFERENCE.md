@@ -438,8 +438,8 @@ schedule:
   window:
     start_hour: 8       # 0–23
     start_minute: 0     # 0–59, default 0
-    end_hour: 17        # inclusive through end_hour:59
-    end_minute: 0
+    end_hour: 17        # inclusive; with end_minute 0 the hour runs through :59
+    end_minute: 0       # non-zero ends the window exactly at that minute
     days: [mon, tue, wed, thu, fri]   # default: all 7
 
 # Optional: retry failed steps
@@ -493,7 +493,7 @@ the task is saved — otherwise the step would silently never run.
 hour. Use it for source builds, large image pulls, and filesystem scans on big
 volumes rather than detaching the work with `nohup` and polling for it.
 
-**Schedule windows** are evaluated in the server's `VIGIL_TIMEZONE`. Tasks outside the window stay `PENDING` and are dispatched on the next checkin that falls inside the window.
+**Schedule windows** are evaluated in the server's `VIGIL_TIMEZONE`. Tasks outside the window stay `PENDING` and are dispatched on the next checkin that falls inside the window. A window whose start is later than its end wraps past midnight; the hours after midnight then belong to the day the window opened, so a Friday-only `23:00–02:00` window covers Friday night into early Saturday, not Friday morning.
 
 **Retry** — on step failure the agent re-runs the step after `delay_seconds`, up to `attempts` times, before marking the task as failed.
 
