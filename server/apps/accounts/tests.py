@@ -6,6 +6,7 @@ from django.utils.timezone import now
 from rest_framework.test import APIClient
 
 from apps.accounts.models import LoginAttempt, UserProfile
+from apps.accounts.permissions import OWNER
 from apps.accounts.totp import (
     consume_totp,
     generate_secret,
@@ -365,6 +366,82 @@ class UserDeleteTests(TestCase):
         self.assertEqual(self.client.delete(self._url(other)).status_code, 204)
         # Only the viewer-admin remains; it cannot delete itself (self-guard).
         self.assertEqual(self.client.delete(self._url(self.viewer)).status_code, 400)
+
+
+class LastSuperuserDeleteTests(TestCase):
+    """DELETE /api/v1/accounts/users/<id>/ against a superuser. `role_of`
+    answers OWNER for one, so the last-administrator guard alone never fired and
+    an admin could delete the install's only superuser (docs/rbac.md §1.2 says
+    the last superuser cannot be deleted)."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = get_user_model().objects.create_user(
+            "admin", password="pw", is_staff=True
+        )
+        self.root = get_user_model().objects.create_user(
+            "root", password="pw", is_superuser=True
+        )
+
+    def _url(self, user):
+        return f"/api/v1/accounts/users/{user.pk}/"
+
+    def test_admin_cannot_delete_a_superuser(self):
+        self.client.force_authenticate(self.admin)
+        resp = self.client.delete(self._url(self.root))
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(get_user_model().objects.filter(pk=self.root.pk).exists())
+
+    def test_admin_cannot_delete_the_last_superuser_even_with_two_admins(self):
+        # Two administrators, one superuser: the count of admins is no reason to
+        # let a superuser go. This is the issue's repro — it used to answer 204
+        # and leave the install with no superuser at all.
+        get_user_model().objects.create_user("admin2", password="pw", is_staff=True)
+        self.client.force_authenticate(self.admin)
+        resp = self.client.delete(self._url(self.root))
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(
+            get_user_model().objects.filter(is_superuser=True).count(), 1)
+
+    def test_last_superuser_stays_when_only_an_admin_asks(self):
+        # Two superusers: deleting one is allowed…
+        second = get_user_model().objects.create_user(
+            "root2", password="pw", is_superuser=True
+        )
+        self.client.force_authenticate(second)
+        self.assertEqual(self.client.delete(self._url(self.root)).status_code, 204)
+        # …so the survivor is now the last one, and an admin's second delete
+        # attempt answers 403: nobody above them is left to do it.
+        self.client.force_authenticate(self.admin)
+        resp = self.client.delete(self._url(second))
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(get_user_model().objects.filter(pk=second.pk).exists())
+
+    def test_superuser_deleting_one_of_two_superusers_leaves_one(self):
+        second = get_user_model().objects.create_user(
+            "root2", password="pw", is_superuser=True
+        )
+        self.client.force_authenticate(second)
+        # `root` stays a superuser, so there is still someone to log in as.
+        self.assertEqual(self.client.delete(self._url(self.root)).status_code, 204)
+        self.assertTrue(get_user_model().objects.filter(pk=second.pk).exists())
+
+    def test_superuser_deletes_a_non_superuser(self):
+        viewer = get_user_model().objects.create_user("viewer", password="pw")
+        self.client.force_authenticate(self.root)
+        self.assertEqual(self.client.delete(self._url(viewer)).status_code, 204)
+        self.assertFalse(get_user_model().objects.filter(pk=viewer.pk).exists())
+
+    def test_last_admin_check_counts_superusers(self):
+        # The superuser is an administrator too, so removing the staff admin
+        # cannot leave the install without one — and with a second superuser to
+        # do the deleting, there is no "last administrator" at all.
+        second = get_user_model().objects.create_user(
+            "root2", password="pw", is_superuser=True
+        )
+        self.client.force_authenticate(second)
+        self.assertEqual(self.client.delete(self._url(self.admin)).status_code, 204)
+        self.assertEqual(role_of(self.root), OWNER)
 
 
 def _profile(user) -> UserProfile:

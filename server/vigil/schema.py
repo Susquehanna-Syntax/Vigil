@@ -12,6 +12,21 @@ from drf_spectacular.extensions import OpenApiAuthenticationExtension
 from drf_spectacular.openapi import AutoSchema
 
 
+class PersonalTokenScheme(OpenApiAuthenticationExtension):
+    """``Authorization: Bearer vpt_...``: a personal read-only token."""
+
+    target_class = "apps.accounts.api_tokens.PersonalTokenAuthentication"
+    name = "personalToken"
+
+    def get_security_definition(self, auto_schema):
+        return {
+            "type": "http",
+            "scheme": "bearer",
+            "description": ("A personal read-only token (vpt_...), minted in the account "
+                            "page. Reads only; credential endpoints refuse it."),
+        }
+
+
 class ScopedApiKeyScheme(OpenApiAuthenticationExtension):
     """``Authorization: Bearer vsk_...``: a Business scoped API key."""
 

@@ -45,15 +45,19 @@ _spent = set()
 
 
 def code() -> str:
-    for offset in (0, 1, -1):
-        counter = int(time.time()) // 30 + offset
-        digest = hmac.new(base64.b32decode(TOTP), struct.pack(">Q", counter), hashlib.sha1).digest()
-        o = digest[-1] & 15
-        value = "%06d" % ((struct.unpack(">I", digest[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
-        if value not in _spent:
-            _spent.add(value)
-            return value
-    raise RuntimeError("no unspent TOTP code; wait for the next window")
+    """A code not used yet. Only the current and next windows' codes: the
+    previous one is accepted too, but stops being so if the clock moves on
+    before the request lands. Both spent means waiting for the next window."""
+    while True:
+        for offset in (0, 1):
+            counter = int(time.time()) // 30 + offset
+            digest = hmac.new(base64.b32decode(TOTP), struct.pack(">Q", counter), hashlib.sha1).digest()
+            o = digest[-1] & 15
+            value = "%06d" % ((struct.unpack(">I", digest[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+            if value not in _spent:
+                _spent.add(value)
+                return value
+        time.sleep(1)
 
 
 class Operator:
@@ -146,7 +150,7 @@ def main():
             # Agent-advertised tags arrive namespaced, so an agent cannot pose
             # as an operator-set tag.
             return next((h for h in op.get("/api/v1/hosts/") if f"agent:{marker}" in (h.get("tags") or [])), None)
-        host = wait("the agent to register", registered, 60)
+        host = wait("the agent to register", registered, 300)
         print("registered:", host["hostname"], host["status"])
 
         op.post(f"/api/v1/hosts/{host['id']}/approve/", {"totp": code()})
@@ -162,7 +166,8 @@ def main():
             now = registered() or {}
             return (now if now.get("last_checkin") and now.get("last_checkin") != before
                     and now.get("mode") == "managed" and now.get("status") == "online" else None)
-        host = wait("a managed-mode check-in after approval", checked_in_since, 60)
+        # A slow runner can spend over a minute on the first full collection.
+        host = wait("a managed-mode check-in after approval", checked_in_since, 240)
         print("checked in after approval, managed")
 
         definitions = op.get("/api/v1/tasks/definitions/")

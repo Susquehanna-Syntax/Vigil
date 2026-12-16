@@ -3,7 +3,8 @@
 // Owns: Settings → Branding pane, and the client-side apply of branding on
 //   every authed page (title, accent, footer, sidebar identity).
 // HTML: templates/pages/_settings.html (data-pane="branding"), base.html (#vigil-footer)
-// Depends on: vigil-utils.js (apiJson, showToast)
+// Depends on: vigil-utils.js (apiJson, showToast). Defines vigilHasFeature
+//   and vigilHasRoute, the shared gates every Business call site reads (issue #79).
 //
 // Branding fields are user-supplied, so every one of them lands via
 // textContent or a typed attribute — never innerHTML. The server validates
@@ -13,12 +14,20 @@ const _BR_FIELDS = ['product_name', 'logo_url', 'accent', 'footer_text', 'suppor
 
 let _brandingLicensed = false;
 
-async function _brandingFeatureActive() {
-  try {
-    const lic = await apiJson('/api/v1/license/');
-    const f = (lic.features || []).find((x) => x.name === 'branding');
-    return !!(f && f.active);
-  } catch (e) { return false; }
+/** The feature list VIGIL_CONFIG carried from enabled_features(). False when
+ *  the config is missing, so a page that renders before it exists stays on
+ *  the stock identity instead of throwing. */
+function vigilHasFeature(name) {
+  const cfg = /** @type {any} */ (window.VIGIL_CONFIG);
+  return !!(cfg && Array.isArray(cfg.features) && cfg.features.includes(name));
+}
+
+/** True when this install mounts the Business route group. A lapsed licence
+ *  keeps the routes and their open reads, so reads gate on this and writes on
+ *  vigilHasFeature. False when the config is missing. */
+function vigilHasRoute(name) {
+  const cfg = /** @type {any} */ (window.VIGIL_CONFIG);
+  return !!(cfg && Array.isArray(cfg.businessRoutes) && cfg.businessRoutes.includes(name));
 }
 
 // Apply branding to the live page. Safe to call with partial/empty data —
@@ -90,6 +99,15 @@ function _fillBrandingForm(b) {
 }
 
 async function loadBranding() {
+  if (!vigilHasRoute('branding')) {
+    // Issue #79: the endpoint only exists with Business — asking for it on
+    // every Community load was a 404 in the console. Stock identity stays.
+    if (document.getElementById('br-product')) {
+      _brandingLicensed = false;
+      _fillBrandingForm({});
+    }
+    return;
+  }
   let b;
   try {
     b = await apiJson('/api/v1/branding/');
@@ -99,12 +117,13 @@ async function loadBranding() {
   applyBranding(b);
 
   if (document.getElementById('br-product')) {
-    _brandingLicensed = await _brandingFeatureActive();
+    _brandingLicensed = vigilHasFeature('branding');
     _fillBrandingForm(b);
   }
 }
 
 async function saveBranding() {
+  if (!vigilHasRoute('branding')) return;   // issue #79: no route, no call
   const note = /** @type {HTMLElement} */ (document.getElementById('br-note'));
   const accent = /** @type {HTMLInputElement} */ (document.getElementById('br-accent')).value.trim();
   if (accent && !/^#[0-9A-Fa-f]{6}$/.test(accent)) {

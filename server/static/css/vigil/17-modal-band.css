@@ -1,0 +1,66 @@
+/* ═══════════════════════════════════════════
+   MODAL COLOUR BAND (SQSY design language)
+   ═══════════════════════════════════════════
+   A dialog's header is a solid block in the pastel of whatever opened it: the
+   page's sidebar group by default, rose when the dialog's main action is
+   destructive, or the data-tone of the dialog or its trigger. vigil-modal.js
+   sets data-band when the dialog opens. A dialog opened over another has none,
+   so the colour still belongs to the one underneath. Buttons keep their own
+   meaning: Save stays mint on any band. */
+
+[data-band] { --band: var(--grp); }
+[data-band="rose"] { --band: var(--rose); }
+[data-band="lavender"] { --band: var(--lavender); }
+[data-band="mint"] { --band: var(--mint); }
+[data-band="peach"] { --band: var(--peach); }
+[data-band="sky"] { --band: var(--sky); }
+[data-band="lemon"] { --band: var(--lemon); }
+[data-band="coral"] { --band: var(--coral); }
+[data-band="teal"] { --band: var(--teal); }
+
+/* The dialog keeps its 32px padding; the band reaches back out over it. */
+.modal[data-band] .modal-title {
+  margin: -32px -32px 24px;
+  padding: 24px 24px 24px 32px;
+  align-items: flex-start;
+  background: var(--band);
+  color: var(--on-accent);
+  font-size: 28px; line-height: 1.15; letter-spacing: -0.4px;
+}
+.modal[data-band] .modal-title > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+
+/* Editors, terminals and other full-height tools need the room. */
+.modal[data-band]:is(.modal-xwide, .modal-flow, .te-modal, .term-modal, .rdp-modal, .ctr-logs-modal) .modal-title {
+  padding-top: 16px; padding-bottom: 16px; margin-bottom: 20px;
+  align-items: center; font-size: 22px;
+}
+
+/* The buttons on the band: dark on the pastel, flipped on hover. */
+.modal[data-band] .modal-title .modal-close,
+.detail-panel[data-band] > .detail-close { background: none; color: var(--on-accent); }
+.modal[data-band] .modal-title .modal-close:hover,
+.detail-panel[data-band] > .detail-close:hover { background: var(--on-accent); color: var(--band); }
+.modal[data-band] .modal-title :focus-visible,
+.detail-panel[data-band] > .detail-close:focus-visible { outline-color: var(--on-accent); }
+
+/* A sheet's grip sits on its band. */
+@media (max-width: 600px) {
+  .modal.m-sheet-sm[data-band]::before { display: none; }
+  .modal.m-sheet-sm[data-band] .modal-title { position: relative; padding-top: 32px; }
+  .modal.m-sheet-sm[data-band] .modal-title::before {
+    content: ''; position: absolute; top: 12px; left: 50%; margin-left: -20px;
+    width: 40px; height: 4px; border-radius: 2px; background: var(--on-accent); opacity: 0.35;
+  }
+}
+@media (max-width: 640px) { .modal[data-band] .modal-title { font-size: 24px; } }
+
+/* The host drawer: same band, with the host's name and details in it. Never
+   wider than a phone, or the name sits off the left edge. */
+.detail-panel { max-width: 100vw; }
+.detail-panel[data-band] .detail-header {
+  margin: -32px -32px 28px; padding: 28px 84px 24px 32px;
+  background: var(--band); color: var(--on-accent);
+}
+.detail-panel[data-band] .detail-hostname { font-size: 28px; line-height: 1.15; overflow-wrap: anywhere; }
+.detail-panel[data-band] .detail-meta { color: var(--on-accent); }
+.detail-panel[data-band] > .detail-close { position: relative; z-index: 1; }

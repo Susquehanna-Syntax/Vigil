@@ -48,13 +48,14 @@ def _setting(name):
 
 
 def due(now=None) -> bool:
-    """On, this is the configured hour (server time zone), and no run has
+    """On, this is the configured hour (VIGIL_TIMEZONE), and no run has
     succeeded or is running since the start of that hour today."""
+    from .config import server_zone
     from .models import BackupRun
 
     if not _setting("VIGIL_BACKUP_ENABLED"):
         return False
-    now = timezone.localtime(now or timezone.now())
+    now = (now or timezone.now()).astimezone(server_zone())
     hour = _setting("VIGIL_BACKUP_HOUR")
     if not isinstance(hour, int) or not 0 <= hour <= 23 or now.hour != hour:
         return False

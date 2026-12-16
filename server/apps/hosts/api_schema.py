@@ -46,6 +46,17 @@ class HostsHostSerializer(serializers.Serializer):
                   "running, reason and at. Null when it has reported none.")
     agent_outdated = serializers.BooleanField(
         help_text="True when agent_version is behind the agent this server ships.")
+    agent_supported = serializers.BooleanField(
+        help_text="False when the reported agent sits below the supported-agent "
+                  "window this server release declares, or never reported a "
+                  "version at all (issue #67). Below-window agents keep working; "
+                  "the UI flags them.")
+    agent_key_id = serializers.CharField(
+        help_text='This host\'s Ed25519 key id — first 16 hex of its public key. '
+                  '"" until a new enough agent enrols one (issue #66).')
+    agent_key_registered_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When that key arrived. Null while the host has none.")
     reboot_required = serializers.BooleanField()
     last_checkin = serializers.DateTimeField(allow_null=True)
     created_at = serializers.DateTimeField()
@@ -53,6 +64,9 @@ class HostsHostSerializer(serializers.Serializer):
         allow_null=True, help_text="The host this one sits behind, or null.")
     site = serializers.CharField(allow_null=True, help_text="Owning site id.")
     site_name = serializers.CharField()
+    pinned = serializers.BooleanField(
+        help_text="True when the requesting user pinned this host (GitHub #81); "
+                  "a payload rendered with no request context reports false.")
 
 
 class HostsDeletedSerializer(serializers.Serializer):
@@ -256,9 +270,10 @@ class HostsErrorSerializer(serializers.Serializer):
 
 class HostsTaskSerializer(serializers.Serializer):
     """A task handed to an agent at check-in. ``sig_v`` appears only for an
-    agent that advertised the ``signed_v2`` feature; ``created_at`` is kept for
-    agents too old for ``dispatched_at``, which is what a current agent times
-    its TTL from."""
+    agent that advertised the ``signed_v2`` feature and ``sig_pq`` only for one
+    that advertised ``signed_pq`` as well; ``created_at`` is kept for agents too
+    old for ``dispatched_at``, which is what a current agent times its TTL
+    from."""
 
     id = serializers.CharField()
     host_id = serializers.CharField()
@@ -267,6 +282,11 @@ class HostsTaskSerializer(serializers.Serializer):
     nonce = serializers.CharField()
     signature = serializers.CharField()
     sig_v = serializers.IntegerField(required=False)
+    sig_pq = serializers.CharField(
+        required=False, allow_null=True,
+        help_text="ML-DSA-65 over the same canonical bytes as `signature`, for an "
+                  "agent that advertised `signed_pq`. Null when this server has no "
+                  "task-signing key to sign with.")
     ttl_seconds = serializers.IntegerField()
     dispatched_at = serializers.DateTimeField()
     created_at = serializers.DateTimeField()
@@ -274,10 +294,41 @@ class HostsTaskSerializer(serializers.Serializer):
 
 class HostsKeyRotationSerializer(serializers.Serializer):
     """The next signing key and the active key's signature introducing it —
-    present in a check-in response only while a rotation is under way."""
+    present in a check-in response only while a rotation is under way. The PQ
+    halves carry along, signed by the current PQ key, so one rotation moves both."""
 
     next = serializers.CharField()
     sig = serializers.CharField()
+    next_pq = serializers.CharField(
+        required=False,
+        help_text="The ML-DSA-65 public key derived from the next Ed25519 seed — "
+                  "a rotation always moves both keys together.")
+    next_pq_sig = serializers.CharField(
+        required=False,
+        help_text="`next_pq`, signed by the current PQ key over the rotation payload "
+                  "that names both next keys.")
+
+
+class HostsPqKeySerializer(serializers.Serializer):
+    """The server's post-quantum public key and the Ed25519 signature binding it
+    to the task-signing key the agent pinned. Only for an agent that advertised
+    ``signed_pq``."""
+
+    pq = serializers.CharField()
+    sig = serializers.CharField()
+
+
+class HostsAgentSupportSerializer(serializers.Serializer):
+    """The supported-agent window the server declares (issue #67), and where
+    this agent sits in it. Below ``minimum`` an agent is flagged — it keeps
+    working; the window refuses no task."""
+
+    minimum = serializers.CharField(allow_blank=True,
+                                    help_text="Lowest supported agent version, inclusive. "
+                                              "Empty when no window is declared.")
+    current = serializers.CharField(allow_blank=True,
+                                    help_text="The agent version this server ships.")
+    supported = serializers.BooleanField()
 
 
 class HostsCheckinSerializer(serializers.Serializer):
@@ -288,13 +339,27 @@ class HostsCheckinSerializer(serializers.Serializer):
     status = serializers.CharField()
     public_key = serializers.CharField()
     key_rotation = HostsKeyRotationSerializer(required=False)
+    public_key_pq = HostsPqKeySerializer(
+        required=False,
+        help_text="Absent unless the agent advertised `signed_pq`: this server's "
+                  "ML-DSA-65 key with the Ed25519 signature that binds it to "
+                  "`public_key`.")
     tasks = HostsTaskSerializer(many=True)
     relays = serializers.ListField(child=serializers.CharField(),
                                    help_text="Fallback relay URLs, in priority order.")
     direct = serializers.BooleanField(help_text="Whether the dashboard itself still takes agents.")
     relays_issued = serializers.IntegerField()
     relays_sig = serializers.CharField()
+    relays_sig_pq = serializers.CharField(
+        required=False,
+        help_text="Absent unless the agent advertised `signed_pq`: ML-DSA-65 over "
+                  "the same canonical bytes as `relays_sig`, under context "
+                  "`vigil-relays-v1`. A poller's device-check list and discovery "
+                  "scan carry the matching `checks_sig_pq` / `scan_sig_pq`, which "
+                  "are not part of this serializer because those two keys appear "
+                  "only for a poller.")
     software_digest = serializers.CharField(allow_blank=True)
+    agent_support = HostsAgentSupportSerializer(required=False)
 
 
 class HostsCheckinBodySerializer(serializers.Serializer):
@@ -308,6 +373,13 @@ class HostsCheckinBodySerializer(serializers.Serializer):
     mode = serializers.CharField(required=False)
     vigil_version = serializers.CharField(required=False)
     key_ack = serializers.CharField(required=False)
+    # This agent's Ed25519 key (issue #66). Sent on every check-in; the server
+    # stores it only while this host may still enrol a first key.
+    public_key = serializers.CharField(required=False,
+                                       help_text="Standard base64 of the raw 32-byte "
+                                                 "Ed25519 public key.")
+    key_id = serializers.CharField(required=False,
+                                   help_text="First 16 hex of SHA-256 over those bytes.")
     allowlist = serializers.ListField(child=serializers.CharField(), required=False)
     allow_reprovision = serializers.BooleanField(required=False)
     allow_remote_shell = serializers.BooleanField(required=False)
@@ -343,6 +415,15 @@ class HostsRegisterSerializer(serializers.Serializer):
     os = serializers.CharField(required=False)
     kernel = serializers.CharField(required=False)
     tags = serializers.ListField(child=serializers.CharField(), required=False)
+    # The agent's own Ed25519 key (issue #66). Optional: an agent too old to
+    # have one sends neither field, and a server too old to store them ignores
+    # both. `key_id` is documentation of what the agent derives from the key —
+    # register() computes it from the public key rather than trusting the copy.
+    public_key = serializers.CharField(required=False,
+                                       help_text="Standard base64 of the raw 32-byte "
+                                                 "Ed25519 public key.")
+    key_id = serializers.CharField(required=False,
+                                   help_text="First 16 hex of SHA-256 over those bytes.")
 
 
 class HostsRegisterResponseSerializer(serializers.Serializer):

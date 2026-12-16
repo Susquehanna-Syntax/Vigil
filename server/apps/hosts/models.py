@@ -1,3 +1,5 @@
+import base64
+import binascii
 import hashlib
 import re
 import uuid
@@ -20,6 +22,37 @@ def hash_agent_token(raw: str) -> str:
     """The stored form of a plaintext token. Always hashes: a caller holding a
     stored value must not be able to present it as if it were the token."""
     return TOKEN_PREFIX + hashlib.sha256(str(raw).encode()).hexdigest()
+
+
+def agent_key_id(public_key_b64: str) -> str:
+    """The short id of an agent's Ed25519 public key (issue #66): first 16 hex
+    of SHA-256 over the raw 32 bytes, or "" when this is not a base64 32-byte
+    key.
+
+    Must match `agent/vigil_agent/agentkey.py:key_id` — an agent names the key
+    it signed with by this id, so a disagreement is an unverifiable request.
+    Empty rather than raised for anything that is not a key: the caller decides
+    what to do with one it cannot identify instead of storing a guess.
+    """
+    raw = parse_agent_pubkey(public_key_b64)
+    if raw is None:
+        return ""
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def parse_agent_pubkey(public_key_b64: str) -> bytes | None:
+    """The 32 raw key bytes behind a base64 agent public key, or None.
+
+    Registration carries this from an unauthenticated caller, so it is checked
+    on the way in: what the views store is always exactly 32 bytes' base64.
+    """
+    if not isinstance(public_key_b64, str):
+        return None
+    try:
+        raw = base64.b64decode(public_key_b64, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return raw if len(raw) == 32 else None
 
 
 class HostManager(SiteScopedManager):
@@ -119,6 +152,22 @@ class Host(models.Model):
     #: trusts. ``manage.py signing_key rotate`` waits until every recently
     #: seen approved host has acknowledged. Blank until it has one.
     signing_key_ack = models.CharField(max_length=64, blank=True, default="")
+    # ── Per-agent Ed25519 key (issue #66) ────────────────────────────────────
+    #: The host's own public key, standard base64 of the raw 32 bytes. Empty
+    #: for an agent too old to have one. Never in an API response: id and
+    #: registered-at are what an admin needs (66.7).
+    agent_pubkey = models.CharField(max_length=100, blank=True, default="")
+    #: Whether a check-in may still enrol this host's first key (issue #66).
+    #: True while the host has no key on file and an agent new enough to carry
+    #: one has not appeared. The first accepted key shuts it for good, so after
+    #: that only 66.6's signed rotation can change a key: check-ins cannot add
+    #: or swap one.
+    agent_key_enrol_open = models.BooleanField(default=True)
+    #: `agent_key_id(agent_pubkey)`, stored so a signature's kid can be looked
+    #: up without decoding the key on every request. Blank with no key.
+    agent_key_id = models.CharField(max_length=16, blank=True, default="", db_index=True)
+    #: When the key on file arrived. Null with no key.
+    agent_key_registered_at = models.DateTimeField(null=True, blank=True)
     #: Which relay this host last checked in through (QA-52). Null means the
     #: dashboard itself — the built-in relay.
     last_relay = models.ForeignKey("relays.Relay", null=True, blank=True,
@@ -160,6 +209,16 @@ class Host(models.Model):
 
     def __str__(self):
         return f"{self.hostname} ({self.status})"
+
+    def agent_requests_pq(self) -> bool:
+        """Whether to sign this host's payloads with ML-DSA too (pq.3).
+
+        The answer is what the agent last said it understands, so a wake ticket —
+        minted away from any check-in view — can honour the same rule the lists
+        do. ``signed_v2`` is required alongside: a v1 payload has no dispatch time
+        or agent identity to sign twice, exactly as at check-in."""
+        features = self.agent_features or []
+        return "signed_pq" in features and "signed_v2" in features
 
 
 class ADConfig(models.Model):
@@ -886,6 +945,24 @@ class ContainerRollback(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=("host", "container_name"),
                                                name="uniq_container_rollback")]
+
+
+class HostPin(models.Model):
+    """One host one user pinned (GitHub #81). A pin is personal — it says what
+    *this* operator watches, nothing about the host — so it needs no site, no
+    role, and removing it is not a destructive host change. Deleting the user
+    or the host takes the pin with it."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="host_pins")
+    host = models.ForeignKey(Host, on_delete=models.CASCADE, related_name="pins")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [("user", "host")]
+
+    def __str__(self):
+        return f"{self.user} pinned {self.host_id}"
 
 
 class SigningKeyEpoch(models.Model):

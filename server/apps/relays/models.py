@@ -21,6 +21,7 @@ import uuid
 from django.db import models
 
 from apps.hosts.crypto import encrypt_secret
+from vigil import pqsign
 from vigil.signing import get_signing_key
 
 
@@ -118,7 +119,7 @@ def relay_urls() -> list[str]:
     return [relay.url for relay in in_service_remotes() if relay.url]
 
 
-def signed_relay_list(agent_token_fingerprint: str) -> dict:
+def signed_relay_list(agent_token_fingerprint: str, *, signed_pq: bool = False) -> dict:
     """The fallback list, signed for one agent.
 
     A check-in response travels through a relay, and a relay that could hand
@@ -128,6 +129,11 @@ def signed_relay_list(agent_token_fingerprint: str) -> dict:
     "type" keeps this signature from being mistaken for anything else the task
     key signs, and "issued" lets the agent refuse a list older than the newest
     it has accepted, so a relay cannot replay one from before it was removed.
+
+    ``signed_pq`` adds ML-DSA-65 over *the same bytes* (pq.3) for an agent that
+    advertised the feature. Ed25519 stays required either way; where this install
+    cannot make an ML-DSA key the field is simply absent, and an agent holding a
+    PQ key refuses the list rather than fall back.
     """
     payload = {
         "v": 1,
@@ -137,12 +143,16 @@ def signed_relay_list(agent_token_fingerprint: str) -> dict:
         "relays": relay_urls(),
         "direct": direct_allowed(),
     }
+    canonical = json.dumps(payload, sort_keys=True).encode()
     signature = base64.b64encode(
-        get_signing_key().sign(json.dumps(payload, sort_keys=True).encode()).signature
+        get_signing_key().sign(canonical).signature
     ).decode()
-    return {
+    body = {
         "relays": payload["relays"],
         "direct": payload["direct"],
         "relays_issued": payload["issued"],
         "relays_sig": signature,
     }
+    if signed_pq:
+        pqsign.add_pq_signature(body, "relays", canonical, pqsign.CTX_RELAYS)
+    return body

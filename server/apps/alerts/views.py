@@ -7,6 +7,8 @@ from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+
+from apps.accounts.permissions import can
 from vigil import scoping
 
 from .api_schema import (
@@ -21,6 +23,29 @@ from .api_schema import (
 )
 from .models import Alert, DeviceAlert
 from .serializers import AlertSerializer
+
+# ── Acknowledging and silencing ───────────────────────────────────────────────
+# docs/rbac.md §4 group 2: a single-object endpoint takes its site from the
+# object, and an alert's site is its host's — alerts have no assignment of
+# their own, which is also why scoping.write_denied has nothing to read here.
+
+def _acts_in_site(user, host, verb: str) -> bool:
+    """May *user* do *verb* ("ack"/"silence") in `host`'s site?"""
+    return can(user, scoping.scope_of(host), "alerts", verb)
+
+
+def _may_act(user, alert, verb: str) -> bool:
+    """The same question for one alert. A device alert asks it unscoped: an
+    unmanaged device belongs to no site, so per-site roles never apply."""
+    host = getattr(alert, "host", None)
+    if host is not None:
+        return _acts_in_site(user, host, verb)
+    return can(user, None, "alerts", verb)
+
+
+def _refused():
+    """The answer for an alert the caller may see and not act on."""
+    return Response({"error": "Not permitted"}, status=status.HTTP_403_FORBIDDEN)
 
 
 def _parse_ack_duration(request):
@@ -104,6 +129,8 @@ def alert_acknowledge(request, alert_id):
         return Response({"error": "Alert not found"}, status=404)
     if not scoping.host_in_scope(request.user, alert.host):
         return Response({"error": "Alert not found"}, status=404)
+    if not _acts_in_site(request.user, alert.host, "ack"):
+        return _refused()
     if alert.state != Alert.State.FIRING:
         return Response({"error": f"Alert is already '{alert.state}'"}, status=400)
     until, err = _parse_ack_duration(request)
@@ -127,6 +154,8 @@ def alert_unacknowledge(request, alert_id):
         return Response({"error": "Alert not found"}, status=404)
     if not scoping.host_in_scope(request.user, alert.host):
         return Response({"error": "Alert not found"}, status=404)
+    if not _acts_in_site(request.user, alert.host, "ack"):
+        return _refused()
     if alert.state != Alert.State.ACKNOWLEDGED:
         return Response({"error": f"Alert is '{alert.state}', not acknowledged"}, status=400)
     alert.state = Alert.State.FIRING
@@ -179,6 +208,11 @@ def alert_bulk(request):
         Alert.objects.filter(pk__in=valid_ids), request.user, path="host__")
     skipped += len(valid_ids) - alerts.count()
     for alert in alerts:
+        # An alert the caller may see and not act on is refused, and a refusal
+        # counts as skipped like any other id the action leaves alone.
+        if not _acts_in_site(request.user, alert.host, "ack"):
+            skipped += 1
+            continue
         if action == "acknowledge" and alert.state == Alert.State.FIRING:
             alert.state = Alert.State.ACKNOWLEDGED
             alert.acknowledged_at = current
@@ -245,6 +279,8 @@ def device_alert_acknowledge(request, alert_id):
         alert = DeviceAlert.objects.select_related("device").get(pk=alert_id)
     except DeviceAlert.DoesNotExist:
         return Response({"error": "Alert not found"}, status=status.HTTP_404_NOT_FOUND)
+    if not _may_act(request.user, alert, "ack"):
+        return _refused()
     if alert.state != DeviceAlert.State.FIRING:
         return Response({"error": "Only a firing alert can be acknowledged."},
                         status=status.HTTP_400_BAD_REQUEST)
@@ -267,6 +303,8 @@ def alert_silence(request, alert_id):
         return Response({"error": "Alert not found"}, status=404)
     if not scoping.host_in_scope(request.user, alert.host):
         return Response({"error": "Alert not found"}, status=404)
+    if not _acts_in_site(request.user, alert.host, "silence"):
+        return _refused()
     if alert.state == Alert.State.RESOLVED:
         return Response({"error": "Cannot silence a resolved alert"}, status=400)
     until, err = _parse_ack_duration(request)

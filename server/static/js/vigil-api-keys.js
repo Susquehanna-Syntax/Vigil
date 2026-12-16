@@ -6,19 +6,20 @@
 //   data-pane="api" pane. The look lives in .ak-* / .wh-* classes next to the
 //   other Settings rules in static/css/vigil/09-settings-pages.css.
 // Depends on: vigil-utils.js (apiJson, escHtml, escAttr, mountModal,
-//   confirmModal, showToast, delegateClick)
+//   confirmModal, showToast, delegateClick), vigil-branding.js
+//   (vigilHasRoute — issue #79 gating)
 //
-// Both endpoints live in the SQSY Business package: a 404 means the package
-// is not installed and the card says so in one line. A licence can be missing
-// on top of an installed package — then the list still renders, because a key
-// minted under an old licence has to be revocable, and only the create form
-// says it needs a licence.
+// Both endpoints live in the SQSY Business package. Without it VIGIL_CONFIG
+// says so and the card shows its Business line without asking a route that
+// would 404 (issue #79).
+// A licence can be missing on top of an installed package — then the list
+// still renders, because a key minted under an old licence has to be
+// revocable, and only the create form says it needs a licence.
 //
 // A key or a secret arrives exactly once, from the create (or rotate)
 // response, and is written into the modal's box and nowhere else; closing the
 // modal empties it out of the DOM.
 
-const AK_KEYS_API = '/api/v1/api-keys/';
 const AK_WEBHOOKS_API = '/api/v1/webhooks/';
 const AK_NOT_LICENSED = t('Scoped API keys and webhooks come with SQSY Business.');
 const AK_ADMIN_ONLY = t('Only an admin can manage these.');
@@ -31,13 +32,26 @@ const AK_EVENTS = [
 
 let _akState = null;
 
+/** The keys endpoint, or null when this install does not mount it — so every
+ *  call site reads as "only ask if gated" (issue #79). Gated on the route,
+ *  not the licence: a key minted under a lapsed licence must stay revocable. */
+function _akKeysApi() {
+  return vigilHasRoute('api_keys') ? '/api/v1/api-keys/' : null;
+}
+
 async function loadApiPane() {
   const keysHost = document.getElementById('api-keys');
   const hooksHost = document.getElementById('webhooks');
   if (!keysHost && !hooksHost) return;
+  const keysApi = _akKeysApi();
+  const sitesApi = vigilHasRoute('sites') ? '/api/v1/sites/' : null;
+  const hooksApi = vigilHasRoute('webhooks') ? AK_WEBHOOKS_API : null;
+  /** @type {{ body?: any, status?: number, message?: string }[]} */
   const [keys, hooks, lic, sites] = await Promise.all([
-    _akFetch(AK_KEYS_API), _akFetch(AK_WEBHOOKS_API), _akFetch('/api/v1/license/'),
-    _akFetch('/api/v1/sites/'),
+    keysApi ? _akFetch(keysApi) : Promise.resolve({ status: 404 }),
+    hooksApi ? _akFetch(hooksApi) : Promise.resolve({ status: 404 }),
+    _akFetch('/api/v1/license/'),
+    sitesApi ? _akFetch(sitesApi) : Promise.resolve({ body: [] }),
   ]);
   _akState = {
     keys: keys.body ? (keys.body.keys || []) : null,
@@ -176,9 +190,11 @@ delegateClick('[data-ak-create]', async () => {
   const name = (input?.value || '').trim();
   if (!name) { showToast(t('Give the key a name'), 'error'); return; }
   const access = (/** @type {HTMLSelectElement|null} */ (document.getElementById('api-key-access')))?.value || 'read';
+  const api = _akKeysApi();
+  if (!api) return;   // issue #79: no feature, no call
   let created;
   try {
-    created = await apiJson(AK_KEYS_API, {
+    created = await apiJson(api, {
       method: 'POST',
       body: JSON.stringify({ name, site_ids: _akCheckedIds('data-ak-site'), read_only: access === 'read' }),
     });
@@ -228,8 +244,10 @@ delegateClick('[data-ak-revoke]', async (el) => {
     t('Revoke this key? Anything using it stops working straight away.'),
     { title: t('Revoke key'), confirmText: t('Revoke'), danger: true });
   if (!yes) return;
+  const api = _akKeysApi();
+  if (!api) return;   // issue #79: no feature, no call
   try {
-    await apiJson(`${AK_KEYS_API}${encodeURIComponent(el.dataset.akRevoke)}/revoke/`,
+    await apiJson(`${api}${encodeURIComponent(el.dataset.akRevoke)}/revoke/`,
       { method: 'POST', body: '{}' });
   } catch (e) {
     showToast(e.message || t('Could not revoke the key'), 'error');
