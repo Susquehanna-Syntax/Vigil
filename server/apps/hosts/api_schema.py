@@ -1141,3 +1141,10 @@ class HostsWipeRequestedSerializer(serializers.Serializer):
     approval_id = serializers.CharField(
         help_text="Give this to a second admin: POST wipe/approve/<id>/.")
     expires_at = serializers.CharField(help_text="ISO timestamp, 24 hours out.")
+
+
+
+class HostsDockerLiveSerializer(serializers.Serializer):
+    """Whether a host's Containers page can use the live socket (dx.2)."""
+    live = serializers.BooleanField()
+    reason = serializers.ChoiceField(choices=["", "offline", "agent_unsupported"])

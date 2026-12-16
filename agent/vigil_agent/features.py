@@ -4,6 +4,10 @@ The server refuses to dispatch tasks that need a feature this list does not
 name — an agent that cannot read a construct would silently misread it (a
 pre-phase-04 agent would ignore ``relevant:`` and run the fix on every host
 it is told to).
+
+One feature is not about the task language but about this host: ``docker_live``
+says a live Docker session here would find an engine. That is why the check-in
+asks :func:`advertised` rather than sending this tuple.
 """
 
 import os
@@ -39,7 +43,7 @@ import sys
 # check-in response; this agent reports each one's state as a ``service/running``
 # point. An agent without it is simply never sent the list. The state comes from
 # systemd, Windows' service manager or launchd, so a host with none of them
-# leaves it out (see ``supported``).
+# leaves it out (see ``advertised``).
 # security_posture (2027.1.0): this agent reports antivirus, disk encryption
 # and local administrator membership as ``security_posture`` on its check-in.
 # edge_proxy (dom.1, 2027.1): this agent can run ``edge_apply`` — join routed
@@ -48,6 +52,10 @@ import sys
 # edge_dns (dom.2, 2027.1): edge_apply can write the 0600 DNS token env file
 # into the edge directory and recreate the edge container, which DNS-01
 # routes need.
+
+
+#: The task-language features: what this agent can *read*. Static, so these
+#: are a constant.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
@@ -56,19 +64,33 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "service_watch", "security_posture",
             "edge_proxy", "edge_dns")
 
+#: What this host can *serve*, which changes between check-ins: see
+#: ``advertised``. The server opens a live docker session only on a host whose
+#: features carry ``docker_live``, so advertising it is how the Containers page
+#: learns this host has an engine worth watching. Whether the agent actually
+#: serves one is its own config's decision, made again per ticket.
+DOCKER_LIVE = "docker_live"
+
+# After the constants: a probe module that grows to ask about features must not
+# find this one half-initialised.
+from . import engine_probe
+
 
 def _systemd_running() -> bool:
     """The test sd_booted(3) documents: is systemd this host's init?"""
     return os.path.isdir("/run/systemd/system") and shutil.which("systemctl") is not None
 
 
-def advertised() -> tuple[str, ...]:
+def advertised(config=None) -> tuple[str, ...]:
     """What to send in a check-in's ``features``: FEATURES, adjusted for what
     this host can really do.
 
     ``service_watch`` is left out where there is no service manager we can ask.
     The server shows a host as watched on this word, so such a host must not
     look watched and never report.
+
+    ``docker_live`` is added when *config* allows live Docker and an engine
+    answers right now.
 
     ``signed_pq`` (pq.2) is added when this ``cryptography`` can check an
     ML-DSA-65 signature. An agent that advertised it and could not verify would
@@ -79,6 +101,8 @@ def advertised() -> tuple[str, ...]:
     names = FEATURES
     if not (sys.platform in ("win32", "darwin") or _systemd_running()):
         names = tuple(name for name in names if name != "service_watch")
+    if _live_docker_configured(config) and engine_probe.available():
+        names += (DOCKER_LIVE,)
     if verify.pq_available():
         names += ("signed_pq",)
     return names

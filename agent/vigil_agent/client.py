@@ -198,7 +198,7 @@ def checkin(
         **_checkin_agent_fields(config),
         "mode": config.mode,
         "metrics": metrics,
-        "features": list(advertised()),
+        "features": list(advertised(config)),
         # What this agent will run, so the server can warn before a deploy to
         # a host whose allowlist refuses the task (M7). Empty is meaningful.
         "allowlist": sorted(config.allowlist),
