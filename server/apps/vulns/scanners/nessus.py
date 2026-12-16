@@ -25,7 +25,7 @@ from apps.hosts.models import Host
 from apps.instance.config import setting
 
 from ..models import VulnFinding, VulnScan, VulnSummary
-from ..scoring import compute_score, recompute_summary
+from ..scoring import recompute_summary
 from .base import Scanner
 
 logger = logging.getLogger(__name__)
@@ -243,9 +243,8 @@ class NessusScanner(Scanner):
                     prev_high = 0
 
                 # Ingest per-finding rows when we have the Nessus host_id.
-                # On failure we fall back to writing the summary counts
-                # directly so the dashboard still updates even if the
-                # per-host endpoint hiccups.
+                # Without them nothing here may rewrite the summary's counts:
+                # see the branch below.
                 wrote_findings = False
                 if nessus_host_id is not None:
                     wrote_findings = self._ingest_findings_for_host(
@@ -262,25 +261,18 @@ class NessusScanner(Scanner):
                     summary.scanner_scan_id = scan_id
                     summary.save(update_fields=["last_scan_at", "scanner_scan_id", "synced_at"])
                 else:
-                    # Aggregate fallback — the per-host findings call
-                    # failed, so the scan's own counts are the best data
-                    # we have. Persist them (and a score derived from
-                    # them) in full; update_fields must include the
-                    # counts or this whole branch writes nothing.
-                    summary.critical = h.get("critical", 0)
-                    summary.high = h.get("high", 0)
-                    summary.medium = h.get("medium", 0)
-                    summary.low = h.get("low", 0)
-                    summary.info = h.get("info", 0)
-                    summary.score = compute_score(
-                        summary.critical, summary.high, summary.medium, summary.low,
-                    )
+                    # No per-host findings: no host_id, or the results call
+                    # failed. Nessus's own host counts are raw per-CVE tallies,
+                    # not fix-grouped, not escalated and blind to every other
+                    # scanner, so they must not overwrite the summary; that
+                    # would erase the Trivy and Vigil findings rolled up into it.
+                    # Stamp when we last looked, keep the counts and score the
+                    # last good sync wrote, and skip the alert comparison: the
+                    # summary isn't describing this scan.
                     summary.last_scan_at = scan_time
                     summary.scanner_scan_id = scan_id
-                    summary.save(update_fields=[
-                        "critical", "high", "medium", "low", "info", "score",
-                        "last_scan_at", "scanner_scan_id", "synced_at",
-                    ])
+                    summary.save(update_fields=["last_scan_at", "scanner_scan_id"])
+                    continue
                 updated += 1
 
                 _handle_vuln_alert(vigil_host, summary, prev_critical, prev_high)
@@ -406,8 +398,10 @@ class NessusScanner(Scanner):
           * Mark any previously-OPEN finding for this (host, scanner)
             that did NOT appear in this response as ``FIXED``.
 
-        Errors are logged and the caller falls back to the aggregate
-        path — we never want a flaky per-host call to skip a sync.
+        Errors are logged and reported to the caller as ``False``: the
+        summary keeps the roll-up of the rows already on record rather than
+        taking the scan's aggregate counts. A flaky per-host call is a reason
+        to wait for the next sync, never to overwrite real data.
         """
         try:
             r = requests.get(
