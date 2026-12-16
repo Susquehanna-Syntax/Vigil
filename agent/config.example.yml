@@ -65,6 +65,9 @@ mode: managed
 # The read-only readiness probe (reprovision_preflight) is unaffected by
 # this flag — allowlist it if you want to check rebuild-readiness without
 # arming anything.
+#
+# Must be an unquoted true/false. A quoted "false" is a string, not a boolean:
+# the agent reads that as off and logs a warning.
 
 allow_reprovision: false
 

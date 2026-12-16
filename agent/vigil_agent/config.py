@@ -545,7 +545,19 @@ def load_config(path: Path | None = None) -> AgentConfig:
     enroll_key = str(raw.get("enroll_key") or "").strip()
 
     mode = raw.get("mode", "managed")
-    allow_reprovision = bool(raw.get("allow_reprovision", False))
+    # Only a real `true` turns an opt-in on: a quoted "false" is a string, and
+    # a truthy string must not wipe this host or open a shell on it (below).
+    # allow_reprovision used bool() and so armed a host on a templated
+    # `allow_reprovision: "false"`; an unusable value now stays off and says so,
+    # rather than refusing to start and taking the agent offline on upgrade.
+    raw_reprovision = raw.get("allow_reprovision", False)
+    allow_reprovision = raw_reprovision is True
+    if not isinstance(raw_reprovision, bool):
+        logger.warning(
+            "allow_reprovision must be true or false (unquoted); got %r — "
+            "reprovisioning stays off",
+            raw_reprovision,
+        )
     # #89's strict rule, applied to the lost-device switches: only an
     # unquoted true arms them. A templated `allow_device_lock: "false"` is
     # a string, and a truthy string must not lock this machine out. An
@@ -566,11 +578,9 @@ def load_config(path: Path | None = None) -> AgentConfig:
             "remote wipe stays off",
             raw_device_wipe,
         )
-    # Not reprovision's loose bool(): a quoted "false" is a string, and a
+    # A quoted "false" is a string, and a
     # truthy string must not release this machine's recovery keys.
     allow_recovery_escrow = raw.get("allow_recovery_escrow") is True
-    # Only a real `true` turns a session kind on: a quoted "false" is a string,
-    # and a truthy string must not open a shell on this machine.
     allow_remote_shell = raw.get("allow_remote_shell") is True
     allow_remote_desktop = raw.get("allow_remote_desktop") is True
     # Inverted on purpose (dx.1): the live Docker view is what an operator
