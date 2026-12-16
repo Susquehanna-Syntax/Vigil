@@ -216,13 +216,34 @@ class Missing:
 MISSING = Missing()
 
 
+class CommandError:
+    """A shipped command that is installed but timed out or could not run.
+
+    Not :data:`MISSING`: an absent tool says nothing about the host, but one
+    that failed to answer must not be read as compliant. One instance,
+    :data:`COMMAND_ERROR`; only command checks ever see it.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "COMMAND_ERROR"
+
+
+COMMAND_ERROR = CommandError()
+
+
 def _as_int(text):
     """The integer a value reads as, or None. Registry numbers arrive in hex."""
     s = str(text).strip().strip('"')
     if not s:
         return None
+    # Hex only with its 0x prefix (registry DWORDs); everything else is decimal,
+    # so "010" is ten and a word such as "face" is not a number at all.
     try:
-        return int(s, 16) if re.fullmatch(r"0[xX][0-9a-fA-F]+", s) else int(s)
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", s):
+            return int(s, 16)
+        return int(s, 10)
     except ValueError:
         return None
 
@@ -250,9 +271,21 @@ def evaluate(expected: dict, value) -> str:
 
     text = str(value).strip()
     if op == "equals":
-        return "pass" if text == str(expected["value"]).strip() else "fail"
+        return _equals(text == str(expected["value"]).strip())
     if op == "equals_any":
-        return "pass" if text in [str(v).strip() for v in expected["value"]] else "fail"
+        # `startup_ok` is this expectation's second half, riding on the same
+        # service read: the observed text then carries the start type after the
+        # state, and a rule that asks both is met by neither half alone.
+        accepted = expected["value"]
+        if isinstance(accepted, str):
+            # One accepted value, not a string to iterate character by character.
+            accepted = [accepted]
+        # Only a service read with a startup half carries "state,start".
+        state = text.split(",", 1)[0].strip() if expected.get(STARTUP_KEY) else text
+        return _equals(
+            state.lower() in [str(v).strip().lower() for v in accepted]
+            and _startup_wanted(expected, text)
+        )
 
     number = _as_int(text)
     if op == "int_gte":
@@ -284,15 +317,48 @@ def evaluate(expected: dict, value) -> str:
         return "pass" if not matched else "fail"
 
     if op in ("includes", "includes_any"):
-        wanted = [str(w).lower() for w in expected["value"]]
-        found = {
-            part.strip().lower() for part in re.split(r"[,;]", text) if part.strip()
-        }
+        wanted = expected["value"]
+        if isinstance(wanted, str):
+            wanted = [wanted]
+        wanted = [str(w).lower() for w in wanted]
+        # `auditpol` writes a subcategory's settings as a delimited list under
+        # `/format:list`; only whole fields are its answer. Whole *words* would
+        # let the name of a subcategory satisfy the setting audited for it, which
+        # is how "Success" ends up in half the subcategory names on a host.
+        found = {part.strip().lower() for part in re.split(r"[,;]", text) if part.strip()}
         if op == "includes":
             return "pass" if all(w in found for w in wanted) else "fail"
         return "pass" if any(w in found for w in wanted) else "fail"
 
     return "fail"
+
+
+#: One service check's startup-type half, written beside the state it shares an
+#: `sc` read with. Not an op: no check's `expected.op` is ever this, so it lives
+#: outside :data:`_OPS` and only a service expectation may carry it.
+STARTUP_KEY = "startup_ok"
+
+
+def _equals(passed: bool) -> str:
+    """An expectation's own verdict, before any second half rides on it."""
+    return "pass" if passed else "fail"
+
+
+def _startup_wanted(expected: dict, observed: str) -> bool:
+    """Whether a ``startup_ok`` list accepts the start type beside the state.
+
+    The observed text is one service's `sc` read with the start type behind the
+    state, so a check asking both is met by neither half alone. Asking it of a
+    host that cannot say — no start type in the block — matches nothing: an
+    unknown startup type buys no more compliance than an unknown state would.
+    """
+    wanted = expected.get(STARTUP_KEY)
+    if not wanted:
+        return True
+    parts = [p.strip().lower() for p in observed.split(",")]
+    if len(parts) < 2 or not parts[1]:
+        return False
+    return parts[1] in [str(w).strip().lower() for w in wanted]
 
 
 # ── probes: one read of each source the content asks about ──────────────────
@@ -345,15 +411,24 @@ class Sources:
         return self._auditpol.get(subcategory.strip().lower(), MISSING)
 
     # -- service control manager ----------------------------------------------
+    def service_table(self):
+        """The whole `sc` service table, or None when it could not be read.
+
+        The distinction a missing service hinges on: an empty map means no dump
+        arrived and nothing about this host was learned, while a populated one
+        means these are the services this edition installed.
+        """
+        if self._services is None:
+            text = run_command(SC_DUMP_ARGV, absent_ok=True)
+            self._services = parse_sc_states(text) if text is not MISSING else None
+        return self._services
+
     def service(self, name: str):
         """``(state, startup)`` for a service, or ``MISSING`` when it has none."""
-        if self._services is None:
-            text = run_command(
-                ["sc.exe", "queryex", "type=", "service", "state=", "all"],
-                absent_ok=True,
-            )
-            self._services = parse_sc_states(text) if text is not MISSING else {}
-        return self._services.get(name.strip().lower(), MISSING)
+        services = self.service_table()
+        if services is None:
+            return MISSING
+        return services.get(name.strip().lower(), MISSING)
 
     # -- macOS preferences ----------------------------------------------------
     def defaults(self, params: dict):
@@ -381,6 +456,7 @@ class Sources:
                 argv,
                 absent_ok=bool(params.get("absent_ok")),
                 ok_exit=tuple(params.get("ok_exit") or (0,)),
+                errors_fail=True,
             )
         return self._commands[key]
 
@@ -600,6 +676,12 @@ SC_SERVICE_NAME = re.compile(r"SERVICE_NAME\s*:\s*(\S+)")
 #: the wrong answer for "must be stopped" checks.
 SC_DUMP_ARGV = ["sc.exe", "queryex", "type=", "service", "state=", "all"]
 
+#: The two labels that say which half of a block's tuple a value belongs to.
+#: Untranslated on a localised host — `sc`'s field names are among the strings it
+#: leaves in English — so they place values before the token tables have to guess.
+SC_LABEL_STATE = re.compile(r"\bSTATE\b")
+SC_LABEL_START = re.compile(r"\bSTART_TYPE\b")
+
 
 def sc_field(line: str) -> tuple[str, str]:
     """Split one `sc` output line into its label and value halves."""
@@ -615,6 +697,18 @@ def _sc_token(value: str, table: dict[str, str]) -> str | None:
         if re.search(rf"\b{token}\b", value or ""):
             return normalised
     return None
+
+
+def _sc_state(value: str, table: dict[str, str]) -> str | None:
+    """A service state out of one field's value.
+
+    `STOPPED` is matched outside *table* because it is deliberately absent from
+    it: `STOP_PENDING` is the transitional state and shares its stem, so a
+    substring read would call a service that is going down a stopped one.
+    """
+    if re.search(r"\bSTOPPED\b", value or ""):
+        return "stopped"
+    return _sc_token(value, table)
 
 
 def parse_sc_block(block: str) -> tuple[str, str, str]:
@@ -633,16 +727,37 @@ def parse_sc_block(block: str) -> tuple[str, str, str]:
         if found:
             name = found.group(1)
             continue
-        _label, value = sc_field(line)
+        label, value = sc_field(line)
         if not value:
             continue
-        if state == "absent":
-            state = _sc_token(value, SC_STATE_TOKENS) or state
-        if not start:
-            start = _sc_token(value, SC_START_TOKENS) or start
+        # `sc` writes its labels in the host's language, so a recognised label
+        # decides which half of the tuple a value belongs to. Localised labels
+        # match neither table; the state and start tokens are then disjoint
+        # enough on their own, apart from the numeric column both would read —
+        # which is why an unlabelled value tries the state table first.
+        wanted_state = SC_LABEL_STATE.match(label) is not None
+        wanted_start = SC_LABEL_START.match(label) is not None
+        if wanted_state or (not wanted_start and state == "absent"):
+            read = _sc_state(value, SC_STATE_TOKENS)
+            if read is not None:
+                state = read
+        elif wanted_start or not wanted_state:
+            read = _sc_token(value, SC_START_TOKENS)
+            if read is not None and not start:
+                start = read
     if not name:
         return "absent", "absent", ""
     return name, state, start
+
+
+def parse_sc_query(block: str) -> tuple[str, str]:
+    """``(state, startup)`` for the one service a single `sc query` block shows.
+
+    The whole-table dump narrowed to one service — the form an operator pastes
+    into a bug report — is the same read, so it shares :func:`parse_sc_block`.
+    """
+    _name, state, start = parse_sc_block(block)
+    return state, start
 
 
 def parse_sc_states(text: str) -> dict[str, tuple[str, str]]:
@@ -674,7 +789,8 @@ def defaults_argv(params: dict) -> list[str]:
 
 
 def run_command(
-    argv: list[str], absent_ok: bool = False, ok_exit: tuple[int, ...] = (0,)
+    argv: list[str], absent_ok: bool = False, ok_exit: tuple[int, ...] = (0,),
+    errors_fail: bool = False,
 ):
     """Run one shipped command and return its output text, or :data:`MISSING`.
 
@@ -699,7 +815,9 @@ def run_command(
         return MISSING if absent_ok else ""
     except (OSError, subprocess.SubprocessError) as exc:
         logger.info("cis_scan: %s could not run (%s)", argv[0], exc)
-        return MISSING
+        # A command check's tool is installed but did not answer (a timeout,
+        # a permission error): that is a failed check, not an unknown.
+        return COMMAND_ERROR if errors_fail else MISSING
     text = ((completed.stdout or "") + (completed.stderr or "")).strip()
     if completed.returncode not in ok_exit and not text:
         return MISSING if absent_ok else ""
@@ -718,7 +836,12 @@ def observed(sources: Sources, check) -> object:
     if kind == "secedit":
         return sources.secedit(params["name"])
     if kind == "auditpol":
-        return sources.auditpol(params["subcategory"])
+        setting = sources.auditpol(params["subcategory"])
+        if setting is MISSING:
+            return MISSING
+        # The table format auditpol prints by default spells both settings as
+        # one phrase; `includes` compares whole fields, so split it into two.
+        return "Success, Failure" if setting.strip().lower() == "success and failure" else setting
     if kind == "service":
         found = sources.service(params["name"])
         # A service the table does not list is MISSING, not a (state, start) pair.
@@ -730,7 +853,7 @@ def observed(sources: Sources, check) -> object:
         # A startup-type expectation travels with the same read: report both so
         # one check can require `running` *and* an automatic start.
         if "startup_ok" in check["expected"]:
-            return f"{state}, {start}"
+            return f"{state},{start}" if start else state
         return state
     if kind == "defaults":
         return sources.defaults(params)
@@ -748,17 +871,55 @@ def evaluate_check(sources: Sources, check) -> str:
     cis.1's `notapplicable`: the host didn't fail that rule, Vigil couldn't look.
     """
     value = observed(sources, check)
+    if value is COMMAND_ERROR:
+        return "fail"
     if value is not MISSING:
         return evaluate(check["expected"], value)
+    if check["kind"] == "command_output_regex" and check["params"].get("absent_ok"):
+        # The content said this tool may be absent: its absence says nothing
+        # about the host, whatever the expectation.
+        return "notapplicable"
     if check["kind"] == "command_output_regex" and not check["params"].get("absent_ok"):
         # The tool ran or was refused without saying "not installed": a command
         # the content requires but that produced nothing is an unmet expectation.
         return evaluate(check["expected"], "")
+    if check["kind"] == "service" and _service_table_read(sources):
+        # The table was read and this name is not in it. A rule that can be
+        # met by the service not existing says so by listing `absent` among its
+        # values; every other rule needs the service (WinDefend must run), so
+        # its absence is a finding. `equals_any` compares state names and
+        # would otherwise read the literal "absent" as one of them, so absence
+        # never travels as text — that word belongs to the expectations alone.
+        return "pass" if _asks_for_absence(check["expected"]) else "fail"
     if check["expected"]["op"] in ("absent", "present"):
         return evaluate(check["expected"], MISSING)
     if _source_available(sources, check):
         return evaluate(check["expected"], MISSING)
     return "notapplicable"
+
+
+def _asks_for_absence(expected: dict) -> bool:
+    """Whether this expectation is satisfied by the value simply not being there.
+
+    Either it asks for absence outright, waives a missing value, or — the
+    service case — lists `absent` among the states it will accept.
+    """
+    if expected["op"] == "absent" or expected.get("absent_is_pass"):
+        return True
+    value = expected.get("value")
+    if expected["op"].endswith("_any") and isinstance(value, list):
+        return any(str(v).strip().lower() == "absent" for v in value)
+    return False
+
+
+def _service_table_read(sources: Sources) -> bool:
+    """Whether the service-control dump produced a table at all.
+
+    `bool(sources._services)` would answer that, but it cannot tell an empty
+    table from no table, and this decides between two different results — so it
+    fetches through :meth:`Sources.service_table` rather than reading the cache.
+    """
+    return sources.service_table() is not None
 
 
 def _source_available(sources: Sources, check) -> bool:
@@ -785,13 +946,7 @@ def _source_available(sources: Sources, check) -> bool:
             sources._auditpol = parse_auditpol(text) if text is not MISSING else {}
         return bool(sources._auditpol)
     if kind == "service":
-        if sources._services is None:
-            text = run_command(
-                ["sc.exe", "queryex", "type=", "service", "state=", "all"],
-                absent_ok=True,
-            )
-            sources._services = parse_sc_states(text) if text is not MISSING else {}
-        return bool(sources._services)
+        return sources.service_table() is not None
     if kind == "defaults":
         # The preference domain is the source: a host that answers *something*
         # from it (a key, or "domain has no such key") was readable. `defaults`
