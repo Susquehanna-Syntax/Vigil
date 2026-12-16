@@ -332,11 +332,21 @@ def _evaluate_alert_rules():
                 logger.info("Alert fired: %s on %s (value=%.2f)", rule.name, host.hostname, value)
                 dispatch_alert_notification(alert, event="firing")
 
-            elif not is_breaching and existing and existing.state == Alert.State.FIRING:
-                # Auto-resolve — metric recovered
+            elif (not is_breaching and existing
+                  and existing.state in (Alert.State.FIRING,
+                                         Alert.State.ACKNOWLEDGED)):
+                # Auto-resolve — metric recovered. An acknowledged alert
+                # resolves too: leaving it acknowledged kept it blocking new
+                # alerts for this rule/host, and when a timed ack lapsed
+                # expire_acknowledgements re-fired it and paged "firing" for a
+                # condition that had cleared long ago. acknowledged_until goes
+                # with the state so no expiry outlives the alert;
+                # acknowledged_at stays as the record of who acked.
                 existing.state = Alert.State.RESOLVED
                 existing.resolved_at = current_time
-                existing.save(update_fields=["state", "resolved_at"])
+                existing.acknowledged_until = None
+                existing.save(update_fields=["state", "resolved_at",
+                                             "acknowledged_until"])
                 resolved += 1
                 logger.info("Alert resolved: %s on %s", rule.name, host.hostname)
                 dispatch_alert_notification(existing, event="resolved")
