@@ -101,7 +101,8 @@ def _reject_unreadable(config, task, reason: str) -> None:
     _report_rejected(config, {"id": task_id}, MALFORMED_TASK % reason)
 
 
-def _process_tasks(tasks, config, nonce_store: NonceStore, verify_key) -> None:
+def _process_tasks(tasks, config, nonce_store: NonceStore, verify_key,
+                   pq_key=None) -> None:
     """Process tasks received from the server.
 
     Each entry stands on its own, reported against whatever it carries; one the
@@ -114,7 +115,7 @@ def _process_tasks(tasks, config, nonce_store: NonceStore, verify_key) -> None:
             _reject_unreadable(config, task, reason)
             continue
         try:
-            _process_task(task, config, nonce_store, verify_key)
+            _process_task(task, config, nonce_store, verify_key, pq_key)
         except Exception as exc:
             # Nothing the entry holds should get this far — params of a shape an
             # action cannot take, say. It ends this entry, not the batch.
@@ -122,7 +123,8 @@ def _process_tasks(tasks, config, nonce_store: NonceStore, verify_key) -> None:
             _reject_unreadable(config, task, str(exc))
 
 
-def _process_task(task: dict, config, nonce_store: NonceStore, verify_key) -> None:
+def _process_task(task: dict, config, nonce_store: NonceStore, verify_key,
+                  pq_key=None) -> None:
     """Process one readable task: its id is there to report against, and its
     nonce is there for the replay check."""
     if config.mode == "monitor":
@@ -176,7 +178,7 @@ def _process_task(task: dict, config, nonce_store: NonceStore, verify_key) -> No
 
     # Signature (SEC-4): the dispatch time the TTL is measured from is inside the
     # v2 signature, so it is only worth reading once verified.
-    if not verify.verify_task_signature(task, verify_key, config.agent_token):
+    if not verify.verify_task_signature(task, verify_key, config.agent_token, pq_key):
         logger.warning("Task %s failed signature verification — rejecting", task_id)
         _report_rejected(config, task, "Invalid signature")
         return
@@ -1037,10 +1039,23 @@ def run_agent() -> None:
                                          config.server_public_key):
                     verify_key = verify.get_pinned_key(config.data_dir, config.server_public_key)
 
+            # The server's post-quantum key, introduced by the Ed25519 key above.
+            # Learned before anything else is checked: once pinned, every task,
+            # every signed list and every session ticket needs an ML-DSA
+            # signature too.
+            if response.get("public_key_pq") and verify_key is not None:
+                verify.learn_pq_key(config.data_dir, response["public_key_pq"],
+                                    config.server_public_key)
+
+            # One lookup for the whole pass: what each learner and each task
+            # below verifies with. pq.3 moved it up here so the three lists get
+            # the same key the tasks do.
+            pq_key = verify.get_pq_key(config.data_dir, config.server_public_key)
+
             # Fallback addresses, accepted only if signed for this agent
-            endpoints.learn(response, verify_key)
-            poller.learn(response, verify_key)
-            scanner.learn(response, verify_key)
+            endpoints.learn(response, verify_key, pq_key)
+            poller.learn(response, verify_key, pq_key)
+            scanner.learn(response, verify_key, pq_key)
 
             # Results that could not be delivered earlier go first: the server
             # answered this check-in, so it is likely to take them now.
@@ -1049,8 +1064,16 @@ def run_agent() -> None:
 
             # Process tasks
             tasks = response.get("tasks", [])
+            if tasks and pq_key is verify.PQ_UNUSABLE:
+                logger.critical(
+                    "The server's post-quantum key is pinned but cannot be used (this "
+                    "agent's cryptography cannot check ML-DSA, or a key rotation lacked "
+                    "its post-quantum half). Rejecting all tasks. To go back to Ed25519 "
+                    "alone on purpose, delete %s",
+                    config.data_dir / verify.PQ_PIN_FILENAME,
+                )
             if tasks:
-                _process_tasks(tasks, config, nonce_store, verify_key)
+                _process_tasks(tasks, config, nonce_store, verify_key, pq_key)
 
             status = response.get("status", "unknown")
             logger.debug("Checkin complete — status=%s tasks=%d", status, len(tasks))

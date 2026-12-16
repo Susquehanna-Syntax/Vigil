@@ -161,6 +161,16 @@ class Host(models.Model):
     def __str__(self):
         return f"{self.hostname} ({self.status})"
 
+    def agent_requests_pq(self) -> bool:
+        """Whether to sign this host's payloads with ML-DSA too (pq.3).
+
+        The answer is what the agent last said it understands, so a wake ticket —
+        minted away from any check-in view — can honour the same rule the lists
+        do. ``signed_v2`` is required alongside: a v1 payload has no dispatch time
+        or agent identity to sign twice, exactly as at check-in."""
+        features = self.agent_features or []
+        return "signed_pq" in features and "signed_v2" in features
+
 
 class ADConfig(models.Model):
     """LDAP / Active Directory connection settings for fleet import.

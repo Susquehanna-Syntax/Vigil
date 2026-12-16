@@ -12,7 +12,7 @@ import requests
 
 from .__version__ import __version__
 from .config import AgentConfig
-from .features import FEATURES
+from .features import advertised
 
 logger = logging.getLogger("vigil.client")
 
@@ -73,7 +73,7 @@ def checkin(
         "vigil_version": __version__,
         "mode": config.mode,
         "metrics": metrics,
-        "features": list(FEATURES),
+        "features": list(advertised()),
         # What this agent will run, so the server can warn before a deploy to
         # a host whose allowlist refuses the task (M7). Empty is meaningful.
         "allowlist": sorted(config.allowlist),

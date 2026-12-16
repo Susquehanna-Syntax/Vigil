@@ -9,13 +9,10 @@ run on a thread of their own.
 
 from __future__ import annotations
 
-import base64
 import logging
 import threading
 import time
 from datetime import datetime, timezone
-
-from nacl.exceptions import BadSignatureError
 
 from . import netcheck, verify
 from .failover import _canonical
@@ -47,8 +44,12 @@ class Poller:
 
     # ── the check list ───────────────────────────────────────────────────
 
-    def learn(self, response: dict, verify_key) -> None:
-        """Adopt the check list the dashboard signed for this agent, if it verifies."""
+    def learn(self, response: dict, verify_key, pq_key=None) -> None:
+        """Adopt the check list the dashboard signed for this agent, if it verifies.
+
+        ``pq_key`` (pq.3): with the server's ML-DSA key pinned, ``checks_sig_pq``
+        is required over the same bytes and its absence ignores the list exactly
+        as a failed Ed25519 signature does."""
         if not self._config.poller or verify_key is None or not isinstance(response, dict):
             return
         if not {"checks", "checks_issued", "checks_sig"} <= set(response):
@@ -66,10 +67,11 @@ class Poller:
             "issued": issued,
             "checks": checks,
         }
-        try:
-            verify_key.verify(_canonical(payload), base64.b64decode(signature))
-        except (BadSignatureError, ValueError, TypeError):
-            self._warn_once(("unsigned", issued), "ignored a check list that does not verify")
+        reason = verify.learn_signed_payload(
+            verify_key, _canonical(payload), signature, pq_key,
+            verify.PQ_CTX_CHECKS, response.get("checks_sig_pq"))
+        if reason:
+            self._warn_once(("unsigned", issued), f"ignored a check list that {reason}")
             return
         # A genuine list older than the one in use is a replay: a check that was
         # removed could otherwise come back.

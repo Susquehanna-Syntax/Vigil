@@ -17,6 +17,7 @@ import tests._safety_net  # noqa: F401 — the guard, even when this file is run
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vigil_agent import __main__ as agent_main
+from vigil_agent import verify
 from vigil_agent import client, executor
 from vigil_agent.config import AgentConfig
 
@@ -248,7 +249,7 @@ class CheckinFeaturesTests(unittest.TestCase):
         with patch.object(client.requests, "post", return_value=resp) as post:
             client.checkin(self.config, {})
         payload = post.call_args.kwargs["json"]
-        self.assertEqual(payload["features"], ["relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks"])
+        self.assertEqual(payload["features"], ["relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks"] + (["signed_pq"] if verify.pq_available() else []))
 
 if __name__ == "__main__":
     unittest.main()

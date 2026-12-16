@@ -22,3 +22,18 @@ it is told to).
 # when its own agent.yml says ``poller: true``, and reports ``check_results``.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks")
+
+
+def advertised() -> tuple[str, ...]:
+    """What to send in a check-in's ``features``.
+
+    ``signed_pq`` (pq.2) is the one entry the agent's own install decides: it
+    says this ``cryptography`` can check an ML-DSA-65 signature at all. An agent
+    that advertised it and could not verify would have tasks signed for a
+    language it cannot read; one that cannot advertise it keeps getting
+    Ed25519-only signatures, exactly as before."""
+    from . import verify
+
+    if verify.pq_available():
+        return FEATURES + ("signed_pq",)
+    return FEATURES
