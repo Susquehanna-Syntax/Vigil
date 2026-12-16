@@ -40,7 +40,7 @@ class Command(BaseCommand):
             if options["fix"]:
                 self._apply_fix(options["fix"], options["json"])
                 return
-            checks = upgrade.run_checks()
+            checks = upgrade.run_checks(before_migrations=options["strict"])
         except SystemExit:
             raise
         except Exception as exc:  # noqa: BLE001 - a broken report is not a broken boot

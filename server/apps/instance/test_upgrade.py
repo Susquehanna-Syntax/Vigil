@@ -146,6 +146,15 @@ class VolumeReadonlyDetectionTests(TestCase):
         self.assertIn(path, [item["path"] for item in result.items])
 
 
+class VolumeOwnershipPlatformTests(TestCase):
+    def test_a_system_without_user_ids_is_n_a(self):
+        """Windows has no os.getuid; the check is about the Linux image."""
+        with mock.patch.object(upgrade.os, "getuid", create=True):
+            del upgrade.os.getuid
+            result = upgrade.volume_ownership("volume_ownership")
+        self.assertEqual(result.status, upgrade.NA)
+
+
 class UpgradeCheckCommandTests(TestCase):
     """manage.py upgrade_check's exit codes and output."""
 
@@ -168,6 +177,19 @@ class UpgradeCheckCommandTests(TestCase):
                 self.assertRaises(SystemExit) as raised:
             call_command("upgrade_check", "--strict", stdout=io.StringIO())
         self.assertEqual(raised.exception.code, 2)
+
+    def test_the_boot_gate_leaves_out_the_agent_checks(self):
+        """It runs before migrations, where they would fail on new columns."""
+        ran = []
+        registry = [(cid, area, lambda cid: ran.append(cid) or upgrade.not_applicable(cid, "x", ""))
+                    for cid, area, _fn in upgrade._REGISTRY]
+        agents = {cid for cid, area, _fn in registry if area == "agents"}
+        with mock.patch.object(upgrade, "_REGISTRY", registry):
+            call_command("upgrade_check", "--strict", stdout=io.StringIO())
+            self.assertFalse(agents & set(ran))
+            self.assertTrue(ran)
+            call_command("upgrade_check", stdout=io.StringIO())
+        self.assertTrue(agents and agents <= set(ran))
 
     def test_strict_exits_zero_when_the_worst_is_an_action(self):
         checks = [_check("x", "containers", upgrade.ACTION)]

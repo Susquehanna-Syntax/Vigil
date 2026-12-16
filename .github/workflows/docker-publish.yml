@@ -456,7 +456,8 @@ jobs:
 
           docker compose stop web celery-worker celery-beat link
           project=$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
-          docker compose run --rm --no-deps --entrypoint "" \
+          # Root: the copied archive keeps its 0600 mode and the runner's owner.
+          docker compose run --rm --no-deps --user root --entrypoint "" \
             -e VIGIL_SECRETS_DIR=/restore-secrets -v "${project}_secrets:/restore-secrets" \
             -v "$PWD/backup.tar.gz:/tmp/backup.tar.gz:ro" \
             web python manage.py restore_backup /tmp/backup.tar.gz --yes
