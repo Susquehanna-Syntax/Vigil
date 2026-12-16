@@ -48,8 +48,22 @@ async function refreshTotpStatus() {
 }
 
 async function totpStart() {
+  // Adding a factor costs the one you already have, as for a security key, so
+  // that a stolen session cannot enrol the attacker's authenticator. The card
+  // only offers Enroll when TOTP is off, so keys are the factor to expect.
+  let status = {};
   try {
-    const data = await apiJson('/api/v1/accounts/totp/enroll/', { method: 'POST' });
+    status = await apiJson('/api/v1/accounts/totp/');   // current, not cached
+  } catch (e) { /* state-ok: a pre-flight check, not a list; the server still enforces both rules */ }
+  let totp = '';
+  if ((status.keys || 0) > 0) {
+    totp = await totpPrompt(t('Confirm to add an authenticator app'),
+                            { title: t('Add an authenticator app'), confirmText: t('Confirm') });
+    if (!totp) return;
+  }
+  try {
+    const data = await apiJson('/api/v1/accounts/totp/enroll/',
+                               { method: 'POST', body: JSON.stringify(totp ? { totp } : {}) });
     /** @type {HTMLElement} */ (document.getElementById('totp-secret-text')).textContent = data.secret;
     /** @type {HTMLElement} */ (document.getElementById('totp-uri-text')).textContent = data.otpauth_uri;
     /** @type {HTMLElement} */ (document.getElementById('totp-enroll-view')).style.display = 'block';

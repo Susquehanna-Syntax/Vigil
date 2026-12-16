@@ -262,10 +262,16 @@ def security_key_assert(request):
     return Response({"token": token})
 
 
-@extend_schema(methods=["POST"], request=None, responses={
-    200: AccountsTotpEnrollStartSerializer,
-    400: AccountsErrorSerializer,
-})
+#: Session key holding the id of the user whose ``totp_enroll_start`` was
+#: gated by their existing second factor. Confirming a secret requires it, so
+#: an unconfirmed secret cannot be confirmed from another session.
+_TOTP_ENROLL_GATE = "accounts:totp_enroll_gate"
+
+
+@extend_schema(methods=["POST"], request=AccountsRegisterOptionsRequestSerializer,
+               responses={200: AccountsTotpEnrollStartSerializer,
+                          400: AccountsErrorSerializer,
+                          401: AccountsErrorSerializer})
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def totp_enroll_start(request):
@@ -278,6 +284,14 @@ def totp_enroll_start(request):
     profile = _get_or_create_profile(request.user)
     if profile.totp_confirmed_at and profile.totp_secret:
         return Response({"error": "TOTP is already enrolled. Disable it first."}, status=400)
+
+    # Adding a factor costs the one already held, as for security keys: a
+    # stolen session must not be able to enrol the attacker's authenticator.
+    if has_second_factor(request.user):
+        error = require_totp_confirmation(request.user, request.data)
+        if error is not None:
+            return Response({"error": error}, status=401)
+    request.session[_TOTP_ENROLL_GATE] = request.user.pk
 
     secret = generate_secret()
     profile.totp_secret = secret
@@ -296,14 +310,24 @@ def totp_enroll_start(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def totp_enroll_confirm(request):
+    """Confirm a pending secret with the code from the app.
+
+    Only the session that started enrollment can confirm it: ``start`` is what
+    spends the existing factor (or, for a user with none, what means there was
+    nothing to spend), and a secret set without one — in another browser, or
+    left over from before this rule existed — is not yet paid for.
+    """
     code = (request.data.get("code") or "").strip()
     profile = _get_or_create_profile(request.user)
+    if request.session.get(_TOTP_ENROLL_GATE) != request.user.pk:
+        return Response({"error": "Start enrollment again"}, status=400)
     if not profile.totp_secret:
         return Response({"error": "No enrollment in progress"}, status=400)
     if not verify_totp(profile.totp_secret, code):
         return Response({"error": "Invalid code — check your authenticator clock"}, status=400)
     profile.totp_confirmed_at = now()
     profile.save(update_fields=["totp_confirmed_at"])
+    request.session.pop(_TOTP_ENROLL_GATE, None)
     return Response({"enrolled": True})
 
 
