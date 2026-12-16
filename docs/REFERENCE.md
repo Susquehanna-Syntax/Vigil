@@ -83,7 +83,7 @@ USE_SQLITE=true .venv/bin/python manage.py runserver
 cp .env.example .env
 ```
 
-**1. Generate a signing key seed** (32-byte Ed25519 seed, base64-encoded — required, every checkin signs with it):
+**1. Generate a signing key seed** (32-byte Ed25519 seed, base64-encoded — required, every checkin signs with it). The post-quantum half of the fleet's signatures (ML-DSA-65, agents that advertise `signed_pq`) is *derived* from this one seed, so there is no second secret to generate and rotating it rotates both: see [docs/wire-protocol.md](wire-protocol.md) section 4.
 
 ```bash
 python3 -c "import os, base64; print(base64.b64encode(os.urandom(32)).decode())"
@@ -177,6 +177,12 @@ disk as the database is a copy, not a backup.
 | `POSTGRES_PASSWORD` | `vigil` | PostgreSQL password |
 | `POSTGRES_HOST` | `db` in compose, `localhost` otherwise | PostgreSQL host. The compose file sets this itself — editing it in `.env` changes nothing |
 | `CELERY_BROKER_URL` | `redis://redis:6379/0` in compose | Redis URL. The compose file sets this itself — editing it in `.env` changes nothing |
+| `VIGIL_IMAGE_FETCH_SOFT_TIME_LIMIT_SECONDS` | `14400` (4 h) | When a Celery worker is asked politely to stop an ISO download. The fetcher turns it into a failed image; `0` disables the limit |
+| `VIGIL_IMAGE_FETCH_TIME_LIMIT_SECONDS` | soft + 3600 | Hard kill for the same download. A worker SIGKILLed here reports nothing — the stall sweep is what fails the row |
+| `VIGIL_IMAGE_IMPORT_SOFT_TIME_LIMIT_SECONDS` | `21600` (6 h) | Same pair for ISO extraction, which is disk-bound rather than network-bound |
+| `VIGIL_IMAGE_IMPORT_TIME_LIMIT_SECONDS` | soft + 3600 | Hard kill for the import |
+| `VIGIL_IMAGE_STALL_TIMEOUT_SECONDS` | `86400` (24 h) | How long the current download or import attempt may run before `reprovision.sweep_image_stalls` fails it. Raise it above both time limits, or a slow-but-live fetch is failed underneath its worker |
+| `VIGIL_CELERY_VISIBILITY_TIMEOUT_SECONDS` | longest hard limit + 3600 | Redis re-delivers an unacked task after this. The image tasks ack only when they finish, so below the longest hard limit one ISO would be downloaded twice at once. Tasks a crashed worker had prefetched also wait this long |
 | `VIGIL_SIGNING_KEY_SEED` | _(empty)_ | Base64 Ed25519 seed — required for task deployment |
 | `VIGIL_TIMEZONE` | `UTC` | IANA timezone for schedule window evaluation (e.g. `America/New_York`) |
 | `VIGIL_METRIC_RETENTION_DAYS` | `30` | Days of raw metric history to keep |
@@ -194,6 +200,55 @@ disk as the database is a copy, not a backup.
 | `VIGIL_PUBLIC_URL` | — | External URL for remote access; its host/origin are auto-added to `ALLOWED_HOSTS`/`CSRF_TRUSTED_ORIGINS` |
 | `VIGIL_TRUST_PROXY` | `false` | Trust `X-Forwarded-Proto`/`Host` from a TLS-terminating proxy/tunnel |
 | `TUNNEL_TOKEN` | — | Cloudflare Tunnel token for `docker compose --profile tunnel up` |
+| `VIGIL_DB_CONN_MAX_AGE` | `60` | Seconds a PostgreSQL connection is pooled and reused instead of opened per request. Health-checked before reuse, so a stale connection after a Postgres restart is replaced, not surfaced as a 500. `0` restores per-request connections. Above `600` Vigil logs a startup warning — see **Database connections** below |
+
+---
+
+## Database connections
+
+By default Vigil **reuses** each PostgreSQL connection for 60 seconds rather than
+opening and closing one on every request (a TCP+auth round trip per request, plus
+one per Celery task). Django holds up to `CONN_MAX_AGE` per worker; `CONN_HEALTH_CHECKS`
+pings a connection before it is handed out, so one that Postgres closed during a
+restart is transparently replaced instead of failing the request with a 500. SQLite
+(local dev) is unaffected — it has no pool to size.
+
+The lifetime is `VIGIL_DB_CONN_MAX_AGE` (seconds, default `60`; `0` disables
+pooling). A non-integer value crashes at startup rather than silently falling back,
+and anything above `600` logs a warning: a connection that old can hide a
+PostgreSQL failover for its whole lifetime.
+
+### Sizing against `max_connections`
+
+Postgres enforces a hard `max_connections` (the shipped image uses the upstream
+default of **100**, of which 3 are reserved for superusers). Persistent connections
+are held between requests, so the number of concurrent clients — not peak request
+rate — decides how many you need. Estimate steady connections as:
+
+```
+connections ≈ web gunicorn workers + celery-worker concurrency + celery-beat + link + 2
+```
+
+| Client | Default | Why |
+|---|---|---|
+| `web` | **3** | `--workers 3` in `server/Dockerfile` |
+| `celery-worker` | **as configured** | prefork concurrency; the shipped `celery worker` command sets none, so it defaults to the host's CPU count. Add `--concurrency N` (or `CELERY_WORKER_CONCURRENCY`) to pin it |
+| `celery-beat` | **1** | the scheduler, one process |
+| `link` | **1** | `relay_link` |
+| reserve | **+2** | `migrate_once` / `close_open_sessions` and an admin `dbshell` |
+
+With the shipped defaults (worker concurrency left unset, so a typical 4–8 core
+host) this lands around 11–15 steady connections — comfortably inside 100. If you
+**raise gunicorn `--workers` or Celery concurrency, re-check the sum** against your
+`max_connections`: on a 32-core host an unset worker concurrency alone is 32, and
+several replicas add up fast. Raise Postgres `max_connections` (and its shared
+buffers) to match, or cap the clients.
+
+To confirm the real number under load, count what Vigil's database is holding:
+
+```sql
+SELECT count(*) FROM pg_stat_activity WHERE datname = 'vigil';
+```
 
 ---
 
@@ -205,6 +260,11 @@ your external URL and `VIGIL_TRUST_PROXY=true` when a proxy terminates TLS. The
 repo ships a `cloudflared` sidecar (`docker compose --profile tunnel up -d`) for
 Cloudflare Tunnel. Full recipes for **Cloudflare Tunnel**, **Tailscale**, and a
 generic **reverse proxy** are in [docs/REMOTE-ACCESS.md](REMOTE-ACCESS.md).
+
+That page also has a short **Post-quantum TLS** note: the hybrid key exchange
+(`X25519MLKEM768`) needs OpenSSL ≥ 3.5 on both ends, Cloudflare's tunnel already
+negotiates it for you, and nothing about Vigil's certificates or URLs changes
+either way.
 
 ---
 
@@ -908,6 +968,8 @@ The **Firewall** app (sidebar, between Vulns and Monitor) reads and edits a host
 ### Fetch-on-demand, not polled
 
 Unlike metrics, firewall state is not part of the regular checkin. Selecting a host dispatches `list_firewall_rules`; the snapshot lands with the host's *next* check-in, not immediately. **The first view of a host is an empty "Nothing read yet" state — that's normal, not a bug.** Press Refresh (or wait for the interval) and the tab fills in once the read completes. The same is true after any edit: the tab doesn't re-read automatically, so re-refresh to confirm a change landed.
+
+Refresh queues a task, so it needs `tasks:run` on that host — the check the deploy endpoints make — and answers 403 without it. Reading a stored snapshot stays open to anyone who can see the host.
 
 ### Three changes the tab refuses
 

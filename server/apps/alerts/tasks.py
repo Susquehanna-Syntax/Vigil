@@ -1,10 +1,11 @@
+import json
 import logging
 import operator as op
 from datetime import timedelta
+from uuid import UUID
 
 from celery import shared_task
 from django.conf import settings
-from django.db.models import Avg
 from django.utils.timezone import now
 
 from vigil import hooks, scoping
@@ -27,6 +28,8 @@ GROUP_MIN = 3
 from apps.hosts.models import Host
 from apps.instance.config import setting
 from apps.metrics.models import MetricPoint
+from apps.services.models import ServiceRequirement, ServiceWatchState
+from apps.services.requirements import requirement_hosts
 
 from .models import Alert, AlertRule, DeviceAlert
 from .notifications import dispatch_alert_notification, dispatch_offline_group
@@ -91,11 +94,22 @@ def _send_offline_notices(alerts, event) -> list:
 def _check_rule(rule, host, current_time):
     """Evaluate a single AlertRule against a host's recent metrics.
 
-    Returns (is_breaching, latest_value) tuple.
+    Returns (is_breaching, value, labels) tuple, where *value* and *labels*
+    describe the worst series in the window (`{}` when the metric is
+    unlabelled or there is no data).
+
+    The agent reports one series per label set — `disk/usage_percent` once per
+    mount, `cpu/usage_percent` once per core. Averaging or taking "the latest
+    point" across all of them hid a full `/` behind a quiet `/boot`, and made
+    the result depend on which mount the agent happened to write last, so each
+    label set is evaluated on its own and the worst one decides.
+
+    A host-level CPU rule means total CPU and not one busy core, so when the
+    window carries a `{"core": "total"}` series that is the only one evaluated.
     """
     compare = OPERATOR_MAP.get(rule.operator)
     if compare is None:
-        return False, None
+        return False, None, {}
 
     # Look back over the rule's duration window (minimum 60s for a meaningful sample)
     window = max(rule.duration_seconds, 60)
@@ -108,21 +122,67 @@ def _check_rule(rule, host, current_time):
         time__gte=since,
     ).order_by("-time")
 
-    if not points.exists():
-        return False, None
+    groups: dict[str, list] = {}
+    for labels, value in points.values_list("labels", "value"):
+        # The group key is the whole label set — what the agent sent per mount
+        # or core. `mount` alone would split one mount's points when device and
+        # fstype vary between check-ins.
+        series_labels = labels or {}
+        groups.setdefault(json.dumps(series_labels, sort_keys=True), []).append(
+            (series_labels, value)
+        )
+    if not groups:
+        return False, None, {}
 
-    latest_value = points.first().value
+    total_key = json.dumps({"core": "total"}, sort_keys=True)
+    if total_key in groups:
+        groups = {total_key: groups[total_key]}
 
-    if rule.duration_seconds == 0:
-        # Instantaneous check — just the latest point
-        return compare(latest_value, rule.threshold), latest_value
+    values = []
+    for series in groups.values():
+        labels, latest = series[0]
+        if rule.duration_seconds == 0:
+            # Instantaneous check — the series' newest point on its own.
+            value = latest
+        else:
+            # Sustained check — that series' average; never a blend of two mounts.
+            value = sum(point for _, point in series) / len(series)
+        values.append((labels, value))
 
-    # Sustained check — average over the duration window must breach
-    avg = points.aggregate(avg=Avg("value"))["avg"]
-    if avg is None:
-        return False, None
+    breaching = [
+        (labels, value) for labels, value in values if compare(value, rule.threshold)
+    ]
+    worst_labels, worst_value = _worst_series(rule.operator, breaching, values)
+    return bool(breaching), worst_value, worst_labels
 
-    return compare(avg, rule.threshold), latest_value
+
+def _worst_series(operator, breaching, values):
+    """Pick the series whose value the alert reports: the max for `gt`/`gte`,
+    the min for `lt`/`lte`, and for any other operator the first breaching one
+    (or the latest series when none breach)."""
+    if operator not in ("gt", "gte", "lt", "lte"):
+        if breaching:
+            return breaching[0]
+        return values[0] if values else ({}, None)
+    pool = breaching or values
+    if not pool:
+        return {}, None
+    if operator in ("lt", "lte"):
+        return min(pool, key=lambda item: item[1])
+    return max(pool, key=lambda item: item[1])
+
+
+def _series_text(labels):
+    """Name the breaching series: ` on /` for a mount, `(core=total)` otherwise."""
+    if not labels:
+        return ""
+    if "mount" in labels:
+        return f" on {labels['mount']}"
+    return (
+        " ("
+        + ", ".join(f"{key}={value}" for key, value in sorted(labels.items()))
+        + ")"
+    )
 
 
 @shared_task(name="alerts.evaluate_alert_rules")
@@ -165,7 +225,7 @@ def _evaluate_alert_rules():
 
     for rule in rules:
         for host in online_hosts:
-            is_breaching, latest_value = _check_rule(rule, host, current_time)
+            is_breaching, value, labels = _check_rule(rule, host, current_time)
 
             # Check for existing firing/acknowledged alert for this rule+host
             existing = Alert.objects.filter(
@@ -176,8 +236,8 @@ def _evaluate_alert_rules():
 
             if is_breaching and not existing:
                 message = (f"{rule.name}: {rule.category}/{rule.metric} is "
-                           f"{latest_value:.2f} (threshold: {rule.operator} "
-                           f"{rule.threshold})")
+                           f"{value:.2f}{_series_text(labels)} (threshold: "
+                           f"{rule.operator} {rule.threshold})")
 
                 # Flap suppression. The `existing` check above only stops two
                 # simultaneous FIRING alerts; it does nothing about the cycle
@@ -200,7 +260,7 @@ def _evaluate_alert_rules():
                 if recent is not None:
                     recent.state = Alert.State.FIRING
                     recent.resolved_at = None
-                    recent.metric_value = latest_value
+                    recent.metric_value = value
                     recent.message = message
                     recent.flap_count = (recent.flap_count or 0) + 1
                     recent.save(update_fields=["state", "resolved_at",
@@ -223,10 +283,10 @@ def _evaluate_alert_rules():
                     state=Alert.State.FIRING,
                     severity=rule.severity,
                     message=message,
-                    metric_value=latest_value,
+                    metric_value=value,
                 )
                 fired += 1
-                logger.info("Alert fired: %s on %s (value=%.2f)", rule.name, host.hostname, latest_value)
+                logger.info("Alert fired: %s on %s (value=%.2f)", rule.name, host.hostname, value)
                 dispatch_alert_notification(alert, event="firing")
 
             elif not is_breaching and existing and existing.state == Alert.State.FIRING:
@@ -239,6 +299,166 @@ def _evaluate_alert_rules():
                 dispatch_alert_notification(existing, event="resolved")
 
     return f"Evaluated {rules.count()} rules × {online_hosts.count()} hosts: {fired} fired, {resolved} resolved"
+
+
+def _service_alert_source_key(req_id, host_id) -> str:
+    """The alert's dedup key: one problem, this requirement on this host.
+
+    ``service:`` plus two UUIDs runs past ``Alert.source_key``, and an over-long
+    key is rejected on insert, so the page never lands. Cap to the column: the
+    requirement id sits inside the prefix and the host is a separate query
+    filter, so the tail that falls off never merges two distinct episodes.
+    """
+    key = f"service:{req_id}:{host_id}"
+    return key[:Alert._meta.get_field("source_key").max_length]
+
+
+def _alerted_requirement(alert):
+    """The requirement id a service alert's key names, or None when the key is
+    not one of ours. A task's raise_alert step picks its own key, and that may
+    start with ``service:`` too."""
+    try:
+        req_id = UUID(alert.source_key.split(":")[1])
+    except (IndexError, ValueError):
+        return None
+    ours = alert.source_key == _service_alert_source_key(req_id, alert.host_id)
+    return req_id if ours else None
+
+
+def _close_unwatched_service_alerts(current_time) -> int:
+    """Resolve open service alerts nothing will look at again: the requirement
+    was deleted or turned off, or its tags or site no longer cover the host. A
+    host that is only offline or in maintenance keeps its alert."""
+    closed = 0
+    covered: dict[UUID, set] = {}
+    open_alerts = Alert.objects.filter(
+        rule__isnull=True, source_key__startswith="service:",
+        state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+    ).select_related("host")
+    for alert in open_alerts:
+        req_id = _alerted_requirement(alert)
+        if req_id is None:
+            continue
+        if req_id not in covered:
+            req = ServiceRequirement.objects.filter(pk=req_id, enabled=True).first()
+            covered[req_id] = set(requirement_hosts(req).values_list("pk", flat=True)) if req else set()
+        if alert.host_id in covered[req_id]:
+            continue
+        alert.state = Alert.State.RESOLVED
+        alert.resolved_at = current_time
+        alert.save(update_fields=["state", "resolved_at"])
+        closed += 1
+        logger.info("Service alert closed, no longer watched: %s", alert.message)
+        dispatch_alert_notification(alert, event="resolved")
+    return closed
+
+
+def _open_service_alert(req, host):
+    return Alert.objects.filter(
+        host=host,
+        source_key=_service_alert_source_key(req.id, host.id),
+        state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+    ).first()
+
+
+@shared_task(name="alerts.evaluate_service_requirements")
+@scoping.system_job(reason="background job: service requirements are evaluated for every site's hosts")
+def evaluate_service_requirements():
+    """Periodic task (#101): page when a required service is not running.
+
+    Not a rule — it has no metric threshold, only "the agent last said this
+    service was down, and it has been down past the grace period". Serialized
+    against itself like the rule evaluator, and it only ever trusts a fresh
+    ``service/running`` point: no point is unknown, not "stopped", so a host
+    that stopped phoning home (or never had the feature) never pages from here.
+    """
+    with advisory_lock("alerts.evaluate_service_requirements") as acquired:
+        if not acquired:
+            return "alerts.evaluate_service_requirements already running — skipped"
+        return _evaluate_service_requirements()
+
+
+def _evaluate_service_requirements():
+    from .maintenance import hosts_in_maintenance
+
+    current_time = now()
+    fired = 0
+    resolved = _close_unwatched_service_alerts(current_time)
+    judged = []  # state rows of the pairs this pass could look at
+
+    for req in ServiceRequirement.objects.filter(enabled=True):
+        hosts = (requirement_hosts(req)
+                 .filter(status=Host.Status.ONLINE)
+                 .filter(_not_in_maintenance()))
+        skip = hosts_in_maintenance(hosts)
+        if skip:
+            hosts = hosts.exclude(pk__in=skip)
+        # Only a host whose agent can report service state can be judged from it.
+        hosts = [h for h in hosts if "service_watch" in (h.agent_features or [])]
+        if not hosts:
+            continue
+
+        judged.extend(ServiceWatchState.objects.filter(
+            requirement=req, host__in=hosts).values_list("pk", flat=True))
+
+        # Read back at least the lookback window, so a point exactly grace old
+        # is still the latest answer rather than "no data".
+        since = current_time - timedelta(seconds=max(req.grace_seconds, 120))
+
+        for host in hosts:
+            latest = MetricPoint.objects.filter(
+                host=host, category="service", metric="running",
+                labels__name=req.name, time__gte=since,
+            ).order_by("-time").first()
+            if latest is None:
+                continue  # unknown — a silent agent must not look "not running"
+
+            state, _created = ServiceWatchState.objects.get_or_create(
+                requirement=req, host=host)
+
+            if latest.value == 0:
+                if state.down_since is None:
+                    state.down_since = current_time
+                    state.save(update_fields=["down_since"])
+                down_for = (current_time - state.down_since).total_seconds()
+                # First seen down: record it, but hold the page until the grace
+                # period has passed. Already-open means already paged — do not
+                # page again while the same episode lasts.
+                if down_for >= req.grace_seconds and _open_service_alert(req, host) is None:
+                    alert = Alert.objects.create(
+                        host=host,
+                        rule=None,
+                        state=Alert.State.FIRING,
+                        severity=req.severity,
+                        metric_value=latest.value,
+                        message=f"Service {req.name} is not running on {host.hostname}",
+                        source_key=_service_alert_source_key(req.id, host.id),
+                    )
+                    fired += 1
+                    logger.info("Service alert fired: %s on %s (down %.0fs)",
+                                req.name, host.hostname, down_for)
+                    dispatch_alert_notification(alert, event="firing")
+            else:
+                # Running again: clear the down clock and close any open alert.
+                if state.down_since is not None:
+                    state.down_since = None
+                    state.save(update_fields=["down_since"])
+                open_alert = _open_service_alert(req, host)
+                if open_alert is not None:
+                    open_alert.state = Alert.State.RESOLVED
+                    open_alert.resolved_at = current_time
+                    open_alert.save(update_fields=["state", "resolved_at"])
+                    resolved += 1
+                    logger.info("Service alert resolved: %s on %s", req.name, host.hostname)
+                    dispatch_alert_notification(open_alert, event="resolved")
+
+    # A pair nobody could look at (host offline or in maintenance, requirement
+    # off) starts its grace period over when it comes back.
+    ServiceWatchState.objects.filter(
+        down_since__isnull=False, down_since__lt=current_time,
+    ).exclude(pk__in=judged).update(down_since=None)
+
+    return f"Evaluated service requirements: {fired} fired, {resolved} resolved"
 
 
 @shared_task(name="alerts.evaluate_device_alerts")
@@ -726,6 +946,88 @@ def _check_outdated_agents():
             dispatch_alert_notification(existing, event="resolved")
 
     return f"Agent version check: {fired} fired, {resolved} resolved"
+
+
+#: How the below-window alert finds its own rows again — the dedupe key of the
+#: rule below, and what distinguishes it from every other ad-hoc alert.
+AGENT_WINDOW_ALERT_PREFIX = "Agent below supported window:"
+
+
+@shared_task(name="alerts.check_agent_window")
+@scoping.system_job(reason="background job: the agent support window is checked for every site's hosts")
+def check_agent_window():
+    """Fire an alert for any host whose agent sits below the supported window."""
+    with advisory_lock("alerts.check_agent_window") as acquired:
+        if not acquired:
+            return "alerts.check_agent_window already running — skipped"
+        return _check_agent_window()
+
+
+def _check_agent_window():
+    """One open alert per below-window host, resolved when it is inside again.
+
+    The window (issue #67) is a support policy, not a capability: a flagged
+    agent keeps working, so this rule says nothing about the tasks it runs —
+    that is what the "Agent outdated" version-drift check and the task gates
+    are for. A host whose reported version cannot be read is *not* alerted here
+    even though `agent_supported()` calls it unsupported: a message naming no
+    build to upgrade to is one nobody can act on, so the UI carries that case as
+    "version unknown" instead.
+    """
+    from apps.hosts.versions import agent_supported
+
+    minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or ""
+    if not minimum:
+        return "VIGIL_AGENT_MIN_SUPPORTED not set, skipping"
+
+    fired = resolved = 0
+    # Approved hosts only: a pending or rejected enrolment is not in the fleet.
+    for host in Host.objects.filter(status__in=[Host.Status.ONLINE, Host.Status.OFFLINE]):
+        # `_version_key` is what the neighbouring rule uses and what its tests
+        # call a hostile string "unknown": int() refuses "2026.²" even though
+        # str.isdigit() accepts it. An unreadable version is not a *below-window*
+        # one — there is no build to name as the upgrade — so it alerts nobody and
+        # must not stop the sweep for the hosts behind it in the loop.
+        reported = _version_key(host.agent_version)
+        if reported is None:
+            continue
+        below_window = not agent_supported(host.agent_version, minimum)
+        existing = Alert.objects.filter(
+            host=host,
+            rule=None,
+            state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+            message__startswith=AGENT_WINDOW_ALERT_PREFIX,
+        ).first()
+
+        if below_window and not existing:
+            alert = Alert.objects.create(
+                host=host,
+                rule=None,
+                state=Alert.State.FIRING,
+                severity="warning",
+                message=f"{AGENT_WINDOW_ALERT_PREFIX} {host.hostname} is running "
+                        f"v{host.agent_version}; this server supports v{minimum} "
+                        f"and newer",
+                metric_value=None,
+                fix_context={"host_id": str(host.id), "hostname": host.hostname},
+            )
+            fired += 1
+            logger.info("Agent window alert fired: %s (v%s < v%s)",
+                        host.hostname, host.agent_version, minimum)
+            # Same as every other rule here: the channels hear about it too.
+            dispatch_alert_notification(alert, event="firing")
+
+        elif not below_window and existing:
+            # Resolve both FIRING and ACKNOWLEDGED alerts — an ack is "I see
+            # this," not "leave it open forever."
+            existing.state = Alert.State.RESOLVED
+            existing.resolved_at = now()
+            existing.save(update_fields=["state", "resolved_at"])
+            resolved += 1
+            logger.info("Agent window alert resolved: %s", host.hostname)
+            dispatch_alert_notification(existing, event="resolved")
+
+    return f"Agent support window check: {fired} fired, {resolved} resolved"
 
 
 @shared_task(name="alerts.prune_old_alerts")

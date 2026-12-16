@@ -6,6 +6,10 @@ pre-phase-04 agent would ignore ``relevant:`` and run the fix on every host
 it is told to).
 """
 
+import os
+import shutil
+import sys
+
 # signed_v2 (SEC-4): the server signs when it sent a task and to which agent,
 # and this agent refuses any task that is not signed that way.
 # stack_source (2026.14.1): stack_deploy places a Git stack's source folder
@@ -20,5 +24,54 @@ it is told to).
 # back if none does, and reports the outcome as ``agent_update``.
 # device_checks (S9): this agent runs the signed device checks it is handed
 # when its own agent.yml says ``poller: true``, and reports ``check_results``.
+# wol_sender (2027.1 wol.1a): this agent can send a Wake-on-LAN magic packet to
+# a peer on its subnet when asked (the ``wake_on_lan`` action), so the server
+# offers "Wake" for offline hosts that share one of its subnets.
+# device_lock / device_wipe_windows (2027.1, lock.1a): this agent knows the
+# lost-device actions — lock/unlock anywhere, and the Windows-only MDM wipe.
+# Whether it *will* run one is its own allow_device_lock / allow_device_wipe
+# business, reported beside allow_reprovision; the feature only says it
+# understands being asked at all.
+# recovery_escrow (esc.1a): this agent knows the recovery_keys_collect action
+# and will run it on hosts whose agent.yml says ``allow_recovery_escrow: true``
+# — the feature only says it understands being asked, never that it will.
+# service_watch (#101): the server may push a list of service names in the
+# check-in response; this agent reports each one's state as a ``service/running``
+# point. An agent without it is simply never sent the list. The state comes from
+# systemd, Windows' service manager or launchd, so a host with none of them
+# leaves it out (see ``supported``).
+# security_posture (2027.1.0): this agent reports antivirus, disk encryption
+# and local administrator membership as ``security_posture`` on its check-in.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
-            "remote_sessions", "stack_build", "update_guard", "device_checks")
+            "remote_sessions", "stack_build", "update_guard", "device_checks",
+            "wol_sender",
+            "device_lock", "device_wipe_windows",
+            "recovery_escrow",
+            "service_watch", "security_posture")
+
+
+def _systemd_running() -> bool:
+    """The test sd_booted(3) documents: is systemd this host's init?"""
+    return os.path.isdir("/run/systemd/system") and shutil.which("systemctl") is not None
+
+
+def advertised() -> tuple[str, ...]:
+    """What to send in a check-in's ``features``: FEATURES, adjusted for what
+    this host can really do.
+
+    ``service_watch`` is left out where there is no service manager we can ask.
+    The server shows a host as watched on this word, so such a host must not
+    look watched and never report.
+
+    ``signed_pq`` (pq.2) is added when this ``cryptography`` can check an
+    ML-DSA-65 signature. An agent that advertised it and could not verify would
+    have tasks signed for a language it cannot read; one that cannot advertise
+    it keeps getting Ed25519-only signatures, exactly as before."""
+    from . import verify
+
+    names = FEATURES
+    if not (sys.platform in ("win32", "darwin") or _systemd_running()):
+        names = tuple(name for name in names if name != "service_watch")
+    if verify.pq_available():
+        names += ("signed_pq",)
+    return names

@@ -14,21 +14,23 @@ from vigil import scoping
 from .models import Host
 
 
-def replacement_candidate(pending):
+def replacement_candidate(pending, lock=False):
     """The already-approved record for the same physical machine, or None.
 
     Matches on machine_id only: it is never empty-matched (a host whose platform
     gave no fingerprint must not collide with every other such host), never the
     pending row itself, and only against a record an admin already approved
     (online/offline) — a second *pending* row is a duplicate to clear, not a
-    record to adopt.
+    record to adopt. *lock* holds the row until the transaction ends.
     """
     if not pending.machine_id:
         return None
+    rows = Host.objects.unscoped(
+        reason="re-enrolment: the same machine is matched across every site")
+    if lock:
+        rows = rows.select_for_update(of=("self",))
     return (
-        Host.objects.unscoped(
-            reason="re-enrolment: the same machine is matched across every site",
-        ).filter(
+        rows.filter(
             machine_id=pending.machine_id,
             status__in=[Host.Status.ONLINE, Host.Status.OFFLINE],
         )
@@ -71,6 +73,15 @@ def adopt_enrolment(pending, existing):
             "agent_version": pending.agent_version,
             "last_checkin": pending.last_checkin,
             "mode": pending.mode,
+            # The per-agent key travels with the credentials it authenticates
+            # (issue #66): the machine that re-enrolled is the machine whose
+            # signatures will count. No key on the new row means no key here —
+            # keeping a stale one would point every future signature at an
+            # identity nobody on this machine holds.
+            "agent_pubkey": pending.agent_pubkey,
+            "agent_key_id": pending.agent_key_id,
+            "agent_key_registered_at": pending.agent_key_registered_at,
+            "agent_key_enrol_open": pending.agent_key_enrol_open,
         }
 
         # Reassign history onto the surviving record before the pending row
@@ -94,6 +105,10 @@ def adopt_enrolment(pending, existing):
         existing.agent_version = incoming["agent_version"]
         existing.last_checkin = incoming["last_checkin"]
         existing.mode = incoming["mode"]
+        existing.agent_pubkey = incoming["agent_pubkey"]
+        existing.agent_key_id = incoming["agent_key_id"]
+        existing.agent_key_registered_at = incoming["agent_key_registered_at"]
+        existing.agent_key_enrol_open = incoming["agent_key_enrol_open"]
         existing.status = Host.Status.ONLINE
         existing.save()
 

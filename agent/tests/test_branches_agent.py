@@ -19,6 +19,7 @@ import tests._safety_net  # noqa: F401 — the guard, even when this file is run
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vigil_agent import __main__ as agent_main
+from vigil_agent import verify
 from vigil_agent import client, executor, features
 from vigil_agent.config import AgentConfig
 
@@ -313,15 +314,16 @@ class BranchFeaturesTests(unittest.TestCase):
 
     def test_features_include_branches(self):
         self.assertIn("branches", features.FEATURES)
-        self.assertEqual(features.FEATURES, ("relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks"))
+        self.assertEqual(features.FEATURES, ("relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks", "wol_sender", "device_lock", "device_wipe_windows", "recovery_escrow", "service_watch", "security_posture"))
 
     def test_checkin_sends_branches(self):
         resp = MagicMock()
         resp.json.return_value = {"status": "online", "tasks": []}
-        with patch.object(client.requests, "post", return_value=resp) as post:
+        with patch.object(client.requests, "post", return_value=resp) as post, \
+             patch("vigil_agent.features._systemd_running", return_value=True):
             client.checkin(self.config, {})
         payload = post.call_args.kwargs["json"]
-        self.assertEqual(payload["features"], ["relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks"])
+        self.assertEqual(payload["features"], ["relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks", "wol_sender", "device_lock", "device_wipe_windows", "recovery_escrow", "service_watch", "security_posture"] + (["signed_pq"] if verify.pq_available() else []))
 
 
 if __name__ == "__main__":

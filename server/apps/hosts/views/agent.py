@@ -10,7 +10,25 @@ from ..api_schema import (HostsCheckinBodySerializer, HostsCheckinSerializer,
                           HostsTransportAckBodySerializer, HostsTransportAckSerializer)
 from ..device_checks import signed_check_list, store_check_results
 from ..discovery import signed_scan, store_scan_result
+from ..hostnames import is_valid_hostname
+from ..versions import agent_supported
 from ._common import *  # noqa: F401,F403
+
+
+def _agent_support(agent_version: str) -> dict:
+    """The supported-agent window this server declares, and where the agent
+    reporting ``agent_version`` sits in it (issue #67).
+
+    Keyed to each check-in because an agent may be mid-self-update: what it
+    runs is whatever its latest report said. Below the minimum an agent is
+    flagged; nothing here refuses a task — see docs/wire-protocol.md.
+    """
+    from django.conf import settings
+
+    minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or ""
+    current = getattr(settings, "VIGIL_AGENT_VERSION", "") or ""
+    return {"minimum": minimum, "current": current,
+            "supported": agent_supported(agent_version, minimum)}
 
 
 #: The outcomes an agent may report for a self-update (agent update_guard).
@@ -40,6 +58,24 @@ AGENT_UPDATE_REPORT_WINDOW = timedelta(hours=24)
 
 #: The prefix of the alert a rolled-back update raises; also how the alert is found again.
 AGENT_UPDATE_ROLLBACK_ALERT = "Agent update rolled back:"
+
+
+def _register_agent_key(request, existing):
+    """This register's Ed25519 key (issue #66), as (base64, id) or None.
+
+    Nothing enforces a key in this phase; the server stores what arrives. A host
+    that already has one on file keeps it: re-registering with a different key is
+    refused rather than silently moving every future signature to another
+    identity. Returns (key, None) or (None, error Response).
+    """
+    incoming = host_agent_key(request.data.get("public_key"))
+    if incoming and existing and existing.agent_pubkey \
+            and incoming[0] != existing.agent_pubkey:
+        return None, Response(
+            {"error": "agent key already registered; rotate with a signed request"},
+            status=409,
+        )
+    return incoming, None
 
 
 def _record_agent_update_outcome(host, outcome: dict) -> None:
@@ -102,15 +138,60 @@ def _record_agent_update_outcome(host, outcome: dict) -> None:
         ).update(state=_Alert.State.RESOLVED, resolved_at=now())
 
 
+def _resolve_enrollment_key(raw: str):
+    """The live EnrollmentKey for a presented plaintext key, else None.
+
+    Shape, hash lookup and liveness in one go: every miss answers the same
+    403 at the caller, so the response never says which part failed.
+    """
+    import hashlib
+
+    from apps.agentprofiles.models import EnrollmentKey
+    from ..models import TOKEN_RE
+
+    if not raw or not TOKEN_RE.match(raw):
+        return None
+    key = EnrollmentKey.objects.filter(
+        token_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest()).first()
+    if key is None or key.revoked_at is not None:
+        return None
+    if key.expires_at is not None and key.expires_at <= now():
+        return None
+    return key
+
+
+def _claim_enrollment_key(key) -> bool:
+    """Consume one use of the key; False when the row no longer allows it.
+
+    A fleet installs in parallel, so the claim is a conditional UPDATE and
+    its rowcount is the lock: two hosts can never share the last use of a
+    capped key, the same way EnrollConfig claims its one-time token.
+    """
+    from django.db.models import F, Q
+
+    from apps.agentprofiles.models import EnrollmentKey
+
+    return EnrollmentKey.objects.filter(
+        pk=key.pk, revoked_at__isnull=True,
+    ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now())).filter(
+        Q(max_uses__isnull=True) | Q(uses__lt=F("max_uses")),
+    ).update(uses=F("uses") + 1) == 1
+
+
 @scoping.system_view(reason="agent enrolment: a new host registers with no user")
 @extend_schema(request=HostsRegisterSerializer, responses={
     201: HostsRegisterResponseSerializer, 200: HostsRegisterResponseSerializer,
-    400: HostsErrorSerializer})
+    400: HostsErrorSerializer, 403: HostsErrorSerializer})
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([_RegisterRateThrottle])
 def register(request):
-    """Register a new agent. Creates a pending Host awaiting admin approval."""
+    """Register a new agent. Creates a pending Host awaiting admin approval.
+
+    ``enroll_key`` (issue #99) is optional and additive: an old agent sends
+    nothing and behaves exactly as before. A live key claims one use and, if
+    it is an auto-approve key, the host skips the queue.
+    """
     token = request.data.get("agent_token", "").strip()
     hostname = request.data.get("hostname", "").strip()
 
@@ -122,6 +203,13 @@ def register(request):
     if len(token) > _MAX_TOKEN_LEN or len(hostname) > _MAX_HOSTNAME_LEN:
         return Response(
             {"error": "Field value too long"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if not is_valid_hostname(hostname):
+        # The name is written into installer answer files and .rdp files, so
+        # a newline here is a new instruction in the next rebuild's kickstart.
+        return Response(
+            {"error": "hostname is not a valid host name"},
             status=status.HTTP_400_BAD_REQUEST,
         )
     from ..models import TOKEN_RE
@@ -161,8 +249,14 @@ def register(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    # Idempotent: if the token already exists, return current status
+    # Idempotent: if the token already exists, return current status. The
+    # agent's own Ed25519 key (issue #66) is checked against what is on file
+    # before anything is written: a request that cannot be honoured changes
+    # nothing. Nothing enforces a key in this phase — the server only stores.
     existing = Host.objects.by_token(token).first()
+    incoming_key, key_error = _register_agent_key(request, existing)
+    if key_error is not None:
+        return key_error
     if existing:
         # An agent upgraded into this release backfills its own row on next
         # start; a changed machine_id means this token now belongs to another
@@ -175,6 +269,22 @@ def register(request):
             status=status.HTTP_200_OK,
         )
 
+    # Only a new host needs its key. An agent registers on every start with
+    # whatever agent.yml holds, so the hosts a key enrolled returned above
+    # and keep working after the key is revoked or runs out.
+    enroll_key_raw = str(request.data.get("enroll_key") or "").strip()
+    enrollment_key = None
+    if enroll_key_raw:
+        enrollment_key = _resolve_enrollment_key(enroll_key_raw)
+        if enrollment_key is None:
+            return Response({"error": "enrollment key is not valid"},
+                            status=status.HTTP_403_FORBIDDEN)
+
+    # If the claim loses a race, nothing was created.
+    if enrollment_key is not None and not _claim_enrollment_key(enrollment_key):
+        return Response({"error": "enrollment key is not valid"},
+                        status=status.HTTP_403_FORBIDDEN)
+
     seed_tags = _normalize_tags(_namespace_agent_tags(request.data.get("tags")))
 
     host = Host.objects.create(
@@ -186,7 +296,30 @@ def register(request):
         machine_id=machine_id,
         status=Host.Status.PENDING,
         tags=seed_tags,
+        # A host that enrols with a key has had one since its first boot, so
+        # the check-in window is already shut behind it. One that arrives with
+        # no key leaves the window open for the upgraded agent to walk through.
+        agent_pubkey=incoming_key[0] if incoming_key else "",
+        agent_key_id=incoming_key[1] if incoming_key else "",
+        agent_key_registered_at=now() if incoming_key else None,
+        agent_key_enrol_open=incoming_key is None,
     )
+
+    if enrollment_key is not None:
+        # The key's site lands the host there only with the sites feature
+        # licensed; on Community the row stays unassigned and carries the
+        # key's name as a provenance tag instead.
+        from vigil.licensing import has_feature
+        if enrollment_key.site_id and has_feature("sites"):
+            scoping.place(host, enrollment_key.site_id)
+        else:
+            host.tags = _normalize_tags(host.tags + [f"key:{enrollment_key.name}"])
+            host.save(update_fields=["tags"])
+        if enrollment_key.auto_approve:
+            # Fleet installs skip the queue, but not the approve path.
+            from .hosts import _approve_host
+            host, _ = _approve_host(request, host, approved_by=None)
+
     return Response(
         {"id": str(host.id), "status": host.status},
         status=status.HTTP_201_CREATED,
@@ -214,6 +347,11 @@ def checkin(request):
 
     data = request.data
 
+    # The agent's Ed25519 key (issue #66): a first key may be enrolled here,
+    # once, and only while this host's window is open. Nothing enforces a
+    # signature in this phase.
+    enrol_agent_key(host, data)
+
     # Update host metadata from the payload
     host.last_checkin = now()
     host.last_relay_id = getattr(request, "vigil_relay_id", None)
@@ -223,8 +361,16 @@ def checkin(request):
     if remote_addr := request.META.get("REMOTE_ADDR"):
         host.ip_address = remote_addr
     for field in ("hostname", "os", "kernel"):
-        if val := data.get(field):
-            setattr(host, field, val)
+        if not (val := data.get(field)):
+            continue
+        # Rejected outright at registration; a check-in carrying a bad one
+        # (an agent predating the check) keeps the name already stored rather
+        # than adopting it.
+        if field == "hostname" and not is_valid_hostname(val):
+            logger.warning("Ignoring invalid hostname %r from host %s",
+                           val, host.pk)
+            continue
+        setattr(host, field, val)
     if val := str(data.get("machine_id") or "").strip()[:200]:
         host.machine_id = val
 
@@ -277,6 +423,13 @@ def checkin(request):
         host.agent_allow_remote_shell = data["allow_remote_shell"]
     if isinstance(data.get("allow_remote_desktop"), bool):
         host.agent_allow_remote_desktop = data["allow_remote_desktop"]
+    # lock.1b: the lost-device opt-ins, booleans only, same rule as above.
+    if isinstance(data.get("allow_device_lock"), bool):
+        host.agent_allow_device_lock = data["allow_device_lock"]
+    if isinstance(data.get("allow_device_wipe"), bool):
+        host.agent_allow_device_wipe = data["allow_device_wipe"]
+    if isinstance(data.get("allow_recovery_escrow"), bool):
+        host.agent_allow_recovery_escrow = data["allow_recovery_escrow"]
     # Absent means an agent too old to report it (or Windows) — keep what we knew.
     if isinstance(data.get("runs_as_root"), bool):
         host.agent_runs_as_root = data["runs_as_root"]
@@ -385,6 +538,22 @@ def checkin(request):
         inv.system_timezone = (inv_payload.get("system_timezone") or "")[:80]
         disks = inv_payload.get("disks") or []
         inv.disks = disks if isinstance(disks, list) else []
+        runtime = inv_payload.get("runtime")
+        if isinstance(runtime, dict):
+            # mig.2: the agent's runtime block lives in the inventory's
+            # free-form JSON rather than a new column. The wizard reads it
+            # back; an agent too old to send it simply leaves the last value.
+            persistent = runtime.get("data_dir_persistent")
+            custom = dict(inv.custom_columns or {})
+            custom["runtime"] = {
+                "container": bool(runtime.get("container")),
+                "data_dir_persistent": persistent if isinstance(persistent, bool) else None,
+            }
+            inv.custom_columns = custom
+        # WOL peer picking (2027.1 wol.1a): per-interface MAC/IPv4/prefix/
+        # broadcast. Absent on an old agent → empty, so a host never keeps
+        # rows for interfaces it no longer has.
+        inv.interfaces = _wol_interfaces(inv_payload.get("interfaces"))
         inv.save()
 
         # Auto-classified tags — sync os:/os_family:/pkg:/arch: values
@@ -411,6 +580,12 @@ def checkin(request):
         }
         host.windows_updates_at = now()
         host.save(update_fields=["windows_updates", "windows_updates_at"])
+    # Security posture (103.1): absent keeps the stored snapshot; a section
+    # that is present replaces its previous value. Merge rules live in the
+    # ingest module, which re-applies the caps to untrusted input.
+    if "security_posture" in data:
+        from apps.hosts.security_posture import ingest_security_posture
+        ingest_security_posture(host, data.get("security_posture"))
     engines = data.get("container_engines")
     if isinstance(engines, list):
         clean = []
@@ -564,6 +739,21 @@ def checkin(request):
                 continue
             eligible.append(task)
 
+    # host.agent_features already holds this body's list (ingest above), or the
+    # last one reported when the body has none.
+    body_features = set(host.agent_features or [])
+    # An agent that understands v2 gets a signature over the dispatch time and
+    # its own identity too (SEC-4), and refuses anything less. One that also
+    # understands ML-DSA gets a second signature over those very same bytes —
+    # hybrid, not replaceable.
+    signed_v2 = "signed_v2" in body_features
+    # The `{"pq", "sig"}` statement for this response — Ed25519 signs it, and
+    # deterministically, so computing it once per check-in is the whole cost. It
+    # is None whenever there is no PQ key to bind (an install with no signing
+    # seed), which is what keeps such a server's response unchanged.
+    binding = pq_key_statement() if "signed_pq" in body_features else None
+    signed_pq = bool(signed_v2 and binding is not None)
+
     tasks_payload = []
     if eligible:
         # Snapshot a single dispatch timestamp so every task in this checkin
@@ -571,10 +761,12 @@ def checkin(request):
         # the agent receives.
         dispatch_ts = now()
         dispatch_iso = dispatch_ts.isoformat()
-        # An agent that understands v2 gets a signature over the dispatch time
-        # and its own identity too (SEC-4), and refuses anything less.
-        signed_v2 = "signed_v2" in set(host.agent_features or [])
+        from apps.escrow.tasks import wire_params
+
         for task in eligible:
+            # A sealed credential opens only here, into the in-memory params
+            # that are signed and sent; the row keeps the sealed form.
+            task.params = wire_params(task, host)
             if signed_v2:
                 signature = sign_task_v2(task, dispatch_iso, host.token_fingerprint)
             else:
@@ -591,6 +783,8 @@ def checkin(request):
                     "nonce": task.nonce,
                     "signature": signature,
                     **({"sig_v": 2} if signed_v2 else {}),
+                    **({"sig_pq": sign_task_pq(task, dispatch_iso, host.token_fingerprint)}
+                       if signed_pq else {}),
                     "ttl_seconds": task.ttl_seconds,
                     # ``dispatched_at`` is what the agent uses for TTL — it
                     # represents when the signed payload went on the wire, so
@@ -610,26 +804,43 @@ def checkin(request):
     from apps.relays.models import signed_relay_list
 
     snapshot = SoftwareSnapshot.objects.filter(host=host).first()
+
+    # #101: the service names this host must report as ``service/running``
+    # points. Sent only to an agent that advertised the feature, so an old agent
+    # never sees a key it would ignore, and a host that drops the feature stops
+    # being watched. Absent otherwise rather than an empty list.
+    service_watch = None
+    if "service_watch" in (host.agent_features or []):
+        from apps.services.requirements import requirements_for_host
+        # The agent ignores a longer list whole, so the first 200 beat none.
+        service_watch = sorted({r.name for r in requirements_for_host(host)})[:200]
+
     return Response(
         {
             "status": "ok",
             "public_key": get_public_key_b64(),
             # While a rotation is under way: the next key, signed by the
             # active one, which the agent checks before it holds the key.
-            **({"key_rotation": statement} if (statement := rotation_statement()) else {}),
+            **({"key_rotation": statement}
+               if (statement := rotation_statement(include_pq=signed_pq)) else {}),
+            # The server's PQ key, bound to the Ed25519 key above by signature:
+            # only for an agent that asked, so no peer sees a field it cannot read.
+            **({"public_key_pq": binding} if signed_pq else {}),
             "tasks": tasks_payload,
             # Fallback connection points (QA-52), signed for this agent (QA-54b)
             # because a relay carries this response too: "relays" is the ordered
             # list, "direct" whether the dashboard itself still accepts agents,
             # and "relays_sig" what proves neither was written by the relay.
-            **signed_relay_list(host.token_fingerprint),
+            **signed_relay_list(host.token_fingerprint, signed_pq=signed_pq),
             # S9: the device checks this poller is handed, signed for this agent.
-            **(signed_check_list(host) if host.agent_poller else {}),
+            **(signed_check_list(host, signed_pq=signed_pq) if host.agent_poller else {}),
             # S9 06b: the discovery scan this poller is handed, signed for it.
-            **(signed_scan(host) if host.agent_poller else {}),
+            **(signed_scan(host, signed_pq=signed_pq) if host.agent_poller else {}),
             # The agent resends its software list when this differs from its
             # own digest. "" when the server holds nothing for this host.
             "software_digest": snapshot.digest if snapshot else "",
+            "agent_support": _agent_support(host.agent_version),
+            **({"service_watch": service_watch} if service_watch is not None else {}),
         }
     )
 

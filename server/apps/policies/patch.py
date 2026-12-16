@@ -83,10 +83,27 @@ def patch_steps(policy, at=None) -> list[dict]:
                 "when": ('agent.os == "windows" and '
                          "steps.windows_updates.result.reboot_required == True"),
                 "params": reboot})
+    # One package step for both Unix patchers. The when runs on the agent,
+    # where a Mac reports agent.os == "darwin"; "macos" is the name the
+    # product uses, and an agent that ever normalizes to it keeps matching.
+    # security_only is Linux-only — the agent logs and runs a full upgrade
+    # on brew hosts.
     steps.append({"id": "linux_updates", "type": "run_package_updates",
-                  "when": 'agent.os == "linux"',
+                  "when": 'agent.os in ("linux", "macos", "darwin")',
                   "params": {"security_only": policy.linux_updates == policy.LinuxUpdates.SECURITY}})
     return steps
+
+
+def linux_is_drift(policy) -> bool:
+    """Whether the policy's Linux setting is one drift can be reported against.
+
+    A pending Linux row carries no security marker, so under ``security`` it
+    cannot say what the security-only step would install — reporting those
+    rows left a host drifted every window however often it ran. They count
+    only when the step installs everything; until a security flag exists on
+    the row this is as close as the two halves agree.
+    """
+    return policy.linux_updates == policy.LinuxUpdates.ALL
 
 
 def patch_changes(policy, host_ids, at=None) -> dict:
@@ -97,6 +114,7 @@ def patch_changes(policy, host_ids, at=None) -> dict:
     include = set(include) if include is not None else None
     skip = declined()
     wanted = {c.lower() for c in policy.windows_classifications or []}
+    linux = linux_is_drift(policy)
     out: dict = {}
     for row in PendingUpdate.objects.filter(host_id__in=host_ids).order_by("key"):
         if row.kind == WINDOWS:
@@ -108,8 +126,10 @@ def patch_changes(policy, host_ids, at=None) -> dict:
                 continue
             change = {"update": row.key, "kind": "windows", "title": row.title,
                       "action": "install_update", "severity": row.severity}
-        else:
+        elif linux:
             change = {"update": row.key, "kind": "linux", "title": row.title,
                       "action": "install_update", "want": row.version}
+        else:
+            continue
         out.setdefault(str(row.host_id), []).append(change)
     return out

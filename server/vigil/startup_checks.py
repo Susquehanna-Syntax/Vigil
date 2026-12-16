@@ -21,6 +21,7 @@ the first item of it.
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 
@@ -28,6 +29,8 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
 from vigil import bootsecrets
+
+logger = logging.getLogger(__name__)
 
 #: The value ``settings.py`` falls back to, and the one the shipped compose
 #: file substitutes. Either means nobody set a key.
@@ -89,6 +92,23 @@ def _signing_seed() -> str:
     return bootsecrets.value("signing_key_seed")
 
 
+def pqsign_available() -> bool:
+    """Whether this install can make ML-DSA-65 keys from its own signing seed.
+
+    ``cryptography`` 46 is what introduced ML-DSA, and a mirrored wheelhouse or
+    an old venv simply has no such module. A missing or malformed seed answers
+    True here on purpose: that is already a problem in the list below, and one
+    mistake should not print two messages."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from vigil import pqsign
+
+    try:
+        return pqsign.check_pq_or_warn()
+    except ImproperlyConfigured:
+        return True
+
+
 def collect_problems() -> list[str]:
     """Every configuration problem that should stop this instance starting.
 
@@ -127,6 +147,59 @@ def collect_problems() -> list[str]:
     return problems
 
 
+#: Above this ``CONN_MAX_AGE`` (seconds) a pooled connection outlives a normal
+#: Postgres failover window, so warn. Kept as a named constant so the message
+#: and the threshold can never drift apart.
+_WARN_CONN_MAX_AGE = 600
+
+
+def _configured_conn_max_age() -> int | None:
+    """The requested connection lifetime from the environment, or ``None``.
+
+    Read from the environment rather than ``settings.DATABASES`` so a
+    ``USE_SQLITE`` install (which has no ``CONN_MAX_AGE`` key) reports the same
+    "nothing set" as a Postgres install that left it at the default. A
+    non-integer is already fatal when ``settings`` imports, so here it simply
+    means "no warning to offer" rather than a second error path.
+    """
+    raw = os.environ.get("VIGIL_DB_CONN_MAX_AGE", "").strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def collect_warnings() -> list[str]:
+    """Configuration concerns worth the operator's attention, never a reason
+    to stop.
+
+    Deliberately a separate list from :func:`collect_problems`: those stop the
+    instance, these only log. An over-long connection lifetime is a sizing
+    judgement, not a broken deploy, so refusing to boot would be wrong — the
+    instance is perfectly usable, it just hides a failover for longer than the
+    default.
+    """
+    warnings: list[str] = []
+    if settings.DEBUG:
+        return warnings
+
+    max_age = _configured_conn_max_age()
+    if max_age is not None and max_age > _WARN_CONN_MAX_AGE:
+        warnings.append(
+            f"VIGIL_DB_CONN_MAX_AGE is {max_age}s. A pooled connection that "
+            "old is only validated with a lightweight ping, so after a "
+            "Postgres failover a connection to the previous primary can keep "
+            "being reused for up to that long — the failover is effectively "
+            f"hidden for {max_age}s. Keep it under {_WARN_CONN_MAX_AGE}s "
+            "unless you have sized the failover window deliberately.")
+
+    return warnings
+
+_NO_PQ_NOTE = ("Vigil: no ML-DSA-65 support in this `cryptography`, so tasks are "
+               "signed with Ed25519 alone. Agents that advertise `signed_pq` need "
+               "`cryptography` 46 or newer, which is what the server image pins.")
+
+
 def validate_or_die() -> None:
     """Raise once, listing everything wrong, or return quietly.
 
@@ -137,13 +210,27 @@ def validate_or_die() -> None:
             or _is_non_serving_command()):
         return
 
+    # Warnings first: they are logged, not raised, so an operator who *also*
+    # has a fatal problem still sees the sizing advice in the same log stream.
+    for warning in collect_warnings():
+        logger.warning(warning)
+
     problems = collect_problems()
+
+    # Not a problem, and never part of the list below: an old `cryptography`
+    # costs the second (post-quantum) signature and nothing else, so a stack
+    # without ML-DSA still starts — it just says so while it does.
+    note = "" if pqsign_available() else _NO_PQ_NOTE
+
     if not problems:
+        if note:
+            print(note)
         return
 
     numbered = "\n".join(f"  {i}. {p}" for i, p in enumerate(problems, 1))
     raise ImproperlyConfigured(
         f"\n\nVigil cannot start: {len(problems)} configuration "
         f"problem(s).\n\n{numbered}\n\n"
-        "Set these in your .env file, or in Portainer's Environment variables "
+        + (f"{note}\n\n" if note else "")
+        + "Set these in your .env file, or in Portainer's Environment variables "
         "tab, and start the stack again.\n")

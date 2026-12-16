@@ -124,6 +124,39 @@ class AccountsRemoveKeyRequestSerializer(serializers.Serializer):
     totp = serializers.CharField(required=False, allow_blank=True)
 
 
+class AccountsPersonalTokenRowSerializer(serializers.Serializer):
+    """One personal token as the account page lists it. The raw value is not a
+    field here, and never is: a list is read on every page open, and a token
+    that reappeared on it would be a token anyone with the page could copy.
+    ``revoked_at`` set means the row is history, kept so the page can say which
+    grants are gone; ``expires_at`` null means the grant runs until revoked."""
+
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+    prefix = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    last_used_at = serializers.DateTimeField(allow_null=True)
+    expires_at = serializers.DateTimeField(allow_null=True)
+    revoked_at = serializers.DateTimeField(allow_null=True)
+
+
+class AccountsPersonalTokenCreatedSerializer(AccountsPersonalTokenRowSerializer):
+    """A list row plus the only thing the list never carries: the value to
+    paste into the dashboard. Delivered once, unrecoverable afterwards —
+    regenerate is the way back, not a re-read."""
+
+    token = serializers.CharField()
+
+
+class AccountsPersonalTokenCreateRequestSerializer(serializers.Serializer):
+    """The create body: what to call the grant, and how long it should live.
+    ``expires_in_days`` takes only the choices the page offers (30, 90, 365) or
+    null for no expiry; anything else is a 400, never a silent no-expiry."""
+
+    name = serializers.CharField()
+    expires_in_days = serializers.IntegerField(required=False, allow_null=True)
+
+
 class AccountsCapabilitiesSerializer(serializers.Serializer):
     """App name to its grantable verbs, "view" first. Every app in the
     vocabulary is one of these; an install without one omits its key."""
@@ -135,6 +168,7 @@ class AccountsCapabilitiesSerializer(serializers.Serializer):
     alerts = serializers.ListField(child=serializers.CharField(), required=False)
     statuspages = serializers.ListField(child=serializers.CharField(), required=False)
     reprovision = serializers.ListField(child=serializers.CharField(), required=False)
+    policies = serializers.ListField(child=serializers.CharField(), required=False)
 
 
 class AccountsSessionRemainingSerializer(serializers.Serializer):

@@ -34,9 +34,10 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from apps.accounts.models import Role
-from apps.agentprofiles.models import AgentProfile
+from apps.agentprofiles.models import AgentProfile, EnrollmentKey
 from apps.alerts.models import Alert, AlertRule, DeviceAlert, MaintenanceWindow, NotificationChannel
 from apps.automations.models import Automation
+from apps.compliance.models import ComplianceException
 from apps.dashboards.models import Dashboard
 from apps.hosts.models import (DeviceCheck, DiscoveredHost, DiscoveryScan, Host,
                                LogTailSession, Tag, UnmanagedDevice)
@@ -48,6 +49,7 @@ from apps.relays.models import Relay
 from apps.remote.models import RemoteSession
 from apps.reports.models import Report
 from apps.reprovision.models import InstallProfile, OSImage, RebuildJob
+from apps.services.models import ServiceRequirement
 from apps.software.models import SoftwareItem
 from apps.stacks.models import (
     GitCredential,
@@ -100,6 +102,7 @@ FILLERS = {
     "site_id": lambda o: o["site"].id,
     "role_id": lambda o: o["role"].id,
     "policy_id": lambda o: o["policy"].id,
+    "requirement_id": lambda o: o["requirement"].id,
     "playbook_id": lambda o: o["playbook"].id,
     "channel_id": lambda o: o["channel"].id,
     "automation_id": lambda o: o["automation"].id,
@@ -109,6 +112,10 @@ FILLERS = {
     "page_id": lambda o: o["page"].id,
     "window_id": lambda o: o["window"].id,
     "finding_id": lambda o: o["finding"].id,
+    # A benchmark exception's id (2027.1). Per site through the host it names: a
+    # withdraw that answered for another site's rule would undo a decision made
+    # elsewhere.
+    "exception_id": lambda o: o["compliance_exception"].id,
     # Both sites' SoftwareItem rows share this name_key (Spec 4): the two
     # requests are then identical, so the body can differ only if a site-B row leaks.
     "name_key": "shared-app",
@@ -179,6 +186,8 @@ ALLOWLIST = {
     "api/v1/accounts/capabilities/": "the caller's own role",
     "api/v1/accounts/session/": "the caller's own session",
     "api/v1/accounts/session/activity/": "the caller's own session",
+    "api/v1/accounts/tokens/<uuid:token_id>/": "the caller's own personal token",
+    "api/v1/accounts/tokens/<uuid:token_id>/regenerate/": "the caller's own personal token",
     "api/v1/accounts/totp/": "the caller's own second factor",
     "api/v1/accounts/totp/enroll/": "the caller's own second factor",
     "api/v1/accounts/totp/enroll/confirm/": "the caller's own second factor",
@@ -192,6 +201,8 @@ ALLOWLIST = {
     "api/v1/instance-settings/": "instance-wide; one value shared by every site",
     "api/v1/instance-settings/test/": "instance-wide; one value shared by every site",
     "api/v1/instance-settings/backups/": "instance-wide; one backup of the whole install",
+    "api/v1/instance/upgrade/": "instance-wide; the upgrade wizard reads the whole install",
+    "api/v1/instance/upgrade/fix/": "instance-wide; the upgrade wizard fixes the whole install",
     "api/v1/license/": "instance-wide; one license for the whole install",
     "api/v1/license/refresh/": "instance-wide; one license for the whole install",
     "api/v1/civil/settings/": "instance-wide; one SSO tenant for the whole install",
@@ -225,6 +236,12 @@ ALLOWLIST = {
     # GET and DELETE reach _scan_or_404, adopt reaches the same guard.
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/": "see the collection above",
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/adopt/": "see the collection above",
+    # The wipe approval names an approval row, but it is fetched with
+    # host=host_or_404(host_id): an id belonging to another site's host 404s
+    # with the host it hangs off, so the host_id already on the route answers
+    # for it and no approval is ever reachable on its own.
+    "api/v1/hosts/<uuid:host_id>/wipe/approve/<int:approval_id>/":
+        "the approval row is fetched under the site-scoped host",
     # The scope itself: these rows are what every site filter resolves against.
     "api/v1/sites/": "the scope itself; site rows are the boundary, not behind it",
     "api/v1/sites/<uuid:site_id>/": "the scope itself; site rows are the boundary, not behind it",
@@ -261,6 +278,7 @@ ROUTE_FILLERS = {
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/": {"scan_id": lambda o: o["scan"].id},
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/adopt/": {"scan_id": lambda o: o["scan"].id},
     "api/v1/agent-profiles/<uuid:profile_id>/": {"profile_id": lambda o: o["profile"].id},
+    "api/v1/enrollment-keys/<uuid:key_id>/revoke/": {"key_id": lambda o: o["enroll_key"].id},
     "api/v1/reprovision/profiles/<uuid:profile_id>/preview/": {
         "profile_id": lambda o: o["install_profile"].id},
     "api/v1/stacks/git-credentials/<uuid:cred_id>/": {"cred_id": lambda o: o["git_cred"].id},
@@ -522,6 +540,14 @@ class SiteIsolationTests(TestCase):
                 package_name=f"{tag}-pkg",
             )
 
+            # A granted benchmark exception (2027.1), scoped to this site's host:
+            # the row naming an XCCDF rule is what lets the withdraw route tell
+            # "mine" from "theirs, or gone".
+            o["compliance_exception"] = ComplianceException.objects.create(
+                rule_id=f"{tag}-rule", host=o["host"], os="any",
+                reason=f"{tag} documented in runbook SEC-12",
+                expires_at=timezone.now() + timedelta(days=30))
+
             # Time series. The category carries the marker so the fleet-wide
             # metric catalog shows a leak if it ever lists another site's.
             MetricPoint.objects.create(host=o["host"], time=timezone.now(),
@@ -589,6 +615,8 @@ class SiteIsolationTests(TestCase):
             o["relay"] = Relay.objects.create(name=f"shared-{shared}-relay")
             # Per site since 04d-1 (decisions-06 item 5).
             o["profile"] = AgentProfile.objects.create(name=f"{tag}-profile", site_id=site.pk)
+            o["enroll_key"] = EnrollmentKey.objects.create(
+                name=f"{tag}-enroll-key", token_hash=f"{tag}-enroll-key", site_id=site.pk)
             o["device"] = UnmanagedDevice.objects.create(name=f"{tag}-device", site_id=site.pk)
             o["check"] = DeviceCheck.objects.create(
                 device=o["device"], kind="icmp", params={"host": "10.0.0.1"})
@@ -614,6 +642,10 @@ class SiteIsolationTests(TestCase):
             policy = UpdatePolicy.objects.create(name=f"{tag}-policy", site_id=site.pk)
             policy.save()
             o["policy"] = policy
+            # #101 service requirements: site-scoped like a policy, and tagged
+            # for this site's host so the admin view's per-host rows resolve.
+            o["requirement"] = ServiceRequirement.objects.create(
+                name=f"{tag}-svc", site_id=site.pk, target_tags=[f"{tag}-tag"])
             o["change"] = PolicyChange.objects.create(
                 policy=policy, host=o["host"], changes=[{"app": f"{tag}-app"}]
             )

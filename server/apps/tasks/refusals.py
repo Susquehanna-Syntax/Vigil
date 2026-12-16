@@ -37,6 +37,10 @@ AGENT_ACTIONS = frozenset({
     "app_uninstall",
     "app_upgrade",
     "check_docker_updates",
+    # CIS benchmarking (2027.1): read-only, so an ordinary allowlisted action —
+    # a managed host that has `cis_scan` in its allowlist runs it, one that has
+    # not refuses, which is what makes this refusal path worth having.
+    "cis_scan",
     "check_service",
     "clear_docker_logs",
     "clear_temp_files",
@@ -77,6 +81,7 @@ AGENT_ACTIONS = frozenset({
     "remove_firewall_rule",
     "remove_package",
     "remove_tag",
+    "recovery_keys_collect",
     "reprovision_preflight",
     "request_nessus_scan",
     "request_network_scan",
@@ -112,13 +117,28 @@ AGENT_ACTIONS = frozenset({
     "update_package",
     "windows_update_install",
     "windows_update_scan",
+    # wake_on_lan (2027.1 wol.1a): the server's refuse-before-deploy warning is
+    # meaningless without it — the Wake task names this action, and an absent
+    # entry here would silently never warn for a managed host that refuses it.
+    "wake_on_lan",
     "write_file",
     "run_command",
     "reprovision_stage",
     "reprovision_commit",
     "reprovision_cleanup",
+    # lock.1b: the agent's lockdown actions. Real actions in the agent
+    # (actions/lockdown.py) but not in its config._ALL_ACTIONS, which
+    # test_refusals subtracts them against.
+    "device_lock",
+    "device_unlock",
+    "device_wipe",
 })
 _REPROVISION = frozenset({"reprovision_stage", "reprovision_commit", "reprovision_cleanup"})
+#: lock.1b: gated on their own agent.yml opt-ins, not the allowlist, exactly
+#: like the reprovision trio above.
+_DEVICE_LOCK = frozenset({"device_lock", "device_unlock"})
+_DEVICE_WIPE = frozenset({"device_wipe"})
+_RECOVERY = frozenset({"recovery_keys_collect"})
 
 
 def refused_actions(host, action_types: set[str]) -> list[str]:
@@ -138,6 +158,12 @@ def refused_actions(host, action_types: set[str]) -> list[str]:
     for action in sorted(set(action_types) & AGENT_ACTIONS):
         if action in _REPROVISION:
             ok = host.agent_allow_reprovision and mode != "monitor"
+        elif action in _DEVICE_LOCK:
+            ok = host.agent_allow_device_lock and mode != "monitor"
+        elif action in _DEVICE_WIPE:
+            ok = host.agent_allow_device_wipe and mode != "monitor"
+        elif action in _RECOVERY:
+            ok = host.agent_allow_recovery_escrow and mode != "monitor"
         elif mode == "monitor":
             ok = False
         elif mode == "full_control":

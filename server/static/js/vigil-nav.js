@@ -12,11 +12,19 @@ const pages = document.querySelectorAll('.page');
 
 function navigateTo(pageName) {
   pages.forEach(p => p.classList.remove('active'));
-  sidebarIcons.forEach(i => i.classList.remove('active'));
+  sidebarIcons.forEach(i => {
+    i.classList.remove('active');
+    // aria-current is what a screen reader reads as "the page you are on": the
+    // class alone only paints it, and this clears the icon marked below.
+    i.removeAttribute('aria-current');
+  });
   const page = document.getElementById('page-' + pageName);
-  const icon = document.querySelector(`.sidebar-icon[data-page="${pageName}"]`);
+  const icon = /** @type {HTMLElement|null} */ (document.querySelector(`.sidebar-icon[data-page="${pageName}"]`));
   if (page) page.classList.add('active');
-  if (icon) icon.classList.add('active');
+  if (icon) {
+    icon.classList.add('active');
+    icon.setAttribute('aria-current', 'page');
+  }
   document.querySelector('.main').scrollTop = 0;
   _sbFollowPage(pageName, icon);
 }

@@ -22,11 +22,14 @@ import socket
 import subprocess
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from nacl.exceptions import BadSignatureError
 
+from . import verify as _verify
+from .client import agent_request_headers
 from .verify import agent_fingerprint
 
 logger = logging.getLogger("vigil.sessions")
@@ -130,13 +133,18 @@ def _check_body(body: dict, moment: float) -> str | None:
 
 
 def check_ticket(ticket, verify_key, agent_token: str, seen: SeenNonces,
-                 now: float | None = None) -> dict:
+                 now: float | None = None, pq_key=None) -> dict:
     """The check this agent performs on a wake ticket. Raises ``ValueError``
     (or ``TypeError`` for a payload that is not an object at all) with a short
     reason for anything it should refuse; returns the signed body otherwise.
     Ported from the server's reference ``verify_ticket``, plus what only a
     receiver can check: who the ticket is for, and whether its nonce has been
-    used."""
+    used.
+
+    ``pq_key`` (pq.3) is this server's pinned ML-DSA key, or None where the agent
+    verifies Ed25519 alone. With one held, ``sig_pq`` over the same canonical
+    ticket bytes is required — a ticket without it is refused exactly as one with
+    a bad Ed25519 signature is."""
     if verify_key is None:
         raise ValueError("no pinned server key")
     if not isinstance(ticket, dict):
@@ -146,14 +154,18 @@ def check_ticket(ticket, verify_key, agent_token: str, seen: SeenNonces,
     sig = ticket.get("sig")
     if not isinstance(sig, str) or not sig:
         raise ValueError("ticket has no signature")
-    body = {k: v for k, v in ticket.items() if k != "sig"}
+    body = {k: v for k, v in ticket.items() if k not in ("sig", "sig_pq")}
     if body.get("v") != 1:
         raise ValueError(f"unsupported ticket version {body.get('v')!r}")
 
+    canonical = _canonical(body)
     try:
-        verify_key.verify(_canonical(body), base64.b64decode(sig))
+        verify_key.verify(canonical, base64.b64decode(sig))
     except (BadSignatureError, binascii.Error, ValueError, TypeError) as exc:
         raise ValueError("ticket signature does not verify") from exc
+    if not _verify.resolve_pq_key(pq_key, ticket.get("sig_pq"), canonical,
+                                  _verify.PQ_CTX_TICKET):
+        raise ValueError("ticket has no valid post-quantum signature")
 
     if body.get("agent") != agent_fingerprint(agent_token):
         raise ValueError("ticket is not for this agent")
@@ -194,6 +206,11 @@ class WakeThread(threading.Thread):
         super().__init__(daemon=True, name="vigil-wake")
         self.config = config
         self.get_verify_key = get_verify_key
+        #: The server's pinned ML-DSA key for this agent, or None where it
+        #: verifies Ed25519 alone. Read per ticket: the wake thread outlives a
+        #: check-in that learns or rotates the key.
+        self.get_pq_key = lambda: _verify.get_pq_key(
+            Path(config.data_dir), getattr(config, "server_public_key", ""))
         self.is_shutdown = is_shutdown
         self.seen = SeenNonces()
         #: Why the loop stopped, so a caller (or a test) can tell a shutdown
@@ -238,8 +255,10 @@ class WakeThread(threading.Thread):
     def _poll_once(self) -> int:
         """One long-poll; how many tickets it carried."""
         url = self.config.server_url.rstrip("/") + _WAKE_PATH
+        # Signed like every other agent request (issue #66): a GET over the
+        # wake path with no body, plus the bearer it always carried.
         resp = self.http.get(url, timeout=_WAKE_TIMEOUT,
-                             headers={"Authorization": f"Bearer {self.config.agent_token}"})
+                             headers=agent_request_headers(self.config, "GET", url))
         resp.raise_for_status()
         body = resp.json()
         tickets = body.get("sessions") if isinstance(body, dict) else None
@@ -253,7 +272,8 @@ class WakeThread(threading.Thread):
         kind = ticket.get("kind") if isinstance(ticket, dict) else "?"
         try:
             body = check_ticket(ticket, self.get_verify_key(),
-                                self.config.agent_token, self.seen)
+                                self.config.agent_token, self.seen,
+                                pq_key=self.get_pq_key())
         except (ValueError, TypeError) as exc:
             _refuse(kind, str(exc))
             return
@@ -325,14 +345,24 @@ class Ws:
             logger.debug("session websocket close failed: %s", exc)
 
 
-def _connect(url: str, token: str):
+def _connect(url: str, token: str, config=None):
     """The real WebSocket. The agent authenticates with its own token: the
-    server will not accept a session socket for a ticket it did not issue."""
+    server will not accept a session socket for a ticket it did not issue.
+
+    With a *config* the upgrade is signed too (issue #66): a GET over the
+    socket's path and query with no body — the handshake is a GET, so that is
+    exactly what the server hashes and verifies.
+    """
     import websocket
 
+    if config is not None:
+        header = [f"{name}: {value}" for name, value in
+                  agent_request_headers(config, "GET", url).items()]
+    else:
+        header = [f"Authorization: Bearer {token}"]
     conn = websocket.create_connection(
         url,
-        header=[f"Authorization: Bearer {token}"],
+        header=header,
         sslopt={"ca_certs": requests.certs.where()},
         timeout=_POLL_SECONDS * 10,
     )
@@ -360,11 +390,14 @@ class SessionThread(threading.Thread):
     pinned server key and its nonce spent by :class:`WakeThread` — that is what
     makes it safe to hand this class a payload that came off the network."""
 
-    def __init__(self, config, ticket, ws_factory=_connect, argv=None):
+    def __init__(self, config, ticket, ws_factory=None, argv=None):
         super().__init__(daemon=True, name=f"vigil-session-{ticket.get('sid')}")
         self.config = config
         self.ticket = ticket
-        self.ws_factory = ws_factory
+        # The default connection signs, so it needs this host's key file: bound
+        # here, and a test factory keeps the plain (url, token) call it has
+        # always had (issue #66).
+        self.ws_factory = ws_factory or (lambda url, token: _connect(url, token, config))
         self.argv = list(argv) if argv else None
         self.sid = str(ticket["sid"])
         self.kind = ticket["kind"]

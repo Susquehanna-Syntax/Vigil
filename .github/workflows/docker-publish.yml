@@ -456,7 +456,8 @@ jobs:
 
           docker compose stop web celery-worker celery-beat link
           project=$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
-          docker compose run --rm --no-deps --entrypoint "" \
+          # Root: the copied archive keeps its 0600 mode and the runner's owner.
+          docker compose run --rm --no-deps --user root --entrypoint "" \
             -e VIGIL_SECRETS_DIR=/restore-secrets -v "${project}_secrets:/restore-secrets" \
             -v "$PWD/backup.tar.gz:/tmp/backup.tar.gz:ro" \
             web python manage.py restore_backup /tmp/backup.tar.gz --yes
@@ -581,10 +582,13 @@ jobs:
   # (and its own Business version), seeds it the way an install looks
   # (scripts/upgrade-seed.py), migrates with this commit, checks that every
   # row came through and reads the way the upgrade notes say
-  # (scripts/upgrade-verify.py), then starts the app.
+  # (scripts/upgrade-verify.py), then starts the app. The last steps also cover
+  # 2027.1.0's breaking change: a volume an older release left owned by root,
+  # which is exactly the state only `volume-init` can repair.
   upgrade:
     name: Upgrade from the previous release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: timescale/timescaledb:2.31.0-pg16
@@ -671,6 +675,38 @@ jobs:
       - name: Every row came through
         working-directory: server
         run: python manage.py shell < ../scripts/upgrade-verify.py
+      # 2027.1.0 runs as uid 1000. An install from an older release arrives
+      # with volumes owned by root; volume-init (as compose declares it) must
+      # hand them over, and the image must then boot and migrate as uid 1000.
+      - name: Build this commit's image
+        run: docker build -q -f server/Dockerfile -t vigil-upgrade .
+      - name: A root-owned volume from an older release is fixed by volume-init
+        run: |
+          # --entrypoint sh: the image's own entrypoint waits for a database,
+          # and these two only look at the user and the volume.
+          docker run --rm --entrypoint sh vigil-upgrade -c 'test "$(id -u)" = 1000'
+          docker volume create vigil_upgrade_media
+          docker run --rm -u 0:0 -v vigil_upgrade_media:/v busybox \
+            sh -c 'mkdir -p /v/uploads && echo old > /v/uploads/a.csv && chown -R 0:0 /v && chmod 755 /v'
+          docker run --rm -u 1000:1000 --cap-drop ALL -v vigil_upgrade_media:/v busybox sh -c 'test ! -w /v'
+          sed -e "s#image: susquehannasyntax/vigil:.*#image: vigil-upgrade#" docker-compose.yml \
+            > "$RUNNER_TEMP/compose.ci.yml"
+          # Naming the file keeps the dev override (bind mounts, local build) out.
+          docker compose -f "$RUNNER_TEMP/compose.ci.yml" run -T --rm --no-deps \
+            -v vigil_upgrade_media:/app/media volume-init
+          docker run --rm --entrypoint sh -v vigil_upgrade_media:/app/media vigil-upgrade \
+            -c 'test "$(cat /app/media/uploads/a.csv)" = old && touch /app/media/written-as-vigil'
+      - name: The image refuses root and migrates as uid 1000
+        run: |
+          if docker run --rm -u 0 vigil-upgrade true > root.log 2>&1; then
+            echo "the entrypoint ran as root" >&2; exit 1
+          fi
+          grep -q "refusing to run as root" root.log
+          docker run --rm --network host \
+            -e POSTGRES_HOST=localhost -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD \
+            -e DJANGO_SECRET_KEY -e VIGIL_SIGNING_KEY_SEED \
+            -v vigil_upgrade_media:/app/media \
+            vigil-upgrade python manage.py migrate_once
       - name: The upgraded app starts and answers
         working-directory: server
         run: |

@@ -824,6 +824,13 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
 }
 
 
+#: Actions only Vigil itself queues (see apps.escrow.tasks.queue_recovery_keys).
+#: They stay out of ACTION_REGISTRY, and the spec parser and the step signer
+#: refuse them by name, so no task, playbook, automation, policy or rollout an
+#: operator builds can carry one.
+SERVER_ONLY_ACTIONS = frozenset({"recovery_keys_collect"})
+
+
 def action_outputs(action_type: str) -> dict[str, str]:
     """Declared outputs of an action; every step also has an implicit `status`."""
     return dict(ACTION_REGISTRY.get(action_type, {}).get("outputs", {}))

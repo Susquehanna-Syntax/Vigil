@@ -45,11 +45,12 @@ _SAFE_IFACE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,15}$")
 #: spaces, parentheses, slashes -- e.g. "Core Networking - Multicast Listener
 #: Query (ICMPv6-In)" or Vigil's own "Vigil tcp/445"), so this is a denylist
 #: of characters that matter to PowerShell rather than an allowlist: quotes
-#: (breaking out of the single-quoted literal the name is embedded in),
+#: (breaking out of the single-quoted literal the name is embedded in --
+#: PowerShell also treats the typographic quotes as quotes),
 #: backticks (PowerShell's escape character), `$` (variable/subexpression
 #: expansion), `;`/`|`/`&` (statement/pipeline/background separators), and
 #: newlines. This value reaches a PowerShell command line.
-_UNSAFE_RULE_NAME_CHARS = re.compile(r"[\"'`$;|&\r\n]")
+_UNSAFE_RULE_NAME_CHARS = re.compile(r"[\"'`$;|&\r\n\u2018-\u201e]")
 _MAX_RULE_NAME_LEN = 255
 
 
