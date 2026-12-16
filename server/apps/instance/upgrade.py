@@ -99,10 +99,16 @@ def registered() -> list[tuple[str, str]]:
     return [(cid, area) for cid, area, _fn in _REGISTRY]
 
 
-def run_checks() -> list[Check]:
-    """Every registered check's answer, failures included."""
+def run_checks(*, before_migrations: bool = False) -> list[Check]:
+    """Every registered check's answer, failures included.
+
+    *before_migrations* is the boot gate: it runs on the old schema, where the
+    agent checks would only fail on columns this release adds. None of them
+    can block a boot, so they wait for the wizard."""
     out = []
     for check_id, area, fn in _REGISTRY:
+        if before_migrations and area == "agents":
+            continue
         try:
             out.append(fn(check_id))
         # One broken check must not stop the rest.
@@ -371,6 +377,9 @@ def _unwritable_roots(paths: Iterable[str]) -> list[tuple[Path, int]]:
 def volume_ownership(check_id: str) -> Check:
     """The non-root image (#69) cannot write a volume an older one left as root."""
     title = "Volumes the new non-root container cannot write"
+    if not hasattr(os, "getuid"):
+        return not_applicable(check_id, "containers",
+                              "Not running in the container image.")
     if os.getuid() == 0 and not _truthy("VIGIL_NONROOT_IMAGE"):
         return not_applicable(check_id, "containers",
                               "This process runs as root; the check is for the "

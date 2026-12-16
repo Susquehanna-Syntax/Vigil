@@ -255,6 +255,7 @@ def _collect_windows(params: dict, secrets: _Secrets) -> list[dict]:
         mount = volume["volume"]
         if not _MOUNT_OK.match(mount):
             raise RuntimeError(f"refusing to add a protector on an unexpected mount point {mount!r}")
+        # nosemgrep: python-logger-credential-disclosure -- names the drive, never the key
         logger.info("adding a BitLocker recovery-password protector on %s", mount)
         ex._run(_PS + [_ADD_PROTECTOR.format(mount=mount)])
     if not missing:
