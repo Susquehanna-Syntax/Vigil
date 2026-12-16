@@ -685,6 +685,11 @@ class HostsContainerSerializer(serializers.Serializer):
     host = serializers.CharField()
     host_hostname = serializers.CharField()
     outdated = serializers.BooleanField()
+    update_policy = serializers.DictField(
+        allow_null=True,
+        help_text="The auto-update policy covering this container ({name, mode, "
+                  "needs_agent}); null when none does.",
+    )
 
 
 class HostsStackSerializer(serializers.Serializer):

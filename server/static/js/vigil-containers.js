@@ -13,17 +13,18 @@
 // API: GET /api/v1/hosts/{id}/containers/, /api/v1/hosts/{id}/stacks/,
 //      /api/v1/hosts/{id}/docker/ (images, volumes, networks, storage — 14.3),
 //      /api/v1/hosts/docker-summary/ (the host picker),
-//      POST /api/v1/stacks/adopt/, POST /api/v1/hosts/{id}/containers/{name}/logs/
+//      POST /api/v1/stacks/adopt/, POST /api/v1/hosts/{id}/containers/{name}/logs/,
+//      GET /api/v1/stacks/update-runs/?host= (the Updates tab)
 
 let containersHostId = null;
 /** The page's state beyond the host: the open tab, the filter bar, and what
  *  was last fetched (so typing in the filter redraws without refetching).
  *  `containers` and `stacks` are the raw rows of /hosts/{id}/containers/ and
- *  /hosts/{id}/stacks/ for the selected host; `docker` is the whole
- *  /hosts/{id}/docker/ payload. */
+ *  /hosts/{id}/stacks/ for the selected host, `runs` the rows of
+ *  /stacks/update-runs/?host=; `docker` is the whole /hosts/{id}/docker/ payload. */
 /** @type {{tab: string, q: string, chip: string,
  *  hosts: {id: string, hostname: string, containers: number|null, running: number|null, engine?: string}[]|null,
- *  raw: {hostId: any, containers: any[], stacks: any[]}|null,
+ *  raw: {hostId: any, containers: any[], stacks: any[], runs: any[]}|null,
  *  docker: any}} */
 const ctrState = { tab: 'containers', q: '', chip: '', hosts: null, raw: null, docker: null };
 
@@ -192,6 +193,7 @@ function _stackStateBadge(rows) {
 /* The Containers tab's quick filters: the ids a click stores (data-ctr-chip). */
 const CTR_CHIPS = {  // i18n-ignore
   containers: ['', 'running', 'stopped', 'crashed', 'outdated'],  // i18n-ignore
+  updates: [''],  // i18n-ignore
   images: ['', 'used', 'unused', 'dangling'],  // i18n-ignore
   volumes: ['', 'used', 'unused'],  // i18n-ignore
   networks: ['', 'used', 'unused'],  // i18n-ignore
@@ -226,18 +228,20 @@ async function renderDockerContainers(hostId, fromCache) {
   if (!wrap) return;
   if (!fromCache || !ctrState.raw || ctrState.raw.hostId !== hostId) {
     const managed = typeof renderManagedStacks === 'function' ? renderManagedStacks(hostId) : null;
-    let fetched = [], stackRows = [];
+    let fetched = [], stackRows = [], updateRuns = [];
     try {
-      const [resp, stackResp] = await Promise.all([
+      const [resp, stackResp, runsResp] = await Promise.all([
         fetch(`/api/v1/hosts/${hostId}/containers/`, { credentials: 'same-origin' }),
         fetch(`/api/v1/hosts/${hostId}/stacks/`, { credentials: 'same-origin' }),
+        fetchUpdateRuns(hostId),
       ]);
       if (resp.ok) fetched = await resp.json();
       if (stackResp.ok) stackRows = await stackResp.json();
+      updateRuns = runsResp;
     } catch (e) { showLoadFailure(wrap, t('this host\'s containers'), e, () => renderDockerContainers(hostId)); return; }
     await managed;   // the Edit buttons need the managed stacks
     if (hostId !== containersHostId) return;   // the operator moved on
-    ctrState.raw = { hostId, containers: fetched, stacks: stackRows };
+    ctrState.raw = { hostId, containers: fetched, stacks: stackRows, runs: updateRuns };
   }
   const editButton = (name) => (typeof managedStackEditButton === 'function' ? managedStackEditButton(name) : '');
   const allContainers = ctrState.raw.containers;
@@ -288,7 +292,8 @@ async function renderDockerContainers(hostId, fromCache) {
     return a.localeCompare(b);
   });
 
-  let html = '';
+  let html = allContainers.some(c => c.update_policy && c.update_policy.needs_agent)
+    ? `<div class="docker-empty ctr-auto-note">${escHtml(t('An auto-update policy covers containers here, but the agent is too old to run it — needs agent 2027.1.'))}</div>` : '';
   for (const stack of stackNames) {
     const rows = groups[stack];
     const label = stack || t('Ungrouped');
@@ -312,7 +317,7 @@ async function renderDockerContainers(hostId, fromCache) {
         ${stack ? editButton(stack) : ''}
         <span class="docker-stack-count">${rows.length} ${escHtml(noun)}</span>
         ${stack ? _stackStateBadge(rows) : ''}
-        ${stackMeta}${stackActs}
+        ${stackMeta}${_stackUpdateBadge(stack)}${stackActs}
       </div>
       <table class="ctr-table">
         <colgroup>
@@ -334,8 +339,10 @@ async function renderDockerContainers(hostId, fromCache) {
         if (c.mem_limit_bytes) mem += ' / ' + formatBytes(c.mem_limit_bytes);
       }
       const svc = c.service ? `<div class="ctr-svc">${escHtml(c.service)}</div>` : '';
+      const pol = c.update_policy
+        ? `<span class="chip chip-muted ctr-pol" title="${escAttr(t('{mode} — policy {name}', { mode: c.update_policy.mode, name: c.update_policy.name }))}${c.update_policy.needs_agent ? escAttr(' · ' + t('needs agent 2027.1')) : ''}">${escHtml(c.update_policy.name)}${c.update_policy.needs_agent ? ` · ${escHtml(t('needs agent 2027.1'))}` : ''}</span>` : '';
       html += `<tr>
-        <td><div class="ctr-name">${escHtml(c.name || '')}</div>${svc}</td>
+        <td><div class="ctr-name">${escHtml(c.name || '')}</div>${svc}${pol}</td>
         <td class="ctr-image">${escHtml(c.image || '')}</td>
         <td>${_ctrStateBadge(c)}</td>
         <td class="ctr-stat">${cpu}</td>
@@ -368,6 +375,7 @@ async function renderDockerContainers(hostId, fromCache) {
     </div>`;
   }
   wrap.innerHTML = html;
+  _renderUpdateHistory();
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll('[data-ctr-update]'))) btn.addEventListener('click', () => {
     if (typeof openUpdateContainer === 'function') {
       openUpdateContainer(btn.dataset.host, btn.dataset.name);
@@ -648,6 +656,7 @@ function _renderCtrChips() {
   /** @type {HTMLInputElement} */ (document.getElementById('ctr-filter-q')).placeholder = {
     containers: t('Filter by name, image or stack…'), images: t('Filter by tag, id or container…'),
     volumes: t('Filter by name, stack or container…'), networks: t('Filter by name, subnet or container…'),
+    updates: t('Filter by container or policy…'),
   }[ctrState.tab];
 }
 
@@ -730,6 +739,7 @@ function _renderCtrPanel() {
   _renderStorageStrip();
   const kind = ctrState.tab;
   if (kind === 'containers') { renderDockerContainers(containersHostId, true); return; }
+  if (kind === 'updates') { _renderUpdateHistory(); return; }
   const el = document.getElementById(`ctr-${kind}`);
   const body = ctrState.docker;
   if (!body) { el.innerHTML = loadingHtml(); return; }
@@ -745,6 +755,63 @@ function _renderCtrPanel() {
   el.innerHTML = items.length
     ? (kind === 'images' ? _renderImages(items) : kind === 'volumes' ? _renderVolumes(items) : _renderNetworks(items))
     : `<div class="docker-empty">${escHtml(t('No {kind} match this filter.', { kind: ctrKindName(kind) }))}</div>`;
+}
+
+function _stackUpdateBadge(stack) {
+  const p = typeof managedStackUpdatePolicy === 'function' ? managedStackUpdatePolicy(stack) : null;
+  return p ? `<span class="chip chip-muted ctr-pol" title="${escAttr(t('Auto-update policy {name}', { name: p.name }))}">${escHtml(p.mode)}: ${escHtml(p.name)}</span>` : '';
+}
+
+function fetchUpdateRuns(hostId) {
+  return fetch(`/api/v1/stacks/update-runs/?host=${encodeURIComponent(hostId)}`,
+    { credentials: 'same-origin' })
+    .then((/** @type {Response} */ r) => (r.ok ? r.json() : { runs: [] }))
+    .then((d) => d.runs || [])
+    .catch(() => []);
+}
+
+function _ctrRunWord(state) {
+  if (state === 'queued') return t('queued');
+  if (state === 'running') return t('running');
+  if (state === 'succeeded') return t('succeeded');
+  if (state === 'rolled_back') return t('rolled back');
+  return t('failed');
+}
+
+function _renderUpdateHistory() {
+  const el = document.getElementById('ctr-updates');
+  if (!el) return;
+  const all = (ctrState.raw && ctrState.raw.runs) || [];
+  const q = ctrState.q;
+  const runs = q
+    ? all.filter(r => `${r.container} ${r.policy}`.toLowerCase().includes(q.toLowerCase()))
+    : all;
+  const n = document.getElementById('ctr-n-updates');
+  if (n) n.textContent = /** @type {string} */ (all.length || '');
+  const countEl = document.getElementById('docker-count');
+  if (countEl && ctrState.tab === 'updates') {
+    countEl.textContent = tn('{n} update', '{n} updates', all.length);
+  }
+  if (!runs.length) {
+    el.innerHTML = `<div class="docker-empty">${all.length
+      ? escHtml(t('No updates match this filter.'))
+      : escHtml(t('No container updates yet — they appear when an auto-update policy runs.'))}</div>`;
+    return;
+  }
+  const when = (/** @type {string} */ iso) => String(iso || '').slice(0, 16).replace('T', ' ');
+  el.innerHTML = `<table class="ctr-table">
+    <thead><tr><th>${t('Container')}</th><th>${t('Policy')}</th><th>${t('State')}</th>
+      <th>${t('Image')}</th><th>${t('When')}</th></tr></thead><tbody>` + runs.map((r) => {
+    const digest = `${(r.old_image_digest || '').slice(7, 19)} → ${(r.new_image_digest || '').slice(7, 19)}`;
+    const lastLine = r.log ? String(r.log).trim().split('\n').pop() : '';
+    return `<tr>
+      <td>${escHtml(r.container)}</td>
+      <td>${escHtml(r.policy)}</td>
+      <td><span class="ctr-state ${escAttr(r.state)}">${escHtml(_ctrRunWord(r.state))}</span></td>
+      <td class="ctr-image" title="${escAttr(r.log || '')}">${escHtml(digest)}${lastLine ? `<div class="ctr-svc">${escHtml(lastLine)}</div>` : ''}</td>
+      <td>${escHtml(when(r.finished_at || r.started_at))}</td>
+    </tr>`;
+  }).join('') + '</tbody></table>';
 }
 
 function setCtrTab(tab) {

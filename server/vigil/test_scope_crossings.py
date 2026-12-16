@@ -80,6 +80,7 @@ CROSSINGS: dict[str, list[str]] = {
                                   'background job: stalled image jobs are swept on every site'],
     'apps/stacks/git_views.py': ['agent API: the caller is a host, authenticated by its agent token'],
     'apps/stacks/registries.py': ['agent API: the caller is a host, authenticated by its agent token'],
+    'apps/stacks/tasks.py': ["background job: auto-update policies span every site's hosts"],
     'apps/stacks/views_edge.py': ['agent API: the caller is a host, authenticated by its agent token'],
     'apps/stacks/views.py': ['agent API: the caller is a host, authenticated by its agent token',
                              'agent API: the caller is a host, authenticated by its agent token'],

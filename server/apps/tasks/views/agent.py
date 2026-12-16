@@ -122,6 +122,9 @@ def task_result(request):
             # run on any terminal state and pick their steps from the agent's
             # per-step statuses rather than the task's.
             _maybe_run_alert_actions(task)
+            from apps.stacks.container_updates import record_update_result
+
+            record_update_result(task)
         if new_state in (Task.State.COMPLETED, Task.State.NOT_APPLICABLE):
             # A chain that stops as not applicable is finished on this host
             # too, so the completion tag must land here as well — otherwise

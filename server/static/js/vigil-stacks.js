@@ -12,11 +12,12 @@
 //   (navigateTo — wrapped below, and it needs every .page section to exist, so
 //   this file loads after base.html's content block is parsed).
 // API: /api/v1/stacks/ (CRUD), /validate/, /<id>/revisions/, /<id>/env/reveal/
+//      /update-policies/ (the stack badge)
 //      (TOTP), /<id>/deploy/ (TOTP), /<id>/remove/ (TOTP), /<id>/pull/ (Git),
 //      /git-credentials/ (list, add with TOTP, delete)
 
 const stackEd = {
-  hostId: null, stack: null, env: [], stacks: [], listed: new Set(), running: new Set(), revisions: [], dirty: false,
+  hostId: null, stack: null, env: [], stacks: [], policies: [], listed: new Set(), running: new Set(), revisions: [], dirty: false,
   source: 'editor', gitCreds: null, gitSnapshot: null, empty: false,
   edge: null, domains: [], dnsCreds: null, sdomOnce: {},
 };
@@ -38,6 +39,8 @@ async function renderManagedStacks(hostId) {
   try { rows = (await apiJson(`/api/v1/stacks/?host=${encodeURIComponent(hostId)}`)).results || []; }
   catch { rows = null; }
   if (rows === null) { stackEd.stacks = []; wrap.innerHTML = ''; return; }   // not an admin: nothing to manage
+  try { stackEd.policies = (await apiJson('/api/v1/stacks/update-policies/')).policies || []; }
+  catch { stackEd.policies = []; /* state-ok: the policy badge is an optional extra */ }
   if (stackEd.hostId !== hostId) { stackEd.listed = new Set(); stackEd.running = new Set(); }
   stackEd.hostId = hostId;
   stackEd.stacks = rows;
@@ -73,6 +76,14 @@ function setListedStacks(names, withContainers) {
   stackEd.listed = new Set(names);
   stackEd.running = new Set(withContainers || []);
   if (stackEd.stacks) _renderManagedBar();
+}
+
+/** The auto-update policy covering this Vigil-managed stack, or null. */
+function managedStackUpdatePolicy(name) {
+  const st = (stackEd.stacks || []).find((s) => s.name === name);
+  if (!st) return null;
+  const p = (stackEd.policies || []).find((x) => x.enabled && x.stack === st.id);
+  return p ? { name: p.name, mode: p.mode } : null;
 }
 
 /** The Edit button for a stack header, or '' when Vigil does not manage it. */

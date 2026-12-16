@@ -574,3 +574,64 @@ class StacksAgentEdgeDnsSerializer(serializers.Serializer):
 
     dns = serializers.DictField(child=serializers.CharField(),
                                help_text="Env var name to DNS provider token.")
+
+
+# ── container auto-update (upd.1) ──────────────────────────────────────────
+
+
+class StacksUpdatePolicySerializer(serializers.Serializer):
+    id = serializers.CharField()
+    name = serializers.CharField()
+    enabled = serializers.BooleanField()
+    mode = serializers.CharField()
+    stack = serializers.CharField(allow_null=True)
+    host = serializers.CharField(allow_null=True)
+    container_pattern = serializers.CharField()
+    tag = serializers.CharField()
+    cron_minute = serializers.CharField()
+    cron_hour = serializers.CharField()
+    cron_dow = serializers.CharField()
+    window_hours = serializers.IntegerField()
+    health_wait_seconds = serializers.IntegerField()
+    max_parallel = serializers.IntegerField()
+    exclude_patterns = serializers.ListField(child=serializers.CharField())
+
+
+class StacksUpdatePolicyListSerializer(serializers.Serializer):
+    policies = StacksUpdatePolicySerializer(many=True)
+
+
+class StacksUpdatePolicyBodySerializer(serializers.Serializer):
+    name = serializers.CharField(required=False)
+    enabled = serializers.BooleanField(required=False)
+    mode = serializers.CharField(required=False)
+    stack = serializers.CharField(required=False, allow_null=True)
+    host = serializers.CharField(required=False, allow_null=True)
+    container_pattern = serializers.CharField(required=False)
+    tag = serializers.CharField(required=False)
+    cron_minute = serializers.CharField(required=False)
+    cron_hour = serializers.CharField(required=False)
+    cron_dow = serializers.CharField(required=False)
+    window_hours = serializers.IntegerField(required=False, min_value=1, max_value=24)
+    health_wait_seconds = serializers.IntegerField(required=False, min_value=10,
+                                                   max_value=3600)
+    max_parallel = serializers.IntegerField(required=False, min_value=1, max_value=10)
+    exclude_patterns = serializers.ListField(child=serializers.CharField(),
+                                             required=False, allow_null=True)
+
+
+class StacksUpdateRunSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    policy = serializers.CharField()
+    host = serializers.CharField()
+    container = serializers.CharField()
+    state = serializers.CharField()
+    old_image_digest = serializers.CharField()
+    new_image_digest = serializers.CharField()
+    log = serializers.CharField()
+    started_at = serializers.DateTimeField(allow_null=True)
+    finished_at = serializers.DateTimeField(allow_null=True)
+
+
+class StacksUpdateRunListSerializer(serializers.Serializer):
+    runs = StacksUpdateRunSerializer(many=True)

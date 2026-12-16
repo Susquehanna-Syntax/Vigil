@@ -206,6 +206,15 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": ["services", "network", "socket", "dns_ticket", "edge"],
         "outputs": {"loaded": "bool", "certificate_names": "str", "dns_entries": "int"},
     },
+    "container_update": {
+        "label": "Update a container, roll back if the new build is unhealthy",
+        "risk": "standard",
+        "required": ["container_name"],
+        "optional": ["health_wait_seconds"],
+        "outputs": {"updated": "bool", "healthy": "bool", "rolled_back": "bool",
+                    "via": "str", "old_image_id": "str", "new_image_id": "str",
+                    "old_image_digest": "str", "new_image_digest": "str"},
+    },
     "docker_disk_usage": {
         "label": "Measure container storage (images, volumes, build cache)",
         "risk": "low",

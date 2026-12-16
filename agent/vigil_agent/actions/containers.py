@@ -15,6 +15,7 @@ pointed at the same socket with ``DOCKER_HOST``.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from .. import collector
@@ -432,6 +433,154 @@ def _update_container(params: dict, _config: AgentConfig) -> str:
     )
 
 
+
+
+_HEALTH_POLL_SECONDS = 5
+
+
+def _image_healthcheck(image: dict) -> bool:
+    """True when the image defines a HEALTHCHECK the engine will run."""
+    hc = (image.get("Config") or {}).get("Healthcheck") or {}
+    test = hc.get("Test") or []
+    return bool(test) and str(test[0]).upper() != "NONE"
+
+
+def _wait_healthy(name: str, *, seconds: int, has_healthcheck: bool, log: list) -> bool:
+    """Give the new build *seconds* to prove itself.
+
+    With a HEALTHCHECK the engine answers the question, so the wait ends as
+    soon as the status reads healthy. Without one, the only proof available
+    is the container still running with nobody having restarted it — a
+    crash loop bumps the restart counter, and a clean exit stops it running.
+    """
+    polls = max(1, int(seconds) // _HEALTH_POLL_SECONDS)
+    for attempt in range(1, polls + 1):
+        state = (ex._docker_inspect(name) or {}).get("State") or {}
+        if has_healthcheck:
+            status = str((state.get("Health") or {}).get("Status") or "none")
+            if status == "healthy":
+                log.append(f"health: healthy (poll {attempt})")
+                return True
+        else:
+            restarts = int(state.get("RestartCount") or 0)
+            if not state.get("Running") or restarts > 0:
+                log.append(f"health: not running clean (poll {attempt}): "
+                           f"running={bool(state.get('Running'))} restarts={restarts}")
+                return False
+        if attempt < polls:
+            time.sleep(_HEALTH_POLL_SECONDS)
+    if has_healthcheck:
+        log.append(f"health: never became healthy within {seconds}s")
+        return False
+    log.append(f"health: ran clean for {seconds}s")
+    return True
+
+
+def _container_update(params: dict, config: AgentConfig) -> str:
+    """Update one container to the newest build of its tag and prove the new
+    build healthy, rolling back to the old digest when it is not.
+
+    update_container's discovery (compose labels decide the route) plus a
+    health wait and an automatic rollback: what an auto-update policy running
+    inside a maintenance window needs from a single signed action. Each step
+    is reported in the output, so a rolled-back run's alert carries the log.
+    """
+    name = _validate_name(params.get("container_name", ""), "container name")
+    try:
+        wait = int(params.get("health_wait_seconds") or 120)
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid health_wait_seconds: {params.get('health_wait_seconds')!r}")
+    wait = max(10, min(wait, 3600))
+
+    spec = ex._docker_inspect(name)
+    cfg = spec.get("Config") or {}
+    labels = cfg.get("Labels") or {}
+    image_ref = cfg.get("Image") or ""
+    if not _SAFE_IMAGE.match(image_ref):
+        raise ValueError(f"Invalid image reference: {image_ref!r}")
+
+    old_image_id = spec.get("Image") or ""
+    if "@sha256:" in image_ref:
+        return ActionOutput(
+            f"{name} is pinned to {image_ref} — not updated "
+            f"(pinning means the admin chose that exact build)",
+            {"updated": False, "healthy": True, "rolled_back": False, "via": "none",
+             "old_image_id": old_image_id, "new_image_id": old_image_id,
+             "old_image_digest": "", "new_image_digest": ""},
+        )
+
+    log: list[str] = []
+    # Record the current digest and config: the digest is what a rollback
+    # retags to, even after the registry has moved the tag or the local image
+    # has been pruned; the config rides in the recreate body.
+    old_image = ex._docker_inspect(old_image_id or image_ref, kind="image")
+    old_digest = str((old_image.get("RepoDigests") or [""])[0] or "")
+    rollback_image = old_digest or old_image_id
+
+    if labels.get(_COMPOSE_PROJECT_LABEL):
+        project = _validate_name(labels[_COMPOSE_PROJECT_LABEL], "compose project")
+        service = labels.get("com.docker.compose.service") or name
+        _validate_name(service, "service name")
+        config_files = labels.get("com.docker.compose.project.config_files") or ""
+        compose_file = config_files.split(",")[0].strip() if config_files else ""
+        if not compose_file:
+            raise ValueError(
+                f"Container {name!r} is managed by docker compose but its "
+                f"compose labels are missing config files — use "
+                f"docker_compose_up with an explicit compose_file"
+            )
+        known = _mount_lookup()
+        compose_file = str(ex._validate_path(_host_path(compose_file, known), "compose_file"))
+        project_dir = _host_path(labels.get("com.docker.compose.project.working_dir") or "", known)
+        dir_args = []
+        if project_dir:
+            dir_args = ["--project-directory", str(ex._validate_path(project_dir, "project directory"))]
+            _clear_rollback(project_dir)   # an update ends a rollback
+        cmd = [*ex._compose_cmd(), "-p", project, *dir_args, *_label_env_files(labels, known),
+               "-f", compose_file]
+        ex._run(cmd + ["pull", service], timeout=600, extra_env=ex._compose_env())
+        ex._run(cmd + ["up", "-d", "--no-deps", service], timeout=300,
+                extra_env=ex._compose_env())
+        via = "compose"
+    else:
+        ex._pull(image_ref)
+        pulled_id = ex._image_id(image_ref)
+        if pulled_id and pulled_id == old_image_id:
+            via = "pull"
+        else:
+            ex._recreate_container({"container_name": name, "image": image_ref}, config)
+            via = "recreate"
+
+    collector.request_docker_recheck()
+    new_image_id = ex._container_image_id(name)
+    updated = bool(new_image_id) and new_image_id != old_image_id
+    log.append(f"update via {via}: {image_ref}")
+    log.append(f"old image: {old_image_id[:19]} → new image: {new_image_id[:19]}")
+
+    data = {"updated": updated, "healthy": True, "rolled_back": False, "via": via,
+            "old_image_id": old_image_id, "new_image_id": new_image_id,
+            "old_image_digest": old_digest, "new_image_digest": "", "steps": log}
+    if not updated:
+        log.append("already current — image unchanged, nothing to prove")
+        return ActionOutput("\n".join(log), data)
+
+    new_image = ex._docker_inspect(image_ref, kind="image")
+    data["new_image_digest"] = str((new_image.get("RepoDigests") or [""])[0] or "")
+    has_healthcheck = _image_healthcheck(new_image)
+    log.append(f"waiting up to {wait}s for the new build "
+               f"({'image healthcheck' if has_healthcheck else 'running with no restarts'})")
+    data["healthy"] = _wait_healthy(name, seconds=wait, has_healthcheck=has_healthcheck, log=log)
+
+    if data["healthy"]:
+        log.append(f"{name} updated to {new_image_id[:19]} and is healthy")
+        return ActionOutput("\n".join(log), data)
+
+    log.append(f"rolling back to {rollback_image}")
+    log.append(str(ex._container_rollback({"container_name": name, "image": rollback_image}, config)))
+    collector.request_docker_recheck()
+    data.update({"rolled_back": True, "rollback_image": rollback_image,
+                 "updated": False})
+    return ActionOutput("\n".join(log) + f"\n{name}: rolled back", data)
 
 
 def _remove_container(params: dict, _config: AgentConfig) -> str:

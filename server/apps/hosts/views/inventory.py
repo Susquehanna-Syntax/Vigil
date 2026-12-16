@@ -110,9 +110,12 @@ def host_containers(request, host_id):
     for h in ContainerImageHistory.objects.filter(host=host):   # newest first
         previous.setdefault((h.host_id, h.container_name), h.image_digest or h.image_id)
     rolled = {(r.host_id, r.container_name): r.image for r in ContainerRollback.objects.filter(host=host)}
+    from apps.stacks.container_updates import policies_for
+
     return Response(DockerContainerSerializer(
         qs, many=True, context={"outdated": _open_outdated([host.id]), "previous": previous,
-                                "rolled_back": rolled}
+                                "rolled_back": rolled,
+                                "policies": policies_for(host, list(qs))}
     ).data)
 
 

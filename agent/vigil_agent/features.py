@@ -58,6 +58,9 @@ import sys
 #: are a constant.
 # file_transfer (issue #98): fetch_file pulls a staged file through a
 # one-time ticket in 8 MiB pieces and writes it only after the sha256 checks.
+# container_update (2027.1): the container_update action pulls, recreates and
+# health-waits a container, rolling it back to its old digest when the new
+# build is unhealthy — what a windowed auto-update policy dispatches.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
@@ -65,7 +68,8 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "recovery_escrow",
             "service_watch", "security_posture",
             "edge_proxy", "edge_dns",
-            "file_transfer")
+            "file_transfer",
+            "container_update")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose
