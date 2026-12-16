@@ -588,6 +588,7 @@ jobs:
   upgrade:
     name: Upgrade from the previous release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: timescale/timescaledb:2.31.0-pg16
@@ -681,18 +682,20 @@ jobs:
         run: docker build -q -f server/Dockerfile -t vigil-upgrade .
       - name: A root-owned volume from an older release is fixed by volume-init
         run: |
-          docker run --rm vigil-upgrade sh -c 'test "$(id -u)" = 1000'
+          # --entrypoint sh: the image's own entrypoint waits for a database,
+          # and these two only look at the user and the volume.
+          docker run --rm --entrypoint sh vigil-upgrade -c 'test "$(id -u)" = 1000'
           docker volume create vigil_upgrade_media
           docker run --rm -u 0:0 -v vigil_upgrade_media:/v busybox \
             sh -c 'mkdir -p /v/uploads && echo old > /v/uploads/a.csv && chown -R 0:0 /v && chmod 755 /v'
           docker run --rm -u 1000:1000 --cap-drop ALL -v vigil_upgrade_media:/v busybox sh -c 'test ! -w /v'
           sed -e "s#image: susquehannasyntax/vigil:.*#image: vigil-upgrade#" docker-compose.yml \
             > "$RUNNER_TEMP/compose.ci.yml"
-          # -f /dev/null keeps the dev override (bind mounts, local build) out.
-          docker compose -f "$RUNNER_TEMP/compose.ci.yml" -f /dev/null run --rm --no-deps \
+          # Naming the file keeps the dev override (bind mounts, local build) out.
+          docker compose -f "$RUNNER_TEMP/compose.ci.yml" run -T --rm --no-deps \
             -v vigil_upgrade_media:/app/media volume-init
-          docker run --rm -v vigil_upgrade_media:/app/media vigil-upgrade \
-            sh -c 'test "$(cat /app/media/uploads/a.csv)" = old && touch /app/media/written-as-vigil'
+          docker run --rm --entrypoint sh -v vigil_upgrade_media:/app/media vigil-upgrade \
+            -c 'test "$(cat /app/media/uploads/a.csv)" = old && touch /app/media/written-as-vigil'
       - name: The image refuses root and migrates as uid 1000
         run: |
           if docker run --rm -u 0 vigil-upgrade true > root.log 2>&1; then
