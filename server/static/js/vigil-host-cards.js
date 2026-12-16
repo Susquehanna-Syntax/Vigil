@@ -329,7 +329,7 @@ function _reconcileAgentSupportPills(root) {
       const state = agentSupportState(
         d.agentSupported === '0' ? false : (d.agentSupported === '1' ? true : undefined),
         d.agentVersion || '', d.agentOutdated === '1');
-      const pill = row.querySelector('.agent-support-pill');
+      const pill = /** @type {HTMLElement | null} */ (row.querySelector('.agent-support-pill'));
       if (!state) {
         if (pill) pill.remove();
         return;

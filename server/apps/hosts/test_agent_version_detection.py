@@ -176,14 +176,13 @@ class MinSupportedWindowTests(TestCase):
         changelog = Path(vigil_settings.BASE_DIR).parent / "CHANGELOG.md"
         if not changelog.is_file():
             self.skipTest("CHANGELOG.md not present in this build")
-        minors = []
-        for year, minor in re.findall(r"^## (\d+)\.(\d+)(?:\.\d+)?\s*$",
-                                      changelog.read_text(encoding="utf-8"), re.MULTILINE):
-            if (year, minor) not in minors:
-                minors.append((year, minor))
-        current = tuple(vigil_settings.VIGIL_AGENT_VERSION.split(".")[:2])
-        # An agent ahead of the CHANGELOG (unreleased) counts as the newest minor.
-        back = minors[minors.index(current) + 2] if current in minors else minors[1]
+        # A heading for the release being written may already sit above the one
+        # this agent ships as, so only releases older than the agent count.
+        current = tuple(int(n) for n in vigil_settings.VIGIL_AGENT_VERSION.split(".")[:2])
+        older = sorted({(int(year), int(minor)) for year, minor in re.findall(
+            r"^## (\d+)\.(\d+)(?:\.\d+)?\s*$", changelog.read_text(encoding="utf-8"),
+            re.MULTILINE) if (int(year), int(minor)) < current}, reverse=True)
+        back = older[1]
         self.assertEqual(vigil_settings.VIGIL_AGENT_MIN_SUPPORTED, f"{back[0]}.{back[1]}.0")
 
     def test_the_env_variable_overrides_the_window(self):

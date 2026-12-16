@@ -41,7 +41,8 @@ NEXT = base64.b64encode(b"\x08" * 32).decode()
 
 #: What a check-in answers with today, before any agent asks for PQ.
 BASELINE_BODY = frozenset({"status", "public_key", "tasks", "relays", "direct",
-                           "relays_issued", "relays_sig", "software_digest"})
+                           "relays_issued", "relays_sig", "software_digest",
+                           "agent_support"})
 
 #: One task envelope as an agent that knows nothing of PQ receives it.
 BASELINE_TASK = frozenset({"id", "host_id", "action", "params", "nonce", "signature",

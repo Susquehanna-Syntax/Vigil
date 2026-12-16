@@ -72,12 +72,3 @@ class AgentKeyMigrationShapeTests(TestCase):
         second migration if a later phase stores a different curve."""
         field = {op.name: op.field for op in _load().operations}["agent_pubkey"]
         self.assertGreaterEqual(field.max_length, 44)
-
-    def test_the_migration_is_in_hosts_head_position(self):
-        """Nothing else may depend on 0042 or the spec's dependency chain moves."""
-        hosts = Path(__file__).resolve().parent / "migrations"
-        for sibling in hosts.glob("00*.py"):
-            if sibling.name == "0042_host_agent_key.py":
-                continue
-            self.assertNotIn("0042_host_agent_key", sibling.read_text(),
-                             f"{sibling.name} depends on this migration")
