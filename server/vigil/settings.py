@@ -458,6 +458,16 @@ REST_FRAMEWORK = {
     # agents use their own Bearer scheme (apps.hosts.authentication), not
     # DRF tokens.
     "DEFAULT_AUTHENTICATION_CLASSES": [
+        # A personal read-only token ("Bearer vpt_…", #109), and it must be
+        # the FIRST class: DRF stops at the first authenticator that answers,
+        # and a presented-but-invalid vpt_ must be refused outright rather
+        # than fall through to the session riding along on the same request
+        # (the house doctrine, see jackil.integration_auth). It answers only
+        # for its own prefix, so sessions and every existing request fall
+        # straight through to the classes below, unchanged — including the
+        # 403-anonymous behaviour, kept by a context-sensitive
+        # authenticate_header.
+        "apps.accounts.api_tokens.PersonalTokenAuthentication",
         "rest_framework.authentication.SessionAuthentication",
         # A Business scoped API key ("Bearer vsk_…") on the general API. It
         # answers only for its own prefix, so agent tokens and the Jackil
@@ -467,7 +477,24 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
+        # The token's read-only contract (see vigil.urls' note beside the
+        # denylist in apps/accounts/api_tokens.py). The authentication class
+        # applies the same check to views that override this list.
+        "apps.accounts.api_tokens.ReadOnlyTokenPermission",
     ],
+    "DEFAULT_THROTTLE_CLASSES": [
+        "apps.accounts.api_tokens.PersonalTokenThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        # Per token, decided on #109: comfortably above any dashboard's poll
+        # rate, far below what a person's session traffic needs.
+        "personal_token": "600/min",
+        # Per account, on the endpoints that mint (create and regenerate).
+        # Ten tokens is the ceiling on what may exist, so this is nowhere near
+        # a person naming their dashboards — it is the loop that fills the
+        # account with tokens nobody can identify, or spends a stolen session.
+        "personal_token_create": "5/min",
+    },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
     "DEFAULT_SCHEMA_CLASS": "vigil.schema.VigilAutoSchema",
