@@ -116,6 +116,68 @@ class StylesheetPartsTests(SimpleTestCase):
                          "quietly load it instead of the parts")
 
 
+class DesignRuleReaderMixin:
+    """Reads one selector's rules out of the design, comments stripped.
+
+    Mixed into the classes below rather than run as a test case of its own."""
+
+    @staticmethod
+    def _rules(selector: str) -> list[str]:
+        css = re.sub(r"/\*.*?\*/", " ", design_css(), flags=re.DOTALL)
+        return [match.group(2) for match in re.finditer(r"([^{}]+)\{([^{}]*)\}", css)
+                if selector in [s.strip() for s in match.group(1).split(",")]]
+
+    def _props(self, selector: str) -> dict[str, str]:
+        """Every declaration the design makes for *selector*, later ones winning."""
+        props: dict[str, str] = {}
+        for body in self._rules(selector):
+            props.update(d.split(":", 1) for d in body.split(";") if ":" in d)
+        return {k.strip(): v.strip() for k, v in props.items()}
+
+
+class TableWrapTests(DesignRuleReaderMixin, SimpleTestCase):
+    """A wide table scrolls inside its wrapper, not in the page (issue #82).
+
+    `.table-wrap` is the documented home of every `.hunt-table`, and the Apps
+    page wraps all three of its tables in one, but no part of the design styled
+    it: at 390 px the seven-column "By app" table pushed the page wider than the
+    viewport, so the whole page scrolled sideways. The wiki needed the same kind
+    of rules to fit a phone (apps.tasks.test_wiki_mobile); these are the app's
+    source check, and Chromium is the behavioural one."""
+
+    def test_the_wrapper_scrolls_sideways_within_itself(self):
+        self.assertEqual(self._props(".table-wrap").get("overflow-x", ""), "auto",
+                         ".table-wrap must scroll sideways instead of widening the page")
+
+    def test_the_wrapper_holds_to_its_column(self):
+        # max-width alone would not do it in a flex or grid row, where a child's
+        # auto min-width is its content width: that is how the wiki's tables got
+        # away from the page, and why the rule carries both ends.
+        props = self._props(".table-wrap")
+        self.assertEqual(props.get("min-width", ""), "0",
+                         ".table-wrap needs min-width: 0 to shrink below its table")
+        self.assertEqual(props.get("max-width", ""), "100%",
+                         ".table-wrap must not outgrow the column it sits in")
+
+    def test_the_apps_tables_are_wrapped(self):
+        apps = (TEMPLATES / "pages" / "_apps.html").read_text(encoding="utf-8")
+        self.assertEqual(apps.count('<div class="table-wrap">'), 3,
+                         "by app, by host and by update each wrap their table in .table-wrap")
+
+
+class MainColumnWidthTests(DesignRuleReaderMixin, SimpleTestCase):
+    """The content column stops at the viewport (issue #82).
+
+    `.main` is the layout grid's content column, and a grid item's width is auto
+    — its widest content — so one wide page set how far every page scrolled."""
+
+    def test_the_content_column_can_shrink_below_its_pages(self):
+        rules = self._rules(".main")
+        self.assertTrue(rules, "no part of the design rules .main")
+        self.assertTrue(any(re.search(r"min-width:\s*0(?![.\d])", body) for body in rules),
+                        ".main must take min-width: 0 so a wide page fits the viewport")
+
+
 class SideStripeGuardTests(SimpleTestCase):
     def test_no_side_stripes_anywhere_outside_vendor(self):
         for css in sorted(CSS_DIR.rglob("*.css")):

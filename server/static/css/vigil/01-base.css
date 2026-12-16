@@ -147,6 +147,11 @@ body {
 .main {
   --main-pad-top: 36px;
   grid-column: 2;
+  /* The content column is a grid item, whose width is auto — its widest
+     content. A table wider than the viewport stretched the whole page and it
+     all scrolled sideways (issue #82); with zero here the wide tables stay
+     inside their own .table-wrap. */
+  min-width: 0;
   padding: var(--main-pad-top) 44px 60px;
   overflow-y: auto;
   max-height: 100vh;
@@ -499,3 +504,7 @@ textarea.form-control { min-height: 110px; resize: vertical; font-family: 'IBM P
 .about-footer { text-align: center; font-size: 11px; color: var(--text-3); margin-top: 24px; }
 .about-footer-link { color: var(--text-3); }
 
+/* `.table-wrap` (a UI-STANDARDS component): a wide table scrolls inside it
+   instead of pushing the page sideways (issue #82). min-width and max-width
+   keep that true when a wrapper sits directly in a flex or grid row. */
+.table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
