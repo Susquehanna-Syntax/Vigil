@@ -136,6 +136,10 @@ if BUSINESS_API_KEYS:
     INSTALLED_APPS += ["apps_business.apikeys"]
 if BUSINESS_WEBHOOKS:
     INSTALLED_APPS += ["apps_business.webhooks"]
+#: Added in 2027.1.0: scheduled client-facing health reports (issue #105).
+BUSINESS_CLIENT_REPORTS = BUSINESS_INSTALLED and _find_spec("apps_business.clientreports") is not None
+if BUSINESS_CLIENT_REPORTS:
+    INSTALLED_APPS += ["apps_business.clientreports"]
 #: Added in 2026.17.0 (S9 08): SSH config backup keeps what device_config_fetched hands it.
 BUSINESS_CONFIG_BACKUP = BUSINESS_INSTALLED and _find_spec("apps_business.configbackup") is not None
 if BUSINESS_CONFIG_BACKUP:
