@@ -32,7 +32,7 @@ def decide(ids, *, approve: bool, user) -> dict:
     """Approve (and dispatch) or reject pending changes by id."""
     from apps.hosts.models import Host
 
-    from .compile import compile_policy
+    from .compile import compile_policy, window_schedule
     from .run import dispatch_to_hosts, high_risk_refusal
 
     pending = list(PolicyChange.objects.filter(pk__in=ids, state=PolicyChange.State.PENDING)
@@ -55,7 +55,12 @@ def decide(ids, *, approve: bool, user) -> dict:
             continue
         if definition is not None:
             hosts = list(Host.objects.filter(pk__in=[c.host_id for c in changes]))
-            dispatch_to_hosts(policy, definition, hosts, user=user)
+            # The tasks carry the policy's window as a checkin gate and live
+            # until that window closes, so an approval taken outside it waits
+            # for it instead of reaching hosts on their next check-in.
+            dispatch_to_hosts(policy, definition, hosts, user=user,
+                              schedule=window_schedule(policy),
+                              expires_at_window_close=True)
             dispatched += len(hosts)
             state = PolicyChange.State.DISPATCHED
         PolicyChange.objects.filter(pk__in=[c.pk for c in changes]).update(
