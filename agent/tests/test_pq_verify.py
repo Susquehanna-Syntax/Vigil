@@ -360,9 +360,10 @@ class ConfiguredRootPinningTests(PinningTests):
 
 class FeaturesTests(unittest.TestCase):
     def setUp(self):
-        base = ["relevant", "branches", "boost", "signed_v2", "stack_source",
-                "remote_sessions", "stack_build", "update_guard", "device_checks"]
-        self.base = tuple(base)
+        self.base = tuple(agent_features.FEATURES)
+        patch = mock.patch.object(agent_features, "_systemd_running", return_value=True)
+        patch.start()
+        self.addCleanup(patch.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.config = AgentConfig(server_url="http://x", agent_token="t", mode="managed",

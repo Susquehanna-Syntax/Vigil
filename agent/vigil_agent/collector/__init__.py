@@ -45,6 +45,7 @@ from .gpu import (
     collect_nvidia_gpu,
 )
 from .zfs import collect_zfs
+from .services import collect_service_state
 from .aggregate import collect_all
 from .identity import (
     _machine_fingerprint_macos,

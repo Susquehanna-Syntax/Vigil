@@ -721,6 +721,17 @@ def checkin(request):
     from apps.relays.models import signed_relay_list
 
     snapshot = SoftwareSnapshot.objects.filter(host=host).first()
+
+    # #101: the service names this host must report as ``service/running``
+    # points. Sent only to an agent that advertised the feature, so an old agent
+    # never sees a key it would ignore, and a host that drops the feature stops
+    # being watched. Absent otherwise rather than an empty list.
+    service_watch = None
+    if "service_watch" in (host.agent_features or []):
+        from apps.services.requirements import requirements_for_host
+        # The agent ignores a longer list whole, so the first 200 beat none.
+        service_watch = sorted({r.name for r in requirements_for_host(host)})[:200]
+
     return Response(
         {
             "status": "ok",
@@ -746,6 +757,7 @@ def checkin(request):
             # own digest. "" when the server holds nothing for this host.
             "software_digest": snapshot.digest if snapshot else "",
             "agent_support": _agent_support(host.agent_version),
+            **({"service_watch": service_watch} if service_watch is not None else {}),
         }
     )
 

@@ -49,6 +49,7 @@ from apps.relays.models import Relay
 from apps.remote.models import RemoteSession
 from apps.reports.models import Report
 from apps.reprovision.models import InstallProfile, OSImage, RebuildJob
+from apps.services.models import ServiceRequirement
 from apps.software.models import SoftwareItem
 from apps.stacks.models import (
     GitCredential,
@@ -101,6 +102,7 @@ FILLERS = {
     "site_id": lambda o: o["site"].id,
     "role_id": lambda o: o["role"].id,
     "policy_id": lambda o: o["policy"].id,
+    "requirement_id": lambda o: o["requirement"].id,
     "playbook_id": lambda o: o["playbook"].id,
     "channel_id": lambda o: o["channel"].id,
     "automation_id": lambda o: o["automation"].id,
@@ -637,6 +639,10 @@ class SiteIsolationTests(TestCase):
             policy = UpdatePolicy.objects.create(name=f"{tag}-policy", site_id=site.pk)
             policy.save()
             o["policy"] = policy
+            # #101 service requirements: site-scoped like a policy, and tagged
+            # for this site's host so the admin view's per-host rows resolve.
+            o["requirement"] = ServiceRequirement.objects.create(
+                name=f"{tag}-svc", site_id=site.pk, target_tags=[f"{tag}-tag"])
             o["change"] = PolicyChange.objects.create(
                 policy=policy, host=o["host"], changes=[{"app": f"{tag}-app"}]
             )
