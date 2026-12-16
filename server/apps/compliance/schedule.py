@@ -25,7 +25,7 @@ from django.utils.timezone import now
 from apps.hosts.models import Host
 from apps.tasks.models import Task
 from apps.tasks.refusals import refused_actions
-from apps.tasks.spec import _DAY_ALIASES
+from apps.tasks.spec import _DAY_ALIASES, schedule_window_active
 
 from .models import BenchmarkProfile, ComplianceScan, host_os
 
@@ -116,20 +116,14 @@ def _day_indices(raw) -> list[int]:
 def window_open(schedule: dict, *, weekday: int, hour: int, minute: int = 0) -> bool:
     """Is *weekday*/*hour*:*minute* inside this schedule's window?
 
-    The same shape as the task dispatcher's own ``schedule.window`` check, so a
-    weekly benchmark lands in a maintenance window the way a patch policy does.
-    An end hour is inclusive through its last minute; a window that wraps past
-    midnight (22:00..06:00) is honoured too.
+    This is the task dispatcher's own ``schedule.window`` check, so a weekly
+    benchmark lands in a maintenance window the way a patch policy does: the
+    after-midnight part of a window belongs to the day the window opened.
     """
-    days = schedule.get("days") or []
-    if weekday not in {int(d) for d in days}:
+    if not schedule.get("days"):
         return False
-    start = int(schedule.get("start_hour", 0)) * 60 + int(schedule.get("start_minute", 0))
-    end = int(schedule.get("end_hour", 23)) * 60 + int(schedule.get("end_minute", 0))
-    at = hour * 60 + minute
-    if start <= end:
-        return start <= at <= end + 59
-    return at >= start or at <= end + 59
+    return schedule_window_active({"window": schedule}, weekday=weekday,
+                                  hour=hour, minute=minute)
 
 
 def profile_for_os(os_key: str) -> BenchmarkProfile | None:

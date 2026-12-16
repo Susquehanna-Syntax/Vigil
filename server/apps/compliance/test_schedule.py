@@ -181,7 +181,9 @@ class ScheduleTests(TestCase):
         overnight = {"days": [4], "start_hour": 22, "end_hour": 6,
                      "start_minute": 0, "end_minute": 0}
         self.assertTrue(window_open(overnight, weekday=4, hour=23))
-        self.assertTrue(window_open(overnight, weekday=4, hour=6))
+        # Friday night's window runs into Saturday; Friday 06:00 was Thursday night.
+        self.assertTrue(window_open(overnight, weekday=5, hour=6))
+        self.assertFalse(window_open(overnight, weekday=4, hour=6))
         self.assertFalse(window_open(overnight, weekday=4, hour=12))
 
 

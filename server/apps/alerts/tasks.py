@@ -351,11 +351,9 @@ def _evaluate_alert_rules():
                 logger.info("Alert resolved: %s on %s", rule.name, host.hostname)
                 dispatch_alert_notification(existing, event="resolved")
 
-        # A host that dropped out of this rule's scope while its alert was
-        # FIRING is resolved here: the loop above only ever visits hosts still
-        # in scope, so nothing else would close the row. Only FIRING is
-        # touched — an acknowledged alert stays acknowledged until it is dealt
-        # with, as a recovered metric also leaves it. Empty-scope rules resolve
+        # A host that dropped out of this rule's scope while its alert was open
+        # is resolved here: the loop above only ever visits hosts still in
+        # scope, so nothing else would close the row. Empty-scope rules resolve
         # nothing, because no host is ever out of their scope.
         if _rule_has_scope(rule):
             stragglers = Alert.objects.filter(
