@@ -42,7 +42,7 @@ def dispatch_to_hosts(policy, definition, hosts, *, user, started=None,
     what *expires_at_window_close* says — see ``compile.window_close``. A policy
     whose cron says no window has neither: it dispatches as it always did.
     """
-    from apps.tasks.dispatch import resolve_task_spec, task_params
+    from apps.tasks.dispatch import resolve_task_spec, task_params, task_schedule
 
     if not hosts:
         return None
@@ -51,6 +51,10 @@ def dispatch_to_hosts(policy, definition, hosts, *, user, started=None,
     with including_from(owning_site_id(policy)):
         spec = resolve_task_spec(definition, user=user)
     params, risk, expires_at = task_params(spec)
+    sched = task_schedule(spec)
+    if schedule:
+        # The policy's own window wins over the one in the task definition.
+        sched["schedule"] = schedule
     closes = (window_close(policy, started) if expires_at_window_close
               else window_end(policy, started)) or window_end(policy, started)
     expires_at = min(expires_at, closes) if expires_at else closes
@@ -69,7 +73,8 @@ def dispatch_to_hosts(policy, definition, hosts, *, user, started=None,
                 host=host, run=run, requested_by=user, step_order=0,
                 step_label=definition.name, action="_script", params=params,
                 risk_level=risk, state=Task.State.PENDING, expires_at=expires_at,
-                nonce=secrets.token_hex(32), schedule=schedule or {},
+                nonce=secrets.token_hex(32),
+                **sched,
             )
     return run
 

@@ -53,10 +53,10 @@ class M6ConstructsTests(TestCase):
         a = Automation(action_kind=Automation.ActionKind.TASK,
                        task_definition=_definition(self.user, BRANCHING),
                        created_by=self.user)
-        _kind, (params, _risk, _expires), _ = _build_for(a)
+        _kind, (params, _risk, _expires, _sched), _ = _build_for(a)
         self.assertEqual([s["id"] for s in params["steps"]], ["svc", "a", "b"])
         self.assertIn("flow", params)
         a.task_definition = _definition(self.user, PLAIN)
-        _kind, (params, _risk, _expires), _ = _build_for(a)
+        _kind, (params, _risk, _expires, _sched), _ = _build_for(a)
         # The task's own ids survive, so its steps.<id> reference still resolves.
         self.assertEqual([s["id"] for s in params["steps"]], ["svc", "again"])

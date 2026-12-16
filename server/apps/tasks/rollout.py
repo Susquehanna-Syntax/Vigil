@@ -373,7 +373,8 @@ def _dispatch_wave(rollout: PatchRollout, spec: dict) -> int:
     from vigil import scoping
     hosts = list(scoping.hosts_in_site(Host.objects.filter(id__in=host_ids), rollout.site_id))
 
-    from .dispatch import build_playbook_steps, create_chain, task_params
+    from .dispatch import (build_playbook_steps, create_chain, task_params,
+                           task_schedule)
 
     if rollout.action_kind == PatchRollout.ActionKind.PLAYBOOK:
         # A playbook rollout runs each playbook step as its own signed task,
@@ -396,15 +397,12 @@ def _dispatch_wave(rollout: PatchRollout, spec: dict) -> int:
         for host in hosts:
             create_chain(run, host, built, requested_by=rollout.created_by,
                          label=rollout.target_name)
-        for _step, params, _risk, _expires in built:
+        for _step, params, _risk, _expires, _sched in built:
             steps_payload.extend(params["steps"])
     else:
         params, risk, expires_at = task_params(spec)
         steps_payload = params["steps"]
-        schedule_snapshot = spec.get("schedule") or {}
-        retry_cfg = (spec.get("on_failure") or {}).get("retry") or {}
-        max_retries = int(retry_cfg.get("attempts", 0))
-        retry_delay = int(retry_cfg.get("delay_seconds", 0))
+        sched = task_schedule(spec)
 
         run = TaskRun.objects.create(
             definition=rollout.definition,
@@ -429,9 +427,7 @@ def _dispatch_wave(rollout: PatchRollout, spec: dict) -> int:
                 state=Task.State.PENDING,
                 expires_at=expires_at,
                 nonce=secrets.token_hex(32),
-                schedule=schedule_snapshot,
-                max_retries=max_retries,
-                retry_delay_seconds=retry_delay,
+                **sched,
             )
     text_steps = _hunt_text_step_ids(steps_payload)
     if text_steps:

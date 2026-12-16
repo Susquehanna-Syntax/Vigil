@@ -365,6 +365,6 @@ class PlaybookChainEligibilityTests(TestCase):
         a = Automation(action_kind=Automation.ActionKind.TASK,
                        task_definition=_definition(self.user, RELEVANT),
                        created_by=self.user)
-        kind, (params, _risk, _expires), _ = _build_for(a)
+        kind, (params, _risk, _expires, _sched), _ = _build_for(a)
         self.assertEqual(kind, "task")
         self.assertIn("relevant", params)
