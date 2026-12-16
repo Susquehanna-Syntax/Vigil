@@ -438,8 +438,9 @@ class HybridPQVerificationTests(TestCase):
         token = forge(state="st4te")
         claims = client.verify_sso_token(token, "st4te", pq_sign(token))
         self.assertIsNotNone(claims)
-        self.assertEqual(claims["sub"], jwt.decode(
-            token, options={"verify_signature": False})["sub"])
+        # The point is comparing with what the token says; verifying it was the line above.
+        said = jwt.decode(token, options={"verify_signature": False})  # nosemgrep: unverified-jwt-decode
+        self.assertEqual(claims["sub"], said["sub"])
 
     def test_stored_pq_key_and_missing_sig_is_refused(self):
         store_civil_key(PQ_RAW_B64)
