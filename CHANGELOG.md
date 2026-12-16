@@ -19,14 +19,14 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **Installs that don't use compose** fix each volume themselves, once, before starting 2027.1.0:
 
   ```bash
-  docker run --rm -u 0 \
+  docker run --rm -u 0 --entrypoint sh \
       -v vigil_media:/app/media \
       -v vigil_images:/var/lib/vigil/images \
       -v vigil_backups:/var/lib/vigil/backups \
       -v vigil_staticfiles:/app/staticfiles \
       -v vigil_secrets:/app/secrets \
       susquehannasyntax/vigil:2027.1.0 \
-      sh -c 'chown -R 1000:1000 /app/media /var/lib/vigil/images /var/lib/vigil/backups /app/staticfiles /app/secrets && chmod 711 /app/secrets'
+      -c 'chown -R 1000:1000 /app/media /var/lib/vigil/images /var/lib/vigil/backups /app/staticfiles /app/secrets && chmod 711 /app/secrets'
   ```
 
   Use the volume names your install actually has, and its own image. The secrets directory's mode (711: vigil writes
@@ -54,6 +54,23 @@ patch release fixes things. Business-only items say so; everything else is in ev
   host with less RAM than the table asks for, lower the limits rather than reading a crash as a bug. `db` sizes
   TimescaleDB's own caches to the memory it is given. The one-shot services (`volume-init`, `secrets`) are left unlimited on purpose: an OOM there would fail the
   upgrade itself.
+
+**Breaking: file tasks stay out of folders other users can change**
+- `write_file`, `create_directory`, `delete_path`, `copy_file`, `move_file` and `set_permissions` refuse a path inside
+  a folder someone other than root can write (home folders, `/tmp`, group-writable shares) and a path through a symbolic
+  link, unless root made that link, like `/etc` on macOS. If tasks on a host really manage files there, set
+  `file_actions_allow_user_dirs: true` in that host's `agent.yml`.
+- `allow_reprovision` counts only as an unquoted `true`. A quoted `"false"` used to turn it on (#89). A host that has
+  `"true"` in quotes must drop the quotes to keep rebuilds working.
+- An agent refuses a task dated more than ten minutes ahead of its own clock, so keep hosts on time sync.
+
+**Schedules and alerts**
+- Automations, playbooks and policies keep a task's schedule window and retries (#112).
+- An overnight window belongs to the day it opens: Friday 23:00 to 03:00 covers early Saturday, not early Friday. An end
+  like 17:30 now means 17:30 (#113). Compliance scans follow the same rule.
+- A rollout finishes a wave when some hosts report "not applicable" (#110).
+- An acknowledged alert closes when the metric recovers (#114).
+- Check-ins a relay held while offline add their readings on reconnect and no longer use up waiting tasks (#86).
 
 **Agent footprint** (issue #72)
 - The Linux installer points the agent service's `TMPDIR` at a `0700` directory under the agent data dir, so the
