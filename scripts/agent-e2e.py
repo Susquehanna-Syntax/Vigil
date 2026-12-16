@@ -45,15 +45,19 @@ _spent = set()
 
 
 def code() -> str:
-    for offset in (0, 1, -1):
-        counter = int(time.time()) // 30 + offset
-        digest = hmac.new(base64.b32decode(TOTP), struct.pack(">Q", counter), hashlib.sha1).digest()
-        o = digest[-1] & 15
-        value = "%06d" % ((struct.unpack(">I", digest[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
-        if value not in _spent:
-            _spent.add(value)
-            return value
-    raise RuntimeError("no unspent TOTP code; wait for the next window")
+    """A code not used yet. Only the current and next windows' codes: the
+    previous one is accepted too, but stops being so if the clock moves on
+    before the request lands. Both spent means waiting for the next window."""
+    while True:
+        for offset in (0, 1):
+            counter = int(time.time()) // 30 + offset
+            digest = hmac.new(base64.b32decode(TOTP), struct.pack(">Q", counter), hashlib.sha1).digest()
+            o = digest[-1] & 15
+            value = "%06d" % ((struct.unpack(">I", digest[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+            if value not in _spent:
+                _spent.add(value)
+                return value
+        time.sleep(1)
 
 
 class Operator:
