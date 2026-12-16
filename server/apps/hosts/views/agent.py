@@ -346,6 +346,11 @@ def checkin(request):
         host.agent_allow_remote_shell = data["allow_remote_shell"]
     if isinstance(data.get("allow_remote_desktop"), bool):
         host.agent_allow_remote_desktop = data["allow_remote_desktop"]
+    # lock.1b: the lost-device opt-ins, booleans only, same rule as above.
+    if isinstance(data.get("allow_device_lock"), bool):
+        host.agent_allow_device_lock = data["allow_device_lock"]
+    if isinstance(data.get("allow_device_wipe"), bool):
+        host.agent_allow_device_wipe = data["allow_device_wipe"]
     # Absent means an agent too old to report it (or Windows) — keep what we knew.
     if isinstance(data.get("runs_as_root"), bool):
         host.agent_runs_as_root = data["runs_as_root"]

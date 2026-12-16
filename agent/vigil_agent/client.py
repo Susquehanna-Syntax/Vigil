@@ -198,6 +198,11 @@ def checkin(
         # a host whose allowlist refuses the task (M7). Empty is meaningful.
         "allowlist": sorted(config.allowlist),
         "allow_reprovision": bool(config.allow_reprovision),
+        # Lost-device switches (lock.1a), same contract as reprovision: the
+        # server only offers lock/wipe UI for hosts whose own config arms
+        # them; the agent re-checks locally regardless of what it said here.
+        "allow_device_lock": bool(config.allow_device_lock),
+        "allow_device_wipe": bool(config.allow_device_wipe),
         # What this host will open for a human, per its own config (QA-57).
         # Reported so the dashboard can hide the buttons a host refuses; the
         # agent re-checks every ticket locally regardless of what it said here.

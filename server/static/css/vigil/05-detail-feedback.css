@@ -57,6 +57,17 @@
 .detail-agent-update--bad { color: var(--rose-ink); background: rgba(var(--rgb-rose), var(--tint-a)); }
 .detail-agent-update-reason { display: block; color: var(--text-3); margin-top: 2px; word-break: break-word; }
 
+.detail-lost-mode { font-size: 12px; border-radius: 8px; padding: 6px 10px; margin-top: 2px; }
+.detail-lost-mode--locked { color: var(--rose-ink); background: rgba(var(--rgb-rose), var(--tint-a)); }
+.detail-lost-mode--pending { color: var(--peach-ink); background: rgba(var(--rgb-peach), var(--tint-a)); }
+.detail-lost-mode-line { margin: 0; }
+.detail-lost-mode-note { margin: 4px 0 0; color: var(--text-3); }
+.detail-lost-mode-user {
+  display: inline-block; font-family: 'JetBrains Mono', monospace; font-size: 11px;
+  color: var(--text-1); background: var(--s2); border-radius: 6px;
+  padding: 1px 6px; margin: 3px 4px 0 0; word-break: break-word;
+}
+
 .detail-section { margin-bottom: 28px; }
 .detail-section-title {
   font-size: 11px; font-weight: 700;

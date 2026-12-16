@@ -34,15 +34,26 @@ REPROVISION_ACTIONS = frozenset({
     "reprovision_cleanup",
 })
 
+#: Lost-device controls (lock.1a). Gated like the reprovision actions — by
+#: their own flags in agent.yml and by nothing else: locking a laptop out
+#: (device_lock, device_unlock) or wiping one (device_wipe) must stay out
+#: of what full_control promises a server.
+DEVICE_LOCK_ACTIONS = frozenset({"device_lock", "device_unlock"})
+DEVICE_WIPE_ACTIONS = frozenset({"device_wipe"})
+
 #: Real actions that are never allowlistable, and why they are refused.
 #: run_command is arbitrary command execution — full_control only, enforced
 #: again in the executor as defence in depth. The three destructive
-#: reprovision actions are granted by allow_reprovision instead.
+#: reprovision actions are granted by allow_reprovision instead, and the
+#: lost-device actions by allow_device_lock / allow_device_wipe.
 _NEVER_ALLOWLISTABLE = {
     "run_command",
     "reprovision_stage",
     "reprovision_commit",
     "reprovision_cleanup",
+    "device_lock",
+    "device_unlock",
+    "device_wipe",
 }
 
 _ALL_ACTIONS = {
@@ -197,6 +208,11 @@ class AgentConfig:
     # Permit this machine to be remotely wiped and reinstalled. NOT implied
     # by full_control — see REPROVISION_ACTIONS above.
     allow_reprovision: bool = False
+    # Lost-device controls (lock.1a). NOT implied by full_control either:
+    # locking this laptop out or wiping it must be this file's decision,
+    # never the server's. See DEVICE_LOCK_ACTIONS / DEVICE_WIPE_ACTIONS.
+    allow_device_lock: bool = False
+    allow_device_wipe: bool = False
     # Live sessions (QA-57). Off unless *this file* says otherwise; the server
     # can ask for a session but can never make one possible. Monitor mode is
     # monitoring only, and ignores both flags whatever they are set to.
@@ -277,7 +293,9 @@ class AgentConfig:
                 "These are real actions, deliberately excluded because they "
                 "grant too much: run_command executes arbitrary commands and "
                 "needs mode: full_control; the destructive reprovision "
-                "actions need allow_reprovision: true.",
+                "actions need allow_reprovision: true; the lost-device "
+                "actions need allow_device_lock: true or "
+                "allow_device_wipe: true.",
                 sorted(not_allowlistable))
         if unknown:
             logger.warning(
@@ -335,6 +353,13 @@ class AgentConfig:
             # full_control, not the allowlist — this flag and nothing else.
             # Monitor mode still executes nothing at all.
             return self.allow_reprovision and self.mode != "monitor"
+        if action in DEVICE_LOCK_ACTIONS:
+            # Same rule as reprovision: only the host owner's flag, and
+            # device_unlock shares it because it undoes what that flag
+            # armed. Monitor mode still executes nothing at all.
+            return self.allow_device_lock and self.mode != "monitor"
+        if action in DEVICE_WIPE_ACTIONS:
+            return self.allow_device_wipe and self.mode != "monitor"
         if self.mode == "monitor":
             return False
         if self.mode == "full_control":
@@ -448,6 +473,26 @@ def load_config(path: Path | None = None) -> AgentConfig:
 
     mode = raw.get("mode", "managed")
     allow_reprovision = bool(raw.get("allow_reprovision", False))
+    # #89's strict rule, applied to the lost-device switches: only an
+    # unquoted true arms them. A templated `allow_device_lock: "false"` is
+    # a string, and a truthy string must not lock this machine out. An
+    # unusable value stays off and says so rather than refusing to start.
+    raw_device_lock = raw.get("allow_device_lock", False)
+    allow_device_lock = raw_device_lock is True
+    if not isinstance(raw_device_lock, bool):
+        logger.warning(
+            "allow_device_lock must be true or false (unquoted); got %r — "
+            "lost-device lock stays off",
+            raw_device_lock,
+        )
+    raw_device_wipe = raw.get("allow_device_wipe", False)
+    allow_device_wipe = raw_device_wipe is True
+    if not isinstance(raw_device_wipe, bool):
+        logger.warning(
+            "allow_device_wipe must be true or false (unquoted); got %r — "
+            "remote wipe stays off",
+            raw_device_wipe,
+        )
     # Only a real `true` turns a session kind on: a quoted "false" is a string,
     # and a truthy string must not open a shell on this machine.
     allow_remote_shell = raw.get("allow_remote_shell") is True
@@ -502,6 +547,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
         agent_token=agent_token,
         mode=mode,
         allow_reprovision=allow_reprovision,
+        allow_device_lock=allow_device_lock,
+        allow_device_wipe=allow_device_wipe,
         allow_remote_shell=allow_remote_shell,
         allow_remote_desktop=allow_remote_desktop,
         poller=poller,

@@ -23,9 +23,15 @@ it is told to).
 # wol_sender (2027.1 wol.1a): this agent can send a Wake-on-LAN magic packet to
 # a peer on its subnet when asked (the ``wake_on_lan`` action), so the server
 # offers "Wake" for offline hosts that share one of its subnets.
+# device_lock / device_wipe_windows (2027.1, lock.1a): this agent knows the
+# lost-device actions — lock/unlock anywhere, and the Windows-only MDM wipe.
+# Whether it *will* run one is its own allow_device_lock / allow_device_wipe
+# business, reported beside allow_reprovision; the feature only says it
+# understands being asked at all.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
-            "wol_sender")
+            "wol_sender",
+            "device_lock", "device_wipe_windows")
 
 
 def advertised() -> tuple[str, ...]:

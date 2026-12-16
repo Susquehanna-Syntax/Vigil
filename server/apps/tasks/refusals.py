@@ -125,8 +125,18 @@ AGENT_ACTIONS = frozenset({
     "reprovision_stage",
     "reprovision_commit",
     "reprovision_cleanup",
+    # lock.1b: the agent's lockdown actions. Real actions in the agent
+    # (actions/lockdown.py) but not in its config._ALL_ACTIONS, which
+    # test_refusals subtracts them against.
+    "device_lock",
+    "device_unlock",
+    "device_wipe",
 })
 _REPROVISION = frozenset({"reprovision_stage", "reprovision_commit", "reprovision_cleanup"})
+#: lock.1b: gated on their own agent.yml opt-ins, not the allowlist, exactly
+#: like the reprovision trio above.
+_DEVICE_LOCK = frozenset({"device_lock", "device_unlock"})
+_DEVICE_WIPE = frozenset({"device_wipe"})
 
 
 def refused_actions(host, action_types: set[str]) -> list[str]:
@@ -146,6 +156,10 @@ def refused_actions(host, action_types: set[str]) -> list[str]:
     for action in sorted(set(action_types) & AGENT_ACTIONS):
         if action in _REPROVISION:
             ok = host.agent_allow_reprovision and mode != "monitor"
+        elif action in _DEVICE_LOCK:
+            ok = host.agent_allow_device_lock and mode != "monitor"
+        elif action in _DEVICE_WIPE:
+            ok = host.agent_allow_device_wipe and mode != "monitor"
         elif mode == "monitor":
             ok = False
         elif mode == "full_control":

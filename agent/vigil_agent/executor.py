@@ -347,6 +347,11 @@ from .actions.jackil import (  # noqa: E402,F401
     _jackil_resolve,
     _jackil_ticket,
 )
+from .actions.lockdown import (  # noqa: E402,F401
+    _device_lock,
+    _device_unlock,
+    _device_wipe,
+)
 from .actions.logs import _container_logs  # noqa: E402,F401
 from .actions.packages import (  # noqa: E402,F401
     _assert_initramfs_clean,
@@ -545,6 +550,11 @@ _HANDLERS: dict[str, callable] = {
     "reprovision_stage": _reprovision_stage,
     "reprovision_commit": _reprovision_commit,
     "reprovision_cleanup": _reprovision_cleanup,
+    # Lost device (lock.1a). Gated the same way, on allow_device_lock and
+    # allow_device_wipe — see config.DEVICE_LOCK_ACTIONS.
+    "device_lock": _device_lock,
+    "device_unlock": _device_unlock,
+    "device_wipe": _device_wipe,
 }
 
 

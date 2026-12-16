@@ -127,6 +127,10 @@ class Host(models.Model):
     # agent new enough to report it checks in — unknown, which is not "refuses".
     agent_allowlist = models.JSONField(null=True, blank=True)
     agent_allow_reprovision = models.BooleanField(default=False)
+    # lock.1b: the same local opt-in for the lost-device actions. Written only
+    # by the agent's check-in, like every other allow_* flag.
+    agent_allow_device_lock = models.BooleanField(default=False)
+    agent_allow_device_wipe = models.BooleanField(default=False)
     # QA-56: what the agent opted into on its own machine. Only the agent's
     # check-in writes these, so the dashboard can never open a shell on a host
     # whose operator did not turn the feature on locally.
@@ -990,3 +994,38 @@ class SigningKeyEpoch(models.Model):
 
     def __str__(self):
         return f"{self.public_key[:12]}... from {self.effective_at:%Y-%m-%d %H:%M}"
+
+
+class DangerousActionApproval(models.Model):
+    """A request for an irreversible action that a second admin must confirm
+    (lock.1b) — today only ``device_wipe``.
+
+    A wipe destroys the machine, so one admin's 2FA is not enough: the request
+    stands until *another* admin approves it, and lapses unapproved after
+    ``expires_at`` (24 hours from the request). The requester approving their
+    own request is refused in the view, never by a constraint here, so the
+    refusal can explain itself.
+    """
+
+    requester = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                  related_name="dangerous_action_requests")
+    approver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                 null=True, blank=True, related_name="dangerous_action_approvals")
+    host = models.ForeignKey(Host, on_delete=models.CASCADE, related_name="dangerous_approvals")
+    action = models.CharField(max_length=50)
+    created_at = models.DateTimeField(auto_now_add=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.action} on {self.host_id} by {self.requester_id}"
+
+    @property
+    def pending(self) -> bool:
+        """Still waiting on a second admin: approved is over, and a passed
+        expiry can never be revived by approving it late."""
+        from django.utils import timezone
+        return self.approved_at is None and timezone.now() < self.expires_at
