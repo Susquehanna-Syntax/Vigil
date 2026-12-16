@@ -473,7 +473,7 @@ class _Started:
     """A SessionThread that never spawns anything: enough to prove the ticket got
     as far as opening a session."""
 
-    def __init__(self, config, body):
+    def __init__(self, config, body, get_verify_key=None):
         self.body = body
 
     def is_alive(self):

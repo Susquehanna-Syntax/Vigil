@@ -100,11 +100,13 @@ def _post(config: AgentConfig, url: str, payload: dict,
 
 
 def _get(config: AgentConfig, url: str, params=None,
-         timeout=_TIMEOUT, **kwargs) -> requests.Response:
-    """GET *url*, signed over the path and query as they will be sent."""
+         timeout=_TIMEOUT, extra_headers=None, **kwargs) -> requests.Response:
+    """GET *url*, signed over the path and query as they will be sent.
+    *extra_headers* go along unsigned."""
     path, body = _wire(config, requests.Request("GET", url, params=params))
     return requests.get(url, params=params, timeout=timeout,
-                        headers=_auth_headers(config, "GET", path, body), **kwargs)
+                        headers={**(extra_headers or {}),
+                                 **_auth_headers(config, "GET", path, body)}, **kwargs)
 
 
 def agent_request_headers(config: AgentConfig, method: str, url: str,
@@ -376,7 +378,7 @@ def fetch_edge_dns(config: AgentConfig, ticket: str) -> dict:
     """Redeem an edge_apply's one-time DNS ticket (dom.2) for the provider
     token map. The tokens never ride in the task itself."""
     url = f"{config.server_url}/api/v1/agent/edge-dns/{ticket}/"
-    resp = requests.get(url, headers=_headers(config), timeout=_TIMEOUT)
+    resp = _get(config, url)
     if resp.status_code != 200:
         raise RuntimeError(f"the server would not hand over the DNS tokens "
                            f"({resp.status_code}) — the ticket is used or expired; apply again")
@@ -411,9 +413,8 @@ def fetch_file_chunk(config: AgentConfig, ticket: str, start: int, end: int) -> 
     one-time ticket. The server answers 206 with exactly these bytes, and
     the caller hashes the whole transfer against the signed sha256."""
     url = f"{config.server_url}/api/v1/agent/file-ticket/{ticket}/"
-    headers = _headers(config)
-    headers["Range"] = f"bytes={start}-{end}"
-    with requests.get(url, headers=headers, timeout=_TIMEOUT, stream=True) as resp:
+    with _get(config, url, stream=True,
+              extra_headers={"Range": f"bytes={start}-{end}"}) as resp:
         if resp.status_code != 206:
             raise RuntimeError(f"the server would not hand over this file "
                                f"({resp.status_code}) — the ticket is used or expired")

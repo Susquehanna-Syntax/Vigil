@@ -374,6 +374,7 @@ class CheckinWiringTests(unittest.TestCase):
             allow_recovery_escrow = False
             remote_shell_allowed = False
             remote_desktop_allowed = False
+            live_docker_allowed = False
             poller = False
             data_dir = Path("/tmp")
             server_public_key = None

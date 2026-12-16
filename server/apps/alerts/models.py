@@ -26,6 +26,18 @@ class AlertRule(models.Model):
     enabled = models.BooleanField(default=True)
     is_default = models.BooleanField(default=True)  # shipped with Vigil vs user-created
 
+    # Scope (issue #96): which hosts a rule applies to. All three empty is
+    # every host — exactly the behaviour before scope existed — so the shipped
+    # default rules and their tests are unaffected. When set, a host is in
+    # scope when it is in ``target_hosts`` (or that is empty), carries at
+    # least one of ``target_tags`` (or that is empty), and lives in
+    # ``target_site_id`` (or that is null).
+    target_tags = models.JSONField(default=list, blank=True)
+    #: Null = not narrowed by site. Compared with ``scoping.site_id_of``.
+    target_site_id = models.UUIDField(null=True, blank=True, db_index=True)
+    target_hosts = models.ManyToManyField(Host, blank=True,
+                                          related_name="scoped_alert_rules")
+
     def __str__(self):
         return f"{self.name} ({self.severity})"
 

@@ -185,6 +185,49 @@ def _series_text(labels):
     )
 
 
+def _rule_has_scope(rule) -> bool:
+    """Does *rule* narrow its hosts at all? All three fields empty means the
+    rule applies to every host, exactly as it did before scope existed."""
+    return bool(rule.target_tags) or rule.target_site_id is not None \
+        or rule.target_hosts.exists()
+
+
+def hosts_in_scope(rule, hosts):
+    """The *hosts* a rule applies to.
+
+    A host is in scope when every non-empty ``target_*`` on the rule accepts
+    it: it is named in ``target_hosts`` (or none are named), it carries at
+    least one of ``target_tags`` (or none are set — the match is "any"), and
+    it lives in ``target_site_id`` (or that is null). All three empty is every
+    host, reproducing the pre-scope behaviour exactly.
+
+    A host that leaves the rule's scope while its alert is FIRING has that
+    alert AUTO-RESOLVED. That is not done here — this answers only which hosts
+    a rule applies to; ``_evaluate_alert_rules`` resolves the stragglers.
+    """
+    hosts = list(hosts)
+    if not _rule_has_scope(rule):
+        return hosts
+
+    scoping.prime_site_ids(hosts)
+    target_host_ids = set(rule.target_hosts.values_list("pk", flat=True))
+    wanted_tags = {str(t).lower() for t in rule.target_tags}
+    site_id = rule.target_site_id
+
+    out = []
+    for host in hosts:
+        if target_host_ids and host.pk not in target_host_ids:
+            continue
+        if wanted_tags:
+            names = {str(t).lower() for t in (host.tags or [])}
+            if not names & wanted_tags:
+                continue
+        if site_id is not None and scoping.site_id_of(host) != site_id:
+            continue
+        out.append(host)
+    return out
+
+
 @shared_task(name="alerts.evaluate_alert_rules")
 @scoping.system_job(reason="background job: alert rules are evaluated for every site's hosts")
 def evaluate_alert_rules():
@@ -224,7 +267,7 @@ def _evaluate_alert_rules():
     resolved = 0
 
     for rule in rules:
-        for host in online_hosts:
+        for host in hosts_in_scope(rule, online_hosts):
             is_breaching, value, labels = _check_rule(rule, host, current_time)
 
             # Check for existing firing/acknowledged alert for this rule+host
@@ -297,6 +340,28 @@ def _evaluate_alert_rules():
                 resolved += 1
                 logger.info("Alert resolved: %s on %s", rule.name, host.hostname)
                 dispatch_alert_notification(existing, event="resolved")
+
+        # A host that dropped out of this rule's scope while its alert was
+        # FIRING is resolved here: the loop above only ever visits hosts still
+        # in scope, so nothing else would close the row. Only FIRING is
+        # touched — an acknowledged alert stays acknowledged until it is dealt
+        # with, as a recovered metric also leaves it. Empty-scope rules resolve
+        # nothing, because no host is ever out of their scope.
+        if _rule_has_scope(rule):
+            stragglers = Alert.objects.filter(
+                rule=rule, state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+            ).select_related("host")
+            in_scope = {h.pk for h in hosts_in_scope(rule, [a.host for a in stragglers])}
+            for alert in stragglers:
+                if alert.host_id in in_scope:
+                    continue
+                alert.state = Alert.State.RESOLVED
+                alert.resolved_at = current_time
+                alert.save(update_fields=["state", "resolved_at"])
+                resolved += 1
+                logger.info("Alert auto-resolved (host left scope): %s on %s",
+                            rule.name, alert.host.hostname)
+                dispatch_alert_notification(alert, event="resolved")
 
     return f"Evaluated {rules.count()} rules × {online_hosts.count()} hosts: {fired} fired, {resolved} resolved"
 

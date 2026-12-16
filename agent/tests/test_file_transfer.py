@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import tests._safety_net
 
@@ -164,6 +164,30 @@ class ClientStreamTests(unittest.TestCase):
         with patch.object(client.requests, "get", return_value=_Resp()):
             with self.assertRaisesRegex(RuntimeError, "chunk"):
                 client.fetch_file_chunk(CONFIG, TICKET, 0, 399)
+
+
+class ClientRequestTests(unittest.TestCase):
+    """A ticket is redeemed with this host's own signed headers, like every
+    other request the agent makes."""
+
+    def _sent(self, call, resp):
+        with patch.object(client, "_auth_headers", return_value={"X-Signed": "1"}), \
+             patch.object(client.requests, "get", return_value=resp) as get:
+            call()
+        return get.call_args.kwargs["headers"]
+
+    def test_a_chunk_asks_for_its_range_with_the_agents_headers(self):
+        resp = MagicMock(status_code=206)
+        resp.__enter__.return_value = resp
+        resp.iter_content.return_value = [b"0" * 400]
+        sent = self._sent(lambda: client.fetch_file_chunk(CONFIG, TICKET, 0, 399), resp)
+        self.assertEqual(sent, {"Range": "bytes=0-399", "X-Signed": "1"})
+
+    def test_dns_tokens_are_fetched_with_the_agents_headers(self):
+        resp = MagicMock(status_code=200)
+        resp.json.return_value = {"dns": {}}
+        sent = self._sent(lambda: client.fetch_edge_dns(CONFIG, TICKET), resp)
+        self.assertEqual(sent, {"X-Signed": "1"})
 
 
 class RegistrationTests(unittest.TestCase):
