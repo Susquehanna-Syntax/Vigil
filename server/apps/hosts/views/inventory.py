@@ -59,7 +59,11 @@ def inventory_list(request):
         row.update(containers.get(host.id, _NO_CONTAINERS))
         rows.append(row)
         custom = inv.custom_columns or {}
-        seen_columns.update(custom.keys())
+        # Machine metadata shares this JSON too (the wizard's "runtime"
+        # block); a column can only ever show text, so non-scalars are
+        # not offered to the table at all.
+        seen_columns.update(k for k, v in custom.items()
+                            if not isinstance(v, (dict, list)))
     return Response({"rows": rows, "custom_columns": sorted(seen_columns)})
 
 
