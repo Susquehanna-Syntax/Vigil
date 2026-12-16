@@ -34,6 +34,7 @@ from ..api_schema import (
     HostsTaskQueuedSerializer,
     HostsTotpSerializer,
     HostsValidationErrorSerializer,
+    HostsWakeSerializer,
 )
 from apps.alerts.device_alerts import resolve_for_check
 from apps.alerts.tasks import _is_older, _version_key
@@ -998,6 +999,30 @@ def host_update_agent(request, host_id):
         nonce=secrets.token_hex(32),
     )
     return Response({"status": "queued", "task_id": str(task.id)}, status=status.HTTP_201_CREATED)
+
+
+@extend_schema(request=None,
+               responses={200: HostsWakeSerializer,
+                          403: HostsErrorSerializer,
+                          404: HostsErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def host_wake(request, host_id):
+    """Wake an offline host by asking its online neighbours to send the packet.
+
+    A sleeping machine cannot run an agent, so the magic packet goes out from a
+    peer that can: up to three online agents advertising ``wol_sender``, not in
+    monitor mode and sharing the target's subnet (same-site first, then most
+    recently seen), each handed a signed ``wake_on_lan`` task to fire on its
+    next check-in. Waking a machine is harmless — worst case it boots — so this
+    takes ``hosts.edit`` but no TOTP code. When no peer can reach it, the answer
+    carries ``status: "no_peer"`` with the reason rather than a failure."""
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    if not can(request.user, scoping.scope_of(host), "hosts", "edit"):
+        return Response({"error": "Not permitted"}, status=status.HTTP_403_FORBIDDEN)
+    return Response(wake_offline_host(host, user=request.user), status=status.HTTP_200_OK)
 
 
 @extend_schema(request=HostsTotpSerializer,

@@ -118,6 +118,8 @@ def apply_fields(policy: UpdatePolicy, data: dict) -> None:
             setattr(policy, field, value)
     if "window_hours" in data:
         policy.window_hours = _int(data["window_hours"], "window_hours", 1, 24)
+    if "wake_before_window" in data:
+        policy.wake_before_window = bool(data["wake_before_window"])
     if "wave_group_tag" in data:
         policy.wave_group_tag = str(data.get("wave_group_tag") or "").strip()[:120]
     if "approval_mode" in data:
