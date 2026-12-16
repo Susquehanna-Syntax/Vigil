@@ -6,7 +6,7 @@ round-trip). The reference parsing and the Docker Hub exchange live in
 ``docker_refs``; this module only turns their answers into points.
 """
 
-from ._common import _point, logger
+from ._common import _now_iso, _point, logger
 from .docker_engine import _DOCKER_SOCKET, _docker_api_get, _engine_available
 from .docker_refs import (
     _DIGEST_UNCHANGED,
