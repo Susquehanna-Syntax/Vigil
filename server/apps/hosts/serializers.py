@@ -12,6 +12,11 @@ class HostSerializer(serializers.ModelSerializer):
     #: True when the agent is provably behind the version this server ships —
     #: the same test the hourly "Agent outdated" alert makes.
     agent_outdated = serializers.SerializerMethodField()
+    #: True when the *requesting user* pinned this host (apps.hosts.models
+    #: HostPin). The view supplies the pinned ids for the page through the
+    #: serializer context, so a list pays one query, not one per row; absent
+    #: context (agent-facing payloads, unit callers) means not pinned.
+    pinned = serializers.SerializerMethodField()
 
     class Meta:
         model = Host
@@ -39,6 +44,7 @@ class HostSerializer(serializers.ModelSerializer):
             "depends_on",
             "site",
             "site_name",
+            "pinned",
         ]
         read_only_fields = fields
 
@@ -49,6 +55,10 @@ class HostSerializer(serializers.ModelSerializer):
 
         expected = getattr(settings, "VIGIL_AGENT_VERSION", "") or ""
         return bool(expected and obj.agent_version and _is_older(obj.agent_version, expected))
+
+    def get_pinned(self, obj) -> bool:
+        ids = self.context.get("pinned_host_ids")
+        return obj.id in ids if ids is not None else False
 
     def _site(self, obj):
         return (self.context.get("host_sites") or {}).get(obj.id)
