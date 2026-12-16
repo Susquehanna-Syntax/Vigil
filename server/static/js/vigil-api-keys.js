@@ -46,6 +46,7 @@ async function loadApiPane() {
   const keysApi = _akKeysApi();
   const sitesApi = vigilHasRoute('sites') ? '/api/v1/sites/' : null;
   const hooksApi = vigilHasRoute('webhooks') ? AK_WEBHOOKS_API : null;
+  /** @type {{ body?: any, status?: number, message?: string }[]} */
   const [keys, hooks, lic, sites] = await Promise.all([
     keysApi ? _akFetch(keysApi) : Promise.resolve({ status: 404 }),
     hooksApi ? _akFetch(hooksApi) : Promise.resolve({ status: 404 }),
