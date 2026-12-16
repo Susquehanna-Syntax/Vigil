@@ -14,6 +14,10 @@ from apps.accounts.totp import (
     verify_totp,
 )
 from apps.accounts.views import MAX_FAILURES_PER_USERNAME
+from apps.alerts.models import NotificationChannel
+from apps.hosts.models import Host
+from apps.instance.models import SetupChecklist
+from vigil.testsupport import requires_business
 
 
 class TotpSecretEncryptionTests(TestCase):
@@ -632,3 +636,79 @@ class ContentSecurityPolicyTests(TestCase):
         self.assertIn("camera=()", policy)
         self.assertIn("publickey-credentials-get=(self)", policy)
         self.assertEqual(resp["Cross-Origin-Resource-Policy"], "same-origin")
+
+
+class DashboardFirstRunCardTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_user("setup-admin", password="pw")
+        UserProfile.objects.create(user=self.admin, role=Role.ADMIN)
+        self.client.force_login(self.admin)
+
+    def card_shown(self):
+        """The page is huge, so return the fact rather than the body."""
+        return 'id="first-run-card"' in self.client.get("/").content.decode()
+
+    @override_settings(VIGIL_PUBLIC_URL="")
+    def test_card_present_for_admin_with_an_open_step(self):
+        self.assertTrue(self.card_shown())
+        self.assertIn("Set the public URL", self.client.get("/").content.decode())
+
+    @override_settings(VIGIL_PUBLIC_URL="")
+    def test_card_absent_when_dismissed(self):
+        checklist = SetupChecklist.load()
+        checklist.dismissed_at = now()
+        checklist.save()
+
+        self.assertFalse(self.card_shown())
+
+    @override_settings(VIGIL_PUBLIC_URL="https://monitor.example.test")
+    def test_card_absent_when_all_steps_done(self):
+        Host.objects.create(
+            hostname="first-web",
+            agent_token="dashboard-first-run-online-token",
+            status=Host.Status.ONLINE,
+        )
+        NotificationChannel.objects.create(
+            name="ops webhook",
+            kind="webhook",
+            config={"url": "https://hooks.example.test/vigil"},
+        )
+        checklist = SetupChecklist.load()
+        checklist.reviewed_default_rules_at = now()
+        checklist.save()
+
+        self.assertFalse(self.card_shown())
+
+    @override_settings(VIGIL_PUBLIC_URL="")
+    def test_card_absent_for_a_non_admin(self):
+        viewer = get_user_model().objects.create_user("setup-viewer", password="pw")
+        UserProfile.objects.create(user=viewer, role=Role.VIEWER)
+        Host.objects.create(
+            hostname="elsewhere",
+            agent_token="dashboard-first-run-viewer-token",
+            status=Host.Status.ONLINE,
+        )
+
+        self.client.force_login(viewer)
+        self.assertFalse(self.card_shown())
+
+    @requires_business
+    @override_settings(VIGIL_PUBLIC_URL="")
+    def test_card_absent_for_an_admin_of_one_site(self):
+        from apps_business.sites.models import HostSiteAssignment, Site, UserSiteRole
+
+        west = Site.objects.create(name="West", slug="west")
+        HostSiteAssignment.objects.create(
+            host=Host.objects.create(
+                hostname="west-1",
+                agent_token="dashboard-first-run-west-token",
+                status=Host.Status.ONLINE,
+            ),
+            site=west,
+        )
+        site_admin = get_user_model().objects.create_user("west-admin", password="pw")
+        UserProfile.objects.create(user=site_admin, role=Role.VIEWER)
+        UserSiteRole.objects.create(user=site_admin, site=west, role=Role.ADMIN)
+
+        self.client.force_login(site_admin)
+        self.assertFalse(self.card_shown())

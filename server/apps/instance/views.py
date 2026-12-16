@@ -24,11 +24,13 @@ from apps.accounts.permissions import (
 )
 from vigil import hooks
 
-from . import config, registry, upgrade, wizard
+from . import config, first_run, registry, upgrade, wizard
 from .api_schema import (
     BackupRunSerializer,
     InstanceDetailErrorsSerializer,
     InstanceDetailSerializer,
+    InstanceEmptySerializer,
+    InstanceFirstRunSerializer,
     InstanceSettingsChangedSerializer,
     InstanceSettingsPostSerializer,
     InstanceSettingsSerializer,
@@ -516,3 +518,35 @@ def upgrade_banner_dismiss(request):
     """Quiet the upgrade banner for a week, for this user alone."""
     wizard.dismiss_banner(request.user)
     return Response({"ok": True})
+
+
+# One checklist row for the whole install, so it is gated the way the audit log
+# and the backups are: an admin of one site neither reads nor answers it.
+@extend_schema(methods=["GET"], responses={200: InstanceFirstRunSerializer})
+@api_view(["GET"])
+@permission_classes([IsAdmin, IsInstanceAdmin])
+def first_run_status(request):
+    """The shared first-run checklist, as the install sees it right now."""
+    return Response(first_run.payload(request))
+
+
+@extend_schema(
+    methods=["POST"],
+    request=InstanceEmptySerializer,
+    responses={200: InstanceFirstRunSerializer, 403: InstanceDetailSerializer})
+@api_view(["POST"])
+@permission_classes([IsAdmin, IsInstanceAdmin])
+def first_run_dismiss(request):
+    """Hide the checklist for every admin of the install."""
+    return Response(first_run.dismiss(request))
+
+
+@extend_schema(
+    methods=["POST"],
+    request=InstanceEmptySerializer,
+    responses={200: InstanceFirstRunSerializer, 403: InstanceDetailSerializer})
+@api_view(["POST"])
+@permission_classes([IsAdmin, IsInstanceAdmin])
+def first_run_reviewed(request):
+    """Mark the default alert rules reviewed for this install."""
+    return Response(first_run.reviewed(request))

@@ -75,6 +75,26 @@ class InstanceDetailSerializer(serializers.Serializer):
     detail = serializers.CharField()
 
 
+class InstanceFirstRunStepSerializer(serializers.Serializer):
+    id = serializers.ChoiceField(choices=["public_url", "first_host", "alert_channel", "review_rules"])
+    label = serializers.CharField()
+    done = serializers.BooleanField()
+    #: Where the checklist row should take the admin. For public_url this is the
+    #: copyable .env line rather than a page URL.
+    href = serializers.CharField()
+    detail = serializers.CharField()
+
+
+class InstanceFirstRunSerializer(serializers.Serializer):
+    #: True when the checklist has been dismissed by any admin.
+    dismissed = serializers.BooleanField()
+    steps = InstanceFirstRunStepSerializer(many=True)
+
+
+class InstanceEmptySerializer(serializers.Serializer):
+    """An empty JSON object request body."""
+
+
 class BackupRunSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     started_at = serializers.DateTimeField()
