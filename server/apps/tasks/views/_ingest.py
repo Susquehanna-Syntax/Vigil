@@ -642,6 +642,20 @@ def _maybe_ingest_firewall_rules(task: Task, output: str) -> None:
             "Could not attach firewall ingest status to task %s", task.id)
 
 
+def _maybe_ingest_recovery_keys(task: Task, output: str, steps):
+    """Seal any recovery keys in this result and return the stripped pair.
+
+    Different from the other ingest hooks in one essential way: it must run
+    *before* ``result_output``/``result_data`` are assigned, not after the
+    task row saves — a stored key is exactly what it exists to prevent. It
+    answers with the sanitized output and step list; the escrow app owns
+    what a key looks like and how it is sealed.
+    """
+    from apps.escrow.ingest import maybe_ingest
+
+    return maybe_ingest(task, output, steps)
+
+
 def _maybe_ingest_docker_usage(task: Task, output: str) -> None:
     """Store a ``docker_disk_usage`` reading (14.3) as the host's HostDockerUsage.
 
@@ -740,4 +754,4 @@ def _maybe_capture_inventory_column(task: Task, output: str) -> None:
     inv.save(update_fields=["custom_columns", "updated_at"])
 
 
-__all__ = ["_clean_hunt_match", "_clean_step_results", "_ingest_hunt_matches", "_maybe_apply_playbook_completion_tag", "_maybe_apply_tags", "_maybe_capture_inventory_column", "_maybe_ingest_cis_scan", "_maybe_ingest_docker_usage", "_maybe_ingest_firewall_rules", "_maybe_ingest_trivy_report", "_maybe_request_nessus_scan", "_maybe_run_alert_actions", "_named_tags", "_tag_steps"]
+__all__ = ["_clean_hunt_match", "_clean_step_results", "_ingest_hunt_matches", "_maybe_apply_playbook_completion_tag", "_maybe_apply_tags", "_maybe_capture_inventory_column", "_maybe_ingest_cis_scan", "_maybe_ingest_docker_usage", "_maybe_ingest_firewall_rules", "_maybe_ingest_recovery_keys", "_maybe_ingest_trivy_report", "_maybe_request_nessus_scan", "_maybe_run_alert_actions", "_named_tags", "_tag_steps"]

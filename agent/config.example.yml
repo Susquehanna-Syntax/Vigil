@@ -84,6 +84,33 @@ allow_device_lock: false
 allow_device_wipe: false
 
 
+# ── Recovery-key escrow (2027.1) ─────────────────────────────────────────────
+#
+# Let Vigil read this machine's disk-encryption recovery keys — BitLocker
+# recovery passwords on Windows, a freshly issued FileVault key on macOS — and
+# send them to the server for storage.
+#
+# Like reprovisioning, this is NOT implied by full_control and cannot be
+# granted through the allowlist below: whoever holds the key holds the data,
+# wherever the copy travels, so the decision stays on the machine that has the
+# disk. A compromised server cannot turn a fleet's recovery keys into a backup
+# it controls.
+#
+# What each platform does when a task asks:
+#   Windows  reads the recovery passwords BitLocker already has; adds one to a
+#            protected OS volume only when the task explicitly orders it.
+#   macOS    cannot read an existing FileVault key back, so asking issues a NEW
+#            one and retires whatever the server held before. Rotate deliberately.
+#   Linux    reports which devices hold a LUKS header, and no key: a passphrase
+#            is never recoverable from a volume, only replaced by someone who
+#            already has the old one.
+#
+# The server seals a key before storing it and reveals it only to an operator
+# who passes 2FA. Nothing here writes a key to this host's log.
+
+allow_recovery_escrow: false
+
+
 # ── Live sessions (2026.15) ──────────────────────────────────────────────────
 #
 # Live sessions (2026.15). Off by default, and only this file can turn them on —

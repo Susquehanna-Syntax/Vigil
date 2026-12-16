@@ -41,11 +41,23 @@ REPROVISION_ACTIONS = frozenset({
 DEVICE_LOCK_ACTIONS = frozenset({"device_lock", "device_unlock"})
 DEVICE_WIPE_ACTIONS = frozenset({"device_wipe"})
 
+#: Reading a disk-encryption recovery key out of the machine is a different
+#: kind of risky from wiping it: nothing is destroyed, but the key unlocks the
+#: data wherever the backup travels. Same reasoning as REPROVISION_ACTIONS —
+#: full_control means "any action the server asks for", and handing over the
+#: keys to this machine's encrypted volumes must never be inside that promise.
+#: A compromised server cannot escrow a key on a host whose local config did
+#: not opt in (esc.1a).
+RECOVERY_ACTIONS = frozenset({
+    "recovery_keys_collect",
+})
+
 #: Real actions that are never allowlistable, and why they are refused.
 #: run_command is arbitrary command execution — full_control only, enforced
 #: again in the executor as defence in depth. The three destructive
 #: reprovision actions are granted by allow_reprovision instead, and the
-#: lost-device actions by allow_device_lock / allow_device_wipe.
+#: lost-device actions by allow_device_lock / allow_device_wipe, and
+#: recovery_keys_collect by allow_recovery_escrow.
 _NEVER_ALLOWLISTABLE = {
     "run_command",
     "reprovision_stage",
@@ -54,6 +66,9 @@ _NEVER_ALLOWLISTABLE = {
     "device_lock",
     "device_unlock",
     "device_wipe",
+    # esc.1a: same carve-out as the destructive reprovision trio — never
+    # allowlistable, and refused unless this host's agent.yml grants it.
+    "recovery_keys_collect",
 }
 
 _ALL_ACTIONS = {
@@ -213,6 +228,11 @@ class AgentConfig:
     # never the server's. See DEVICE_LOCK_ACTIONS / DEVICE_WIPE_ACTIONS.
     allow_device_lock: bool = False
     allow_device_wipe: bool = False
+    # Hand this machine's disk-encryption recovery keys to the server (esc.1a).
+    # Read strictly — only a real `true` in agent.yml sets it, see load_config.
+    # Its own flag because wiping a disk and releasing the key that unlocks it
+    # are different risks an operator may accept on different hosts.
+    allow_recovery_escrow: bool = False
     # Live sessions (QA-57). Off unless *this file* says otherwise; the server
     # can ask for a session but can never make one possible. Monitor mode is
     # monitoring only, and ignores both flags whatever they are set to.
@@ -295,7 +315,8 @@ class AgentConfig:
                 "needs mode: full_control; the destructive reprovision "
                 "actions need allow_reprovision: true; the lost-device "
                 "actions need allow_device_lock: true or "
-                "allow_device_wipe: true.",
+                "allow_device_wipe: true; recovery_keys_collect needs "
+                "allow_recovery_escrow: true.",
                 sorted(not_allowlistable))
         if unknown:
             logger.warning(
@@ -360,6 +381,12 @@ class AgentConfig:
             return self.allow_device_lock and self.mode != "monitor"
         if action in DEVICE_WIPE_ACTIONS:
             return self.allow_device_wipe and self.mode != "monitor"
+        if action in RECOVERY_ACTIONS:
+            # Same carve-out for recovery-key escrow (esc.1a): the local flag
+            # is the only thing that grants it, so full_control mode cannot be
+            # turned into a key exfiltration by a server that stopped being
+            # trusted.
+            return self.allow_recovery_escrow and self.mode != "monitor"
         if self.mode == "monitor":
             return False
         if self.mode == "full_control":
@@ -493,6 +520,9 @@ def load_config(path: Path | None = None) -> AgentConfig:
             "remote wipe stays off",
             raw_device_wipe,
         )
+    # Not reprovision's loose bool(): a quoted "false" is a string, and a
+    # truthy string must not release this machine's recovery keys.
+    allow_recovery_escrow = raw.get("allow_recovery_escrow") is True
     # Only a real `true` turns a session kind on: a quoted "false" is a string,
     # and a truthy string must not open a shell on this machine.
     allow_remote_shell = raw.get("allow_remote_shell") is True
@@ -549,6 +579,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allow_reprovision=allow_reprovision,
         allow_device_lock=allow_device_lock,
         allow_device_wipe=allow_device_wipe,
+        allow_recovery_escrow=allow_recovery_escrow,
         allow_remote_shell=allow_remote_shell,
         allow_remote_desktop=allow_remote_desktop,
         poller=poller,

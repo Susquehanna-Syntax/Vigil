@@ -351,6 +351,8 @@ def checkin(request):
         host.agent_allow_device_lock = data["allow_device_lock"]
     if isinstance(data.get("allow_device_wipe"), bool):
         host.agent_allow_device_wipe = data["allow_device_wipe"]
+    if isinstance(data.get("allow_recovery_escrow"), bool):
+        host.agent_allow_recovery_escrow = data["allow_recovery_escrow"]
     # Absent means an agent too old to report it (or Windows) — keep what we knew.
     if isinstance(data.get("runs_as_root"), bool):
         host.agent_runs_as_root = data["runs_as_root"]
@@ -676,7 +678,12 @@ def checkin(request):
         # the agent receives.
         dispatch_ts = now()
         dispatch_iso = dispatch_ts.isoformat()
+        from apps.escrow.tasks import wire_params
+
         for task in eligible:
+            # A sealed credential opens only here, into the in-memory params
+            # that are signed and sent; the row keeps the sealed form.
+            task.params = wire_params(task, host)
             if signed_v2:
                 signature = sign_task_v2(task, dispatch_iso, host.token_fingerprint)
             else:

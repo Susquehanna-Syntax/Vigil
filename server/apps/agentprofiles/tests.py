@@ -119,6 +119,15 @@ class ProfileApiTests(TestCase):
         self.assertEqual(actions["restart_service"]["group"], "service")
         self.assertEqual(actions["restart_service"]["label"], "Restart service")
 
+    def test_the_recovery_key_action_is_never_offerable(self):
+        # esc.1a: the agent runs recovery_keys_collect on the host owner's
+        # agent.yml consent alone; an allowlist entry would let a profile
+        # grant it to someone else.
+        actions = {a["name"]: a for a in
+                   self.client.get("/api/v1/agent-profiles/actions/").json()}
+        self.assertIn("recovery_keys_collect", actions)
+        self.assertFalse(actions["recovery_keys_collect"]["allowlistable"])
+
     def test_the_responses_match_the_api_schema(self):
         from vigil.schema_check import assert_shape
 
@@ -305,6 +314,9 @@ class ValidateTests(TestCase):
         self.assertIn("allowlist", errors)
         _, errors = render.validate(base_profile(
             mode="managed", allowlist=["reprovision_stage"]))
+        self.assertIn("allowlist", errors)
+        _, errors = render.validate(base_profile(
+            mode="managed", allowlist=["recovery_keys_collect"]))
         self.assertIn("allowlist", errors)
         _, errors = render.validate(base_profile(
             mode="managed", allowlist=["restart_servce"]))

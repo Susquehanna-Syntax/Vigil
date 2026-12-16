@@ -28,10 +28,14 @@ it is told to).
 # Whether it *will* run one is its own allow_device_lock / allow_device_wipe
 # business, reported beside allow_reprovision; the feature only says it
 # understands being asked at all.
+# recovery_escrow (esc.1a): this agent knows the recovery_keys_collect action
+# and will run it on hosts whose agent.yml says ``allow_recovery_escrow: true``
+# — the feature only says it understands being asked, never that it will.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
-            "device_lock", "device_wipe_windows")
+            "device_lock", "device_wipe_windows",
+            "recovery_escrow")
 
 
 def advertised() -> tuple[str, ...]:

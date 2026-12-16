@@ -4,6 +4,7 @@ from ._params import *  # noqa: F401,F403
 from ._flow import *  # noqa: F401,F403
 from ._inputs import *  # noqa: F401,F403
 from ._detect import *  # noqa: F401,F403
+from ..registry import SERVER_ONLY_ACTIONS
 
 
 def parse_and_validate(yaml_source: str) -> dict[str, Any]:
@@ -130,6 +131,11 @@ def parse_and_validate(yaml_source: str) -> dict[str, Any]:
             raise SpecError(f"action #{index + 1} missing 'type'")
         action_type = LEGACY_ACTION_ALIASES.get(action_type, action_type)
         entry["type"] = action_type
+        if action_type in SERVER_ONLY_ACTIONS:
+            raise SpecError(
+                f"action #{index + 1}: {action_type!r} is queued by Vigil "
+                "itself and can't be used in a task"
+            )
         if action_type not in ACTION_REGISTRY:
             raise SpecError(
                 f"action #{index + 1}: unknown type {action_type!r} — "

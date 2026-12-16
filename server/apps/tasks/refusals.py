@@ -81,6 +81,7 @@ AGENT_ACTIONS = frozenset({
     "remove_firewall_rule",
     "remove_package",
     "remove_tag",
+    "recovery_keys_collect",
     "reprovision_preflight",
     "request_nessus_scan",
     "request_network_scan",
@@ -137,6 +138,7 @@ _REPROVISION = frozenset({"reprovision_stage", "reprovision_commit", "reprovisio
 #: like the reprovision trio above.
 _DEVICE_LOCK = frozenset({"device_lock", "device_unlock"})
 _DEVICE_WIPE = frozenset({"device_wipe"})
+_RECOVERY = frozenset({"recovery_keys_collect"})
 
 
 def refused_actions(host, action_types: set[str]) -> list[str]:
@@ -160,6 +162,8 @@ def refused_actions(host, action_types: set[str]) -> list[str]:
             ok = host.agent_allow_device_lock and mode != "monitor"
         elif action in _DEVICE_WIPE:
             ok = host.agent_allow_device_wipe and mode != "monitor"
+        elif action in _RECOVERY:
+            ok = host.agent_allow_recovery_escrow and mode != "monitor"
         elif mode == "monitor":
             ok = False
         elif mode == "full_control":

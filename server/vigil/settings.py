@@ -111,6 +111,7 @@ INSTALLED_APPS = [
     "apps.catalog",
     "apps.policies",
     "apps.stacks",
+    "apps.escrow",
     "apps.reports",
     "apps.relays",
     "apps.remote",
@@ -731,6 +732,12 @@ CELERY_BEAT_SCHEDULE = {
         # VIGIL_COMPLIANCE_SCHEDULES needs no restart and a host that was
         # offline through Sunday 02:00 is scanned later that day.
         "schedule": 3600.0,
+    },
+    "collect-recovery-keys": {
+        "task": "escrow.weekly_collect",
+        # Weekly (esc.1b). Hosts whose agent never advertised recovery_escrow
+        # or never set allow_recovery_escrow are skipped inside the task.
+        "schedule": 7 * 86400.0,
     },
 }
 
