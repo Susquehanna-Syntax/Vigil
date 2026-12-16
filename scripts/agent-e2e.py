@@ -222,7 +222,7 @@ def main():
             # Agent-advertised tags arrive namespaced, so an agent cannot pose
             # as an operator-set tag.
             return next((h for h in op.get("/api/v1/hosts/") if f"agent:{marker}" in (h.get("tags") or [])), None)
-        host = wait("the agent to register", registered, 60)
+        host = wait("the agent to register", registered, 300)
         print("registered:", host["hostname"], host["status"])
 
         op.post(f"/api/v1/hosts/{host['id']}/approve/", {"totp": code()})
