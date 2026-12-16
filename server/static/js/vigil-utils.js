@@ -765,7 +765,11 @@ function _applyThemeIcon(theme) {
   if (moon) moon.style.display = theme === 'light' ? 'none' : 'block';
   const toggle = document.getElementById('theme-toggle');
   // _sidebarLabels() shows the tip up to its colon, so the label reads "Theme".
-  if (toggle) toggle.dataset.tip = t('Theme: {name}', { name: THEME_LABELS[theme] || THEME_LABELS.dark });
+  if (toggle) {
+    const name = t('Theme: {name}', { name: THEME_LABELS[theme] || THEME_LABELS.dark });
+    toggle.dataset.tip = name;
+    toggle.setAttribute('aria-label', name);   // the icon has no text of its own
+  }
 }
 function _applyThemeButtons(pref) {
   ['system', ...THEMES].forEach((m) => {
