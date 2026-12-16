@@ -238,6 +238,14 @@ class AgentConfig:
     # Its own flag because wiping a disk and releasing the key that unlocks it
     # are different risks an operator may accept on different hosts.
     allow_recovery_escrow: bool = False
+    # Let the file actions (write_file, create_directory, delete_path,
+    # copy_file, move_file, set_permissions) act on a path inside a directory
+    # a non-root user can change — a home directory, /tmp, a group-writable
+    # share. Those actions run as root, and whoever can write such a directory
+    # decides where the path leads, so it is closed unless this host opts out
+    # of that check here. Only a real `true` in this file turns it on; nothing
+    # the server sends can. Symlinked paths stay refused whatever this says.
+    file_actions_allow_user_dirs: bool = False
     # Live sessions (QA-57). Off unless *this file* says otherwise; the server
     # can ask for a session but can never make one possible. Monitor mode is
     # monitoring only, and ignores both flags whatever they are set to.
@@ -581,6 +589,12 @@ def load_config(path: Path | None = None) -> AgentConfig:
     # A quoted "false" is a string, and a
     # truthy string must not release this machine's recovery keys.
     allow_recovery_escrow = raw.get("allow_recovery_escrow") is True
+    # The same rule for the file-action path opt-out: these write as root.
+    allow_user_dirs = raw.get("file_actions_allow_user_dirs") is True
+    if "file_actions_allow_user_dirs" in raw and not isinstance(
+            raw["file_actions_allow_user_dirs"], bool):
+        logger.warning("Ignoring file_actions_allow_user_dirs=%r: this must be the "
+                       "boolean true or false", raw["file_actions_allow_user_dirs"])
     allow_remote_shell = raw.get("allow_remote_shell") is True
     allow_remote_desktop = raw.get("allow_remote_desktop") is True
     # Inverted on purpose (dx.1): the live Docker view is what an operator
@@ -642,6 +656,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allow_device_lock=allow_device_lock,
         allow_device_wipe=allow_device_wipe,
         allow_recovery_escrow=allow_recovery_escrow,
+        file_actions_allow_user_dirs=allow_user_dirs,
         allow_remote_shell=allow_remote_shell,
         allow_remote_desktop=allow_remote_desktop,
         allow_live_docker=allow_live_docker,

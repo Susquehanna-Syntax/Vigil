@@ -579,6 +579,16 @@ All 53 primitives are defined in `server/apps/tasks/spec.py` and executed in `ag
 | `move_file` | `src`, `dest` | — |
 | `set_permissions` | `path` | `owner`, `group`, `mode` |
 
+These six actions run as root, so they refuse a path that goes through a
+symbolic link (except one root made, such as `/etc` on macOS or `/lib` on Linux),
+and a path inside a directory a non-root user can write — home
+directories, `/tmp`, group-writable folders. Whoever can write such a directory
+decides where such a path leads by the time the action runs, and root follows
+it. To change a file that lives in one of those places, write it as its owner
+(`run_command` with `runuser`), target a root-owned path instead, or set
+`file_actions_allow_user_dirs: true` in that host's agent config; symlinked
+paths stay refused either way.
+
 **System**
 
 | Action | Params | Optional |

@@ -24,6 +24,7 @@ HOUR = 3600
 class ReplayedSignatureTests(_Signed):
     def setUp(self):
         super().setUp()
+        Relay.objects.filter(kind=Relay.Kind.BUILTIN).update(enabled=False)
         self.relay = Relay.objects.create(name="edge", url="https://edge.example.com",
                                           kind=Relay.Kind.REMOTE, enabled=True)
 
