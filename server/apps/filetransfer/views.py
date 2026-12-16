@@ -264,7 +264,8 @@ def agent_file_ticket(request, ticket_id):
                         status=status.HTTP_404_NOT_FOUND)
 
     with transaction.atomic():
-        ticket = (FileTicket.objects.select_for_update().select_related("staged")
+        # Only the ticket row: Postgres cannot lock the optional `staged` side.
+        ticket = (FileTicket.objects.select_for_update(of=("self",)).select_related("staged")
                   .filter(pk=ticket_id, host=host).first())
         if (ticket is None or ticket.completed_at is not None
                 or ticket.expires_at <= now()
