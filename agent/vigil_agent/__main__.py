@@ -58,108 +58,178 @@ def request_shutdown() -> None:
     _shutdown = True
 
 
-def _process_tasks(tasks: list[dict], config, nonce_store: NonceStore, verify_key) -> None:
-    """Process tasks received from the server."""
+#: A check-in task the agent cannot read is refused rather than failed: `failed`
+#: counts against a rollout's failure budget and reads to an operator as work that
+#: went wrong, and this task was never run. The server marks tasks DISPATCHED as
+#: it sends them, so one left unread in a reply would sit unseen until the expiry
+#: sweep — which is why the entries after it must not be skipped with it.
+MALFORMED_TASK = "Task is malformed: %s"
+
+
+def _task_id(entry) -> str | None:
+    """The id to log or report an entry by, whether or not it is a task."""
+    return entry.get("id") if isinstance(entry, dict) else None
+
+
+def _field_problem(task: dict, field: str) -> str | None:
+    """Why ``task[field]`` cannot be used as text, or None when it can."""
+    value = task.get(field)
+    if value is None:
+        return f"no {field}"
+    if not isinstance(value, str) or not value:
+        return f"{field} is not text"
+    return None
+
+
+def _malformed_reason(task) -> str | None:
+    """Why this check-in entry cannot even be reported against, or None. `id` is
+    what a result is keyed by; the nonce is checked later, after the mode and
+    key gates, so those still give their own clearer refusal."""
+    if not isinstance(task, dict):
+        return "the entry is not a task object"
+    return _field_problem(task, "id")
+
+
+def _reject_unreadable(config, task, reason: str) -> None:
+    """Tell the server that a check-in task will not run. The result endpoint keys
+    by task id, so an entry without one has nothing to settle — only the expiry
+    sweep will close that row."""
+    task_id = _task_id(task)
+    if not isinstance(task_id, str) or not task_id:
+        logger.warning("Nothing to report a malformed task against: %s", reason)
+        return
+    _report_rejected(config, {"id": task_id}, MALFORMED_TASK % reason)
+
+
+def _process_tasks(tasks, config, nonce_store: NonceStore, verify_key) -> None:
+    """Process tasks received from the server.
+
+    Each entry stands on its own, reported against whatever it carries; one the
+    agent cannot read must not cost the entries after it their only chance to
+    run."""
+    for task in tasks:
+        reason = _malformed_reason(task)
+        if reason is not None:
+            logger.warning("Check-in task %s is malformed: %s", _task_id(task), reason)
+            _reject_unreadable(config, task, reason)
+            continue
+        try:
+            _process_task(task, config, nonce_store, verify_key)
+        except Exception as exc:
+            # Nothing the entry holds should get this far — params of a shape an
+            # action cannot take, say. It ends this entry, not the batch.
+            logger.exception("Could not process task %s", _task_id(task))
+            _reject_unreadable(config, task, str(exc))
+
+
+def _process_task(task: dict, config, nonce_store: NonceStore, verify_key) -> None:
+    """Process one readable task: its id is there to report against, and its
+    nonce is there for the replay check."""
     if config.mode == "monitor":
         # Reject explicitly rather than silently dropping — otherwise tasks sit
         # in DISPATCHED forever on the server and the operator has no idea why.
-        for task in tasks:
-            logger.info(
-                "Monitor mode — rejecting task %s (%s)",
-                task.get("id"), task.get("action"),
-            )
-            _report_rejected(
-                config, task,
-                "Agent is in monitor mode — task execution disabled in agent config",
-            )
+        logger.info(
+            "Monitor mode — rejecting task %s (%s)",
+            task.get("id"), task.get("action"),
+        )
+        _report_rejected(
+            config, task,
+            "Agent is in monitor mode — task execution disabled in agent config",
+        )
         return
 
     if _privilege_mismatch(config):
         # Better one clear rejection now than the task dying on Errno 30
         # halfway through a write (QA-08).
-        for task in tasks:
-            _report_rejected(config, task, PRIVILEGE_MISMATCH.format(mode=config.mode))
+        _report_rejected(config, task, PRIVILEGE_MISMATCH.format(mode=config.mode))
         return
 
     if verify_key is None:
-        if tasks:
-            logger.warning(
-                "No pinned public key — cannot verify task signatures. "
-                "Rejecting %d task(s).",
-                len(tasks),
-            )
-            for task in tasks:
-                _report_rejected(config, task, "No public key available for signature verification")
+        logger.warning(
+            "No pinned public key — cannot verify task signature. Rejecting task %s",
+            task.get("id"),
+        )
+        _report_rejected(config, task, "No public key available for signature verification")
         return
 
-    for task in tasks:
-        task_id = task.get("id", "unknown")
-        action = task.get("action", "")
-        nonce = task.get("nonce", "")
+    # The nonce is what the replay check needs, and it cannot be left to the
+    # signature check, which fills in a missing one and accepts a null.
+    problem = _field_problem(task, "nonce")
+    if problem is not None:
+        logger.warning("Check-in task %s is malformed: %s", task["id"], problem)
+        _reject_unreadable(config, task, problem)
+        return
 
-        # Replay protection
-        if nonce_store.seen(nonce):
-            logger.warning("Task %s has replayed nonce — rejecting", task_id)
-            _report_rejected(config, task, "Replayed nonce")
-            continue
+    task_id = task["id"]
+    action = task.get("action", "")
+    nonce = task["nonce"]
+    # An action with no inputs arrives with params null (`Task.params` is a
+    # nullable JSONField), and runs with none.
+    params = task.get("params") or {}
 
-        # Signature first (SEC-4): the dispatch time the TTL is measured from is
-        # inside the v2 signature, so it is only worth reading once verified.
-        if not verify.verify_task_signature(task, verify_key, config.agent_token):
-            logger.warning("Task %s failed signature verification — rejecting", task_id)
-            _report_rejected(config, task, "Invalid signature")
-            continue
+    # Replay protection comes first: the nonce is inside the signed payload, so a
+    # task whose nonce has never been seen must not run on that signature alone.
+    if nonce_store.seen(nonce):
+        logger.warning("Task %s has replayed nonce — rejecting", task_id)
+        _report_rejected(config, task, "Replayed nonce")
+        return
 
-        # TTL — bounded against when the SERVER dispatched the task, not when it
-        # was created: a task can wait days for a schedule window. The time is
-        # signed, so it cannot be restarted by whoever relays the task, and a
-        # missing or unreadable one is refused rather than skipped.
-        ttl = task.get("ttl_seconds", 300)
-        try:
-            ref = datetime.fromisoformat(task["dispatched_at"])
-            if ref.tzinfo is None:
-                ref = ref.replace(tzinfo=timezone.utc)
-        except (KeyError, ValueError, TypeError):
-            logger.warning("Task %s has no valid dispatch time — rejecting", task_id)
-            _report_rejected(config, task, "Task has no valid dispatch time")
-            nonce_store.record(nonce, ttl)
-            continue
-        if datetime.now(timezone.utc) > ref + timedelta(seconds=ttl):
-            logger.warning("Task %s has expired (TTL %ds) — rejecting", task_id, ttl)
-            _report_rejected(config, task, f"Task expired (TTL {ttl}s)")
-            nonce_store.record(nonce, ttl)
-            continue
+    # Signature (SEC-4): the dispatch time the TTL is measured from is inside the
+    # v2 signature, so it is only worth reading once verified.
+    if not verify.verify_task_signature(task, verify_key, config.agent_token):
+        logger.warning("Task %s failed signature verification — rejecting", task_id)
+        _report_rejected(config, task, "Invalid signature")
+        return
 
-        # Execution — the agent validates each action against its own local
-        # config.  The server sends the script; we decide what's allowed.
+    # TTL — bounded against when the SERVER dispatched the task, not when it was
+    # created: a task can wait days for a schedule window. The time is signed, so
+    # it cannot be restarted by whoever relays the task, and a missing or
+    # unreadable one is refused rather than skipped.
+    ttl = task.get("ttl_seconds", 300)
+    try:
+        ref = datetime.fromisoformat(task["dispatched_at"])
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+    except (KeyError, ValueError, TypeError):
+        logger.warning("Task %s has no valid dispatch time — rejecting", task_id)
+        _report_rejected(config, task, "Task has no valid dispatch time")
         nonce_store.record(nonce, ttl)
-        params = task.get("params", {})
+        return
+    if datetime.now(timezone.utc) > ref + timedelta(seconds=ttl):
+        logger.warning("Task %s has expired (TTL %ds) — rejecting", task_id, ttl)
+        _report_rejected(config, task, f"Task expired (TTL {ttl}s)")
+        nonce_store.record(nonce, ttl)
+        return
 
-        if isinstance(params.get("steps"), list):
-            # ── Multi-step script ───────────────────────────────────────
-            # The full script was sent as a single signed payload.  The
-            # TaskRuntime calls execute_action() per step, which checks
-            # the local allowlist each time.  Same safety net as the
-            # single-action path below — an unexpected exception must
-            # report `failed` rather than leave the task DISPATCHED on
-            # the server forever.
-            try:
-                _execute_script_task(task_id, params, config, task)
-            except Exception as exc:
-                logger.exception("Script task %s crashed", task_id)
-                _report_failed(config, task, f"Agent error: {exc}")
-        else:
-            # ── Single-action task (legacy / quick-action) ──────────────
-            try:
-                output = execute_action(action, params, config)
-                logger.info("Task %s (%s) completed", task_id, action)
-                _report_completed(config, task, output)
-            except ValueError as exc:
-                logger.warning("Task %s (%s) rejected: %s", task_id, action, exc)
-                _report_rejected(config, task, str(exc))
-            except Exception as exc:
-                logger.error("Task %s (%s) failed: %s", task_id, action, exc)
-                _report_failed(config, task, str(exc))
+    # Execution — the agent validates each action against its own local
+    # config.  The server sends the script; we decide what's allowed.
+    nonce_store.record(nonce, ttl)
+
+    if isinstance(params.get("steps"), list):
+        # ── Multi-step script ───────────────────────────────────────────
+        # The full script was sent as a single signed payload.  The
+        # TaskRuntime calls execute_action() per step, which checks
+        # the local allowlist each time.  Same safety net as the
+        # single-action path below — an unexpected exception must
+        # report `failed` rather than leave the task DISPATCHED on
+        # the server forever.
+        try:
+            _execute_script_task(task_id, params, config, task)
+        except Exception as exc:
+            logger.exception("Script task %s crashed", task_id)
+            _report_failed(config, task, f"Agent error: {exc}")
+    else:
+        # ── Single-action task (legacy / quick-action) ──────────────────
+        try:
+            output = execute_action(action, params, config)
+            logger.info("Task %s (%s) completed", task_id, action)
+            _report_completed(config, task, output)
+        except ValueError as exc:
+            logger.warning("Task %s (%s) rejected: %s", task_id, action, exc)
+            _report_rejected(config, task, str(exc))
+        except Exception as exc:
+            logger.error("Task %s (%s) failed: %s", task_id, action, exc)
+            _report_failed(config, task, str(exc))
 
 
 def _branch_guards(flow) -> dict[str, tuple[str, str]]:
