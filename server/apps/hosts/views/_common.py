@@ -267,6 +267,13 @@ def _refuse_outdated_reboot(host: Host) -> None:
             _advance_run_sequence(task)
 
 
+#: Actions that only work against an agent advertising the matching
+#: feature (issue #98). A host pushes nothing until its agent has said it
+#: can run it; a later phase adds its entries here and the gate below
+#: refuses them without further changes.
+ACTION_FEATURES = {"fetch_file": "file_transfer"}
+
+
 def _refuse_unsupported_features(host: Host) -> None:
     """Fail every pending task that uses a task-language feature the agent does not understand.
 
@@ -275,6 +282,8 @@ def _refuse_unsupported_features(host: Host) -> None:
     block would ignore it and run the fix on every host it was sent to —
     exactly the mistake the block exists to prevent — so the server refuses
     to hand it the task instead. Same shape as ``_refuse_outdated_reboot``.
+    A task also needs the feature named in ``ACTION_FEATURES`` when it
+    carries an action only newer agents implement.
     """
     features = set(host.agent_features or [])
     for task in Task.objects.filter(host=host, state=Task.State.PENDING):
@@ -284,6 +293,14 @@ def _refuse_unsupported_features(host: Host) -> None:
             needed.append("relevant:")
         if params.get("flow") is not None and "branches" not in features:
             needed.append("if/then/else branches")
+        actions = [task.action] + [
+            step.get("action") for step in params.get("steps") or []
+            if isinstance(step, dict)
+        ]
+        missing = sorted({ACTION_FEATURES[a] for a in actions
+                          if a in ACTION_FEATURES} - features)
+        if missing:
+            needed.append(" and ".join(f"the {f} feature" for f in missing))
         if not needed:
             continue
         task.state = Task.State.FAILED
@@ -809,4 +826,4 @@ def wake_offline_host(host, *, user=None, limit=3):
 
 
 # Every name here, private ones included, for the view modules' star import.
-__all__ = ["ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostLifecycleSerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_GATE_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "_wol_interfaces", "_wol_peer_from_host", "adopt_enrolment", "agent_key_id", "api_view", "authenticate_agent", "can", "encrypt_secret", "enrol_agent_key", "get_object_or_404", "get_public_key_b64", "host_agent_key", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_agent_pubkey", "parse_datetime", "permission_classes", "pq_key_statement", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_pq", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "wake_offline_host", "zoneinfo"]
+__all__ = ["ACTION_FEATURES", "ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostLifecycleSerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_GATE_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "_wol_interfaces", "_wol_peer_from_host", "adopt_enrolment", "agent_key_id", "api_view", "authenticate_agent", "can", "encrypt_secret", "enrol_agent_key", "get_object_or_404", "get_public_key_b64", "host_agent_key", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_agent_pubkey", "parse_datetime", "permission_classes", "pq_key_statement", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_pq", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "wake_offline_host", "zoneinfo"]

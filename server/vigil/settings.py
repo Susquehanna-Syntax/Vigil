@@ -118,6 +118,7 @@ INSTALLED_APPS = [
     "apps.remote",
     "apps.agentprofiles",
     "apps.compliance",
+    "apps.filetransfer",
 ]
 
 # Business features: the vigil-business package (commercial license, its own
@@ -351,6 +352,12 @@ VIGIL_BACKUP_DIR = os.environ.get("VIGIL_BACKUP_DIR", "/var/lib/vigil/backups")
 #: is to catch a mistake, not to police legitimate images.
 VIGIL_MAX_IMAGE_BYTES = int(os.environ.get(
     "VIGIL_MAX_IMAGE_BYTES", str(16 * 1024 ** 3)))
+
+#: Largest file an operator may stage for a push (issue #98). The staged
+#: blob lives in MEDIA_ROOT, so this is a MEDIA_ROOT sizing question. 0
+#: lifts the ceiling; the agent caps a single file at 2 GiB regardless.
+VIGIL_FILE_TRANSFER_MAX_BYTES = int(os.environ.get(
+    "VIGIL_FILE_TRANSFER_MAX_BYTES", str(2 * 1024 ** 3)))
 
 # Where Django spools a multipart upload above FILE_UPLOAD_MAX_MEMORY_SIZE
 # (ISO uploads for apps.reprovision.views.image_upload always are — the

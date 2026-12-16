@@ -96,6 +96,10 @@ GROUPS: tuple[tuple[str, str, str], ...] = (
         "how long any sign-in lasts at most. Background auto-refresh does not "
         "count as activity — only using the page does."
     )),
+    ("files", "File transfers", (
+        "Staging uploads to push to hosts (issue #98). Staged blobs live "
+        "under MEDIA_ROOT, so size the volume that mounts it."
+    )),
 )
 
 KEYS: tuple[Key, ...] = (
@@ -194,6 +198,12 @@ KEYS: tuple[Key, ...] = (
         "5 to 720. Vigil warns two minutes before."),
     Key("VIGIL_SESSION_MAX_HOURS", "sessions", INT, "Longest sign-in (hours)",
         "1 to 168. Everyone signs in again at least this often, however active."),
+
+    # ── File transfers ───────────────────────────────────────────────────
+    Key("VIGIL_FILE_TRANSFER_MAX_BYTES", "files", INT, "Largest staged file (bytes)",
+        "An upload over this is refused outright. The default is 2 GiB; the "
+        "agent caps a single transfer at 2 GiB whatever is set here.",
+        "2147483648"),
 )
 
 BY_NAME: dict[str, Key] = {k.name: k for k in KEYS}

@@ -90,7 +90,7 @@ _ALL_ACTIONS = {
     "clear_docker_logs", "check_docker_updates",
     # File / directory operations
     "write_file", "create_directory", "delete_path",
-    "copy_file", "move_file", "set_permissions",
+    "copy_file", "move_file", "set_permissions", "fetch_file",
     # Package management
     "install_package", "remove_package", "update_package",
     "run_package_updates",

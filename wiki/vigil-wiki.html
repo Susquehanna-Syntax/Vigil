@@ -3963,6 +3963,22 @@ vigil login --url https://vigil.example.com</pre></div>
     <span class="hl-key">params</span>:
       <span class="hl-key">path</span>: <span class="hl-string">/etc/nginx/conf.d/vigil.conf</span></pre></div>
 </div></details>
+<details class="action" id="action-fetch_file" data-group="files" data-risk="high" data-keywords="fetch_file ticket_id sha256 size dest chunk_bytes mode owner group"><summary><code class="action-name">fetch_file</code><span class="risk risk-high">high</span><span class="action-label">Fetch staged file</span><span class="action-required">ticket_id, sha256, size, dest</span></summary><div class="action-body">
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>ticket_id</code></td><td><span class="param-req">required</span></td><td>The one-time ticket a push left for this host. Only that host&#x27;s agent can redeem it, and only before it expires.</td></tr><tr><td><code>sha256</code></td><td><span class="param-req">required</span></td><td>The staged file&#x27;s SHA-256 (64 hex). Nothing is written to the destination unless the downloaded bytes hash to it.</td></tr><tr><td><code>size</code></td><td><span class="param-req">required</span></td><td>Exact byte size of the staged file — above 0 and at most 2 GiB.</td></tr><tr><td><code>dest</code></td><td><span class="param-req">required</span></td><td>Absolute destination path.</td></tr><tr><td><code>chunk_bytes</code></td><td><span class="param-opt">optional</span></td><td>Bytes per download request (default and maximum 8 MiB; a smaller value only splits the transfer further).</td></tr><tr><td><code>mode</code></td><td><span class="param-opt">optional</span></td><td>Octal permissions, quoted so YAML keeps the leading zero.</td></tr><tr><td><code>owner</code></td><td><span class="param-opt">optional</span></td><td>Owning user.</td></tr><tr><td><code>group</code></td><td><span class="param-opt">optional</span></td><td>Existing group name.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>path</code></td><td>str</td><td>The destination the file was written to.</td></tr><tr><td><code>bytes</code></td><td>int</td><td>The number of bytes downloaded.</td></tr><tr><td><code>sha256</code></td><td>str</td><td>The digest of the bytes as written — identical to the signed one, or the step failed.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Push note.bin</span>
+<span class="hl-key">description</span>: <span class="hl-string">&quot;What Vigil queues when you push a staged file to a host.&quot;</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">fetch-file</span>
+    <span class="hl-key">type</span>: <span class="hl-string">fetch_file</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">ticket_id</span>: <span class="hl-string">6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d</span>
+      <span class="hl-key">sha256</span>: <span class="hl-string">6f3c1e0d9a2b47c8e5d1f0a3b9c7e2d4a8f6b1c3e5d7a9f2b4c6e8d0a1f3b5c7</span>
+      <span class="hl-key">size</span>: <span class="hl-string">2048576</span>
+      <span class="hl-key">dest</span>: <span class="hl-string">/srv/note.bin</span>
+      <span class="hl-key">mode</span>: <span class="hl-string">&quot;0644&quot;</span></pre></div>
+</div></details>
 </div>
 <div class="action-group" data-group="packages">
 <h4 class="action-group-title">Package management</h4>

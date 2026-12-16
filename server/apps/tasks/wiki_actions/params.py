@@ -110,6 +110,7 @@ PARAM_NOTES: dict[str, str] = {
     "compose_file": "Absolute path to the compose file on the host.",
     "build": "true adds --build: images with a build: section are rebuilt from their source. "
              "Without it, compose builds only an image that does not exist yet.",
+    "chunk_bytes": "Bytes per download request (default and maximum 8 MiB; a smaller value only splits the transfer further).",
     "container_name": "Container name as Docker reports it, not the image.",
     "volume": "The volume's name as the engine lists it. A volume a container uses (even a stopped one) is refused.",
     "network": "The network's name or id. The engine's own bridge, host and none networks are refused.",
@@ -186,6 +187,8 @@ PARAM_NOTES: dict[str, str] = {
     "process": "Glob on the owning process name (hunt_port).",
     "state": "running or stopped (hunt_service).",
     "start_mode": "enabled or disabled (hunt_service).",
+    "size": "Exact byte size of the staged file — above 0 and at most 2 GiB.",
+    "ticket_id": "The one-time ticket a push left for this host. Only that host's agent can redeem it, and only before it expires.",
 }
 
 #: Notes for a param whose meaning differs by action (the same name means
@@ -233,6 +236,7 @@ ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
     ("hunt_content", "stays_open"): "How long the hunt waits for hosts that never check in, before they show as did not report (default 7 days; '<n>m', '<n>h', '<n>d' or seconds; 1 hour to 30 days).",
     ("app_install_custom", "url"): "An https URL of the installer. Its extension (.msi, .exe, .deb, .rpm) sets `kind` unless you give one.",
     ("app_install_custom", "sha256"): "The installer's SHA-256 (64 hex). The agent refuses to run a download that does not match.",
+    ("fetch_file", "sha256"): "The staged file's SHA-256 (64 hex). Nothing is written to the destination unless the downloaded bytes hash to it.",
     ("app_install_custom", "kind"): "msi, exe, deb or rpm — needed when the URL has no extension; must agree with it when it has one.",
     ("app_install_custom", "args"): "Silent-install switches for an exe (e.g. `/S` or `/quiet /norestart`). Only with kind exe.",
     ("app_install_custom", "app"): "The inventory id the app will have, used to report `installed_version`.",

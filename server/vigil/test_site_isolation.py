@@ -162,6 +162,7 @@ ALLOWLIST = {
     "api/v1/agent/stack-env/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/edge-dns/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-source/<uuid:ticket_id>/": "agent-token auth",
+    "api/v1/agent/file-ticket/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-adopt/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/registry-auth/": "agent-token auth",
     "api/v1/agent/wake": "agent-token auth",

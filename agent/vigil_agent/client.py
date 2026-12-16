@@ -406,6 +406,28 @@ def fetch_stack_source(config: AgentConfig, ticket: str) -> bytes:
     return bytes(body)
 
 
+def fetch_file_chunk(config: AgentConfig, ticket: str, start: int, end: int) -> bytes:
+    """One piece of a staged file (issue #98): a Range request against a
+    one-time ticket. The server answers 206 with exactly these bytes, and
+    the caller hashes the whole transfer against the signed sha256."""
+    url = f"{config.server_url}/api/v1/agent/file-ticket/{ticket}/"
+    headers = _headers(config)
+    headers["Range"] = f"bytes={start}-{end}"
+    with requests.get(url, headers=headers, timeout=_TIMEOUT, stream=True) as resp:
+        if resp.status_code != 206:
+            raise RuntimeError(f"the server would not hand over this file "
+                               f"({resp.status_code}) — the ticket is used or expired")
+        want = end - start + 1
+        body = bytearray()
+        for piece in resp.iter_content(64 * 1024):
+            body += piece
+            if len(body) > want:
+                # Stop reading here: a server or relay that streams past the
+                # range asked for must not be buffered into memory.
+                raise RuntimeError(f"the server sent more than the {want}-byte chunk asked for")
+    return bytes(body)
+
+
 def post_stack_read(config: AgentConfig, ticket: str, payload: dict) -> None:
     """Hand an adopted stack's files to the server (M11) — over the agent's
     own connection, never in the task result, because .env holds secrets."""

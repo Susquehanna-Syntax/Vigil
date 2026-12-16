@@ -20,6 +20,7 @@ from apps.hosts import views as hosts_views
 from apps.hosts.enrollment import replacement_candidate
 from apps.hosts.logtail import agent_log_lines
 from apps.compliance.page_views import compliance_page
+from apps.filetransfer.views import agent_file_ticket, push_files, stage_file
 from apps.hosts.models import Host
 from apps.hosts.views import checkin, register
 from apps.instance.config import setting
@@ -198,6 +199,7 @@ urlpatterns = [
     path("api/v1/agent/stack-source/<uuid:ticket_id>/", agent_stack_source, name="agent-stack-source"),
     path("api/v1/agent/stack-adopt/<uuid:ticket_id>/", agent_stack_adopt, name="agent-stack-adopt"),
     path("api/v1/agent/registry-auth/", agent_registry_auth, name="agent-registry-auth"),
+    path("api/v1/agent/file-ticket/<uuid:ticket_id>/", agent_file_ticket, name="agent-file-ticket"),
     path("api/v1/agent/wake", agent_wake, name="agent-wake"),
     path("api/v1/hosts/", include("apps.hosts.urls")),
     path("api/v1/metrics/", include("apps.metrics.urls")),
@@ -237,6 +239,10 @@ urlpatterns = [
     path("api/v1/enrollment-keys/", include("apps.agentprofiles.enrollment_urls")),
     path("api/v1/reprovision/", include("apps.reprovision.urls")),
     path("api/v1/escrow/", include("apps.escrow.urls")),
+    # Staged file transfer (issue #98 phase 1): upload once, push the same
+    # bytes to many hosts through per-host tickets.
+    path("api/v1/files/staged/", stage_file, name="stage-file"),
+    path("api/v1/files/push/", push_files, name="push-files"),
     # Unauthenticated by necessity — the installer and the freshly-installed
     # agent hold no credentials. Security is the unguessable one-time token;
     # see docs/reprovisioning.md §4.2 and §4.3.

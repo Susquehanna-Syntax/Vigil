@@ -102,6 +102,11 @@ OUTPUT_NOTES: dict[str, dict[str, str]] = {
     "copy_file": {"src": "The source path.", "dest": "The destination path."},
     "move_file": {"src": "The source path.", "dest": "The destination path."},
     "set_permissions": {"path": "The path whose mode or owner was set."},
+    "fetch_file": {
+        "path": "The destination the file was written to.",
+        "bytes": "The number of bytes downloaded.",
+        "sha256": "The digest of the bytes as written — identical to the signed one, or the step failed.",
+    },
     "install_package": {
         "package": "The package name as given.",
         "manager": "The package manager used (apt-get, dnf, winget, …).",

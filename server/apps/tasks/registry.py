@@ -316,6 +316,17 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": ["owner", "group", "mode"],
         "outputs": {"path": "str"},
     },
+    # ── Staged file transfer (issue #98 phase 1) ─────────────────────────────
+    # The bytes live on the server in a staged upload; the task names a
+    # one-time ticket the agent redeems in pieces. A hand-written task with
+    # this action is the escape hatch; pushes queue it per host themselves.
+    "fetch_file": {
+        "label": "Fetch staged file",
+        "risk": "high",
+        "required": ["ticket_id", "sha256", "size", "dest"],
+        "optional": ["chunk_bytes", "mode", "owner", "group"],
+        "outputs": {"path": "str", "bytes": "int", "sha256": "str"},
+    },
     # ── Package management ──────────────────────────────────────────────────
     "install_package": {
         "label": "Install package",
