@@ -31,8 +31,8 @@ from apps.metrics.models import MetricPoint
 from apps.services.models import ServiceRequirement, ServiceWatchState
 from apps.services.requirements import requirement_hosts
 
-from .models import Alert, AlertRule, DeviceAlert
-from .notifications import dispatch_alert_notification, dispatch_offline_group
+from .models import Alert, AlertRule, DeviceAlert, NotificationChannel
+from .notifications import dispatch_alert_notification, dispatch_offline_group, renotify
 
 logger = logging.getLogger(__name__)
 
@@ -499,6 +499,62 @@ def expire_acknowledgements():
         dispatch_alert_notification(alert, event="firing")
 
     return f"{count} acknowledgements expired"
+
+
+@shared_task(name="alerts.renotify_unacknowledged")
+@scoping.system_job(reason="background job: unacknowledged alerts are re-notified on every site")
+def renotify_unacknowledged():
+    """Re-send the notice of every alert still FIRING and unacknowledged.
+
+    Issue #95 phase 2: a notice went out once, and an operator who never saw it
+    got nothing more until the condition resolved. Only the channels that set
+    ``renotify_minutes`` hear again — every channel of an install that set
+    nothing behaves exactly as before, which is why this needs no flag.
+
+    An acknowledgement is the operator saying "I have this", so it holds the
+    re-sends; a timed one that lapsed re-fires through
+    ``expire_acknowledgements``, and the interval starts again from that
+    notice. So does an alert held back by a parent's outage or a maintenance
+    window: its first notice is still owed, so it has no interval running.
+    """
+    with advisory_lock("alerts.renotify_unacknowledged") as acquired:
+        if not acquired:
+            return "alerts.renotify_unacknowledged already running — skipped"
+        return _renotify_unacknowledged()
+
+
+def _renotify_unacknowledged():
+    from django.db.models import Q
+
+    current = now()
+    # The common install sets no interval anywhere: one query and out.
+    if not NotificationChannel.objects.filter(
+            enabled=True, renotify_minutes__isnull=False).exists():
+        return "0 alerts re-notified"
+
+    sent = 0
+    firing = list(Alert.objects.filter(
+        state=Alert.State.FIRING,
+        notified_at__isnull=False,
+    ).filter(Q(acknowledged_until__isnull=True) | Q(acknowledged_until__lt=current)
+     ).select_related("host", "rule"))
+
+    from .maintenance import hosts_in_maintenance
+    skip = hosts_in_maintenance([a.host for a in firing])
+    for alert in firing:
+        if alert.host_id in skip:
+            continue
+        # Counted once per alert: how many channels heard it is their business.
+        sent += 1 if renotify(alert, current) else 0
+
+    for device_alert in DeviceAlert.objects.filter(
+            state=DeviceAlert.State.FIRING,
+            notified_at__isnull=False).select_related("device"):
+        # A device is not a host: no maintenance window and no timed
+        # acknowledgement covers it, so its state is the whole story.
+        sent += 1 if renotify(device_alert, current) else 0
+
+    return f"{sent} alerts re-notified"
 
 
 @shared_task(name="alerts.mark_stale_hosts_offline")

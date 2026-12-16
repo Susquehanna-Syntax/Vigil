@@ -3,6 +3,7 @@
    API:  GET /api/v1/alerts/channels/types/  (each type's form fields)
          GET/POST /api/v1/alerts/channels/, GET/PATCH/DELETE .../<id>/
          POST .../<id>/test/  — all admin-only.
+         GET /api/v1/alerts/rules/  — the rule names the routing picker lists.
 
    The form is built from each type's fields, so a new channel type on the
    server shows up here with no change to this file. A secret field is never
@@ -10,11 +11,21 @@
    blank keeps the stored one. Rows reuse the relay row styles. */
 
 let _channelTypes = null;
+let _alertRules = null;
 let _channelsById = {};
 
 async function _channelTypesLoad() {
   if (!_channelTypes) _channelTypes = await apiJson('/api/v1/alerts/channels/types/');
   return _channelTypes;
+}
+
+/* The rules the routing filter offers by name (issue #95): typing a rule's
+   UUID into a text box was the only way in, which nothing on the alerts page
+   ever showed you. The list is loaded before the form opens, so the picker
+   is never briefly empty. */
+async function _alertRulesLoad() {
+  if (!_alertRules) _alertRules = await apiJson('/api/v1/alerts/rules/');
+  return _alertRules;
 }
 
 /* ── What each channel type is, and which edition it comes with ──────────
@@ -173,16 +184,81 @@ function _channelErrorText(e) {
   if (body.config && typeof body.config === 'object') {
     return Object.entries(body.config).map(([k, v]) => `${k}: ${v}`).join('; ');
   }
-  for (const key of ['name', 'kind']) {
+  for (const key of ['name', 'kind', 'min_severity', 'tags', 'rule_ids', 'renotify_minutes']) {
     if (Array.isArray(body[key])) return body[key].join(' ');
   }
   return e.message;
 }
 
+/* Routing lists travel as newline/comma-separated text and go back as arrays
+   of trimmed strings. Blank text is the empty list, which the server reads
+   as "any". */
+function _routingList(text) {
+  return String(text || '').split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+}
+
+/* The rule options in the picker: the rules themselves, and a rule the channel
+   still names but the install no longer has — kept so it can be removed. */
+function _channelRuleOptions(picked) {
+  const rules = _alertRules || [];
+  const chosen = new Set(picked);
+  const gone = picked.filter((id) => !rules.some((r) => String(r.id) === id));
+  return rules.map((r) => `<option value="${escAttr(String(r.id))}"${chosen.has(String(r.id)) ? ' selected' : ''}>`
+      + `${escHtml(`${r.name} (${r.severity})`)}</option>`).join('')
+    + gone.map((id) => `<option value="${escAttr(id)}" selected>${escHtml(t('(deleted rule)'))}</option>`).join('');
+}
+
+function _channelRoutingHtml(channel) {
+  return `
+    <details class="chf-routing">
+      <summary class="form-label">${escHtml(t('Advanced routing'))}</summary>
+      <div class="form-group"><label class="form-label" for="chf-min-severity">${escHtml(t('Minimum severity'))}</label>
+        <select class="form-control" id="chf-min-severity">
+          <option value="">${escHtml(t('Any'))}</option>
+          ${['info', 'warning', 'critical'].map((s) =>
+            `<option value="${s}">${escHtml(s)}</option>`).join('')}
+        </select>
+        <div class="totp-sub">${escHtml(t('Skip alerts less severe than this, when they fire and when they resolve.'))}</div></div>
+      <div class="form-group"><label class="form-label" for="chf-tags">${escHtml(t('Host tags'))}</label>
+        <textarea class="form-control" id="chf-tags" rows="2" spellcheck="false"></textarea>
+        <div class="totp-sub">${escHtml(t('Hear only hosts carrying at least one of these tags, one per line. Blank is every host.'))}</div></div>
+      <div class="form-group"><label class="form-label" for="chf-rule-ids">${escHtml(t('Rules'))}</label>
+        <select class="form-control" id="chf-rule-ids" multiple size="5"></select>
+        <div class="totp-sub">${escHtml(t('Hear only the rules picked here. Hold Ctrl (Cmd on a Mac) to pick more than one. Nothing picked is every rule, and alerts with no rule always pass.'))}</div>
+        <div class="relay-actions"><button type="button" class="btn btn-sm btn-outline" id="chf-rule-clear">${escHtml(t('Clear selection'))}</button></div></div>
+      <div class="form-group"><label class="form-label" for="chf-renotify">${escHtml(t('Re-send while unacknowledged (minutes)'))}</label>
+        <input type="number" class="form-control" id="chf-renotify" min="1" step="1">
+        <div class="totp-sub">${escHtml(t('Send an alert again every so often while it is still firing and nobody has acknowledged it. Blank sends each alert once, as before.'))}</div></div>
+    </details>`;
+}
+
+function _channelRoutingFill(m, channel) {
+  m.modal.querySelector('#chf-min-severity').value = (channel && channel.min_severity) || '';
+  m.modal.querySelector('#chf-tags').value = ((channel && channel.tags) || []).join('\n');
+  const picker = m.modal.querySelector('#chf-rule-ids');
+  picker.innerHTML = _channelRuleOptions((channel && channel.rule_ids) || []);
+  m.modal.querySelector('#chf-rule-clear').onclick = () => {
+    Array.from(picker.options).forEach((o) => { o.selected = false; });
+  };
+  const minutes = channel && channel.renotify_minutes;
+  m.modal.querySelector('#chf-renotify').value = minutes ? String(minutes) : '';
+}
+
+function _channelRoutingBody(m) {
+  const minutes = m.modal.querySelector('#chf-renotify').value.trim();
+  return {
+    min_severity: m.modal.querySelector('#chf-min-severity').value,
+    tags: _routingList(m.modal.querySelector('#chf-tags').value),
+    rule_ids: Array.from(m.modal.querySelectorAll('#chf-rule-ids option'))
+      .filter((o) => o.selected).map((o) => o.value),
+    renotify_minutes: minutes ? Number(minutes) : null,
+  };
+}
+
 async function openChannelForm(channel) {
   let types;
   try {
-    types = await _channelTypesLoad();
+    [types] = await Promise.all([_channelTypesLoad(), _alertRulesLoad()]);
   } catch (e) {
     showToast(t('Could not load channel types: {message}', { message: e.message }), 'error');
     return;
@@ -210,6 +286,7 @@ async function openChannelForm(channel) {
       <label class="setting-check"><input type="checkbox" id="chf-firing"> ${escHtml(t('Send when an alert fires'))}</label>
       <label class="setting-check"><input type="checkbox" id="chf-resolved"> ${escHtml(t('Send when an alert resolves'))}</label>
     </div>
+    ${_channelRoutingHtml(channel)}
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" id="chf-cancel">${escHtml(t('Cancel'))}</button>
       <button class="btn btn-mint btn-sm" id="chf-save">${escHtml(t('Save'))}</button>
@@ -225,6 +302,7 @@ async function openChannelForm(channel) {
   }
   $('#chf-firing').checked = editing ? channel.on_firing : true;
   $('#chf-resolved').checked = editing ? channel.on_resolved : true;
+  _channelRoutingFill(m, editing ? channel : null);
   const render = () => {
     _channelFormFields(m, _channelType(kindSel.value), editing ? channel : null);
     $('#chf-kind-about').textContent = _channelTypeAbout(_channelType(kindSel.value));
@@ -242,6 +320,7 @@ async function openChannelForm(channel) {
       config: _channelFormConfig(m),
       on_firing: $('#chf-firing').checked,
       on_resolved: $('#chf-resolved').checked,
+      ..._channelRoutingBody(m),
     };
     if (!editing) body.kind = kindSel.value;
     const site = sitePickValue($('#chf-site'), $('#chf-site-field'));
