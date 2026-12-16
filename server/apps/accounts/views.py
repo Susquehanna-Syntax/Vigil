@@ -690,11 +690,12 @@ def user_role(request, user_id):
 })
 @api_view(["DELETE"])
 def user_detail(request, user_id):
-    """Delete a user. Admin-only, with two guards: you cannot delete your own
-    account (that is what makes you an admin), and you cannot delete the last
-    administrator (it would lock the install out of settings and enrollment)."""
+    """Delete a user. Admin-only, with four guards: you cannot delete your own
+    account (that is what makes you an admin), only a superuser may delete a
+    superuser, and neither the last superuser nor the last administrator can be
+    deleted (either would lock the install out of settings and enrollment)."""
     from .models import Role
-    from .permissions import IsAdmin, role_of, settings_allows
+    from .permissions import OWNER, IsAdmin, role_of, settings_allows
 
     if not IsAdmin().has_permission(request, None):
         return Response({"detail": IsAdmin.message}, status=403)
@@ -708,12 +709,30 @@ def user_detail(request, user_id):
         return Response(status=404)
     if target.pk == request.user.pk:
         return Response({"detail": "You cannot delete your own account."}, status=400)
-    if role_of(target) == Role.ADMIN:
-        admins = sum(1 for u in User.objects.all() if role_of(u) == Role.ADMIN)
-        if admins <= 1:
-            return Response(
-                {"detail": "Cannot delete the last administrator."}, status=400
-            )
+
+    # Every role that can reach settings and decide enrollments. OWNER is the
+    # effective role of a superuser (docs/rbac.md §1.2), never a stored one, so
+    # both guards below count it alongside ADMIN.
+    admin_roles = (OWNER, Role.ADMIN)
+    # Who would still be here if the target went: an inactive account is already
+    # unable to sign in, so it never counts as someone left to log in as.
+    keepable = list(User.objects.filter(is_active=True).exclude(pk=target.pk))
+
+    if target.is_superuser and not request.user.is_superuser:
+        return Response(
+            {"detail": "Only a superuser can delete a superuser."}, status=403
+        )
+    if target.is_superuser and not any(u.is_superuser for u in keepable):
+        return Response(
+            {"detail": "Cannot delete the last superuser."}, status=400
+        )
+    # `keepable` is everyone but the target, so no administrator left in it
+    # means the target was the last one.
+    if (role_of(target) in admin_roles
+            and not any(role_of(u) in admin_roles for u in keepable)):
+        return Response(
+            {"detail": "Cannot delete the last administrator."}, status=400
+        )
     target.delete()
     return Response(status=204)
 
