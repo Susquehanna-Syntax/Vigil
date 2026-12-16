@@ -40,12 +40,14 @@ import sys
 # point. An agent without it is simply never sent the list. The state comes from
 # systemd, Windows' service manager or launchd, so a host with none of them
 # leaves it out (see ``supported``).
+# security_posture (2027.1.0): this agent reports antivirus, disk encryption
+# and local administrator membership as ``security_posture`` on its check-in.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
             "device_lock", "device_wipe_windows",
             "recovery_escrow",
-            "service_watch")
+            "service_watch", "security_posture")
 
 
 def _systemd_running() -> bool:

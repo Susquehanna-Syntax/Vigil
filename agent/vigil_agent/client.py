@@ -186,6 +186,7 @@ def checkin(
     poller: bool | None = None,
     check_results: list[dict] | None = None,
     scan_result: dict | None = None,
+    security_posture: dict | None = None,
 ) -> dict:
     """Send metrics and receive tasks. Returns the full server response."""
     payload = {
@@ -281,6 +282,11 @@ def checkin(
         payload["check_results"] = check_results
     if scan_result is not None:
         payload["scan_result"] = scan_result
+    # AV / disk encryption / local admins, once per slow refresh (103.1).
+    # Same contract: absent means "nothing new to store", so the server keeps
+    # the posture it already has.
+    if security_posture:
+        payload["security_posture"] = security_posture
     url = f"{config.server_url}/api/v1/checkin"
     resp = _post(config, url, payload)
     resp.raise_for_status()

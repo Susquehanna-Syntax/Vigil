@@ -103,6 +103,10 @@ function openHostDetail(card) {
   // agent never reported and for operators the API will not answer.
   loadHostEncryption(d.id);
 
+  // AV / disk encryption / local admins — always shown; "not reported" is
+  // the honest answer for an agent too old to probe.
+  _loadDetailSecurity(d.id);
+
   // What Jackil links to this host — its own section, hidden until asked.
   loadJackilRelated('host', d.id);
 }
@@ -755,6 +759,123 @@ function _scoreColor(score) {
   if (score <= 49) return 'var(--peach-ink)';
   if (score <= 69) return 'var(--lemon-ink)';
   return 'var(--mint-ink)';
+}
+
+/* ── Security posture (103.1) ─────────────────────────────────────────── */
+
+// AV, disk encryption and local admins, once per slow agent refresh. Two
+// silences read differently: a host whose agent has never reported a posture
+// shows "not reported" (never a pass or a fail), and a null inside a
+// reported snapshot shows "unknown" — an unanswered question, not a wrong
+// answer. Every value here is agent-supplied, so all of it goes in as text.
+async function _loadDetailSecurity(hostId) {
+  // The drawer is reused: until this host answers, it must not show the last one's.
+  _securityMessage('—');
+  let host = null;
+  try {
+    const resp = await fetch(`/api/v1/hosts/${hostId}/`, { credentials: 'same-origin' });
+    if (resp.ok) host = await resp.json();
+  } catch { /* state-ok: said below */ }
+  // Guard against a drawer switch while this was in flight.
+  if (panel.dataset.hostId !== String(hostId)) return;
+  if (host) _renderDetailSecurity(host);
+  else _securityMessage(t('Could not load'));
+}
+
+function _securityMessage(text) {
+  const body = document.getElementById('detail-security-body');
+  if (body) body.replaceChildren(_secLine(t('Security posture'), text));
+}
+
+function _renderDetailSecurity(host) {
+  const body = document.getElementById('detail-security-body');
+  if (!body) return;
+  body.replaceChildren();
+  const posture = host && host.security_posture;
+  if (!posture || typeof posture !== 'object') {
+    body.appendChild(_secLine(t('Security posture'), t('not reported')));
+    return;
+  }
+
+  const av = posture.av;
+  if (av && typeof av === 'object') {
+    const products = Array.isArray(av.products) ? av.products : null;
+    let state = t('unknown');
+    if (products) {
+      const on = products.filter((p) => p && p.enabled === true);
+      const unknown = products.filter((p) => p && p.enabled !== true && p.enabled !== false);
+      if (!products.length) state = t('none registered');
+      else if (on.length) state = t('on') + ' — ' + on.map((p) => String(p.name)).join(', ');
+      else if (unknown.length) state = t('unknown');
+      else state = t('off');
+    }
+    body.appendChild(_secLine(t('Antivirus'), state));
+    const defender = av.defender;
+    if (defender && typeof defender === 'object') {
+      const days = defender.signature_age_days;
+      body.appendChild(_secLine(t('Defender signatures'),
+        (typeof days === 'number' && days >= 0)
+          ? t('{days} d', { days: String(days) }) : t('unknown')));
+    }
+  } else {
+    body.appendChild(_secLine(t('Antivirus'), t('not reported')));
+  }
+
+  const enc = posture.encryption;
+  const volumes = (enc && typeof enc === 'object' && Array.isArray(enc.volumes))
+    ? enc.volumes : null;
+  if (!volumes) {
+    body.appendChild(_secLine(t('Disk encryption'), t('not reported')));
+  } else if (!volumes.length) {
+    body.appendChild(_secLine(t('Disk encryption'), t('no encrypted volumes found')));
+  } else {
+    volumes.forEach((entry) => {
+      const volume = entry || {};
+      const state = volume.protected === true ? t('protected')
+        : volume.protected === false ? t('not protected') : t('unknown');
+      const method = volume.method ? ' · ' + String(volume.method) : '';
+      body.appendChild(_secLine(t('Disk encryption'),
+        String(volume.mount || '?') + method + ' · ' + state));
+    });
+  }
+
+  const admins = posture.local_admins;
+  if (admins && typeof admins === 'object' && Array.isArray(admins.members)) {
+    body.appendChild(_secLine(t('Local admins'), String(Math.max(Number(admins.count) || 0, admins.members.length))));
+    if (admins.members.length) {
+      const details = document.createElement('details');
+      details.className = 'detail-sub-line';
+      const summary = document.createElement('summary');
+      summary.textContent = t('Names');
+      details.appendChild(summary);
+      const names = document.createElement('div');
+      names.className = 'detail-sub-line';
+      names.textContent = admins.members.map(String).join(', ');
+      details.appendChild(names);
+      body.appendChild(details);
+    }
+  } else {
+    body.appendChild(_secLine(t('Local admins'), t('not reported')));
+  }
+
+  if (host.security_posture_at) {
+    const at = new Date(host.security_posture_at);
+    body.appendChild(_secLine(t('Probed'),
+      Number.isNaN(at.getTime()) ? t('unknown') : at.toLocaleString()));
+  }
+}
+
+function _secLine(label, value) {
+  const row = document.createElement('div');
+  row.className = 'detail-sub-line';
+  const l = document.createElement('span');
+  l.textContent = label + ': ';
+  const v = document.createElement('span');
+  v.className = 'mono';
+  v.textContent = value;
+  row.appendChild(l);
+  row.appendChild(v);
+  return row;
 }
 
 const _detailTagState = { hostId: null, tags: [] };

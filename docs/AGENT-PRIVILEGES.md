@@ -61,6 +61,16 @@ machine that could not look is worse than being told nothing — and logs the
 reason once per start rather than a traceback every cycle. Ordinary metrics are
 unaffected.
 
+**Security posture degrades section by section without elevation.** The hourly
+posture probe reports antivirus state, disk encryption and local
+administrators as three independent sections. `Get-BitLockerVolume` requires
+elevation, and reading the local Administrators group membership can fail the
+same way on hardened hosts; a monitor-mode Windows host may therefore show
+Defender state while its encryption or admin section reads "not reported".
+A managed or full_control host runs as `LocalSystem` and answers all three.
+No posture probe reads a recovery key at any privilege level: the BitLocker
+query selects only `MountPoint`, `EncryptionMethod` and `ProtectionStatus`.
+
 **Reprovision cannot stage.** `ProtectSystem=strict` makes `/boot` read-only
 *even for root*, so a rebuild fails at the staging step:
 

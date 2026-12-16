@@ -21,9 +21,21 @@ class SignedV2CheckinTests(TestCase):
         self.task = Task.objects.create(host=self.host, action="check_service", nonce="nonce-1",
                                         params={"service_name": "cron"}, state=Task.State.PENDING)
 
-    def _checkin(self, features):
-        return self.client.post("/api/v1/checkin", {"hostname": "h", "metrics": {}, "features": features},
+    def _checkin(self, features, **extra):
+        return self.client.post("/api/v1/checkin",
+                                {"hostname": "h", "metrics": {}, "features": features, **extra},
                                 content_type="application/json", HTTP_AUTHORIZATION="Bearer tok-h")
+
+    def test_a_v2_checkin_stores_a_security_posture_snapshot(self):
+        """103.1: the posture rides the same authenticated check-in body."""
+        self._checkin(["signed_v2", "security_posture"],
+                      security_posture={"local_admins": {"group": "Administrators",
+                                                          "members": ["CORP\\svc-backup"],
+                                                          "count": 1}})
+        self.host.refresh_from_db()
+        self.assertEqual(self.host.security_posture["local_admins"]["members"],
+                         ["CORP\\svc-backup"])
+        self.assertIsNotNone(self.host.security_posture_at)
 
     def test_v2_agent_gets_a_signature_its_verifier_accepts(self):
         body = self._checkin(["relevant", "branches", "boost", "signed_v2"]).json()

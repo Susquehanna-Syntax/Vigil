@@ -580,6 +580,12 @@ def checkin(request):
         }
         host.windows_updates_at = now()
         host.save(update_fields=["windows_updates", "windows_updates_at"])
+    # Security posture (103.1): absent keeps the stored snapshot; a section
+    # that is present replaces its previous value. Merge rules live in the
+    # ingest module, which re-applies the caps to untrusted input.
+    if "security_posture" in data:
+        from apps.hosts.security_posture import ingest_security_posture
+        ingest_security_posture(host, data.get("security_posture"))
     engines = data.get("container_engines")
     if isinstance(engines, list):
         clean = []

@@ -65,6 +65,7 @@ from .inventory import (
     _read_mac_addresses,
     collect_inventory,
 )
+from .security_posture import collect_security_posture
 from .docker_engine import (
     _DOCKER_SOCKET,
     _UnixHTTPConnection,

@@ -951,6 +951,7 @@ def run_agent() -> None:
     docker_refresh_after = 0.0    # monotonic deadline; 0 → check now
     software_refresh_after = 0.0  # monotonic deadline; 0 → collect now
     network_refresh_after = 0.0   # monotonic deadline; 0 → collect now
+    posture_refresh_after = 0.0   # monotonic deadline; 0 → probe now
     server_software_digest: str | None = None  # the digest the server holds
     server_service_watch = None  # last check-in's pushed service names (#101)
     last_software_sent = 0.0      # monotonic; underpins the resend-every-24h rule
@@ -973,6 +974,20 @@ def run_agent() -> None:
                 # Always send on the first refresh; otherwise hourly.
                 inventory_refresh_after = time.monotonic() + 3600
                 inventory_payload = last_inventory
+            # Security posture (103.1): AV, disk encryption and local admins
+            # move on patch-tuesday timescales — an hourly probe is plenty,
+            # and like the inventory the fresh snapshot rides exactly one
+            # check-in. The collector never raises, but a broken probe module
+            # must not end the loop either.
+            security_posture_payload = None
+            if time.monotonic() >= posture_refresh_after:
+                try:
+                    posture = collector.collect_security_posture()
+                except Exception:
+                    logger.exception("Security posture collection failed")
+                    posture = None
+                posture_refresh_after = time.monotonic() + 3600
+                security_posture_payload = posture or None
             if collector.consume_docker_recheck():
                 docker_refresh_after = 0.0
             if time.monotonic() >= docker_refresh_after:
@@ -1045,7 +1060,8 @@ def run_agent() -> None:
                            update_list=update_list, engines=engines,
                            network=network_payload, agent_update=update_report,
                            check_results=check_results,
-                           scan_result=scan_result: client.checkin(
+                           scan_result=scan_result,
+                           posture=security_posture_payload: client.checkin(
                         config, metrics,
                         inventory=inventory,
                         docker_containers=containers,
@@ -1059,6 +1075,7 @@ def run_agent() -> None:
                         agent_update=agent_update,
                         check_results=check_results,
                         scan_result=scan_result,
+                        security_posture=posture,
                     ),
                 )
             except Exception:

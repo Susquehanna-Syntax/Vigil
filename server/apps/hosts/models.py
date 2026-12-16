@@ -195,6 +195,14 @@ class Host(models.Model):
     container_engines = models.JSONField(null=True, blank=True)
     windows_updates_at = models.DateTimeField(null=True, blank=True)
 
+    #: Antivirus, disk encryption and local administrators as the agent last
+    #: probed them (103.1): {"av"?, "encryption"?, "local_admins"?}. Null
+    #: means never reported, which the UI shows as "not reported" — never as
+    #: compliant or failed. A section an agent omits keeps its previous value,
+    #: so a macOS host does not erase its last AV report by existing.
+    security_posture = models.JSONField(null=True, blank=True)
+    security_posture_at = models.DateTimeField(null=True, blank=True)
+
     #: When the agent last sent a docker_containers payload — including an
     #: empty one. Distinguishes "this host currently runs no containers" from
     #: "this agent does not report docker", which look identical in the

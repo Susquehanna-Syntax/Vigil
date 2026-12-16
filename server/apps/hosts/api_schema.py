@@ -20,6 +20,14 @@ class HostsHostSerializer(serializers.Serializer):
                   "important, reboot_required. Null means it never counted, which "
                   "is not the same as zero.")
     windows_updates_at = serializers.DateTimeField(allow_null=True)
+    security_posture = serializers.DictField(
+        allow_null=True,
+        help_text="Antivirus, disk encryption and local administrators as the "
+                  "agent last probed them (av, encryption, local_admins). Null "
+                  "means never reported, which is neither compliant nor failed.")
+    security_posture_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When the last usable posture section arrived.")
     container_engines = serializers.ListField(
         child=serializers.DictField(), allow_null=True,
         help_text="Engines the agent found; null until an agent reports.")
@@ -511,6 +519,10 @@ class HostsCheckinBodySerializer(serializers.Serializer):
     inventory = serializers.DictField(required=False)
     software = serializers.DictField(required=False)
     windows_updates = serializers.DictField(required=False)
+    security_posture = serializers.DictField(
+        required=False,
+        help_text="Hourly posture snapshot; sections an agent omits keep the "
+                  "value the server already has.")
     windows_update_list = serializers.DictField(required=False)
     container_engines = serializers.ListField(child=serializers.DictField(), required=False)
     docker_containers = serializers.ListField(child=serializers.DictField(), required=False)
