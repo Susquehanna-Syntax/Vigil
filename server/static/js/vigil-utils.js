@@ -240,6 +240,36 @@ function isOlderVersion(reported, expected) {
   return false;
 }
 
+// The supported-agent window's one card/drawer state (issue #67, phase 67.2).
+// Both inputs come from HostSerializer: `agent_supported` is this server
+// release's window (`VIGIL_AGENT_MIN_SUPPORTED`, the agent two minor releases
+// back), `agent_outdated` is plain drift against the build it ships. A host
+// reports one of three things, and never both at once — two pills on the same
+// card would disagree about the same agent:
+//   unsupported + known version → "Update required"  (below the window)
+//   unsupported + no version    → "version unknown"  (nothing to compare)
+//   supported but behind        → "Agent update"     (drift, as before)
+// `supported` arriving undefined — from an older API response or a card
+// rendered before this state existed — is not a verdict, so it flags nobody;
+// that case stays unknown rather than becoming a warning we cannot justify.
+// Inside the window and current gives null: the card shows no pill. Below the
+// window an agent keeps working — this flags it for the operator, it is not a
+// gate; the task gates name their own required versions.
+function agentSupportState(supported, version, outdated) {
+  if (supported === false) {
+    return version
+      ? { text: t('Update required'), chip: 'chip-peach',
+          title: t('Agent v{v} is below this server\'s supported window', { v: version }) }
+      : { text: t('version unknown'), chip: 'chip-muted',
+          title: t('This host has never reported its agent version') };
+  }
+  if (outdated) {
+    return { text: t('Agent update'), chip: 'chip-peach',
+             title: t('Agent v{v} is behind this server', { v: version || '' }) };
+  }
+  return null;
+}
+
 function escHtml(str) {
   const d = document.createElement('div');
   d.textContent = str;

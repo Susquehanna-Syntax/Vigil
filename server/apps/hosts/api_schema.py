@@ -46,6 +46,11 @@ class HostsHostSerializer(serializers.Serializer):
                   "running, reason and at. Null when it has reported none.")
     agent_outdated = serializers.BooleanField(
         help_text="True when agent_version is behind the agent this server ships.")
+    agent_supported = serializers.BooleanField(
+        help_text="False when the reported agent sits below the supported-agent "
+                  "window this server release declares, or never reported a "
+                  "version at all (issue #67). Below-window agents keep working; "
+                  "the UI flags them.")
     reboot_required = serializers.BooleanField()
     last_checkin = serializers.DateTimeField(allow_null=True)
     created_at = serializers.DateTimeField()
@@ -283,6 +288,19 @@ class HostsKeyRotationSerializer(serializers.Serializer):
     sig = serializers.CharField()
 
 
+class HostsAgentSupportSerializer(serializers.Serializer):
+    """The supported-agent window the server declares (issue #67), and where
+    this agent sits in it. Below ``minimum`` an agent is flagged — it keeps
+    working; the window refuses no task."""
+
+    minimum = serializers.CharField(allow_blank=True,
+                                    help_text="Lowest supported agent version, inclusive. "
+                                              "Empty when no window is declared.")
+    current = serializers.CharField(allow_blank=True,
+                                    help_text="The agent version this server ships.")
+    supported = serializers.BooleanField()
+
+
 class HostsCheckinSerializer(serializers.Serializer):
     """What an approved agent gets back: the task-signing key, its tasks, the
     signed fallback relay list, and the digest of the software list the server
@@ -298,6 +316,7 @@ class HostsCheckinSerializer(serializers.Serializer):
     relays_issued = serializers.IntegerField()
     relays_sig = serializers.CharField()
     software_digest = serializers.CharField(allow_blank=True)
+    agent_support = HostsAgentSupportSerializer(required=False)
 
 
 class HostsCheckinBodySerializer(serializers.Serializer):

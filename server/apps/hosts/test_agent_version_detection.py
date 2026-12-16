@@ -11,11 +11,13 @@ check_outdated_agents compares every host against this value, so getting it
 wrong either alerts a whole fleet that is perfectly current or stays silent
 while every host runs an agent too old to do its job.
 """
+import re
 from pathlib import Path
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 
+from apps.hosts.versions import version_at_least
 from vigil import settings as vigil_settings
 
 
@@ -151,6 +153,70 @@ class ResolvedValueTests(TestCase):
         """Parsed rather than grepped: the docstring in settings quotes the old
         expression and the versions that drifted, and should keep doing so."""
         self.assertEqual(_agent_version_assignment(), "_detect_agent_version")
+
+
+class MinSupportedWindowTests(TestCase):
+    """One declared minimum supported agent version per server release
+    (issue #67), with a deliberate env override — unlike VIGIL_AGENT_VERSION,
+    which must never read the environment. Kept honest here so it cannot
+    silently drift from VIGIL_AGENT_VERSION the way its compose default did."""
+
+    def test_the_window_is_declared_and_sane(self):
+        minimum = vigil_settings.VIGIL_AGENT_MIN_SUPPORTED
+        self.assertTrue(minimum)
+        self.assertNotIn("$", minimum, "an unexpanded compose variable")
+        # The current agent is inside its own window, and the minimum is older.
+        self.assertTrue(version_at_least(vigil_settings.VIGIL_AGENT_VERSION, minimum))
+        self.assertFalse(version_at_least(minimum, vigil_settings.VIGIL_AGENT_VERSION))
+
+    def test_the_window_is_two_minor_releases_back_per_the_changelog(self):
+        """Release-checklist reminder: bump the window with the agent. Counts
+        distinct year.minor releases, so patch releases and a year rollover
+        (2026.x -> 2027.1) both count right."""
+        changelog = Path(vigil_settings.BASE_DIR).parent / "CHANGELOG.md"
+        if not changelog.is_file():
+            self.skipTest("CHANGELOG.md not present in this build")
+        minors = []
+        for year, minor in re.findall(r"^## (\d+)\.(\d+)(?:\.\d+)?\s*$",
+                                      changelog.read_text(encoding="utf-8"), re.MULTILINE):
+            if (year, minor) not in minors:
+                minors.append((year, minor))
+        current = tuple(vigil_settings.VIGIL_AGENT_VERSION.split(".")[:2])
+        # An agent ahead of the CHANGELOG (unreleased) counts as the newest minor.
+        back = minors[minors.index(current) + 2] if current in minors else minors[1]
+        self.assertEqual(vigil_settings.VIGIL_AGENT_MIN_SUPPORTED, f"{back[0]}.{back[1]}.0")
+
+    def test_the_env_variable_overrides_the_window(self):
+        """Honoured on purpose: tests and pinned-agent self-hosters."""
+        with patch.dict("os.environ", {"VIGIL_AGENT_MIN_SUPPORTED": "2024.1.0"}):
+            self.assertEqual(vigil_settings._env_agent_min_supported("2026.15.0"),
+                             "2024.1.0")
+
+    def test_an_empty_override_falls_back_to_the_declared_window(self):
+        """`VIGIL_AGENT_MIN_SUPPORTED=` in compose must not erase the window."""
+        with patch.dict("os.environ", {"VIGIL_AGENT_MIN_SUPPORTED": ""}):
+            self.assertEqual(vigil_settings._env_agent_min_supported("2026.15.0"),
+                             "2026.15.0")
+
+    def test_the_setting_is_assigned_through_the_override_helper(self):
+        import ast
+
+        tree = ast.parse(Path(vigil_settings.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "VIGIL_AGENT_MIN_SUPPORTED"
+                    for t in node.targets):
+                self.assertIsInstance(node.value, ast.Call)
+                self.assertEqual(ast.unparse(node.value.func),
+                                 "_env_agent_min_supported")
+                return
+        self.fail("VIGIL_AGENT_MIN_SUPPORTED is not assigned via its helper")
+
+    def test_the_declared_window_is_documented_in_env_example(self):
+        example = Path(vigil_settings.BASE_DIR).parent / ".env.example"
+        if not example.is_file():
+            self.skipTest(".env.example not present in this build")
+        self.assertIn("VIGIL_AGENT_MIN_SUPPORTED", example.read_text(encoding="utf-8"))
 
 
 class EnvIsInertTests(TestCase):

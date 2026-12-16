@@ -672,6 +672,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "alerts.check_outdated_agents",
         "schedule": 3600.0,  # every hour
     },
+    "check-agent-window": {
+        "task": "alerts.check_agent_window",
+        "schedule": 3600.0,  # every hour — the supported-agent window (issue #67)
+    },
     "expire-stale-tasks": {
         "task": "tasks.expire_stale_tasks",
         "schedule": 600.0,  # every 10 minutes — sweep wedged DISPATCHED tasks
@@ -820,6 +824,31 @@ def _detect_agent_version() -> str:
 
 
 VIGIL_AGENT_VERSION = _detect_agent_version()
+
+
+def _env_agent_min_supported(default: str) -> str:
+    """The support-window minimum (issue #67), honouring an env override.
+
+    Unlike VIGIL_AGENT_VERSION — where reading the environment is what let a
+    stale compose default pin a whole fleet to a months-old agent — this one
+    is honoured on purpose. There is no build-time source to detect a window
+    from; it is whatever the release declares, and an override exists for
+    tests and self-hosters who deliberately keep an old agent.
+
+    An empty override falls back so VIGIL_AGENT_MIN_SUPPORTED= in compose
+    does not erase the declared window.
+    """
+    return os.environ.get("VIGIL_AGENT_MIN_SUPPORTED", "").strip() or default
+
+
+#: The lowest agent version this server release supports: the agent two minor
+#: releases back, so the window covers the current release and the two before
+#: it. Below the window an agent is flagged and alerted but keeps working —
+#: the window refuses no task; the specific safety gates
+#: (`_REBOOT_GATE_MIN_AGENT_VERSION`, the feature gate) stay deliberately
+#: independent of this number. Bump one line per release alongside the agent;
+#: check-in reports it to every agent as `agent_support`.
+VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.15.0")
 
 #: True when an operator still has VIGIL_AGENT_VERSION set. It is deliberately
 #: ignored now — honouring it is what let a stale compose default pin the whole

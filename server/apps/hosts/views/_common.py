@@ -194,10 +194,14 @@ class _RegisterRateThrottle(AnonRateThrottle):
     rate = "60/hour"
 
 
-#: Reboot actions that an agent older than 2026.9.0 cannot honour — it
+#: Reboot actions that an agent older than the gate below cannot honour — it
 #: drops these params and runs ``shutdown -r now`` instead.
 _REBOOT_GATED_PARAMS = {"notify", "defer_limit", "defer_minutes"}
-_REBOOT_MIN_AGENT_VERSION = "2026.9.0"
+#: The reboot *capability* floor, pinned to the release that learned to
+#: honour the deferral params. Deliberately its own number, not the support
+#: window's ``VIGIL_AGENT_MIN_SUPPORTED`` (issue #67): moving the window with
+#: a server release must never change what this gate refuses.
+_REBOOT_GATE_MIN_AGENT_VERSION = "2026.9.0"
 
 
 def _normalize_agent_features(raw) -> list[str]:
@@ -225,7 +229,7 @@ def _refuse_outdated_reboot(host: Host) -> None:
     ``defer_limit``/``defer_minutes``/``notify`` and reboots immediately,
     mid-call. A plain reboot (none of those params) is unaffected.
     """
-    if version_at_least(host.agent_version, _REBOOT_MIN_AGENT_VERSION):
+    if version_at_least(host.agent_version, _REBOOT_GATE_MIN_AGENT_VERSION):
         return
     for task in Task.objects.filter(host=host, state=Task.State.PENDING):
         params = task.params or {}
@@ -249,7 +253,7 @@ def _refuse_outdated_reboot(host: Host) -> None:
         task.result_output = (
             f"Refused: agent version {host.agent_version or '(unknown)'} cannot "
             f"honour reboot {', '.join(sorted(gated))} — agent "
-            f"{_REBOOT_MIN_AGENT_VERSION} or newer is required"
+            f"{_REBOOT_GATE_MIN_AGENT_VERSION} or newer is required"
         )
         task.completed_at = now()
         task.save(update_fields=["state", "result_output", "completed_at"])
@@ -647,4 +651,4 @@ def _sync_container_stacks(host, containers: list) -> None:
 
 
 # Every name here, private ones included, for the view modules' star import.
-__all__ = ["ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "adopt_enrolment", "api_view", "authenticate_agent", "can", "encrypt_secret", "get_object_or_404", "get_public_key_b64", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_datetime", "permission_classes", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "zoneinfo"]
+__all__ = ["ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_GATE_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "adopt_enrolment", "api_view", "authenticate_agent", "can", "encrypt_secret", "get_object_or_404", "get_public_key_b64", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_datetime", "permission_classes", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "zoneinfo"]
