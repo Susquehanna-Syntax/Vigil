@@ -23,6 +23,7 @@ from . import (
     failover,
     netmap,
     outbox,
+    procenv,
     sessions,
     software,
     update_guard,
@@ -731,6 +732,29 @@ def _warn_on_privilege_mismatch(config) -> None:
 _cli_config_path: Path | None = None
 
 
+def _warn_on_bootloader_dir() -> None:
+    """Warn when the one-file build unpacked to a folder it cannot run from.
+
+    The bootloader imports the bundled libraries from its unpack folder, and
+    a noexec TMPDIR (issue #72) makes that fail in ways that never name the
+    folder. The installer now sets TMPDIR under the agent data dir, so the
+    warning points there; re-running it is the fix.
+
+    A warning, not an error: metrics still collect and check-ins still post,
+    and an agent that refuses to start over this stops monitoring a host that
+    is mostly working.
+    """
+    problem = procenv.bundle_dir_problem()
+    if not problem:
+        return
+    logger.warning(
+        "The agent unpacked to %s, which is %s. Its bundled code and any "
+        "task that shells out may fail from there. Re-running the installer "
+        "points TMPDIR at a directory under the agent data dir: "
+        "curl -fsSL <server>/agent/install.sh | sudo bash.",
+        procenv.bundle_dir(), problem)
+
+
 def main() -> None:
     global _cli_config_path
 
@@ -825,6 +849,7 @@ def run_agent() -> None:
     the Windows service host."""
     config = load_config(_cli_config_path)
     _warn_on_privilege_mismatch(config)
+    _warn_on_bootloader_dir()
     logger.info(
         "Vigil agent starting — server=%s mode=%s interval=%ds",
         config.server_url,
