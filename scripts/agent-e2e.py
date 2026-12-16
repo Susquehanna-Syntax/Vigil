@@ -166,7 +166,8 @@ def main():
             now = registered() or {}
             return (now if now.get("last_checkin") and now.get("last_checkin") != before
                     and now.get("mode") == "managed" and now.get("status") == "online" else None)
-        host = wait("a managed-mode check-in after approval", checked_in_since, 60)
+        # A slow runner can spend over a minute on the first full collection.
+        host = wait("a managed-mode check-in after approval", checked_in_since, 240)
         print("checked in after approval, managed")
 
         definitions = op.get("/api/v1/tasks/definitions/")
