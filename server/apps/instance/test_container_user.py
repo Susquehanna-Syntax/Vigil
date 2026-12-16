@@ -8,6 +8,7 @@ service that fixes volumes an older, root-running release left behind.
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -187,11 +188,14 @@ class ComposeVolumeInitTests(SimpleTestCase):
         self.assertEqual(init["entrypoint"], ["sh", "-c"])
 
     def test_volume_init_fixes_the_app_ownership(self):
-        command = (
-            " ".join(self.services["volume-init"]["command"])
-            if isinstance(self.services["volume-init"]["command"], list)
-            else self.services["volume-init"]["command"]
-        )
+        # Compose splits a plain string into words, and `sh -c` runs only the
+        # first of them: a string here was a bare `find` that fixed nothing.
+        init = self.services["volume-init"]
+        command = init["command"]
+        argv = init["entrypoint"] + (shlex.split(command) if isinstance(command, str)
+                                     else command)
+        self.assertEqual(len(argv), 3, "sh -c must get the whole script as one argument")
+        command = argv[2]
         # Only files not already uid 1000, so a restart is a read-only walk.
         self.assertIn("! -user 1000 -exec chown -h 1000:1000 {} +", command)
         for path in WRITABLE_PATHS:

@@ -643,7 +643,7 @@
       <p class="prose">To restore, into this install or a new one: copy the archive out, stop what writes, and run the restore in a one-off container that can write the secrets volume.</p>
       <div class="code-block"><pre><span class="hl-cmd">docker compose cp celery-worker:/var/lib/vigil/backups/<span class="hl-string">&lt;archive&gt;</span> ./backup.tar.gz</span>
 <span class="hl-cmd">docker compose stop web celery-worker celery-beat link</span>
-<span class="hl-cmd">docker compose run --rm --no-deps --entrypoint "" \
+<span class="hl-cmd">docker compose run --rm --no-deps --user root --entrypoint "" \
   -e VIGIL_SECRETS_DIR=/restore-secrets -v <span class="hl-string">&lt;project&gt;</span>_secrets:/restore-secrets \
   -v "$PWD/backup.tar.gz:/tmp/backup.tar.gz:ro" \
   web python manage.py restore_backup /tmp/backup.tar.gz</span>

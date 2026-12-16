@@ -133,8 +133,9 @@
         <div id="personal-tokens-list"></div>
         <div class="totp-actions totp-actions-below">
           <input type="text" class="form-control" id="personal-token-name" maxlength="80"
+                 aria-label='{% translate "Token name" %}'
                  placeholder='{% translate "What reads with this token?" %}'>
-          <select class="form-control" id="personal-token-expiry">
+          <select class="form-control" id="personal-token-expiry" aria-label='{% translate "Token expiry" %}'>
             <option value="">{% translate "Never expires" %}</option>
             <option value="30">{% translate "Expires in 30 days" %}</option>
             <option value="90">{% translate "Expires in 90 days" %}</option>
