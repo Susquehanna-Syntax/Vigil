@@ -909,6 +909,8 @@ The **Firewall** app (sidebar, between Vulns and Monitor) reads and edits a host
 
 Unlike metrics, firewall state is not part of the regular checkin. Selecting a host dispatches `list_firewall_rules`; the snapshot lands with the host's *next* check-in, not immediately. **The first view of a host is an empty "Nothing read yet" state — that's normal, not a bug.** Press Refresh (or wait for the interval) and the tab fills in once the read completes. The same is true after any edit: the tab doesn't re-read automatically, so re-refresh to confirm a change landed.
 
+Refresh queues a task, so it needs `tasks:run` on that host — the check the deploy endpoints make — and answers 403 without it. Reading a stored snapshot stays open to anyone who can see the host.
+
 ### Three changes the tab refuses
 
 `server/apps/hosts/firewall_guard.py` refuses three shapes of change outright, before the 2FA prompt ever appears:
