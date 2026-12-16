@@ -177,6 +177,12 @@ disk as the database is a copy, not a backup.
 | `POSTGRES_PASSWORD` | `vigil` | PostgreSQL password |
 | `POSTGRES_HOST` | `db` in compose, `localhost` otherwise | PostgreSQL host. The compose file sets this itself — editing it in `.env` changes nothing |
 | `CELERY_BROKER_URL` | `redis://redis:6379/0` in compose | Redis URL. The compose file sets this itself — editing it in `.env` changes nothing |
+| `VIGIL_IMAGE_FETCH_SOFT_TIME_LIMIT_SECONDS` | `14400` (4 h) | When a Celery worker is asked politely to stop an ISO download. The fetcher turns it into a failed image; `0` disables the limit |
+| `VIGIL_IMAGE_FETCH_TIME_LIMIT_SECONDS` | soft + 3600 | Hard kill for the same download. A worker SIGKILLed here reports nothing — the stall sweep is what fails the row |
+| `VIGIL_IMAGE_IMPORT_SOFT_TIME_LIMIT_SECONDS` | `21600` (6 h) | Same pair for ISO extraction, which is disk-bound rather than network-bound |
+| `VIGIL_IMAGE_IMPORT_TIME_LIMIT_SECONDS` | soft + 3600 | Hard kill for the import |
+| `VIGIL_IMAGE_STALL_TIMEOUT_SECONDS` | `86400` (24 h) | How long the current download or import attempt may run before `reprovision.sweep_image_stalls` fails it. Raise it above both time limits, or a slow-but-live fetch is failed underneath its worker |
+| `VIGIL_CELERY_VISIBILITY_TIMEOUT_SECONDS` | longest hard limit + 3600 | Redis re-delivers an unacked task after this. The image tasks ack only when they finish, so below the longest hard limit one ISO would be downloaded twice at once. Tasks a crashed worker had prefetched also wait this long |
 | `VIGIL_SIGNING_KEY_SEED` | _(empty)_ | Base64 Ed25519 seed — required for task deployment |
 | `VIGIL_TIMEZONE` | `UTC` | IANA timezone for schedule window evaluation (e.g. `America/New_York`) |
 | `VIGIL_METRIC_RETENTION_DAYS` | `30` | Days of raw metric history to keep |
