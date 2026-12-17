@@ -15,6 +15,7 @@ rule can be evaluated against it anyway.
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, NoReturn
 
@@ -70,6 +71,7 @@ def validate_steps(steps: Any) -> None:
     # What a later show_if may rest on: the fields of every step before the
     # one being read, plus the earlier fields of that one.
     known_field_ids: set[str] = set()
+    work = 0.0
 
     for index, entry in enumerate(steps):
         path = f"steps[{index}]"
@@ -77,6 +79,12 @@ def validate_steps(steps: Any) -> None:
         for field_index, field in enumerate(fields):
             field_path = f"{path}.fields[{field_index}]"
             known_field_ids.add(_validate_field(field, known_field_ids, field_path))
+            # One request answers every field, so the patterns share one limit.
+            if "regex" in field:
+                work += _regex_work(field["regex"])
+                if work > _REGEX_WORK:
+                    _fail(f"{field_path}.regex", "makes the wizard's patterns too slow together; "
+                                                 "starting a pattern with ^ makes it faster")
 
 
 def _validate_step(entry: Any, path: str, step_ids: set[str],
@@ -172,9 +180,9 @@ _REGEX_LENGTH = 500
 _REGEX_WORK = 200_000_000
 
 
-def _regex_can_hang(pattern: str) -> bool:
-    """Could *pattern* take practically forever on one unlucky answer? Python has
-    no match timeout, so only the parts of the language whose worst case can be
+def _regex_work(pattern: str) -> float:
+    """The most comparisons *pattern* can cost on one unlucky answer, infinite for
+    one whose cost cannot be told. Python has no match timeout, so only the parts of the language whose worst case can be
     worked out are accepted: text, character sets, anchors, groups, alternatives
     and repeats. Flags, look-arounds, back-references and the rest are refused."""
     from re import _constants as sre
@@ -182,6 +190,9 @@ def _regex_can_hang(pattern: str) -> bool:
 
     simple = (sre.LITERAL, sre.NOT_LITERAL, sre.ANY, sre.IN, sre.AT)
     never = float("inf")
+    # The choices of each repeat that is inside no other. Every round of these
+    # takes a character, so together they can only share out one answer's length.
+    shared: list[int] = []
 
     def worst(nodes, outer):
         """Upper bounds for *nodes* inside *outer* repeats: the ways they can
@@ -198,7 +209,11 @@ def _regex_can_hang(pattern: str) -> bool:
                 if low != high:
                     if outer > 1 and outer * high > _REGEX_COMBINATIONS:
                         return never, never
-                    ways *= (min(high, _REGEX_TEXT) - min(low, _REGEX_TEXT) + 1) ** outer
+                    rounds = min(high, _REGEX_TEXT) - min(low, _REGEX_TEXT) + 1
+                    if outer == 1 and high > 1:
+                        shared.append(rounds)
+                    else:
+                        ways *= rounds ** outer
                 more, each = worst(body, outer * max(high, 1))
                 ways *= more
                 # Beyond its minimum, every further round is a way of its own.
@@ -220,14 +235,13 @@ def _regex_can_hang(pattern: str) -> bool:
                 return never, never
         return ways, steps
 
-    if len(pattern) > _REGEX_LENGTH:
-        return True
     tree = _parser.parse(pattern)
     if tree.state.flags & ~re.UNICODE:
-        return True
+        return never
     anchored = len(tree) and tree[0] in ((sre.AT, sre.AT_BEGINNING), (sre.AT, sre.AT_BEGINNING_STRING))
     ways, steps = worst(tree, 1)
-    return ways * max(steps, 1) * (1 if anchored else _REGEX_TEXT) > _REGEX_WORK
+    ways *= min(math.prod(shared), math.comb(_REGEX_TEXT + len(shared), len(shared)))
+    return ways * max(steps, 1) * (1 if anchored else _REGEX_TEXT)
 
 
 def _branches_overlap(branches) -> bool:
@@ -254,11 +268,15 @@ def _validate_text(field: dict, path: str) -> None:
         regex = field["regex"]
         if not isinstance(regex, str):
             _fail(f"{path}.regex", "must be a string")
+        # Before anything reads it: compiling a long one is itself slow.
+        if len(regex) > _REGEX_LENGTH:
+            _fail(f"{path}.regex", f"is longer than {_REGEX_LENGTH} characters")
         try:
             re.compile(regex)
-        except re.error:
+            work = _regex_work(regex)
+        except (re.error, OverflowError, RecursionError):
             _fail(f"{path}.regex", "must compile as a regular expression")
-        if _regex_can_hang(regex):
+        if work > _REGEX_WORK:
             _fail(f"{path}.regex", "may use only text, sets, groups, alternatives and repeats, "
                                     "and no open-ended repeat inside another")
 
