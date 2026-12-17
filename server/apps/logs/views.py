@@ -68,7 +68,20 @@ def _gate(request, verb):
     if not can(request.user, None, "logs", verb):
         return _detail(f"logs:{verb} access required.",
                        status.HTTP_403_FORBIDDEN)
+    if verb == "view" and _readable_sites(request.user) == []:
+        return _detail("logs:view access required.", status.HTTP_403_FORBIDDEN)
     return None
+
+
+def _readable_sites(user):
+    """The ids of the sites whose lines *user* may read, or None when no site
+    role narrows them. ``can(user, None, …)`` answers with a user's strongest
+    role anywhere, which says nothing about any one site."""
+    roles = scoping.site_roles_for(user)
+    if not roles:
+        return None
+    sites = scoping._sites_models().Site.objects.values_list("pk", flat=True)
+    return [pk for pk in sites if can(user, pk, "logs", "view")]
 
 
 # --- agent ingest -----------------------------------------------------------
@@ -242,6 +255,13 @@ def _visible_entries(user):
     qs = LogEntry.objects.all()
     if not scoping.is_instance_admin(user):
         qs = qs.exclude(source=LogEntry.Source.VIGIL)
+    readable = _readable_sites(user)
+    if readable is not None:
+        theirs = Q(host__site_assignment__site_id__in=readable)
+        if scoping.global_site_id() in readable:
+            # A host in no site counts as the Global site's.
+            theirs |= Q(host__site_assignment__isnull=True)
+        qs = qs.filter(theirs)
     return qs
 
 
