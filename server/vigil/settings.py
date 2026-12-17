@@ -735,6 +735,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "logs.prune_old_log_entries",
         "schedule": 86400.0,  # once daily, after the log store's retention
     },
+    "run-due-log-reviews": {
+        "task": "logs.run_due_log_reviews",
+        "schedule": 60.0,  # each review keeps its own crontab; this asks which are due
+    },
     "sync-vulns": {
         "task": "vulns.sync_vulns",
         "schedule": 3600.0,  # every hour — iterates every configured scanner

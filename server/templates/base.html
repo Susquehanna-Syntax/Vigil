@@ -249,6 +249,7 @@
           <div class="sb-subs" id="sb-subs-logs" data-sb-subs="logs" hidden>
             <button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-search">{% translate "Search" %}</button>
             {% if logs_can_tail %}<button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-live">{% translate "Live" %}</button>{% endif %}
+            {% if logs_can_set_retention %}<button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-reviews">{% translate "Reviews" %}</button>{% endif %}
             {% if logs_can_manage %}<button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-rules">{% translate "Rules" %}</button>{% endif %}
           </div>
         </div>
@@ -1221,6 +1222,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-logs.js' %}"></script>
 <!-- vigil-logs-live.js — Logs page: the Live tab, one host's log as it is written -->
 <script src="{% static 'js/vigil-logs-live.js' %}"></script>
+<!-- vigil-logs-reviews.js — Logs page: the Reviews tab, scheduled AI reviews and their runs -->
+<script src="{% static 'js/vigil-logs-reviews.js' %}"></script>
 <!-- vigil-wizard-builder.js — Wizards page: library, builder, try it -->
 <script src="{% static 'js/vigil-wizard-builder.js' %}"></script>
 <!-- vigil-wizard-runner.js — Wizards page: answer a wizard, review, create -->

@@ -192,6 +192,7 @@ function _logsRuleBody(form) {
 /* ── Page state ──────────────────────────────────────────────────────── */
 
 const logsState = {
+  reviewRuns: /** @type {any[]} */ ([]),   // the Reviews tab's runs, for their draft buttons
   seq: 0,
   visited: false,
   rows: /** @type {any[]} */ ([]),
@@ -661,9 +662,16 @@ async function openCitedLine(id) {
   openLogLine(id);
 }
 
+/** The answer a draft button belongs to: on the Search tab, or a review's run.
+ *  @param {string} key */
+function _logsRun(key) {
+  const run = logsState.reviewRuns.find((r) => r.id === key);
+  return logsState.analysis[key] || (run && run.result);
+}
+
 /** @param {string} key */
 function logsOpenTaskDraft(key) {
-  const run = logsState.analysis[key];
+  const run = _logsRun(key);
   const yaml = run && run.analysis && run.analysis.task_yaml;
   if (yaml) openTaskModal({ yaml });
 }
@@ -672,7 +680,7 @@ function logsOpenTaskDraft(key) {
  *  must make a new rule, never open one that exists.
  *  @param {string} key */
 function logsOpenRuleDraft(key) {
-  const run = logsState.analysis[key];
+  const run = _logsRun(key);
   const rule = run && run.analysis && run.analysis.alert_rule;
   if (rule) openRuleForm({ ...rule, id: undefined });
 }
@@ -1020,6 +1028,7 @@ function loadLogsPage() {
   _logsFillFilters();
   if (document.getElementById('logs-rule-rows')) loadLogRules();
   if (document.getElementById('logs-retention-form')) loadLogRetention();
+  loadLogReviews();
   if (!logsState.visited) {
     logsState.visited = true;
     runLogsSearch();

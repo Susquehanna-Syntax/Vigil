@@ -90,6 +90,8 @@ KNOWN_EVENTS = frozenset({
     # key and when — the plaintext itself never touches the bus.
     "recovery_key_revealed",   # payload: host, user, key_id, volume
     "recovery_keys_rotated",   # payload: host, user, task
+    # A scheduled AI log review (logs.6) raised an alert.
+    "log_review_finding",      # payload: alert, review
 })
 
 _subscribers: dict[str, list[Callable]] = defaultdict(list)

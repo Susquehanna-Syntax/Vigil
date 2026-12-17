@@ -37,8 +37,11 @@ from .api_schema import (
     LogsRuleSerializer, LogsRuleWriteSerializer, LogsSearchResultSerializer,
     LogsAnalyseBodySerializer, LogsAnalyseErrorSerializer,
     LogAnalysisRunSerializer, LogAnalysesListSerializer,
+    LogsReviewListSerializer, LogsReviewQueuedSerializer, LogsReviewSerializer,
+    LogsReviewWriteSerializer,
 )
-from .models import LogAnalysis, LogEntry, LogRetention, LogShipRule, clean_text
+from .models import (LogAnalysis, LogEntry, LogRetention, LogReview, LogShipRule,
+                     clean_text)
 from .rules import DEFAULT_MAX_LINES_PER_MINUTE, matching_rules, permits
 
 logger = logging.getLogger(__name__)
@@ -278,16 +281,17 @@ def _visible_entries(user):
     return qs
 
 
-def _filtered_entries(user, params):
+def _filtered_entries(user, params, qs=None):
     """``(queryset, None)`` with every filter in *params* applied, or
     ``(None, response)`` naming the first filter that cannot be read.
 
     Search, export and the cursor paging of search all build on this, so an
-    export names exactly the lines the same filters would page through."""
+    export names exactly the lines the same filters would page through. *qs* is
+    for a caller with no user, which says itself what may be read."""
     if any("\x00" in value for _, values in params.lists() for value in values):
         return None, _detail("A filter cannot contain a NUL character.",
                              status.HTTP_400_BAD_REQUEST)
-    qs = _visible_entries(user)
+    qs = _visible_entries(user) if qs is None else qs
 
     host_ids = params.getlist("host")
     if host_ids:
@@ -782,3 +786,94 @@ def analyses(request):
          "provider": row.provider_name, "scope": row.scope,
          "result": row.result}
         for row in LogAnalysis.objects.filter(user=request.user)[:MAX_ANALYSES]]})
+
+
+# --- scheduled reviews (logs.6) -------------------------------------------------
+
+
+def _reviews_gate(request):
+    """None for an administrator of the whole install, else the refusal. A review
+    reads every site's lines, so a site's own admin may neither steer one nor
+    read what it found."""
+    denied = _gate(request, "manage")
+    if denied is None and not scoping.is_instance_admin(request.user):
+        denied = _detail("Only an administrator of the whole install may use log reviews.",
+                         status.HTTP_403_FORBIDDEN)
+    return denied
+
+
+def _save_review(request, review=None, partial=False):
+    serializer = LogsReviewWriteSerializer(review, data=request.data, partial=partial)
+    serializer.is_valid(raise_exception=True)
+    review = serializer.save()
+    # Counted from now: a new time, or switching it back on, must not make up
+    # for an instant that has passed.
+    review.next_run_at = review.next_after(timezone.now())
+    review.save(update_fields=["next_run_at"])
+    return LogsReviewSerializer(review).data
+
+
+@extend_schema(methods=["GET"], responses={200: LogsReviewListSerializer,
+                                           401: LogsErrorSerializer, 403: LogsErrorSerializer})
+@extend_schema(methods=["POST"], request=LogsReviewWriteSerializer,
+               responses={201: LogsReviewSerializer, 400: LogsErrorSerializer,
+                          401: LogsErrorSerializer, 403: LogsErrorSerializer})
+@api_view(["GET", "POST"])
+@permission_classes([AllowAny])
+def reviews_collection(request):
+    """The scheduled AI reviews and their newest runs, or a new review."""
+    denied = _reviews_gate(request)
+    if denied:
+        return denied
+    if request.method == "POST":
+        return Response(_save_review(request), status=status.HTTP_201_CREATED)
+    runs = LogAnalysis.objects.filter(review__isnull=False).select_related("review")
+    return Response({
+        "providers": _analysts(request.user),
+        "reviews": LogsReviewSerializer(
+            LogReview.objects.select_related("provider"), many=True).data,
+        "runs": [{"id": str(run.id), "review_id": str(run.review_id),
+                  "review_name": run.review.name, "created_at": run.created_at,
+                  "provider": run.provider_name, "scope": run.scope,
+                  "result": run.result} for run in runs[:MAX_ANALYSES]]})
+
+
+@extend_schema(methods=["PUT", "PATCH"], request=LogsReviewWriteSerializer,
+               responses={200: LogsReviewSerializer, 400: LogsErrorSerializer,
+                          401: LogsErrorSerializer, 403: LogsErrorSerializer,
+                          404: LogsErrorSerializer})
+@extend_schema(methods=["DELETE"], responses={204: None, 401: LogsErrorSerializer,
+                                              403: LogsErrorSerializer, 404: LogsErrorSerializer})
+@api_view(["PUT", "PATCH", "DELETE"])
+@permission_classes([AllowAny])
+def reviews_detail(request, review_id):
+    """Change a review, or delete it with its runs. Its alerts stay."""
+    denied = _reviews_gate(request)
+    if denied:
+        return denied
+    review = get_object_or_404(LogReview, pk=review_id)
+    if request.method == "DELETE":
+        review.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+    return Response(_save_review(request, review, partial=request.method == "PATCH"))
+
+
+@extend_schema(methods=["POST"], request=None,
+               responses={202: LogsReviewQueuedSerializer, 401: LogsErrorSerializer,
+                          403: LogsErrorSerializer, 404: LogsErrorSerializer,
+                          409: LogsErrorSerializer})
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def reviews_run(request, review_id):
+    """Run a review now, on a worker. Its schedule is unchanged."""
+    from .reviews import is_running
+    from .tasks import run_log_review
+
+    denied = _reviews_gate(request)
+    if denied:
+        return denied
+    review = get_object_or_404(LogReview, pk=review_id)
+    if is_running(review):
+        return _detail("This review is already running.", status.HTTP_409_CONFLICT)
+    run_log_review.delay(str(review.pk))
+    return Response({"queued": True}, status=status.HTTP_202_ACCEPTED)

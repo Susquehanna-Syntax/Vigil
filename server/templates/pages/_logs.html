@@ -18,6 +18,9 @@
         {% if logs_can_tail %}
         <div class="tab t-lav" data-tab="logs-live" role="tab">{% translate "Live" %}</div>
         {% endif %}
+        {% if logs_can_set_retention %}
+        <div class="tab t-mint" data-tab="logs-reviews" role="tab">{% translate "Reviews" %}</div>
+        {% endif %}
         {% if logs_can_manage %}
         <div class="tab t-peach" data-tab="logs-rules" role="tab">{% translate "Rules" %}</div>
         {% endif %}
@@ -182,6 +185,133 @@
         </form>
         <div class="logs-live-status" id="logs-live-status" role="status">{% translate "Choose a host to follow its log as it is written. Nothing shown here is stored." %}</div>
         <div class="logs-live-out" id="logs-live-out" role="log" aria-live="off" tabindex="0" aria-label="{% translate "Live log lines" %}"></div>
+      </div>
+      {% endif %}
+
+      {% if logs_can_set_retention %}
+      {# Reviews: an AI model reads new lines on a schedule; whole-install administrators only. Logic: static/js/vigil-logs-reviews.js #}
+      <div class="tab-content" id="logs-reviews">
+        <div class="logs-rules-head">
+          <p class="apps-intro">{% translate "A review has an AI model read the new log lines of every site on a schedule, and raises an alert when it finds a problem. It never runs anything." %}</p>
+          <button type="button" class="btn btn-lav btn-sm" id="logs-review-new" data-act="openLogReview" data-a1="" hidden>{% translate "New review" %}</button>
+        </div>
+        <p class="logs-readonly-note" id="logs-reviews-no-ai" hidden>{% translate "Connect an AI model in Settings to schedule reviews." %}</p>
+        <div class="table-wrap" id="logs-reviews-table" hidden>
+          <table class="hunt-table logs-rules-table">
+            <thead>
+              <tr>
+                <th>{% translate "Name" %}</th>
+                <th class="logs-col-scope">{% translate "When" %}</th>
+                <th class="logs-col-sources">{% translate "Alert on" %}</th>
+                <th>{% translate "State" %}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="logs-review-rows"></tbody>
+          </table>
+        </div>
+        <div class="empty-state" id="logs-reviews-empty" hidden>
+          <div class="empty-state-title">{% translate "No reviews yet" %}</div>
+          <p class="empty-state-desc">{% translate "A nightly review is a good start." %}</p>
+        </div>
+        <h3 class="logs-analysis-title" id="logs-review-runs-title" hidden>{% translate "Latest runs" %}</h3>
+        <div class="logs-review-runs" id="logs-review-runs"></div>
+      </div>
+
+      <div class="modal-overlay" id="logs-review-overlay"></div>
+      <div class="modal" id="logs-review-modal" role="dialog" aria-modal="true" aria-labelledby="logs-review-title">
+        <div class="modal-title"><span id="logs-review-title">{% translate "New review" %}</span></div>
+        <form id="logs-review-form" data-submit="saveLogReview" data-a1="$event" novalidate>
+          <input type="hidden" id="logs-review-id" value="">
+          <div class="form-group">
+            <label class="form-label" for="logs-review-name">{% translate "Name" %}</label>
+            <input class="form-control" type="text" id="logs-review-name" maxlength="200">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-enabled">{% translate "On" %}</label>
+            <input type="checkbox" id="logs-review-enabled" checked>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-provider">{% translate "AI model" %}</label>
+            <select class="form-control" id="logs-review-provider"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-every">{% translate "How often" %}</label>
+            <select class="form-control" id="logs-review-every" data-change="changeLogReviewEvery">
+              <option value="hour">{% translate "Every hour" %}</option>
+              <option value="day">{% translate "Every day" %}</option>
+              <option value="week">{% translate "Every week" %}</option>
+              <option value="custom">{% translate "Something else (cron)" %}</option>
+            </select>
+          </div>
+          <div class="form-group" id="logs-review-dow-group" hidden>
+            <label class="form-label" for="logs-review-dow">{% translate "Day" %}</label>
+            <select class="form-control" id="logs-review-dow">
+              <option value="1">{% translate "Monday" %}</option>
+              <option value="2">{% translate "Tuesday" %}</option>
+              <option value="3">{% translate "Wednesday" %}</option>
+              <option value="4">{% translate "Thursday" %}</option>
+              <option value="5">{% translate "Friday" %}</option>
+              <option value="6">{% translate "Saturday" %}</option>
+              <option value="0">{% translate "Sunday" %}</option>
+            </select>
+          </div>
+          <div class="form-group" id="logs-review-time-group">
+            <label class="form-label" for="logs-review-time">{% translate "Time, in the server's time zone" %}</label>
+            <input class="form-control" type="time" id="logs-review-time" value="02:00">
+          </div>
+          <div class="form-group" id="logs-review-cron-group" hidden>
+            <label class="form-label" for="logs-review-cron">{% translate "Cron: minute hour day month weekday" %}</label>
+            <input class="form-control" type="text" id="logs-review-cron" maxlength="330">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-host">{% translate "Host" %}</label>
+            <select class="form-control" id="logs-review-host"></select>
+          </div>
+          <div class="form-group" id="logs-review-site-group" hidden>
+            <label class="form-label" for="logs-review-site">{% translate "Site" %}</label>
+            <select class="form-control" id="logs-review-site"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-tag">{% translate "Tag" %}</label>
+            <input class="form-control" type="text" id="logs-review-tag" list="logs-tag-list" maxlength="200" placeholder="{% translate "Any tag" %}">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-severity">{% translate "Severity" %}</label>
+            <select class="form-control" id="logs-review-severity">
+              <option value="">{% translate "Any severity" %}</option>
+              <option value="3">{% translate "Error and worse" %}</option>
+              <option value="4">{% translate "Warning and worse" %}</option>
+              <option value="6">{% translate "Info and worse" %}</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-q">{% translate "Contains" %}</label>
+            <input class="form-control" type="text" id="logs-review-q" maxlength="500" placeholder="{% translate "Any text" %}">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-focus">{% translate "What to look for (optional)" %}</label>
+            <textarea class="form-control" id="logs-review-focus" rows="2" maxlength="1000"></textarea>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-bar">{% translate "Raise an alert on" %}</label>
+            <select class="form-control" id="logs-review-bar">
+              <option value="low">{% translate "Anything it finds" %}</option>
+              <option value="medium">{% translate "Warning and worse" %}</option>
+              <option value="high">{% translate "Error and worse" %}</option>
+              <option value="critical">{% translate "Critical only" %}</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-review-max">{% translate "Lines per run, the newest first" %}</label>
+            <input class="form-control" type="number" id="logs-review-max" min="1" max="10000" value="2000">
+          </div>
+          <div class="logs-field-error" id="logs-review-error" role="alert"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-act="closeLogReview">{% translate "Cancel" %}</button>
+            <button type="submit" class="btn btn-lav" id="logs-review-save">{% translate "Save" %}</button>
+          </div>
+        </form>
       </div>
       {% endif %}
 

@@ -172,6 +172,33 @@
   .logs-live-text { grid-column: 1 / -1; min-width: 0; }
 }
 
+/* Reviews: each past run opens in place. */
+.logs-review-runs { display: grid; gap: 8px; margin-top: 10px; }
+.logs-review-run { border-radius: var(--r-lg); background: var(--s1); }
+.logs-review-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  width: 100%;
+  padding: 12px 16px;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.logs-review-run-name { font-weight: 600; }
+.logs-review-run .logs-analysis-col { padding: 12px 16px 14px; }
+.logs-review-error { max-width: 280px; overflow-wrap: anywhere; }
+#logs-review-runs-title { margin-top: 26px; }
+
+@media (max-width: 600px) {
+  #logs-reviews-table :is(th, td) { padding-inline: 4px; }
+  #logs-reviews-table .btn { padding-inline: 8px; white-space: nowrap; }
+}
+
 /* AI analysis: what to ask and of which model, then one column per answer. */
 .logs-analysis {
   background: var(--s1);

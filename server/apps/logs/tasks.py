@@ -36,3 +36,22 @@ def prune_old_log_entries():
     if deleted:
         logger.info("Pruned %d log entries older than %s", deleted, cutoff.isoformat())
     return deleted
+
+
+@shared_task(name="logs.run_due_log_reviews")
+@scoping.system_job(reason="background job: scheduled log reviews span every site")
+def run_due_log_reviews():
+    """Every minute: hand each review whose time has come to a worker."""
+    from .reviews import claim_due
+
+    for review_id in claim_due():
+        run_log_review.delay(str(review_id))
+
+
+@shared_task(name="logs.run_log_review")
+@scoping.system_job(reason="background job: a log review reads every site's lines")
+def run_log_review(review_id):
+    """One review's run. The answer may take minutes, so no request waits for it."""
+    from .reviews import run_review
+
+    run_review(review_id)

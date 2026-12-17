@@ -13,4 +13,7 @@ urlpatterns = [
     path("rules/", views.rules_collection, name="rules-collection"),
     path("rules/<uuid:rule_id>/", views.rules_detail, name="rules-detail"),
     path("retention/", views.retention, name="retention"),
+    path("reviews/", views.reviews_collection, name="reviews-collection"),
+    path("reviews/<uuid:review_id>/", views.reviews_detail, name="reviews-detail"),
+    path("reviews/<uuid:review_id>/run/", views.reviews_run, name="reviews-run"),
 ]

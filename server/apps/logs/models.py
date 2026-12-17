@@ -8,6 +8,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.utils import timezone
 
 from vigil import scoping
 from vigil.regexcost import regex_cost
@@ -103,6 +104,7 @@ class LogEntry(models.Model):
             models.Index(fields=["-ts"]),
             models.Index(fields=["source", "-ts"]),
             models.Index(fields=["severity", "-ts"]),
+            models.Index(fields=["received_at"]),
         ]
 
     def __str__(self):
@@ -306,8 +308,13 @@ class LogAnalysis(models.Model):
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
-                             related_name="log_analyses")
+    #: Null for a scheduled review's run (logs.6): nobody asked for it.
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                             on_delete=models.CASCADE, related_name="log_analyses")
+    #: The scheduled review whose run this is. They go together: nobody could
+    #: open a run of a review that is gone.
+    review = models.ForeignKey("logs.LogReview", null=True, blank=True,
+                               on_delete=models.CASCADE, related_name="runs")
     created_at = models.DateTimeField(auto_now_add=True)
     #: Nullable so deleting a provider never eats someone's history.
     provider = models.ForeignKey("aisuggest.AiProvider", null=True, blank=True,
@@ -325,4 +332,83 @@ class LogAnalysis(models.Model):
         ordering = ["-created_at"]
 
     def __str__(self):
-        return f"log analysis by {self.user} on {self.created_at:%Y-%m-%d %H:%M}"
+        return f"log analysis by {self.review or self.user} on {self.created_at:%Y-%m-%d %H:%M}"
+
+
+class LogReview(models.Model):
+    """A scheduled AI reading of the log store (logs.6).
+
+    Reviews belong to the whole install: each reads every site's lines, so only
+    an administrator of the install makes one or reads its runs. A review raises
+    alerts. It never runs a task, and a draft in its result still needs a human."""
+
+    class Severity(models.TextChoices):
+        LOW = "low", "Low"
+        MEDIUM = "medium", "Medium"
+        HIGH = "high", "High"
+        CRITICAL = "critical", "Critical"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=200)
+    enabled = models.BooleanField(default=True)
+    #: The search API's filters (``reviews.SCOPE_FILTERS``).
+    scope = models.JSONField(default=dict, blank=True)
+    provider = models.ForeignKey("aisuggest.AiProvider", null=True, blank=True,
+                                 on_delete=models.SET_NULL, related_name="log_reviews")
+    #: A crontab in the server's time zone, as an automation's schedule is.
+    cron_minute = models.CharField(max_length=64, default="0")
+    cron_hour = models.CharField(max_length=64, default="2")
+    cron_dom = models.CharField(max_length=64, default="*")
+    cron_month = models.CharField(max_length=64, default="*")
+    cron_dow = models.CharField(max_length=64, default="*")
+    min_finding_severity = models.CharField(max_length=10, choices=Severity.choices,
+                                            default=Severity.MEDIUM)
+    #: The most lines one run reads. The newest win, and the run says how many
+    #: it left out.
+    max_lines = models.PositiveIntegerField(
+        default=2000, validators=[MinValueValidator(1), MaxValueValidator(10000)])
+    focus = models.CharField(max_length=1000, blank=True, default="")
+    #: Set on save and by each run; due is simply "this has passed".
+    next_run_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    last_run_at = models.DateTimeField(null=True, blank=True)
+    #: Set while a run is under way, so there is never a second one beside it.
+    running_since = models.DateTimeField(null=True, blank=True)
+    #: Lines that reached the server up to this moment have been read. Arrival
+    #: and not the line's own time: lines come in late and clocks are wrong.
+    read_to = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=500, blank=True, default="")
+    consecutive_failures = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+    def clean(self):
+        from apps.automations.community_yaml import _CRON_RE
+
+        fields = ("cron_minute", "cron_hour", "cron_dom", "cron_month", "cron_dow")
+        errors = {f: ["Not a valid cron field."] for f in fields
+                  if not _CRON_RE.match(getattr(self, f) or "")}
+        if not errors:
+            try:
+                self.next_after(timezone.now())
+            except Exception:  # noqa: BLE001 - celery raises several kinds
+                errors = {"cron_minute": ["This schedule never comes round."]}
+        if errors:
+            raise ValidationError(errors)
+
+    def next_after(self, moment):
+        """The first scheduled instant after *moment*."""
+        from django_celery_beat.tzcrontab import TzAwareCrontab
+
+        from apps.instance.config import server_zone
+
+        schedule = TzAwareCrontab(
+            minute=self.cron_minute, hour=self.cron_hour, day_of_month=self.cron_dom,
+            month_of_year=self.cron_month, day_of_week=self.cron_dow, tz=server_zone())
+        base, delta, _now = schedule.remaining_delta(moment)
+        return base + delta

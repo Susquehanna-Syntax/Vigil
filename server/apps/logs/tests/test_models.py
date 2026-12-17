@@ -56,7 +56,7 @@ class LogEntryTests(TestCase):
         combos = {tuple(field.lstrip("-") for field in index.fields)
                   for index in LogEntry._meta.indexes}
         self.assertEqual(combos, {("host", "ts"), ("ts",), ("source", "ts"),
-                                  ("severity", "ts")})
+                                  ("severity", "ts"), ("received_at",)})
 
     def test_severity_normalization(self):
         cases = {

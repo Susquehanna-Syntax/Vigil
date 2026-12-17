@@ -38,6 +38,7 @@
     "static/js/vigil-firewall.js",
     "static/js/vigil-logs.js",
     "static/js/vigil-logs-live.js",
+    "static/js/vigil-logs-reviews.js",
     "static/js/vigil-stepper.js",
     "static/js/vigil-wizard-builder.js",
     "static/js/vigil-wizard-runner.js",

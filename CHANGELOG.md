@@ -72,6 +72,8 @@ patch release fixes things. Business-only items say so; everything else is in ev
   use it; viewers see shipped lines only.
 - A connected AI model can explain selected lines or a whole search, and draft a task or an alert rule. Nothing runs or
   is saved until you do it.
+- **Reviews** have an AI model read the new lines on a schedule and raise an alert when it finds a problem. Automations
+  can react to one. For administrators of the whole install.
 - Shipping and live logs need agent 2027.1. `log_ship: false` in a host's `agent.yml` switches both off.
 
 **Wizards**

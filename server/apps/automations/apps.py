@@ -1,7 +1,7 @@
 from django.apps import AppConfig
 
 EVENTS = ("alert_sent", "alert_refired", "host_approved", "host_rejected",
-          "task_completed", "insight_created")
+          "task_completed", "insight_created", "log_review_finding")
 
 
 class AutomationsConfig(AppConfig):

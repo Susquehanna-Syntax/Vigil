@@ -2,7 +2,9 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from .models import LogRetention, LogShipRule
+from apps.aisuggest.models import AiProvider
+
+from .models import LogRetention, LogReview, LogShipRule
 
 
 class LogsErrorSerializer(serializers.Serializer):
@@ -208,3 +210,78 @@ class LogAnalysesListSerializer(serializers.Serializer):
     providers = LogAnalystSerializer(
         many=True, help_text="Who the caller may ask; empty without the operator role.")
     analyses = LogAnalysesRowSerializer(many=True)
+
+
+# --- scheduled reviews (logs.6) -------------------------------------------------
+
+
+class LogsReviewSerializer(serializers.ModelSerializer):
+    """A review as the Reviews tab shows it."""
+
+    provider_id = serializers.IntegerField(allow_null=True)
+    provider_name = serializers.CharField(source="provider.name", default=None, allow_null=True)
+    running = serializers.SerializerMethodField()
+
+    class Meta:
+        model = LogReview
+        fields = ["id", "name", "enabled", "scope", "provider_id", "provider_name",
+                  "cron_minute", "cron_hour", "cron_dom", "cron_month", "cron_dow",
+                  "min_finding_severity", "max_lines", "focus", "last_run_at",
+                  "next_run_at", "running", "last_error", "consecutive_failures"]
+        read_only_fields = fields
+
+    def get_running(self, obj) -> bool:
+        from .reviews import is_running
+        return is_running(obj)
+
+
+class LogsReviewWriteSerializer(serializers.ModelSerializer):
+    """A review to make or change."""
+
+    provider_id = serializers.PrimaryKeyRelatedField(
+        source="provider", queryset=AiProvider.objects.filter(enabled=True))
+
+    class Meta:
+        model = LogReview
+        fields = ["name", "enabled", "scope", "provider_id",
+                  "cron_minute", "cron_hour", "cron_dom", "cron_month", "cron_dow",
+                  "min_finding_severity", "max_lines", "focus"]
+
+    def validate_scope(self, value):
+        from .reviews import clean_scope
+        value, error = clean_scope(value)
+        if error:
+            raise serializers.ValidationError(error)
+        return value
+
+    def validate(self, attrs):
+        review = LogReview(**{f: attrs.get(f, getattr(self.instance, f, None))
+                              for f in self.Meta.fields
+                              if f.startswith("cron_") and (f in attrs or self.instance)})
+        try:
+            review.clean()
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.message_dict)
+        return attrs
+
+
+class LogsReviewRunSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    review_id = serializers.UUIDField()
+    review_name = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    provider = serializers.CharField()
+    scope = serializers.DictField()
+    result = serializers.DictField(
+        help_text="The analysis, as /analyses/ gives it, with lines_read, "
+                  "skipped_lines and alert_id.")
+
+
+class LogsReviewListSerializer(serializers.Serializer):
+    providers = LogAnalystSerializer(many=True)
+    reviews = LogsReviewSerializer(many=True)
+    runs = LogsReviewRunSerializer(many=True, help_text="Newest first.")
+
+
+class LogsReviewQueuedSerializer(serializers.Serializer):
+    queued = serializers.BooleanField()
