@@ -61,8 +61,10 @@ class _DockerSocketCase(TransactionTestCase):
             mode=Host.Mode.MANAGED, agent_features=["docker_live"])
 
     def cookie_for(self, user) -> str:
-        self.client.force_login(user)
-        value = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+        # A browser of their own: logging in over another login ends that one.
+        client = self.client_class()
+        client.force_login(user)
+        value = client.cookies[settings.SESSION_COOKIE_NAME].value
         return f"{settings.SESSION_COOKIE_NAME}={value}"
 
     async def browser(self, user, host=None, origin="http://testserver", cookie=None):
@@ -734,6 +736,111 @@ class AbandonedAuditTests(_DockerSocketCase):
         self.assertIsNone(await b.receive_json(timeout=0.3))
         await b.close()
         await agent.close()
+
+
+class AccessTests(_DockerSocketCase):
+    """What was true when the socket opened is asked again while it is open."""
+
+    async def _sign_out(self, user):
+        from importlib import import_module
+        store = import_module(settings.SESSION_ENGINE).SessionStore
+
+        await _get(lambda: store(self.cookie.partition("=")[2]).delete())
+
+    async def _open(self, role=Role.OPERATOR):
+        self.user = await _get(lambda: _user("op", role))
+        self.cookie = await _get(lambda: self.cookie_for(self.user))
+        browser = await self.browser(self.user, cookie=self.cookie)
+        self.assertTrue(await browser.answered())
+        agent = await self.agent(await self.created_session())
+        self.assertTrue(await agent.answered())
+        return browser, agent
+
+    async def _code(self, browser):
+        for _ in range(60):
+            for event in browser._wire.sent:
+                if event.get("type") == "websocket.close":
+                    return event.get("code")
+            await _sleep(0.05)
+        return None
+
+    async def test_signing_out_or_losing_the_host_closes_the_socket(self):
+        with patch.object(docker_ws, "SIGNIN_CHECK_SECONDS", 0.2):
+            browser, agent = await self._open()
+            await self._sign_out(self.user)
+            self.assertEqual(await self._code(browser), 4401)
+            await agent.close()
+            docker_ws.reset_for_tests()
+            again = await self.browser(self.user)
+            self.assertTrue(await again.answered())
+            with patch.object(docker_ws.scoping, "host_in_scope", return_value=False):
+                self.assertEqual(await self._code(again), 4404)
+
+    async def test_a_privileged_frame_is_judged_by_who_the_user_is_now(self):
+        restart = {"op": "restart", "args": {"container_name": "web"}}
+        browser, agent = await self._open()
+        await browser.send_json({"id": 1, **restart})
+        self.assertEqual((await agent.receive_json())["id"], 1)
+        await _get(lambda: type(self.user.profile).objects.filter(
+            pk=self.user.profile.pk).update(role=Role.VIEWER))
+        await browser.send_json({"id": 2, **restart})
+        self.assertEqual(await browser.receive_json(), {"id": 2, "ok": False, "error": "forbidden"})
+        await _get(lambda: type(self.user.profile).objects.filter(
+            pk=self.user.profile.pk).update(role=Role.OPERATOR))
+        await self._sign_out(self.user)
+        await browser.send_json({"id": 3, **restart})
+        self.assertEqual(await browser.receive_json(), {"id": 3, "ok": False, "error": "forbidden"})
+        self.assertIsNone(await agent.receive_json(timeout=0.3))
+        await browser.close()
+        await agent.close()
+
+
+class FairShareTests(_DockerSocketCase):
+    async def test_one_browser_may_not_take_all_the_streams_or_requests(self):
+        viewer = await _get(lambda: _user("val", Role.VIEWER))
+        browser, agent, _ = await self.pair(viewer)
+        with patch.object(docker_ws, "MAX_STREAMS_EACH", 1), \
+                patch.object(docker_ws, "MAX_UNANSWERED", 2):
+            await browser.send_json({"id": 1, "op": "events"})
+            await agent.receive_json()
+            await agent.send_json({"id": 1, "ok": True, "stream": "s1"})
+            await browser.receive_json()
+            await browser.send_json({"id": 2, "op": "events"})
+            self.assertEqual((await browser.receive_json())["error"], "at most 1 streams at once")
+            # the agent ended it, so there is room again
+            await agent.send_json({"stream": "s1", "ok": False, "error": "gone"})
+            self.assertEqual((await browser.receive_json())["error"], "gone")
+            for frame_id in (3, 4, 5):
+                await browser.send_json({"id": frame_id, "op": "list"})
+            self.assertEqual(await browser.receive_json(),
+                             {"id": 5, "ok": False, "error": "too many requests at once"})
+        await browser.close()
+        await agent.close()
+
+    async def test_a_browser_that_stopped_reading_is_let_go(self):
+        browser = docker_ws._Browser(None, None)
+        with patch.object(docker_ws, "MAX_UNREAD", 3):
+            for number in range(4):
+                browser.put({"n": number})
+        self.assertIsNone(browser.out.get_nowait())
+        self.assertTrue(browser.out.empty())
+
+    async def test_a_browser_gone_before_it_was_accepted_does_not_hold_the_session(self):
+        viewer = await _get(lambda: _user("val", Role.VIEWER))
+        cookie = await _get(lambda: self.cookie_for(viewer))
+
+        async def receive():
+            return {"type": "websocket.connect"}
+
+        async def send(_event):
+            raise OSError("gone")
+
+        scope = {"headers": [(b"cookie", cookie.encode()), (b"origin", b"http://testserver"),
+                             (b"host", b"testserver")], "client": ("127.0.0.1", 1), "scheme": "ws"}
+        with self.assertRaises(OSError):
+            await docker_ws.docker_socket(scope, receive, send, self.host.id)
+        await _sleep(0.6)
+        self.assertEqual(docker_ws._STATE.hubs, {})
 
 
 class HeartbeatTests(_DockerSocketCase):

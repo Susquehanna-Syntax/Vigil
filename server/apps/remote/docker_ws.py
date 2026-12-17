@@ -76,6 +76,13 @@ MAX_SESSION_SECONDS = 8 * 60 * 60
 RATE_LIMIT_MUTATIONS = 20
 RATE_LIMIT_WINDOW_SECONDS = 10.0
 
+#: Requests one browser may have unanswered, streams it may have open, and
+#: frames it may leave unread before it is let go: what one page needs is far
+#: below each, and the host and this process are shared.
+MAX_UNANSWERED = 64
+MAX_STREAMS_EACH = 8
+MAX_UNREAD = 1000
+
 #: Audit args never carry these keys, whatever a client puts under them: the
 #: trail records identity, never authority or secret values.
 _SECRET_ARG_KEYS = frozenset({"totp", "auth", "env"})
@@ -123,7 +130,7 @@ async def docker_socket(scope, receive, send, host_id):
     except Closed as exc:
         await _close_quietly(send, exc.code)
         return
-    browser = _Browser(send, user)
+    browser = _Browser(send, user, _cookie_from_scope(scope))
     try:
         hub = await _attach(user, host_id, browser, _client_ip(scope))
     except Closed as exc:
@@ -133,21 +140,48 @@ async def docker_socket(scope, receive, send, host_id):
         await _close_with_reason(send, 4403, exc.reason)
         return
 
-    await send({"type": "websocket.accept"})
-    tasks = [asyncio.create_task(_browser_reader(hub, browser, receive)),
-             asyncio.create_task(_browser_writer(browser, send))]
+    code, tasks = 1000, []
     try:
+        await send({"type": "websocket.accept"})
+        tasks = [asyncio.create_task(_browser_reader(hub, browser, receive)),
+                 asyncio.create_task(_browser_writer(browser, send)),
+                 asyncio.create_task(_watch_access(hub, browser))]
         done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
-            if not task.cancelled() and task.exception() is not None:
+            if task.exception() is not None:
                 logger.error("docker socket for session %s broke: %r",
                              hub.session.id, task.exception())
+            else:
+                code = task.result() or code
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await hub.leave(browser)
-    await _close_quietly(send, 1000)
+    await _close_quietly(send, code)
+
+
+async def _watch_access(hub, browser) -> int:
+    """Ask again, as the shell sockets do, whether this browser is still signed
+    in and may still see this host. Returns the code to close with once not."""
+    while True:
+        await asyncio.sleep(SIGNIN_CHECK_SECONDS)
+        try:
+            await sync_to_async(_access_now, thread_sensitive=True)(browser, hub.host)
+        except Closed as exc:
+            return exc.code
+
+
+def _access_now(browser, host):
+    """The user and the host as they are now, not as they were when the socket
+    opened: a sign-out, a changed role and a moved host all count at once."""
+    user = _user_from_cookie(browser.cookie)
+    if user.pk != browser.user.pk:
+        raise Closed(4401)
+    host = Host.objects.filter(pk=host.pk).first()
+    if host is None or not scoping.host_in_scope(user, host):
+        raise Closed(4404)
+    return user, host
 
 
 async def _attach(user, host_id, browser, client_ip) -> "_Hub":
@@ -223,10 +257,21 @@ def _create_session_row(host, user, client_ip):
 class _Browser:
     """One browser socket looking at a hub; its writer drains ``out``."""
 
-    def __init__(self, send, user):
+    def __init__(self, send, user, cookie=""):
         self.send = send
         self.user = user
+        self.cookie = cookie
+        self.over_rate = False
         self.out: asyncio.Queue = asyncio.Queue()
+
+    def put(self, payload) -> None:
+        """Queue a frame; one that has stopped reading is let go instead, and
+        its page connects again."""
+        if self.out.qsize() >= MAX_UNREAD:
+            while not self.out.empty():
+                self.out.get_nowait()
+            payload = None
+        self.out.put_nowait(payload)
 
 
 class _Hub:
@@ -252,14 +297,18 @@ class _Hub:
         self.fanout = None
         self.grace = None
         self.cap = None
+        self.ending = None
         self.next_id = 0
         self.touched = 0.0
 
     def start(self) -> None:
         self.fanout = asyncio.create_task(self._fanout())
         self.cap = asyncio.get_running_loop().call_later(
-            MAX_SESSION_SECONDS, lambda: asyncio.ensure_future(
-                self.teardown("time limit")))
+            MAX_SESSION_SECONDS, lambda: self._later(self.teardown("time limit")))
+
+    def _later(self, work) -> None:
+        # The loop holds tasks only weakly; this one must live to the end.
+        self.ending = asyncio.ensure_future(work)
 
     def join(self, browser) -> bool:
         if self.dead:
@@ -286,7 +335,7 @@ class _Hub:
         self.browsers.discard(browser)
         if not self.browsers:
             self.grace = asyncio.get_running_loop().call_later(
-                GRACE_SECONDS, lambda: asyncio.ensure_future(self.grace_expired()))
+                GRACE_SECONDS, lambda: self._later(self.grace_expired()))
 
     async def grace_expired(self) -> None:
         if self.dead or self.browsers:
@@ -301,7 +350,7 @@ class _Hub:
         if self.dead:
             return
         for browser in self.browsers:
-            browser.out.put_nowait({"op": "error", "error": "agent did not connect"})
+            browser.put({"op": "error", "error": "agent did not connect"})
         await self._close("the agent did not connect", expire=True)
 
     async def _close(self, reason: str, *, expire: bool) -> None:
@@ -321,7 +370,7 @@ class _Hub:
         if not expire:
             await bus.push(self.b2a, {"t": "close", "reason": reason[:120]})
         for browser in self.browsers:
-            browser.out.put_nowait(None)
+            browser.put(None)
         self.browsers.clear()
         current = asyncio.current_task()
         if self.fanout is not None and self.fanout is not current:
@@ -352,8 +401,17 @@ class _Hub:
             if self.next_id not in self.pending:
                 return self.next_id
 
+    def busy(self, browser, op) -> str | None:
+        """Why this browser may not ask for more just now, if it may not."""
+        asked = sum(owner is browser for owner, _ in self.pending.values())
+        if asked >= MAX_UNANSWERED:
+            return "too many requests at once"
+        if op in STREAMS and sum(o is browser for o in self.streams.values()) >= MAX_STREAMS_EACH:
+            return f"at most {MAX_STREAMS_EACH} streams at once"
+        return None
+
     async def admit_rate(self, user) -> bool:
-        """Reserve one mutation slot for this user, across all their sockets."""
+        """Reserve one privileged slot for this user, across all their sockets."""
         async with _STATE.rate_lock:
             bucket = _STATE.rate.setdefault(str(user.pk), collections.deque())
             cutoff = time.monotonic() - RATE_LIMIT_WINDOW_SECONDS
@@ -440,13 +498,15 @@ class _Hub:
                 return
             if opened:
                 self.streams[stream] = browser
-            browser.out.put_nowait(payload)
+            browser.put(payload)
             return
         stream = item.get("stream")
         if isinstance(stream, str):
             browser = self.streams.get(stream)
+            if item.get("ok") is False:
+                self.streams.pop(stream, None)  # the agent's last word on it
             if browser is not None:
-                browser.out.put_nowait(item)
+                browser.put(item)
                 return
         logger.debug("session %s dropped a frame nothing asked for", self.session.id)
 
@@ -519,6 +579,9 @@ async def _browser_reader(hub, browser, receive):
         # TOTP is still in the frame, and neither that nor a forged auth goes on.
         frame.pop("auth", None)
         totp = frame.pop("totp", None)
+        if op != "cancel" and (busy := hub.busy(browser, op)):
+            await _send_json(browser.send, {"id": frame_id, "ok": False, "error": busy})
+            continue
         if op in MUTATIONS:
             await _process_mutation(hub, browser, frame, frame_id)
         elif op == "inspect" and frame.get("reveal_env"):
@@ -547,12 +610,11 @@ async def _refuse(hub, browser, frame, frame_id, error) -> None:
 
 
 async def _process_mutation(hub, browser, frame, frame_id) -> None:
-    if not await sync_to_async(_may_mutate, thread_sensitive=True)(
-            browser.user, hub.host):
-        await _refuse(hub, browser, frame, frame_id, "forbidden")
+    if not await _within_rate(hub, browser, frame, frame_id):
         return
-    if not await hub.admit_rate(browser.user):
-        await _refuse(hub, browser, frame, frame_id, "rate limited")
+    if not await sync_to_async(_may_mutate, thread_sensitive=True)(
+            browser, hub.host):
+        await _refuse(hub, browser, frame, frame_id, "forbidden")
         return
     args = frame.get("args") or {}
     frame["args"] = args
@@ -564,9 +626,25 @@ async def _process_mutation(hub, browser, frame, frame_id) -> None:
     await hub.forward(browser, frame, privileged=(browser.user, frame["op"]))
 
 
+async def _within_rate(hub, browser, frame, frame_id) -> bool:
+    """Spend one slot, whether the frame will be allowed or not: every answer
+    to a privileged frame writes to the audit trail."""
+    if await hub.admit_rate(browser.user):
+        browser.over_rate = False
+        return True
+    if browser.over_rate:  # the first one over the limit is already written down
+        await _send_json(browser.send, {"id": frame_id, "ok": False, "error": "rate limited"})
+    else:
+        browser.over_rate = True
+        await _refuse(hub, browser, frame, frame_id, "rate limited")
+    return False
+
+
 async def _process_reveal(hub, browser, frame, frame_id, totp) -> None:
+    if not await _within_rate(hub, browser, frame, frame_id):
+        return
     if not await sync_to_async(_may_reveal, thread_sensitive=True)(
-            browser.user, hub.host, {"totp": totp} if totp is not None else {}):
+            browser, hub.host, {"totp": totp} if totp is not None else {}):
         await _refuse(hub, browser, frame, frame_id, "forbidden")
         return
     op, args = _audited_op(frame)
@@ -588,20 +666,28 @@ async def _process_cancel(hub, browser, frame, frame_id) -> None:
     await hub.forward(browser, frame)
 
 
-def _may_mutate(user, host) -> bool:
+def _may_mutate(browser, host) -> bool:
     """Exactly the permission the task path demands for a mutation."""
     from apps.tasks.authz import _can_run
 
+    try:
+        user, host = _access_now(browser, host)
+    except Closed:
+        return False
     return _can_run(user, host)
 
 
-def _may_reveal(user, host, frame) -> bool:
+def _may_reveal(browser, host, frame) -> bool:
     """Env values are for an admin (or owner) of the host's site, and cost a
     live TOTP confirmation."""
     from apps.accounts.models import Role
     from apps.accounts.permissions import OWNER, role_of
     from apps.accounts.totp import require_totp_confirmation
 
+    try:
+        user, host = _access_now(browser, host)
+    except Closed:
+        return False
     if role_of(user, scoping.scope_of(host)) not in (Role.ADMIN, OWNER):
         return False
     return require_totp_confirmation(user, frame) is None

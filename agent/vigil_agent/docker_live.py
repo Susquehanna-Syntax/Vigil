@@ -56,8 +56,9 @@ from .verify import agent_fingerprint
 logger = logging.getLogger("vigil.docker")
 
 #: At most this many follow streams per session: each is a thread and an open
-#: engine socket, and a page with several panels open needs five.
-MAX_STREAMS = 8
+#: engine socket. A page with several panels open needs five, and everyone
+#: looking at this host shares the one session; the server holds each to eight.
+MAX_STREAMS = 32
 
 #: An ``auth`` this far from now is refused. Generous about the clock skew between
 #: two machines an operator calls "the same rack", short enough that a signature
