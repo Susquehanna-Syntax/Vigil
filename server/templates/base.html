@@ -149,6 +149,16 @@
       <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
           </button>
         </div>
+        <div class="sb-item" data-sb-item="wizards">
+          <button type="button" class="sidebar-icon" data-page="wizards"
+            data-tip="{% translate "Wizards" %}" aria-label="{% translate "Wizards" %}">
+      <svg viewBox="0 0 24 24"><path d="M4 20L16 8"/><path d="M15 3l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/><path d="M19 13l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>
+          </button>
+          <button type="button" class="sb-sub-toggle" data-sb-sub-toggle="wizards" aria-expanded="false" aria-controls="sb-subs-wizards" aria-label="{% translate "Show sections" %}"><svg class="sb-chev" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg></button>
+          <div class="sb-subs" id="sb-subs-wizards" data-sb-subs="wizards" hidden>
+            <button type="button" class="sb-sub" data-sb-goto="wizards" data-sb-kind="tab" data-sb-key="wizards-library">{% translate "Library" %}</button>
+          </div>
+        </div>
       </div>
     </div>
     <div class="sb-group" data-group="apps">
@@ -1209,6 +1219,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-firewall.js' %}"></script>
 <!-- vigil-logs.js — Logs page: search, context, export, shipping rules, retention -->
 <script src="{% static 'js/vigil-logs.js' %}"></script>
+<!-- vigil-wizard-builder.js — Wizards page: library, builder, try it -->
+<script src="{% static 'js/vigil-wizard-builder.js' %}"></script>
 <!-- vigil-escrow.js — host drawer Encryption card: recovery-key escrow (esc.1b) -->
 <script src="{% static 'js/vigil-escrow.js' %}"></script>
 <!-- vigil-inventory.js — inventory table, column editor, AD sync, CSV export (wraps navigateTo) -->

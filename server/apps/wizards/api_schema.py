@@ -71,6 +71,17 @@ class WizardCreateRequestSerializer(WizardPreviewRequestSerializer):
                   "high-risk execution.")
 
 
+class WizardTryRequestSerializer(serializers.Serializer):
+    """A definition as the builder holds it, before any save. It is checked and
+    rendered exactly as a saved wizard would be; nothing is stored."""
+
+    target = serializers.CharField(
+        help_text="One of: " + ", ".join(Wizard.Target.values) + ".")
+    steps = serializers.ListField(child=serializers.DictField())
+    template = serializers.CharField(required=False, allow_blank=True)
+    answers = serializers.DictField(required=False)
+
+
 class WizardPreviewSerializer(serializers.Serializer):
     """The rendered document plus what the target editor would object to.
 

@@ -1,0 +1,137 @@
+/* Wizards page: the library table, the import panel and the builder. Colours,
+   radii and fonts come from the tokens so both themes follow. Every grid child
+   takes min-width: 0, so a long id or a long template line wraps inside its
+   column rather than widening the page. */
+
+.wb-import {
+  display: grid;
+  gap: 8px;
+  background: var(--s1);
+  border-radius: var(--r-lg);
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  min-width: 0;
+}
+.wb-import summary { cursor: pointer; font-weight: 600; }
+.wb-import .form-control { min-width: 0; }
+
+.wb-table { width: 100%; }
+.wb-table td { vertical-align: top; }
+.wb-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.wb-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px 14px;
+  align-items: start;
+  background: var(--s1);
+  border-radius: var(--r-lg);
+  padding: 16px;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+.wb-meta .form-group { margin-bottom: 0; min-width: 0; }
+.wb-meta-wide { grid-column: span 2; }
+.wb-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.wb-error { color: var(--rose-ink); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+.wb-error:empty { display: none; }
+.wb-error-general { display: grid; gap: 6px; margin-bottom: 10px; min-width: 0; }
+.wb-error-general:empty { display: none; }
+
+.wb-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.6fr) minmax(0, 1.2fr);
+  gap: 16px;
+  align-items: start;
+}
+.wb-col {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  background: var(--s1);
+  border-radius: var(--r-lg);
+  padding: 14px;
+  min-width: 0;
+}
+.wb-col > * { min-width: 0; }
+.wb-col-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--text-3);
+  margin: 0;
+}
+
+.wb-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; min-width: 0; }
+.wb-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  padding: 2px 4px;
+}
+.wb-row.is-current { border-color: var(--sky); }
+.wb-row.has-error { border-color: rgba(var(--rgb-rose), 0.6); }
+.wb-row[draggable="true"] { cursor: grab; }
+.wb-row-select {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  padding: 6px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.wb-row-num { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.wb-row-tools { display: flex; gap: 2px; flex-shrink: 0; }
+.wb-add-field { display: grid; gap: 6px; min-width: 0; }
+
+.wb-fieldset {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 12px;
+}
+.wb-fieldset legend { font-size: 12px; font-weight: 700; color: var(--text-3); padding: 0 4px; }
+.wb-condition { display: grid; gap: 6px; min-width: 0; }
+
+.wb-placeholders { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.wb-placeholders .btn { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.wb-placeholders-title { font-size: 12px; color: var(--text-3); margin-top: 8px; }
+.wb-template,
+.wb-import-text { min-height: 160px; font-family: var(--font-mono, monospace); }
+
+.wb-try-object {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--bg);
+  border-radius: var(--r-md);
+  padding: 10px;
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .wb-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .wb-meta { grid-template-columns: minmax(0, 1fr); }
+  .wb-meta-wide { grid-column: auto; }
+}

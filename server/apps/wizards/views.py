@@ -46,6 +46,7 @@ from .api_schema import (
     WizardPreviewSerializer,
     WizardRefusalSerializer,
     WizardSerializer,
+    WizardTryRequestSerializer,
     WizardWriteSerializer,
 )
 from .models import Wizard, WizardRun
@@ -102,12 +103,17 @@ def _view_denied(user) -> Response | None:
     return Response({"error": "Your role may not view wizards"}, status=status.HTTP_403_FORBIDDEN)
 
 
-def _manage_denied(user) -> Response | None:
+def can_manage_wizards(user) -> bool:
     """Wizards belong to every site, so writing one takes ``wizards:manage``
     and, like any global item, authority over the whole install: whoever runs
-    it later may hold more than its author."""
-    if can(user, None, "wizards", "manage") and scoping.site_for_write(
-            user, None, "wizards", "manage")[1] is None:
+    it later may hold more than its author. The page asks this same question
+    to decide what it shows."""
+    return bool(can(user, None, "wizards", "manage") and scoping.site_for_write(
+        user, None, "wizards", "manage")[1] is None)
+
+
+def _manage_denied(user) -> Response | None:
+    if can_manage_wizards(user):
         return None
     return Response({"error": "Only an administrator of the whole install may change wizards"},
                     status=status.HTTP_403_FORBIDDEN)
@@ -526,6 +532,40 @@ def wizard_preview(request, pk: int):
     except RenderError as exc:
         return Response({"errors": exc.errors}, status=status.HTTP_400_BAD_REQUEST)
     return Response({"object": rendered, "errors": _target_errors(wizard.target, rendered)})
+
+
+@extend_schema(request=WizardTryRequestSerializer,
+               responses={200: WizardPreviewSerializer, 400: WizardRefusalSerializer,
+                          403: WizardErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def wizard_try(request):
+    """The builder's preview of a wizard that is not saved yet. The definition
+    goes through the same checks a save runs, then renders and is judged by the
+    target editor exactly as ``wizard_preview`` does. Nothing is written."""
+    if denied := _manage_denied(request.user):
+        return denied
+    body = _body(request)
+    if body is None:
+        return Response({"errors": ["body: expected a JSON object"]},
+                        status=status.HTTP_400_BAD_REQUEST)
+    target = body.get("target")
+    if denied := _run_denied(request.user, Wizard(
+            target=target if isinstance(target, str) else "", enabled=True)):
+        return denied
+    definition = {"name": "Try", "target": target, "steps": body.get("steps"),
+                  "template": body.get("template", "")}
+    fields, errors, _ = _validate_wizard_body(definition, None)
+    if errors:
+        return Response({"errors": errors}, status=status.HTTP_400_BAD_REQUEST)
+    answers = body.get("answers")
+    if not isinstance(answers, dict):
+        answers = {}
+    try:
+        rendered = render_template(fields["template"], fields["steps"], answers, request.user)
+    except RenderError as exc:
+        return Response({"errors": exc.errors}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({"object": rendered, "errors": _target_errors(fields["target"], rendered)})
 
 
 @extend_schema(request=WizardCreateRequestSerializer,
