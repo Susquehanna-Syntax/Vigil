@@ -170,6 +170,7 @@ class AccountsCapabilitiesSerializer(serializers.Serializer):
     statuspages = serializers.ListField(child=serializers.CharField(), required=False)
     reprovision = serializers.ListField(child=serializers.CharField(), required=False)
     policies = serializers.ListField(child=serializers.CharField(), required=False)
+    wizards = serializers.ListField(child=serializers.CharField(), required=False)
 
 
 class AccountsSessionRemainingSerializer(serializers.Serializer):

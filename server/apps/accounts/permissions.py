@@ -46,6 +46,11 @@ CAPABILITIES = {
     # steer what every agent sends and retention how long the store lives —
     # both volume and disclosure decisions, so management stays admin.
     "logs": frozenset({"view", "manage"}),
+    # Wizards are templates for the other editors, so the verbs mirror that
+    # split: manage (author the definition) is admin-side, run (answer and
+    # create through it) is delegated — and still re-checks the target
+    # editor's own permission when the object is actually written.
+    "wizards": frozenset({"view", "manage", "run"}),
 }
 
 #: What an OPERATOR could do before per-site capabilities existed: deploy and

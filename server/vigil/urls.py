@@ -257,6 +257,7 @@ urlpatterns = [
     # bytes to many hosts through per-host tickets.
     path("api/v1/files/staged/", stage_file, name="stage-file"),
     path("api/v1/files/push/", push_files, name="push-files"),
+    path("api/v1/wizards/", include("apps.wizards.urls")),
     # Unauthenticated by necessity — the installer and the freshly-installed
     # agent hold no credentials. Security is the unguessable one-time token;
     # see docs/reprovisioning.md §4.2 and §4.3.

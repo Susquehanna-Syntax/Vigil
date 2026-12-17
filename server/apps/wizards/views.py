@@ -1,0 +1,529 @@
+"""The wizard API: authoring CRUD, preview, create and YAML interchange (wiz.2).
+
+Every create runs the *same* code path the manual editors run — the task
+definition spec loader, the automation and policy editors' own save helpers —
+so a wizard-created object is the same kind of row a human writes by hand:
+same validation, same site scoping, same high-risk TOTP gate, same
+compile/sync side effects. ``WizardRun`` then records who answered what, under
+which wizard version; the run's own answers are stored as submitted, never as
+rendered, which is what keeps secrets out of the audit trail.
+"""
+import yaml
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
+from rest_framework import status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+from apps.accounts.permissions import can
+from apps.tasks.authz import author_denied
+from apps.tasks.models import TaskDefinition
+from apps.tasks.serializers import TaskDefinitionSerializer
+from apps.tasks.spec import SpecError, parse_and_validate
+from apps.tasks.views._common import _save_definition_from_yaml
+from vigil import scoping
+from vigil.contentyaml import slugify
+
+from .api_schema import (
+    WizardCreateRequestSerializer,
+    WizardCreateResponseSerializer,
+    WizardDetailSerializer,
+    WizardErrorSerializer,
+    WizardErrorsSerializer,
+    WizardImportSerializer,
+    WizardListSerializer,
+    WizardPreviewRequestSerializer,
+    WizardPreviewSerializer,
+    WizardRefusalSerializer,
+    WizardSerializer,
+    WizardWriteSerializer,
+)
+from .models import Wizard, WizardRun
+from .render import RenderError, render_template, static_validate_template
+from .steps import StepsError, validate_steps
+
+#: The portable document: everything except the run-only ``builtin`` flag.
+EXPORT_KEYS = ("name", "slug", "description", "icon", "target", "enabled", "steps", "template")
+
+
+def _row(wizard: Wizard) -> dict:
+    return {
+        "id": wizard.pk,
+        "name": wizard.name,
+        "slug": wizard.slug,
+        "description": wizard.description,
+        "icon": wizard.icon,
+        "target": wizard.target,
+        "enabled": wizard.enabled,
+        "builtin": wizard.builtin,
+        "version": wizard.version,
+        "steps": wizard.steps or [],
+        "template": wizard.template,
+        "created_by": wizard.created_by.username if wizard.created_by_id else None,
+        "updated_at": wizard.updated_at.isoformat() if wizard.updated_at else None,
+    }
+
+
+def _run_row(run: WizardRun) -> dict:
+    return {
+        "id": run.pk,
+        "wizard": run.wizard_id,
+        "wizard_version": run.wizard_version,
+        "status": run.status,
+        "created_type": run.created_type,
+        "created_id": run.created_id,
+        "answers": run.answers,
+        "user": run.user.username,
+    }
+
+
+# --- permissions ------------------------------------------------------------
+
+
+def _view_denied(user) -> Response | None:
+    if can(user, None, "wizards", "view"):
+        return None
+    return Response({"error": "Your role may not view wizards"}, status=status.HTTP_403_FORBIDDEN)
+
+
+def _manage_denied(user) -> Response | None:
+    if can(user, None, "wizards", "manage"):
+        return None
+    return Response({"error": "Your role may not manage wizards"},
+                    status=status.HTTP_403_FORBIDDEN)
+
+
+def _run_denied(user, wizard: Wizard) -> Response | None:
+    """Answering a wizard takes ``wizards:run``, or — for task wizards — the
+    same authority the task editor asks for, so operators who may author
+    definitions may answer their wizards. Disabling a wizard takes it out of
+    circulation while leaving it editable."""
+    if not wizard.enabled:
+        return Response({"error": "This wizard is not enabled"},
+                        status=status.HTTP_403_FORBIDDEN)
+    if can(user, None, "wizards", "run"):
+        return None
+    if wizard.target == Wizard.Target.TASK:
+        return author_denied(user)
+    return Response({"error": "Your role may not run wizards for this target"},
+                    status=status.HTTP_403_FORBIDDEN)
+
+
+# --- authoring validation ----------------------------------------------------
+
+
+def _body(request) -> dict | None:
+    data = request.data
+    return data if isinstance(data, dict) else None
+
+
+def _validate_wizard_body(body: dict, wizard: Wizard | None) -> tuple[dict, list[str], str]:
+    """Authoring validation shared by create, import and update.
+
+    Returns the fields to write, a list of ``path: message`` errors, and a
+    slug-conflict message. The structural problems (name, target, steps,
+    template) come first; the uniqueness check only runs against an otherwise
+    valid body, so a half-built wizard never hides behind a slug collision —
+    and it stays its own singular answer, because it names an existing row
+    rather than a path in the submitted one.
+    """
+    base = wizard or Wizard(target="", steps=[], template="")
+    errors: list[str] = []
+    slug_error = ""
+    fields: dict = {}
+    for key in ("slug", "description", "icon", "template"):
+        if key in body:
+            value = body[key]
+            if not isinstance(value, str):
+                errors.append(f"{key}: must be a string")
+                continue
+            fields[key] = value
+
+    name = body.get("name") if "name" in body else base.name
+    if not isinstance(name, str) or not name.strip():
+        errors.append("name: required")
+        name = ""
+    fields["name"] = name.strip()
+    fields["slug"] = fields.get("slug") or slugify(fields["name"])
+
+    target = body.get("target") if "target" in body else base.target
+    if target not in Wizard.Target.values:
+        errors.append(f"target: must be one of {', '.join(Wizard.Target.values)}")
+    else:
+        fields["target"] = target
+
+    steps = body.get("steps") if "steps" in body else (base.steps or [])
+    try:
+        validate_steps(steps)
+        fields["steps"] = steps
+    except StepsError as exc:
+        errors.append(str(exc))
+
+    template = fields.get("template", base.template or "")
+    fields["template"] = template
+    if "steps" in fields:
+        errors.extend(static_validate_template(template, steps))
+
+    if "enabled" in body:
+        if isinstance(body["enabled"], bool):
+            fields["enabled"] = body["enabled"]
+        else:
+            errors.append("enabled: must be true or false")
+
+    if not errors:
+        clash = Wizard.objects.filter(slug=fields["slug"])
+        if wizard is not None:
+            clash = clash.exclude(pk=wizard.pk)
+        if clash.exists():
+            slug_error = f"a wizard with slug '{fields['slug']}' already exists"
+    return fields, errors, slug_error
+
+
+def _refusal(errors: list[str], slug_error: str) -> Response | None:
+    if errors:
+        return Response({"errors": errors}, status=status.HTTP_400_BAD_REQUEST)
+    if slug_error:
+        return Response({"error": slug_error}, status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
+def _write_wizard(fields: dict, wizard: Wizard | None, user) -> Wizard:
+    wizard = wizard or Wizard(created_by=user)
+    for key, value in fields.items():
+        setattr(wizard, key, value)
+    wizard.save()
+    return wizard
+
+
+# --- target editors -----------------------------------------------------------
+
+
+def _mapping_error() -> Response:
+    return Response({"errors": ["template: the rendered payload must be a mapping"]},
+                    status=status.HTTP_400_BAD_REQUEST)
+
+
+def _policy_row(policy_id):
+    """Resolve a policy reference without ever faulting on a malformed id."""
+    from apps.policies.models import UpdatePolicy
+    try:
+        return UpdatePolicy.objects.filter(pk=policy_id).first()
+    except (ValidationError, ValueError):
+        return None
+
+
+def _app_rule_errors(rendered: dict) -> list[str]:
+    from apps.policies.validation import PolicyError, clean_rules
+    if _policy_row(rendered.get("policy")) is None:
+        return ["policy: no such update policy"]
+    raw = {key: rendered.get(key, "") for key in ("app", "source", "state", "version")}
+    try:
+        clean_rules([raw])
+    except PolicyError as exc:
+        return [str(exc)]
+    return []
+
+
+def _target_errors(target: str, rendered) -> list[str]:
+    """What the target editor would object to, computed on throwaway rows —
+    nothing is saved here, preview included."""
+    if not isinstance(rendered, dict):
+        return ["template: the rendered payload must be a mapping"]
+    if target == Wizard.Target.TASK:
+        try:
+            parse_and_validate(yaml.safe_dump(rendered))
+        except SpecError as exc:
+            return [str(exc)]
+        return []
+    if target == Wizard.Target.AUTOMATION:
+        from apps.automations import views as automation_views
+        from apps.automations.models import Automation
+        return [error for error in (automation_views._apply(Automation(), rendered),) if error]
+    if target == Wizard.Target.UPDATE_POLICY:
+        from apps.policies.models import UpdatePolicy
+        from apps.policies.validation import PolicyError, apply_fields, clean_rules
+        try:
+            apply_fields(UpdatePolicy(), rendered)
+            if "app_rules" in rendered:
+                clean_rules(rendered["app_rules"])
+        except PolicyError as exc:
+            return [str(exc)]
+        return []
+    return _app_rule_errors(rendered)
+
+
+def _make_task(request, rendered):
+    """A wizard-built task definition is exactly an editor-built one: the
+    same spec loader, owner and visibility a hand-pasted YAML gets."""
+    if not isinstance(rendered, dict):
+        return _mapping_error()
+    if denied := author_denied(request.user):
+        return denied
+    definition = TaskDefinition(owner=request.user,
+                                visibility=TaskDefinition.Visibility.PRIVATE)
+    try:
+        _save_definition_from_yaml(definition, yaml.safe_dump(rendered, sort_keys=False))
+    except SpecError as exc:
+        return Response({"errors": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+    definition.save()
+    return ("task_definition", str(definition.pk), TaskDefinitionSerializer(definition).data)
+
+
+def _make_automation(request, rendered):
+    """Mirrors apps.automations.views.automation_index POST: site scoping,
+    the editor's own validation and the allow_high_risk TOTP gate all run
+    exactly as they do for a hand-made automation. The wizard request carries
+    the code at top level, which is what the gate reads."""
+    from apps.automations import views as automation_views
+    from apps.automations.models import Automation
+    from apps.automations.tasks import sync_periodic_task
+    if not isinstance(rendered, dict):
+        return _mapping_error()
+    site_id, denied = scoping.site_for_write(request.user, rendered.get("site_id"))
+    if denied is not None:
+        return denied
+    automation = Automation(created_by=request.user,
+                            trigger=rendered.get("trigger", "event"),
+                            action_kind=rendered.get("action_kind", "task"))
+    if error := automation_views._apply(automation, rendered):
+        return Response({"errors": [error]}, status=status.HTTP_400_BAD_REQUEST)
+    if gate := automation_views._high_risk_gate(request, automation,
+                                                rendered.get("allow_high_risk")):
+        return gate
+    automation.save()
+    scoping.place(automation, site_id)
+    sync_periodic_task(automation)
+    return ("automation", str(automation.pk), automation_views._row(automation))
+
+
+def _make_update_policy(request, rendered):
+    """apps.policies.views._save owns the whole editor path — scoping, the
+    high-risk confirmation, rule validation, compile and the beat sync. Its
+    refusals pass through unchanged; a plain validation detail is reframed as
+    the wizard's ``errors`` list so one shape reaches the form."""
+    from apps.policies import views as policy_views
+    from apps.policies.models import UpdatePolicy
+    if not isinstance(rendered, dict):
+        return _mapping_error()
+    policy = UpdatePolicy()
+    response = policy_views._save(request, policy, rendered)
+    if response is not None:
+        if (response.status_code == status.HTTP_400_BAD_REQUEST
+                and isinstance(response.data, dict) and "detail" in response.data):
+            return Response({"errors": [str(response.data["detail"])]},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return response
+    return ("update_policy", str(policy.pk), policy_views._row(policy))
+
+
+def _make_app_rule(request, rendered):
+    """One rule appended to an existing policy. Normal policy editing
+    replaces a policy's whole rule set; a wizard adds a single rule ordered
+    after the current ones, then recompiles exactly like the editor."""
+    from apps.policies.compile import compile_policy
+    from apps.policies.models import AppRule
+    from apps.policies.tasks import sync_periodic_task
+    from apps.policies.validation import PolicyError, clean_rules
+    if not isinstance(rendered, dict):
+        return _mapping_error()
+    if errors := _app_rule_errors(rendered):
+        return Response({"errors": errors}, status=status.HTTP_400_BAD_REQUEST)
+    policy = _policy_row(rendered["policy"])
+    if denied := scoping.write_denied(request.user, policy):
+        return denied
+    raw = {key: rendered.get(key, "") for key in ("app", "source", "state", "version")}
+    try:
+        rule = clean_rules([raw])[0]
+    except PolicyError as exc:
+        return Response({"errors": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+    with transaction.atomic():
+        rule.pop("order", None)
+        row = AppRule.objects.create(policy=policy,
+                                     order=policy.app_rules.count() + 1, **rule)
+        compile_policy(policy)
+        sync_periodic_task(policy)
+    return ("app_rule", str(row.pk), {"id": str(row.pk), "name": str(row),
+                                      "app": row.app, "state": row.state,
+                                      "policy": str(policy.pk)})
+
+
+_TARGET_CREATORS = {
+    Wizard.Target.TASK: _make_task,
+    Wizard.Target.AUTOMATION: _make_automation,
+    Wizard.Target.UPDATE_POLICY: _make_update_policy,
+    Wizard.Target.APP_RULE: _make_app_rule,
+}
+
+
+# --- endpoints ----------------------------------------------------------------
+
+
+@extend_schema(methods=["GET"], responses={200: WizardListSerializer,
+                                           403: WizardErrorSerializer})
+@extend_schema(methods=["POST"], request=WizardWriteSerializer,
+               responses={201: WizardSerializer, 400: WizardRefusalSerializer,
+                          403: WizardErrorSerializer})
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def wizard_index(request):
+    """The wizard library: everyone with ``wizards:view`` reads it, only
+    authors with ``wizards:manage`` add to it."""
+    if request.method == "GET":
+        if denied := _view_denied(request.user):
+            return denied
+        return Response({"results": [_row(wizard) for wizard
+                                     in Wizard.objects.select_related("created_by")]})
+    if denied := _manage_denied(request.user):
+        return denied
+    body = _body(request)
+    if body is None:
+        return Response({"errors": ["body: expected a JSON object"]},
+                        status=status.HTTP_400_BAD_REQUEST)
+    fields, errors, slug_error = _validate_wizard_body(body, None)
+    if refusal := _refusal(errors, slug_error):
+        return refusal
+    return Response(_row(_write_wizard(fields, None, request.user)),
+                    status=status.HTTP_201_CREATED)
+
+
+@extend_schema(request=WizardImportSerializer,
+               responses={201: WizardSerializer, 400: WizardRefusalSerializer,
+                          403: WizardErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def wizard_import(request):
+    """Create a wizard from a document produced by export. A ``builtin`` key
+    is dropped: an import is always an ordinary, editable wizard."""
+    if denied := _manage_denied(request.user):
+        return denied
+    body = _body(request)
+    text = body.get("yaml") if body is not None else None
+    if not isinstance(text, str) or not text.strip():
+        return Response({"error": "a 'yaml' string is required"}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    if not isinstance(document, dict):
+        return Response({"error": "expected a YAML mapping"}, status=status.HTTP_400_BAD_REQUEST)
+    document.pop("builtin", None)
+    fields, errors, slug_error = _validate_wizard_body(document, None)
+    if refusal := _refusal(errors, slug_error):
+        return refusal
+    return Response(_row(_write_wizard(fields, None, request.user)),
+                    status=status.HTTP_201_CREATED)
+
+
+@extend_schema(methods=["GET"], responses={200: WizardSerializer,
+                                           403: WizardErrorSerializer,
+                                           404: WizardDetailSerializer})
+@extend_schema(methods=["PUT"], request=WizardWriteSerializer,
+               responses={200: WizardSerializer, 400: WizardRefusalSerializer,
+                          403: WizardErrorSerializer, 404: WizardDetailSerializer})
+@extend_schema(methods=["DELETE"], responses={204: None, 403: WizardErrorSerializer,
+                                              404: WizardDetailSerializer})
+@api_view(["GET", "PUT", "DELETE"])
+@permission_classes([IsAuthenticated])
+def wizard_detail(request, pk: int):
+    """One wizard. Built-ins are read-only here — copy one through import
+    instead, so an install update never overwrites a local edit."""
+    if request.method == "GET":
+        if denied := _view_denied(request.user):
+            return denied
+        return Response(_row(get_object_or_404(Wizard, pk=pk)))
+    if denied := _manage_denied(request.user):
+        return denied
+    wizard = get_object_or_404(Wizard, pk=pk)
+    if wizard.builtin:
+        return Response({"error": "Built-in wizards cannot be edited here; import a copy instead"},
+                        status=status.HTTP_403_FORBIDDEN)
+    if request.method == "DELETE":
+        wizard.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+    body = _body(request)
+    if body is None:
+        return Response({"errors": ["body: expected a JSON object"]},
+                        status=status.HTTP_400_BAD_REQUEST)
+    fields, errors, slug_error = _validate_wizard_body(body, wizard)
+    if refusal := _refusal(errors, slug_error):
+        return refusal
+    return Response(_row(_write_wizard(fields, wizard, request.user)))
+
+
+@extend_schema(request=WizardPreviewRequestSerializer,
+               responses={200: WizardPreviewSerializer, 400: WizardErrorsSerializer,
+                          403: WizardErrorSerializer, 404: WizardDetailSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def wizard_preview(request, pk: int):
+    """Render the wizard with these answers and show what the target editor
+    would say about the result. Nothing is saved; the answers never leave the
+    request."""
+    wizard = get_object_or_404(Wizard, pk=pk)
+    if denied := _run_denied(request.user, wizard):
+        return denied
+    body = _body(request)
+    answers = body.get("answers") if body is not None else None
+    if not isinstance(answers, dict):
+        answers = {}
+    try:
+        rendered = render_template(wizard.template, wizard.steps or [], answers, request.user)
+    except RenderError as exc:
+        return Response({"errors": exc.errors}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({"object": rendered, "errors": _target_errors(wizard.target, rendered)})
+
+
+@extend_schema(request=WizardCreateRequestSerializer,
+               responses={201: WizardCreateResponseSerializer, 400: WizardErrorsSerializer,
+                          401: WizardDetailSerializer, 403: WizardErrorSerializer,
+                          404: WizardDetailSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def wizard_create(request, pk: int):
+    """Answer the wizard for real: render, hand the document to the target
+    editor, and record a WizardRun. The editor's refusals surface unchanged —
+    site scoping, the high-risk TOTP ask, validation errors — and nothing is
+    written when it refuses."""
+    wizard = get_object_or_404(Wizard, pk=pk)
+    if denied := _run_denied(request.user, wizard):
+        return denied
+    body = _body(request) or {}
+    answers = body.get("answers")
+    if not isinstance(answers, dict):
+        answers = {}
+    try:
+        rendered = render_template(wizard.template, wizard.steps or [], answers, request.user)
+    except RenderError as exc:
+        return Response({"errors": exc.errors}, status=status.HTTP_400_BAD_REQUEST)
+    run_fields = {"wizard": wizard, "wizard_version": wizard.version,
+                  "user": request.user, "answers": answers}
+    made = _TARGET_CREATORS[wizard.target](request, rendered)
+    if isinstance(made, Response):
+        WizardRun.objects.create(**run_fields, status=WizardRun.Status.FAILED)
+        return made
+    created_type, created_id, created = made
+    run = WizardRun.objects.create(**run_fields,
+                                   status=WizardRun.Status.CREATED,
+                                   created_type=created_type, created_id=created_id)
+    return Response({"run": _run_row(run), "created": created}, status=status.HTTP_201_CREATED)
+
+
+@extend_schema(methods=["GET"],
+               responses={(200, "application/x-yaml"): OpenApiTypes.STR,
+                          403: WizardErrorSerializer, 404: WizardDetailSerializer})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def wizard_export(request, pk: int):
+    """The wizard as the YAML document ``wizard_import`` reads back."""
+    if denied := _view_denied(request.user):
+        return denied
+    wizard = get_object_or_404(Wizard, pk=pk)
+    document = {key: getattr(wizard, key) for key in EXPORT_KEYS}
+    document["steps"] = wizard.steps or []
+    return HttpResponse(yaml.safe_dump(document, sort_keys=False),
+                        content_type="application/x-yaml")
