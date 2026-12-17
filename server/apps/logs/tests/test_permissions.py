@@ -1,11 +1,12 @@
 """RBAC surface for the logs API (Spec 6)."""
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils.timezone import now
 
 from apps.accounts.models import Role, UserProfile
 from apps.accounts.permissions import CAPABILITIES
 from apps.hosts.models import Host
-from apps.logs.models import LogRetention, LogShipRule
+from apps.logs.models import LogEntry, LogRetention, LogShipRule
 from rest_framework.test import APIClient
 from vigil.testsupport import requires_business
 
@@ -251,3 +252,61 @@ class RuleSiteScopeTests(TestCase):
         global_rule = self._rule(None, scope="all")
         self.assertIn(global_rule, matching_rules(self.west_host))
         self.assertIn(global_rule, matching_rules(self.east_host))
+
+
+@requires_business
+class PerSiteReadTests(TestCase):
+    """logs:view is asked per site: an operator's role in a site says whether
+    that site's lines are theirs to read."""
+
+    def setUp(self):
+        from apps_business.sites.models import HostSiteAssignment, Site, UserSiteRole
+        self.west = Site.objects.create(name="West", slug="west-lr")
+        self.east = Site.objects.create(name="East", slug="east-lr")
+        self.user = _user("lr-op", Role.OPERATOR)
+        self.roles, self.lines = {}, {}
+        for site in (self.west, self.east):
+            host = Host.objects.create(hostname=f"lr-{site.slug}", agent_token=f"tok-{site.slug}")
+            HostSiteAssignment.objects.create(host=host, site=site)
+            self.lines[site] = LogEntry.objects.create(
+                host=host, source="syslog", stream="s", message=site.name, ts=now())
+            self.roles[site] = UserSiteRole.objects.create(
+                user=self.user, site=site, role=Role.OPERATOR)
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def grant(self, site):
+        self.roles[site].capabilities.create(app="logs", verb="view")
+
+    def test_no_site_grants_it_so_every_read_is_refused(self):
+        for path in (SEARCH, f"{SEARCH}export/", f"{SEARCH}{self.lines[self.west].pk}/context/"):
+            self.assertEqual(self.client.get(path).status_code, 403, path)
+
+    def test_only_the_site_that_grants_it_is_read(self):
+        self.grant(self.west)
+        found = [row["message"] for row in self.client.get(SEARCH).json()["entries"]]
+        self.assertEqual(found, ["West"])
+        export = self.client.get(f"{SEARCH}export/").content.decode()
+        self.assertIn("West", export)
+        self.assertNotIn("East", export)
+        self.assertEqual(self.client.get(f"{SEARCH}{self.lines[self.west].pk}/context/").status_code, 200)
+        self.assertEqual(self.client.get(f"{SEARCH}{self.lines[self.east].pk}/context/").status_code, 404)
+
+    def test_an_unassigned_host_goes_by_the_global_role(self):
+        from apps_business.sites.models import Site, UserSiteRole
+        loose = Host.objects.create(hostname="lr-loose", agent_token="tok-lr-loose")
+        LogEntry.objects.create(host=loose, source="syslog", message="Loose", ts=now())
+        self.grant(self.west)
+        glob = Site.objects.filter(is_global=True).first() or Site.objects.create(
+            name="Global", slug="global-lr", is_global=True)
+        role = UserSiteRole.objects.create(user=self.user, site=glob, role=Role.OPERATOR)
+        read = lambda: {row["message"] for row in self.client.get(SEARCH).json()["entries"]}
+        self.assertEqual(read(), {"West"})
+        role.capabilities.create(app="logs", verb="view")
+        self.assertEqual(read(), {"West", "Loose"})
+
+    def test_viewers_and_operators_without_site_rows_are_unchanged(self):
+        for name, role in (("lr-v", Role.VIEWER), ("lr-o", Role.OPERATOR)):
+            client = APIClient()
+            client.force_authenticate(_user(name, role))
+            self.assertEqual(len(client.get(SEARCH).json()["entries"]), 2, name)
