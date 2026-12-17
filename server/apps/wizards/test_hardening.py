@@ -165,6 +165,23 @@ class HostileDocumentTests(Base):
             with self.subTest(pattern=pattern), self.assertRaises(StepsError):
                 validate_steps(steps(field(regex=pattern)))
 
+    def test_a_pattern_is_measured_before_it_is_compiled(self):
+        with mock.patch("apps.wizards.steps.re.compile") as compiled, self.assertRaises(StepsError):
+            validate_steps(steps(field(regex="a" * 501)))
+        compiled.assert_not_called()
+
+    def test_a_pattern_python_cannot_compile_is_a_refusal(self):
+        for pattern in ("a{99999999999999999999}", "(" * 250 + "a" + ")" * 250, "(a"):
+            with self.subTest(pattern=pattern[:20]), self.assertRaises(StepsError):
+                validate_steps(steps(field(regex=pattern)))
+
+    def test_the_patterns_of_a_wizard_share_one_limit(self):
+        costly = [dict(field(regex="^.*a.*b.*c$"), id=f"f{i}") for i in range(30)]
+        validate_steps(steps(costly[0]))
+        with self.assertRaisesMessage(StepsError, "too slow together"):
+            validate_steps(steps(*costly))
+        validate_steps(steps(*[dict(field(regex=r"^\S+@\S+\.\S+$"), id=f"f{i}") for i in range(10)]))
+
     def test_everyday_patterns_are_accepted(self):
         for pattern in (r"^(\d{1,3}\.){3}\d{1,3}$", r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$",
                         r"^[a-z_][a-z0-9_-]{0,31}$", r"^\S+@\S+\.\S+$", r"^(foo|bar)+$"):
