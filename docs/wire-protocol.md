@@ -514,8 +514,8 @@ endpoint for it.
 Frames are JSON text, one object each: `{"id": <int>, "op": <name>, ...}` in;
 `{"id", "ok": true, "data"}` or `{"id", "ok": false, "error"}` out. A stream op
 answers `{"id", "ok": true, "stream": "sN"}` and then pushes
-`{"stream", "event"}` until `{"op": "cancel", "stream": "sN"}`; at most 8 streams
-per session.
+`{"stream", "event"}` until `{"op": "cancel", "stream": "sN"}`; at most 32
+streams per session, and the server holds each browser to 8.
 
 One session serves every permitted browser on its host: the server forwards a
 browser's request id unchanged while it is unambiguous and rewrites colliding
