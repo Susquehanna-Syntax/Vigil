@@ -25,7 +25,7 @@ from .spec import SpecError, _deploy_params, parse_and_validate, resolve_inputs
 logger = logging.getLogger(__name__)
 
 # Terminal failure states: the task ran (or was given up on) and did not
-# succeed. SKIPPED and COMPLETED are non-failure terminals.
+# succeed. SKIPPED, COMPLETED and NOT_APPLICABLE are non-failure terminals.
 FAILURE_STATES = (
     Task.State.FAILED,
     Task.State.EXPIRED,
@@ -34,6 +34,7 @@ FAILURE_STATES = (
 TERMINAL_STATES = (
     Task.State.COMPLETED,
     Task.State.SKIPPED,
+    Task.State.NOT_APPLICABLE,
 ) + FAILURE_STATES
 
 
@@ -372,7 +373,8 @@ def _dispatch_wave(rollout: PatchRollout, spec: dict) -> int:
     from vigil import scoping
     hosts = list(scoping.hosts_in_site(Host.objects.filter(id__in=host_ids), rollout.site_id))
 
-    from .dispatch import build_playbook_steps, create_chain, task_params
+    from .dispatch import (build_playbook_steps, create_chain, task_params,
+                           task_schedule)
 
     if rollout.action_kind == PatchRollout.ActionKind.PLAYBOOK:
         # A playbook rollout runs each playbook step as its own signed task,
@@ -395,15 +397,12 @@ def _dispatch_wave(rollout: PatchRollout, spec: dict) -> int:
         for host in hosts:
             create_chain(run, host, built, requested_by=rollout.created_by,
                          label=rollout.target_name)
-        for _step, params, _risk, _expires in built:
+        for _step, params, _risk, _expires, _sched in built:
             steps_payload.extend(params["steps"])
     else:
         params, risk, expires_at = task_params(spec)
         steps_payload = params["steps"]
-        schedule_snapshot = spec.get("schedule") or {}
-        retry_cfg = (spec.get("on_failure") or {}).get("retry") or {}
-        max_retries = int(retry_cfg.get("attempts", 0))
-        retry_delay = int(retry_cfg.get("delay_seconds", 0))
+        sched = task_schedule(spec)
 
         run = TaskRun.objects.create(
             definition=rollout.definition,
@@ -428,9 +427,7 @@ def _dispatch_wave(rollout: PatchRollout, spec: dict) -> int:
                 state=Task.State.PENDING,
                 expires_at=expires_at,
                 nonce=secrets.token_hex(32),
-                schedule=schedule_snapshot,
-                max_retries=max_retries,
-                retry_delay_seconds=retry_delay,
+                **sched,
             )
     text_steps = _hunt_text_step_ids(steps_payload)
     if text_steps:
@@ -439,9 +436,11 @@ def _dispatch_wave(rollout: PatchRollout, spec: dict) -> int:
 
 
 def _wave_stats(rollout: PatchRollout) -> dict:
-    """total / reported / failed over the tasks dispatched for the
-    *current* wave only (all its runs — a resumed wave keeps its history).
-    Earlier waves' results must not bleed into this wave's failure gate."""
+    """total / reported / not_applicable / failed over the tasks dispatched
+    for the *current* wave only (all its runs — a resumed wave keeps its
+    history). Earlier waves' results must not bleed into this wave's failure
+    gate. A host is not-applicable when every task on it was not applicable —
+    same reading as ``summary.run_outcome``: neither a pass nor a failure."""
     # Counted per host, not per task: a playbook rollout gives each host a
     # chain of tasks, and a host has reported only when its whole chain is
     # done — and failed if any task in it failed.
@@ -454,8 +453,16 @@ def _wave_stats(rollout: PatchRollout) -> dict:
         per_host.setdefault(host_id, set()).add(state)
     total = len(per_host)
     reported = sum(1 for states in per_host.values() if states <= set(TERMINAL_STATES))
+    not_applicable = sum(
+        1 for states in per_host.values() if states == {Task.State.NOT_APPLICABLE}
+    )
     failed = sum(1 for states in per_host.values() if states & set(FAILURE_STATES))
-    return {"total": total, "reported": reported, "failed": failed}
+    return {
+        "total": total,
+        "reported": reported,
+        "not_applicable": not_applicable,
+        "failed": failed,
+    }
 
 
 def evaluate_rollout(rollout: PatchRollout) -> None:
@@ -498,7 +505,9 @@ def _evaluate_locked(rollout: PatchRollout) -> None:
         return
 
     # 4. + 5. Failure gate, over completed (terminal) tasks only.
-    total = stats["reported"]
+    # Not-applicable hosts are left out of the denominator — they were never
+    # candidates for this playbook, the same reading as summary.run_outcome.
+    total = stats["reported"] - stats["not_applicable"]
     failed = stats["failed"]
     pct = (failed * 100) / total if total else 0.0
     if total >= rollout.min_results_before_halt and pct > rollout.failure_threshold_pct:
@@ -607,6 +616,21 @@ def skip_validation(rollout: PatchRollout, user=None) -> None:
     evaluate_rollout(rollout)
 
 
+def _reset_for_retry(task: Task) -> None:
+    """Wipe a terminal task's dispatch trail so it can be run again."""
+    task.nonce = secrets.token_hex(32)
+    task.signature = ""
+    task.dispatched_at = None
+    task.completed_at = None
+    task.not_before = None
+    prior = (task.result_output or "").rstrip()
+    task.result_output = f"{prior}\n[rolled back for retry after resume]".strip()
+    task.save(update_fields=[
+        "state", "nonce", "signature", "dispatched_at", "completed_at",
+        "not_before", "result_output",
+    ])
+
+
 def resume_rollout(rollout: PatchRollout, user=None) -> None:
     """Clear a halt and restart the current wave.
 
@@ -614,30 +638,58 @@ def resume_rollout(rollout: PatchRollout, user=None) -> None:
     fresh nonces so the agents retry them; tasks that were dispatched but
     never reported are left alone (the expiry sweep handles those). The
     gate re-evaluates over the whole wave on the next tick.
+
+    A playbook wave gives each host a chain of per-step tasks, and one failure
+    rejects every step after it (issue #116). Retrying only the head — which is
+    all a task rollout has — left those rejections behind: once the retry
+    succeeded there was nothing BLOCKED to release, the host still counted as
+    failed, and the gate halted again. So on a chain the first failed step goes
+    back to pending and every failed step after it back to blocked; steps that
+    completed were run and are not run twice. When the retry finishes, the
+    normal chain walk (``_advance_run_sequence``) releases the next step and
+    judges its branch guard. A task rollout retries its one task per host, as
+    before.
     """
     if rollout.state != PatchRollout.State.HALTED:
         raise ValueError("rollout is not halted")
     if rollout.current_wave is None:
         raise ValueError("rollout has no current wave to resume")
 
-    bad = (
-        Task.objects.filter(
-            run__rollout=rollout, run__wave=rollout.current_wave, step_order=0
-        )
-        .filter(state__in=FAILURE_STATES)
-    )
-    for task in bad:
-        task.state = Task.State.PENDING
-        task.nonce = secrets.token_hex(32)
-        task.signature = ""
-        task.dispatched_at = None
-        task.completed_at = None
-        prior = (task.result_output or "").rstrip()
-        task.result_output = f"{prior}\n[rolled back for retry after resume]".strip()
-        task.save(update_fields=[
-            "state", "nonce", "signature", "dispatched_at", "completed_at",
-            "result_output",
-        ])
+    wave_tasks = list(Task.objects.filter(
+        run__rollout=rollout, run__wave=rollout.current_wave))
+    # One host's tasks in chain order. A task rollout has exactly one per host;
+    # a playbook rollout chains several, and only one run can be in flight on a
+    # wave. UUID primary keys are not comparable, so the host id goes through
+    # str() to keep the sort total.
+    wave_tasks.sort(key=lambda t: (str(t.host_id), t.step_order))
+    chains: list[list[Task]] = []
+    for task in wave_tasks:
+        if not chains or (task.run_id, task.host_id) != (
+                chains[-1][0].run_id, chains[-1][0].host_id):
+            chains.append([])
+        chains[-1].append(task)
+
+    for chain in chains:
+        if not any(t.state in FAILURE_STATES for t in chain):
+            continue
+        # A host mid-flight on its chain (a step dispatched or executing) has
+        # work still in motion and is left alone: that result ends the chain one
+        # way or the other, which is what stopped it here.
+        if any(t.state in (Task.State.DISPATCHED, Task.State.EXECUTING)
+               for t in chain):
+            continue
+        # What an agent runs again: the first failed step. Steps before it
+        # that completed were run and are not run a second time.
+        retry = next(i for i, t in enumerate(chain) if t.state in FAILURE_STATES)
+        for index, task in enumerate(chain):
+            if task.state not in FAILURE_STATES:
+                continue
+            # Only that step goes back to pending. Every later one is blocked
+            # again; the chain walk releases them one at a time as the retry
+            # and its successors finish. (Releasing here would put a second
+            # step of the same chain in flight beside the retry.)
+            task.state = Task.State.PENDING if index == retry else Task.State.BLOCKED
+            _reset_for_retry(task)
 
     rollout.state = PatchRollout.State.RUNNING
     rollout.halted_reason = ""

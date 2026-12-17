@@ -12,13 +12,42 @@ class AlertErrorSerializer(serializers.Serializer):
 
 
 class AlertRuleRowSerializer(serializers.Serializer):
-    """One row of the rule picker (``/alerts/rules/``)."""
+    """One row of the rule list / editor (``/alerts/rules/``)."""
 
     id = serializers.CharField()
     name = serializers.CharField()
     category = serializers.CharField()
     severity = serializers.CharField()
     metric = serializers.CharField()
+    operator = serializers.CharField()
+    threshold = serializers.FloatField()
+    duration_seconds = serializers.IntegerField()
+    enabled = serializers.BooleanField()
+    is_default = serializers.BooleanField()
+    target_tags = serializers.ListField(child=serializers.CharField())
+    target_site_id = serializers.UUIDField(allow_null=True)
+    target_hosts = serializers.ListField(child=serializers.UUIDField())
+
+
+class AlertRuleSerializer(AlertRuleRowSerializer):
+    """A single rule, as the editor reads and writes it."""
+
+
+class AlertRuleWriteSerializer(serializers.Serializer):
+    """Create (all core fields required) / update (partial) a rule. The three
+    target fields narrow what the rule applies to; all empty is every host."""
+
+    name = serializers.CharField(required=False)
+    category = serializers.CharField(required=False)
+    metric = serializers.CharField(required=False)
+    operator = serializers.CharField(required=False)
+    threshold = serializers.FloatField(required=False)
+    severity = serializers.CharField(required=False)
+    duration_seconds = serializers.IntegerField(required=False)
+    enabled = serializers.BooleanField(required=False)
+    target_tags = serializers.ListField(child=serializers.CharField(), required=False)
+    target_site_id = serializers.UUIDField(required=False, allow_null=True)
+    target_hosts = serializers.ListField(child=serializers.UUIDField(), required=False)
 
 
 class AlertRuleBriefSerializer(serializers.Serializer):

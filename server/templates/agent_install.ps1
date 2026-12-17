@@ -272,6 +272,11 @@ if ($env:VIGIL_TOKEN -and $env:VIGIL_TOKEN -notmatch '^[A-Za-z0-9_-]{16,128}$') 
     exit 1
 }
 
+if ($env:VIGIL_ENROLL_KEY -and $env:VIGIL_ENROLL_KEY -notmatch '^[A-Za-z0-9_-]{16,128}$') {
+    Write-Host "ERROR: VIGIL_ENROLL_KEY must be 16-128 letters, digits, '-' or '_'."
+    exit 1
+}
+
 # ── Agent profile (2026.15) ─────────────────────────────────────────────────
 # VIGIL_CONFIG_TOKEN comes from the Add Host wizard or a rebuild. It is redeemed
 # once for a complete agent.yml the dashboard rendered from an agent profile,
@@ -396,6 +401,20 @@ if ($ServerPublicKey) {
     } else {
         if ($cfgText -and -not $cfgText.EndsWith("`n")) { $cfgText += "`r`n" }
         $cfgText += "server_public_key: `"$ServerPublicKey`"`r`n"
+    }
+    [System.IO.File]::WriteAllText(
+        $ConfigPath, $cfgText, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# Reusable enrollment key (issue #99): the agent sends it with its
+# registration, so a fleet installs with one standing key.
+if ($env:VIGIL_ENROLL_KEY) {
+    $cfgText = [System.IO.File]::ReadAllText($ConfigPath)
+    if ($cfgText -match '(?m)^enroll_key:') {
+        $cfgText = $cfgText -replace '(?m)^enroll_key:[^\r\n]*', "enroll_key: `"$($env:VIGIL_ENROLL_KEY)`""
+    } else {
+        if ($cfgText -and -not $cfgText.EndsWith("`n")) { $cfgText += "`r`n" }
+        $cfgText += "enroll_key: `"$($env:VIGIL_ENROLL_KEY)`"`r`n"
     }
     [System.IO.File]::WriteAllText(
         $ConfigPath, $cfgText, (New-Object System.Text.UTF8Encoding($false)))

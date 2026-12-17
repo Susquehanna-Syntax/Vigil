@@ -10,7 +10,8 @@ same local collection a check-in runs, and the software scan, and reports
   * memory at rest, after a check-in's collection has run,
   * the wall and CPU time of one check-in's collection (the first, which pays
     for every lazy import, and the median of the rest),
-  * the wall time, CPU time and peak memory of a software inventory scan.
+  * the wall time, CPU time and peak memory of a software inventory scan,
+    the peak split between this process and the package managers it runs.
 
 Sprint M8 starts here: every later change to the agent (another packager, a
 persistent connection, a new collector) is judged against these numbers. The
@@ -55,6 +56,19 @@ def _rss(process: psutil.Process) -> int:
     return total
 
 
+def _self_children_rss(process: psutil.Process) -> tuple[int, int]:
+    """(this process, all descendants) — 72.1 wants to know whether the scan
+    peak is the agent's own or the package managers' it runs."""
+    self_rss = process.memory_info().rss
+    children_rss = 0
+    for child in process.children(recursive=True):
+        try:
+            children_rss += child.memory_info().rss
+        except psutil.Error:
+            continue
+    return self_rss, children_rss
+
+
 def _cpu(process: psutil.Process) -> float:
     """User plus system seconds, children that have exited included."""
     times = process.cpu_times()
@@ -63,31 +77,40 @@ def _cpu(process: psutil.Process) -> float:
 
 
 class _Peak:
-    """The highest RSS seen while the block runs."""
+    """The highest RSS seen while the block runs, split by part (72.1): this
+    process and its descendants apart, plus the tree total they used to be
+    reported as. Each figure is the peak of its own samples."""
 
     def __init__(self, process: psutil.Process):
         self._process = process
         self._stop = threading.Event()
         self.bytes = 0
+        self.self_bytes = 0
+        self.children_bytes = 0
         self._thread = threading.Thread(target=self._watch, daemon=True)
+
+    def _record(self, self_rss: int, children_rss: int) -> None:
+        self.self_bytes = max(self.self_bytes, self_rss)
+        self.children_bytes = max(self.children_bytes, children_rss)
+        self.bytes = max(self.bytes, self_rss + children_rss)
 
     def _watch(self) -> None:
         while not self._stop.is_set():
             try:
-                self.bytes = max(self.bytes, _rss(self._process))
+                self._record(*_self_children_rss(self._process))
             except psutil.Error:
                 pass
             self._stop.wait(SAMPLE_SECONDS)
 
     def __enter__(self):
-        self.bytes = _rss(self._process)
+        self._record(*_self_children_rss(self._process))
         self._thread.start()
         return self
 
     def __exit__(self, *exc):
         self._stop.set()
         self._thread.join()
-        self.bytes = max(self.bytes, _rss(self._process))
+        self._record(*_self_children_rss(self._process))
 
 
 def _timed(process: psutil.Process, fn) -> dict:
@@ -191,6 +214,8 @@ def measure(*, software: bool = True, passes: int = PASSES) -> dict:
         with _Peak(process) as peak:
             scan = _timed(process, software_scan.collect)
         scan["peak_rss_bytes"] = peak.bytes
+        scan["self_peak_rss_bytes"] = peak.self_bytes
+        scan["children_peak_rss_bytes"] = peak.children_bytes
         report["software_scan"] = scan
     return report
 
@@ -213,6 +238,8 @@ def markdown_row(report: dict) -> str:
         f"{warm['wall_seconds'] * 1000:.0f} ms",
         f"{scan['wall_seconds']:.1f} s" if scan else "-",
         _mb(scan.get("peak_rss_bytes")),
+        _mb(scan.get("self_peak_rss_bytes")),
+        _mb(scan.get("children_peak_rss_bytes")),
     ]) + " |"
 
 
@@ -234,7 +261,9 @@ def render(report: dict) -> str:
     ]
     if scan:
         lines.append(f"  Software scan         {scan['wall_seconds']:.1f} s wall, "
-                     f"{scan['cpu_seconds']:.1f} s CPU, peak memory {_mb(scan['peak_rss_bytes'])}"
+                     f"{scan['cpu_seconds']:.1f} s CPU, peak memory {_mb(scan['peak_rss_bytes'])} "
+                     f"(agent {_mb(scan.get('self_peak_rss_bytes'))}, "
+                     f"children {_mb(scan.get('children_peak_rss_bytes'))})"
                      + (f" ({scan['error']})" if scan.get("error") else ""))
     return "\n".join(lines)
 

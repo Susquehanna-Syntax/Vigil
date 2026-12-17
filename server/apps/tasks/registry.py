@@ -199,6 +199,22 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": [],
         "outputs": {"rolled_back": "bool", "image": "str"},
     },
+    "edge_apply": {
+        "label": "Load the host's edge proxy config (managed Caddy)",
+        "risk": "high",
+        "required": ["config"],
+        "optional": ["services", "network", "socket", "dns_ticket", "edge"],
+        "outputs": {"loaded": "bool", "certificate_names": "str", "dns_entries": "int"},
+    },
+    "container_update": {
+        "label": "Update a container, roll back if the new build is unhealthy",
+        "risk": "standard",
+        "required": ["container_name"],
+        "optional": ["health_wait_seconds"],
+        "outputs": {"updated": "bool", "healthy": "bool", "rolled_back": "bool",
+                    "via": "str", "old_image_id": "str", "new_image_id": "str",
+                    "old_image_digest": "str", "new_image_digest": "str"},
+    },
     "docker_disk_usage": {
         "label": "Measure container storage (images, volumes, build cache)",
         "risk": "low",
@@ -308,6 +324,17 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "required": ["path"],
         "optional": ["owner", "group", "mode"],
         "outputs": {"path": "str"},
+    },
+    # ── Staged file transfer (issue #98 phase 1) ─────────────────────────────
+    # The bytes live on the server in a staged upload; the task names a
+    # one-time ticket the agent redeems in pieces. A hand-written task with
+    # this action is the escape hatch; pushes queue it per host themselves.
+    "fetch_file": {
+        "label": "Fetch staged file",
+        "risk": "high",
+        "required": ["ticket_id", "sha256", "size", "dest"],
+        "optional": ["chunk_bytes", "mode", "owner", "group"],
+        "outputs": {"path": "str", "bytes": "int", "sha256": "str"},
     },
     # ── Package management ──────────────────────────────────────────────────
     "install_package": {
@@ -822,6 +849,13 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
                     "version_after": "str"},
     },
 }
+
+
+#: Actions only Vigil itself queues (see apps.escrow.tasks.queue_recovery_keys).
+#: They stay out of ACTION_REGISTRY, and the spec parser and the step signer
+#: refuse them by name, so no task, playbook, automation, policy or rollout an
+#: operator builds can carry one.
+SERVER_ONLY_ACTIONS = frozenset({"recovery_keys_collect"})
 
 
 def action_outputs(action_type: str) -> dict[str, str]:

@@ -59,7 +59,11 @@ def inventory_list(request):
         row.update(containers.get(host.id, _NO_CONTAINERS))
         rows.append(row)
         custom = inv.custom_columns or {}
-        seen_columns.update(custom.keys())
+        # Machine metadata shares this JSON too (the wizard's "runtime"
+        # block); a column can only ever show text, so non-scalars are
+        # not offered to the table at all.
+        seen_columns.update(k for k, v in custom.items()
+                            if not isinstance(v, (dict, list)))
     return Response({"rows": rows, "custom_columns": sorted(seen_columns)})
 
 
@@ -106,9 +110,12 @@ def host_containers(request, host_id):
     for h in ContainerImageHistory.objects.filter(host=host):   # newest first
         previous.setdefault((h.host_id, h.container_name), h.image_digest or h.image_id)
     rolled = {(r.host_id, r.container_name): r.image for r in ContainerRollback.objects.filter(host=host)}
+    from apps.stacks.container_updates import policies_for
+
     return Response(DockerContainerSerializer(
         qs, many=True, context={"outdated": _open_outdated([host.id]), "previous": previous,
-                                "rolled_back": rolled}
+                                "rolled_back": rolled,
+                                "policies": policies_for(host, list(qs))}
     ).data)
 
 

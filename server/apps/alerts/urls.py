@@ -8,6 +8,7 @@ urlpatterns = [
     path("devices/<uuid:alert_id>/acknowledge/", views.device_alert_acknowledge,
          name="device-alert-acknowledge"),
     path("rules/", views.rule_list, name="alert-rule-list"),
+    path("rules/<uuid:rule_id>/", views.rule_detail, name="alert-rule-detail"),
     path("bulk/", views.alert_bulk, name="alert-bulk"),
     path("<uuid:alert_id>/acknowledge/", views.alert_acknowledge, name="alert-acknowledge"),
     path("<uuid:alert_id>/unacknowledge/", views.alert_unacknowledge, name="alert-unacknowledge"),

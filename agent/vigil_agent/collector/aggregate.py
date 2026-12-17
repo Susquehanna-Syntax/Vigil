@@ -9,17 +9,23 @@ from . import _common
 from .basic import collect_cpu, collect_disk, collect_memory, collect_network
 from .gpu import collect_gpu
 from .processes import collect_top_processes
+from .services import collect_service_state
 from .temperatures import collect_temperatures
 from .zfs import collect_zfs
 
 
-def collect_all(config=None) -> list[dict]:
+def collect_all(config=None, service_names=None) -> list[dict]:
     """Collect all available system metrics.
 
     ``config`` is optional so existing callers and tests keep working; without
     it nothing is watched and GPU telemetry stays at the core set.
+    ``service_names`` is the already-validated list the caller wants reported as
+    ``service/running`` — the agent builds it per loop from the server's pushed
+    names unioned with the local watch list, so it is a fresh argument rather
+    than anything read off ``config``.
     """
     watch = list(getattr(config, "process_watch", None) or [])
+    services = list(service_names or [])
     extended = bool(getattr(config, "gpu_extended", False))
     metrics = []
     # Named pairs rather than bare callables: two of these need arguments, and
@@ -33,6 +39,7 @@ def collect_all(config=None) -> list[dict]:
          lambda: collect_top_processes(watch=watch)),
         ("collect_temperatures", collect_temperatures),
         ("collect_gpu", lambda: collect_gpu(extended)),
+        ("collect_service_state", lambda: collect_service_state(services)),
         ("collect_zfs", collect_zfs),
     ]
     for name, fn in collectors:

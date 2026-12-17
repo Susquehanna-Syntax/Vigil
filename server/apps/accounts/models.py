@@ -1,5 +1,12 @@
+from __future__ import annotations
+
+import hashlib
+import secrets
+import uuid
+
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from apps.hosts.crypto import decrypt_secret, encrypt_secret
 
@@ -112,3 +119,87 @@ class LoginAttempt(models.Model):
 
     def __str__(self) -> str:
         return f"failed login {self.username!r} from {self.ip} at {self.created_at}"
+
+
+#: Personal read-only tokens (GitHub #109, phase 109.1). The third bearer
+#: credential: ``vat_`` agent tokens talk as a host, the Business ``vsk_``
+#: keys talk as a scoped service account, and ``vpt_`` talks as one human
+#: read-only. Distinct prefixes keep the three disjoint — a class only ever
+#: answers for its own.
+PERSONAL_TOKEN_PREFIX = "vpt_"
+#: Stored-form marker, matching ``hosts.models.TOKEN_PREFIX`` and
+#: ``jackil.models.KEY_HASH_PREFIX``: the raw token is never stored, and a
+#: leaked hash row cannot be replayed by presenting the hash as a token.
+PERSONAL_TOKEN_HASH_PREFIX = "sha256$"
+
+
+#: How many live personal tokens one account may hold (issue #109, phase 109.2).
+#: A cap, not a quota to fill: an account with twenty tokens is an account whose
+#: owner cannot say which dashboard is holding which one, and revoking the right
+#: one becomes a guess. Retired and expired tokens do not count.
+MAX_PERSONAL_TOKENS = 10
+
+#: The expiry choices the account page offers, in days. ``None`` — no expiry —
+#: is the default and is always allowed alongside these.
+PERSONAL_TOKEN_EXPIRY_DAYS = (30, 90, 365)
+
+
+def hash_personal_token(raw: str) -> str:
+    """The stored form of a plaintext token. Always hashes, so a caller
+    holding a stored value cannot present it as if it were the token."""
+    return PERSONAL_TOKEN_HASH_PREFIX + hashlib.sha256(str(raw).encode()).hexdigest()
+
+
+class PersonalToken(models.Model):
+    """A personal read-only bearer token for one user.
+
+    Home Assistant, n8n and Grafana need *a* credential for *a* person's
+    dashboards; none of them should hold a password, an MFA-capable session,
+    or a Business scoped key. So the token carries the user's role read-only
+    (writes and every credential-bearing endpoint are refused server-side,
+    see ``apps.accounts.api_tokens``) and expires when the user says so.
+
+    ``user`` is the whole authorization story, as with an integration key:
+    deactivating the person stops their tokens on the next request, and
+    revocation here takes effect on the next request — auth state is never
+    cached. The plaintext exists only in the mint response.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="personal_tokens")
+    name = models.CharField(max_length=80)
+    #: The first 8 characters after "vpt_", shown in lists so a user can tell
+    #: their tokens apart. Never enough to use.
+    prefix = models.CharField(max_length=8)
+    key_hash = models.CharField(max_length=80, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    #: Optional self-expiry, decided alongside revoke and regenerate
+    #: (issue #109). The create/revoke/rotate surface arrives in 109.2;
+    #: enforcement is here, and so is the column, on purpose.
+    expires_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]  # noqa: RUF012
+
+    @classmethod
+    def mint(cls, *, name: str, user, expires_at=None) -> tuple[PersonalToken, str]:
+        """Create a token; return (row, plaintext). The plaintext exists
+        only here — like every other Vigil credential."""
+        raw = PERSONAL_TOKEN_PREFIX + secrets.token_urlsafe(32)
+        row = cls.objects.create(
+            name=name, prefix=raw[len(PERSONAL_TOKEN_PREFIX):len(PERSONAL_TOKEN_PREFIX) + 8],
+            key_hash=hash_personal_token(raw), user=user, expires_at=expires_at)
+        return row, raw
+
+    @property
+    def is_active(self) -> bool:
+        """A revoked or expired token authenticates as nothing."""
+        if self.revoked_at is not None:
+            return False
+        return self.expires_at is None or self.expires_at > timezone.now()
+
+    def __str__(self) -> str:
+        return f"{self.name} (vpt_{self.prefix}…)"

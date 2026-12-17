@@ -1,0 +1,64 @@
+{
+  "admin": {
+    "listen": "unix//var/lib/vigil-edge/admin.sock"
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "vigil-https": {
+          "listen": [
+            ":443"
+          ],
+          "routes": [
+            {
+              "match": [
+                {
+                  "host": [
+                    "api.example.com"
+                  ],
+                  "path": [
+                    "/*"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [
+                    {
+                      "dial": "media-jellyfin:8096"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "tls": {
+      "automation": {
+        "policies": [
+          {
+            "subjects": [
+              "api.example.com"
+            ],
+            "issuers": [
+              {
+                "module": "acme",
+                "challenges": {
+                  "dns": {
+                    "provider": {
+                      "name": "cloudflare",
+                      "api_token": "{env.VIGIL_DNS_CLOUDFLARE_11111111111122223333444444444444}"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

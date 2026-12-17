@@ -39,10 +39,13 @@ actions:
 """
 
 
-def _host(name, mode="managed", allowlist=("check_service",), reprovision=False):
+def _host(name, mode="managed", allowlist=("check_service",), reprovision=False,
+          device_lock=False, device_wipe=False):
     return Host.objects.create(hostname=name, agent_token=f"tok-{name}", status=Host.Status.ONLINE,
                                mode=mode, agent_allowlist=None if allowlist is None else list(allowlist),
-                               agent_allow_reprovision=reprovision)
+                               agent_allow_reprovision=reprovision,
+                               agent_allow_device_lock=device_lock,
+                               agent_allow_device_wipe=device_wipe)
 
 
 class RefusedActionsTests(TestCase):
@@ -58,6 +61,27 @@ class RefusedActionsTests(TestCase):
         self.assertEqual(refused_actions(_host("m5", mode="full_control", reprovision=True), wanted), [])
         # An agent that never reported an allowlist is unknown, not refusing.
         self.assertEqual(refused_actions(_host("m6", allowlist=None), wanted), [])
+
+    def test_recovery_keys_collect_follows_its_own_opt_in(self):
+        # esc.1b: like the reprovision trio, agent.yml consent is the gate —
+        # not the allowlist, which must not be able to carry it either.
+        wanted = {"recovery_keys_collect"}
+        self.assertEqual(refused_actions(_host("r1"), wanted),
+                         ["recovery_keys_collect"])
+        self.assertEqual(refused_actions(_host("r2", allowlist=("recovery_keys_collect",)),
+                                                wanted), ["recovery_keys_collect"])
+        opted_in = _host("r3")
+        opted_in.agent_allow_recovery_escrow = True
+        opted_in.save()
+        self.assertEqual(refused_actions(opted_in, wanted), [])
+        # full_control grants everything else on the mode alone; not this.
+        full = _host("r4", mode="full_control")
+        self.assertEqual(refused_actions(full, wanted), ["recovery_keys_collect"])
+        full.agent_allow_recovery_escrow = True
+        full.save()
+        self.assertEqual(refused_actions(full, wanted), [])
+        self.assertEqual(refused_actions(_host("r5", mode="monitor"), wanted),
+                         ["recovery_keys_collect"])
 
     def test_unprivileged_managed_host_refuses_everything(self):
         """QA-08: an agent still running under the monitor-mode unit's sandbox
@@ -79,6 +103,28 @@ class RefusedActionsTests(TestCase):
         host.save(update_fields=["agent_runs_as_root"])
         self.assertEqual(refused_actions(host, wanted), [])
 
+    def test_device_actions_follow_their_own_opt_ins(self):
+        """lock.1b: the agent gates the three lockdown actions on separate
+        agent.yml flags, so the server must not read a reprovision opt-in as
+        consent to lock or wipe."""
+        wanted = {"device_lock", "device_unlock", "device_wipe"}
+        self.assertEqual(refused_actions(_host("d1"), wanted),
+                         ["device_lock", "device_unlock", "device_wipe"])
+        self.assertEqual(refused_actions(_host("d2", device_lock=True), wanted), ["device_wipe"])
+        self.assertEqual(refused_actions(_host("d3", device_lock=True, device_wipe=True), wanted), [])
+        # full_control runs the allowlistable actions but never these two
+        # destructive ones without the flags, and monitor runs nothing.
+        self.assertEqual(refused_actions(_host("d4", mode="full_control"), wanted),
+                         ["device_lock", "device_unlock", "device_wipe"])
+        self.assertEqual(refused_actions(_host("d5", mode="full_control", device_lock=True,
+                                               device_wipe=True), wanted), [])
+        self.assertEqual(refused_actions(_host("d6", mode="monitor", device_lock=True,
+                                               device_wipe=True), wanted),
+                         ["device_lock", "device_unlock", "device_wipe"])
+        # Unknown is not refused: an agent too old to report the flags.
+        self.assertEqual(refused_actions(_host("d7", allowlist=None, device_lock=True,
+                                               device_wipe=True), wanted), [])
+
     def test_task_action_types_includes_relevant_probes(self):
         self.assertEqual(task_action_types(parse_and_validate(RELEVANT)),
                          {"check_service", "hunt_service"})
@@ -87,8 +133,11 @@ class RefusedActionsTests(TestCase):
         src = (Path(__file__).resolve().parents[3] / "agent" / "vigil_agent" / "config.py").read_text()
         block = re.search(r"_ALL_ACTIONS = \{(.*?)\n\}", src, re.S).group(1)
         agent = set(re.findall(r'"([a-z_]+)"', block))
+        # The lock.1b actions are real agent actions living in lockdown.py, not
+        # in config._ALL_ACTIONS, so they are absent from that copy too.
         self.assertEqual(AGENT_ACTIONS - {"run_command", "reprovision_stage", "reprovision_commit",
-                                          "reprovision_cleanup"}, agent)
+                                          "reprovision_cleanup",
+                                          "device_lock", "device_unlock", "device_wipe", "recovery_keys_collect"}, agent)
 
 
 class DeploySkipsRefusingHostsTests(TestCase):

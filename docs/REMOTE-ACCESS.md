@@ -107,6 +107,59 @@ If you already run a reverse proxy that terminates TLS:
 
 ---
 
+## Post-quantum TLS
+
+**Nothing to configure.** Every recipe above reaches Vigil over TLS that someone
+else terminates, and the two ends that matter — Cloudflare's edge and a current
+agent or browser — already negotiate a hybrid key exchange
+(`X25519MLKEM768`, ML-KEM-768 combined with X25519) on their own. A tunnel you
+did not build is not the thing this section is about; it is already post-quantum,
+and nothing here will make it less so.
+
+The hybrid key exchange protects a recorded session against a future attack on
+plain X25519 — the traffic an adversary can store today is the reason to prefer
+it. It is a key-exchange preference only: it does not touch Vigil's task signing,
+which has its own hybrid Ed25519 + ML-DSA-65 layer (docs/wire-protocol.md
+section 4).
+
+**Where you choose the groups yourself:**
+
+| What | Groups | To get the hybrid one |
+|---|---|---|
+| Cloudflare Tunnel (Option A) | Cloudflare's choice | nothing — its edge already offers `X25519MLKEM768` |
+| Tailscale Serve (Option B) | tailscaled's choice | nothing needed; a current tailscaled offers it |
+| nginx / Caddy / your own proxy (Option C) | your config's | OpenSSL **≥ 3.5** on the proxy, and the group list below |
+| The relay container, serving its own cert (`RELAY_TLS_CERT`/`_KEY`) | Vigil's own | nothing — it has asked for `X25519MLKEM768` first since 2027.1.0 |
+
+Vigil terminates TLS itself only in that relay container: when
+`RELAY_TLS_CERT` and `RELAY_TLS_KEY` are set it builds an `ssl.SSLContext` and
+asks for the hybrid group first, falling back to its defaults quietly if this
+OpenSSL has never heard of the name (`relay/vigil_relay/__main__.py`). The web
+container is served over plain HTTP behind whichever proxy you put in front of it.
+
+For Option C, with OpenSSL 3.5+ that is:
+
+```nginx
+ssl_conf_command Groups X25519MLKEM768:X25519:secp256r1:secp384r1;
+```
+
+Both ends need a TLS build that knows the group — OpenSSL **≥ 3.5**, or another
+stack that offers it, as Cloudflare's edge does — and an older peer on either side simply negotiates plain
+X25519, which is what happens today and what happens if you omit the line.
+Nothing about Vigil's certificates, ports or URLs changes, and no deployment
+breaks by leaving this alone.
+
+To see what a listener actually offered, from a machine with OpenSSL 3.5+:
+
+```bash
+openssl s_client -connect vigil.example.com:443 </dev/null 2>/dev/null | grep "Negotiated TLS1.3 group"
+```
+
+A hybrid handshake prints `Negotiated TLS1.3 group: X25519MLKEM768`. `X25519`
+there means the plain curve won, which is a fallback and not an error.
+
+---
+
 ## Troubleshooting
 
 - **`Bad Request (400)` / `DisallowedHost`** — `VIGIL_PUBLIC_URL` host isn't in

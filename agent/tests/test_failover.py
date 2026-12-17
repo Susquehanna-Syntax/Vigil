@@ -481,4 +481,4 @@ class WiringTests(unittest.TestCase):
         source = inspect.getsource(run_agent)
         self.assertIn("failover.Endpoints(config)", source)
         self.assertIn("failover.checkin(", source)
-        self.assertIn("endpoints.learn(response, verify_key)", source)
+        self.assertIn("endpoints.learn(response, verify_key,", source)

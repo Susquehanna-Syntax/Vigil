@@ -39,6 +39,7 @@ def _row(p: UpdatePolicy) -> dict:
         "site_id": str(p.site_id) if p.site_id else None,
         "cron_minute": p.cron_minute, "cron_hour": p.cron_hour,
         "cron_dow": p.cron_dow, "window_hours": p.window_hours,
+        "wake_before_window": p.wake_before_window,
         "wave_group_tag": p.wave_group_tag, "approval_mode": p.approval_mode,
         "patch_enabled": p.patch_enabled,
         "windows_classifications": p.windows_classifications or [],

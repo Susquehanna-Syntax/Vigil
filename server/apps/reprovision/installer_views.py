@@ -120,11 +120,28 @@ def _revoke_old_agent_token(job) -> None:
 
 @scoping.system_view(reason="reprovision installer: the rebuild token is the access control")
 @csrf_exempt
-def install_tree(request, image_id, path: str = ""):
-    """Serve the extracted ISO tree as the installer's package source."""
-    image = OSImage.objects.filter(pk=image_id,
-                                   status=OSImage.Status.READY).first()
-    if image is None or not image.tree_path:
+def install_tree(request, token: str, path: str = ""):
+    """Serve the extracted ISO tree as the installer's package source.
+
+    The URL carries the job's answer token, so the same gates as the answer
+    file apply: servable only to a rebuild that is rebooting or installing,
+    from its pinned address once the answer file has been fetched (§4.2).
+    Unlike the answer fetch this never moves the job forward and never pins
+    the IP: the installer may reach for packages before or after the kickstart.
+    """
+    job = RebuildJob.objects.filter(
+        answer_token_hash=jobs.hash_token(token)).select_related("image").first()
+    if job is None or job.state not in RebuildJob.ANSWER_SERVABLE_STATES:
+        raise Http404
+
+    ip = _client_ip(request)
+    if job.answer_fetch_ip and job.answer_fetch_ip != ip:
+        logger.warning("rebuild %s: tree fetch from %s, pinned to %s",
+                       job.id, ip, job.answer_fetch_ip)
+        raise Http404
+
+    image = job.image
+    if image.status != OSImage.Status.READY or not image.tree_path:
         raise Http404
 
     root = Path(image.tree_path).resolve()

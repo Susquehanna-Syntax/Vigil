@@ -19,6 +19,8 @@ from ..api_schema import (
     HostsAdSyncInlineSerializer,
     HostsAdSyncQueuedSerializer,
     HostsAgentVersionsSerializer,
+    HostsBulkApproveResultSerializer,
+    HostsBulkApproveSerializer,
     HostsDeletedSerializer,
     HostsDependsOnWriteSerializer,
     HostsDeviceCheckInterfaceSeriesSerializer,
@@ -30,17 +32,21 @@ from ..api_schema import (
     HostsDeviceWriteSerializer,
     HostsErrorSerializer,
     HostsHostSerializer,
+    HostsLifecycleSerializer,
+    HostsLifecycleWriteSerializer,
     HostsTagsWriteSerializer,
     HostsTaskQueuedSerializer,
     HostsTotpSerializer,
     HostsValidationErrorSerializer,
+    HostsWakeSerializer,
 )
 from apps.alerts.device_alerts import resolve_for_check
 from apps.alerts.tasks import _is_older, _version_key
 from ..crypto import encrypt_secret
 from ..device_checks import (DEFAULT_SSH_INTERVAL, MIN_SSH_INTERVAL, device_states, ssh_private_key,
                              stored_v3_passwords, validate_interval, validate_params)
-from ..models import DeviceCheck, Host
+from ..hostnames import is_valid_hostname
+from ..models import DeviceCheck, Host, HostPin, HostLifecycle
 from ._common import *  # noqa: F401,F403
 
 
@@ -51,7 +57,11 @@ from ._common import *  # noqa: F401,F403
 def host_list(request):
     hosts = list(scoping.filter_by_site(
         Host.objects.exclude(status=Host.Status.REJECTED), request.user))
-    ctx = {"host_sites": scoping.sites_for_hosts([h.id for h in hosts])}
+    ids = [h.id for h in hosts]
+    ctx = {"host_sites": scoping.sites_for_hosts(ids),
+           # One query for the whole page's pins, read by HostSerializer.
+           "pinned_host_ids": set(
+               HostPin.objects.filter(user=request.user, host_id__in=ids).values_list("host_id", flat=True))}
     return Response(HostSerializer(hosts, many=True, context=ctx).data)
 
 
@@ -165,8 +175,55 @@ def host_detail(request, host_id):
         hostname = host.hostname
         host.delete()
         return Response({"deleted": hostname}, status=status.HTTP_200_OK)
-    return Response(HostSerializer(
-        host, context={"host_sites": scoping.sites_for_hosts([host.id])}).data)
+    return Response(_host_detail_payload(host, request))
+
+
+def _host_detail_payload(host, request=None):
+    """HostSerializer's row plus the lost-device state (lock.1b) and the
+    agent's device-capability fields (lock.1c).
+
+    Only the single-host read answers ``lost_mode``: the banner lives in the
+    drawer, and the fleet list would pay a task query per host for it. The
+    three device fields ride the same reasoning — the drawer decides which
+    lost-device controls to offer from them.
+    """
+    from .lockdown import lost_device_permissions, lost_mode_state
+
+    data = HostSerializer(
+        host, context={"host_sites": scoping.sites_for_hosts([host.id]),
+                       "pinned_host_ids": _pinned_ids(request.user, [host.id])}).data
+    data["lost_mode"] = lost_mode_state(host)
+    data["agent_features"] = host.agent_features or []
+    data["agent_allow_device_lock"] = host.agent_allow_device_lock
+    data["agent_allow_device_wipe"] = host.agent_allow_device_wipe
+    if request is not None:
+        data["lost_device_permissions"] = lost_device_permissions(request, host)
+    return data
+
+
+def _pinned_ids(user, host_ids):
+    """The subset of *host_ids* this user has pinned — one query, so list and
+    detail cost the same shape (HostSerializer.get_pinned)."""
+    return set(HostPin.objects.filter(user=user, host_id__in=host_ids).values_list("host_id", flat=True))
+
+
+@extend_schema(methods=["PUT", "DELETE"], request=None,
+               responses={(204, "application/json"): None, 404: HostsErrorSerializer})
+@api_view(["PUT", "DELETE"])
+@permission_classes([IsAuthenticated])
+def host_pin(request, host_id):
+    """Pin or unpin a host for the requesting user (GitHub #81). Personal to
+    the operator, so no hosts right is asked for — only the host detail view's
+    visibility, and out of scope reads as 404. Idempotent both ways: a retried
+    toggle lands on the same end state."""
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    if request.method == "PUT":
+        HostPin.objects.get_or_create(user=request.user, host=host)
+    else:
+        HostPin.objects.filter(user=request.user, host=host).delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @extend_schema(methods=["GET"], responses=HostsDeviceSerializer(many=True))
@@ -816,6 +873,47 @@ def host_tags(request, host_id):
         "host_sites": scoping.sites_for_hosts([host.id])}).data)
 
 
+@extend_schema(methods=["GET"], responses={200: HostsLifecycleSerializer,
+                                           404: HostsErrorSerializer})
+@extend_schema(methods=["PUT"], request=HostsLifecycleWriteSerializer,
+               responses={200: HostsLifecycleSerializer,
+                          400: HostsValidationErrorSerializer,
+                          403: HostsErrorSerializer,
+                          404: HostsErrorSerializer})
+@api_view(["GET", "PUT"])
+@permission_classes([IsAuthenticated])
+def host_lifecycle(request, host_id):
+    """The asset record of an agent host: purchased, covered until, whose, and
+    how far through its life. Nothing the agent reports can fill these, so the
+    console holds them. A host nobody has recorded anything for answers with
+    the defaults; the row is made by the first save.
+
+    The PUT is partial by intent: the card sends the fields an operator
+    touched, and a key left out keeps what it was. Absent is not "clear" —
+    clearing a date says so with null."""
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    if request.method == "PUT":
+        # The bar for retagging a host (host_tags): the warranty date drives
+        # the refresh plan, so deciding when a machine is due is a fleet call,
+        # not a note.
+        if not can(request.user, scoping.scope_of(host), "hosts", "edit"):
+            return Response({"error": "Not permitted"}, status=status.HTTP_403_FORBIDDEN)
+        # get_or_create: two first saves at once must not turn one into a 500.
+        lifecycle, _ = HostLifecycle.objects.get_or_create(host=host)
+        serializer = HostLifecycleSerializer(lifecycle, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        fields = serializer.validated_data
+        if fields.get("warranty_end") and not fields.get(
+                "warranty_provider", lifecycle.warranty_provider):
+            fields["warranty_provider"] = HostLifecycle.Provider.MANUAL
+        serializer.save()
+        return Response(serializer.data)
+    lifecycle = HostLifecycle.objects.filter(host=host).first() or HostLifecycle(host=host)
+    return Response(HostLifecycleSerializer(lifecycle).data)
+
+
 @extend_schema(request=HostsDependsOnWriteSerializer,
                responses={200: HostsHostSerializer, 400: HostsErrorSerializer,
                           403: HostsErrorSerializer, 404: HostsErrorSerializer})
@@ -969,6 +1067,107 @@ def host_update_agent(request, host_id):
     return Response({"status": "queued", "task_id": str(task.id)}, status=status.HTTP_201_CREATED)
 
 
+@extend_schema(request=None,
+               responses={200: HostsWakeSerializer,
+                          403: HostsErrorSerializer,
+                          404: HostsErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def host_wake(request, host_id):
+    """Wake an offline host by asking its online neighbours to send the packet.
+
+    A sleeping machine cannot run an agent, so the magic packet goes out from a
+    peer that can: up to three online agents advertising ``wol_sender``, not in
+    monitor mode and sharing the target's subnet (same-site first, then most
+    recently seen), each handed a signed ``wake_on_lan`` task to fire on its
+    next check-in. Waking a machine is harmless — worst case it boots — so this
+    takes ``hosts.edit`` but no TOTP code. When no peer can reach it, the answer
+    carries ``status: "no_peer"`` with the reason rather than a failure."""
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    if not can(request.user, scoping.scope_of(host), "hosts", "edit"):
+        return Response({"error": "Not permitted"}, status=status.HTTP_403_FORBIDDEN)
+    return Response(wake_offline_host(host, user=request.user), status=status.HTTP_200_OK)
+
+
+def _decision_denied(user, host):
+    """None when *user* may approve or reject *host*, else the response.
+
+    IsAdmin answers from the user's strongest site role, so the role in the
+    host's own site is asked here.
+    """
+    return scoping.write_denied(user, host, "hosts", "approve")
+
+
+def _replace_denied(user, known):
+    """None when *user* may move the approved record *known* onto a newly
+    enrolled machine's credentials, else the response. It does not say where
+    the record is."""
+    if scoping.write_denied(user, known, "hosts", "approve"):
+        return Response(
+            {"error": "An administrator of the whole install must approve this host."},
+            status=status.HTTP_403_FORBIDDEN)
+    return None
+
+
+def _may_sweep(host, duplicate, approved_by) -> bool:
+    """May approving *host* clear this *duplicate* pending row? A person clears
+    what they may decide; an enrollment key only clears its own site's."""
+    if approved_by is None:
+        return scoping.row_site_id(duplicate) == scoping.row_site_id(host)
+    return _decision_denied(approved_by, duplicate) is None
+
+
+def _approve_host(request, host, approved_by):
+    """Bring a pending host online: replacement adoption, duplicate sweep,
+    the host_approved hook. Returns ``(host, None)``, or ``(host, response)``
+    when the approval is refused and nothing changed.
+
+    Single approve and bulk approve share this, and so does an auto-approve
+    enrollment key (issue #99, *approved_by* None): fleet onboarding must not
+    diverge from clicking Approve. The one thing a key may not do is replace a
+    host that is already approved: machine_id is the caller's own claim, so
+    that host stays in the queue for a person.
+
+    A waiting agent can register again at any time and change its machine_id,
+    so the rows are locked and the record that is checked is the one replaced.
+    """
+    with transaction.atomic():
+        locked = Host.objects.select_for_update(of=("self",)).filter(pk=host.pk).first()
+        if locked is None or locked.status != Host.Status.PENDING:
+            return host, Response({"error": "Host not found or not pending"},
+                                  status=status.HTTP_404_NOT_FOUND)
+        host = locked
+        if approved_by is not None and (denied := _decision_denied(approved_by, host)):
+            return host, denied
+
+        candidate = replacement_candidate(host, lock=True)
+        if candidate is not None:
+            if approved_by is None:
+                return host, None
+            if denied := _replace_denied(approved_by, candidate):
+                return host, denied
+            host = adopt_enrolment(host, candidate)
+        else:
+            host.status = Host.Status.ONLINE
+            host.save()
+
+        if host.machine_id:
+            duplicates = scoping.with_sites(Host.objects.filter(
+                machine_id=host.machine_id, status=Host.Status.PENDING,
+            ).exclude(pk=host.pk))
+            Host.objects.filter(pk__in=[
+                row.pk for row in duplicates if _may_sweep(host, row, approved_by)
+            ]).delete()
+
+    # Extension seam: Pro playbooks auto-dispatch on this event; Enterprise
+    # audit logs record the approval. No-op in Community. See vigil/hooks.py.
+    from vigil.hooks import emit
+    emit("host_approved", host=host, approved_by=approved_by)
+    return host, None
+
+
 @extend_schema(request=HostsTotpSerializer,
                responses={200: HostsHostSerializer,
                           401: HostsErrorSerializer,
@@ -994,28 +1193,76 @@ def host_approve(request, host_id):
             status=status.HTTP_404_NOT_FOUND,
         )
 
+    if denied := _decision_denied(request.user, host):
+        return denied
+
     error = require_totp_confirmation(request.user, request.data)
     if error:
         return Response({"error": error}, status=status.HTTP_401_UNAUTHORIZED)
 
-    candidate = replacement_candidate(host)
-    if candidate is not None:
-        host = adopt_enrolment(host, candidate)
-    else:
-        host.status = Host.Status.ONLINE
-        host.save()
-
-    if host.machine_id:
-        Host.objects.filter(
-            machine_id=host.machine_id, status=Host.Status.PENDING
-        ).exclude(pk=host.pk).delete()
-
-    # Extension seam: Pro playbooks auto-dispatch on this event; Enterprise
-    # audit logs record the approval. No-op in Community. See vigil/hooks.py.
-    from vigil.hooks import emit
-    emit("host_approved", host=host, approved_by=request.user)
-
+    host, denied = _approve_host(request, host, approved_by=request.user)
+    if denied:
+        return denied
     return Response(HostSerializer(host).data)
+
+
+#: Bulk approve is one TOTP check for a fleet install's whole queue; the
+#: cap keeps a single gated action inside one request's working set.
+_BULK_APPROVE_MAX = 500
+
+
+@extend_schema(request=HostsBulkApproveSerializer,
+               responses={200: HostsBulkApproveResultSerializer,
+                          400: HostsErrorSerializer,
+                          401: HostsErrorSerializer,
+                          403: HostsErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+def host_bulk_approve(request):
+    """Approve up to 500 pending hosts with one TOTP check (issue #99).
+
+    The gate is the same single-host gate — an approved host is immediately
+    eligible for signed tasks — applied once for the batch. Hosts that are
+    not there (gone, not visible to you, no longer pending) are skipped and
+    named in the answer; a wrong or missing code approves nothing.
+    """
+    from uuid import UUID
+
+    from apps.accounts.totp import require_totp_confirmation
+
+    raw_ids = request.data.get("host_ids")
+    if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= _BULK_APPROVE_MAX:
+        return Response({"error": "host_ids must be a list of 1-500 host ids"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    host_ids = []
+    for entry in raw_ids:
+        try:
+            host_ids.append(UUID(str(entry)))
+        except (ValueError, TypeError):
+            return Response({"error": "host_ids must be host ids"},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+    error = require_totp_confirmation(
+        request.user, {"totp": request.data.get("totp_code")})
+    if error:
+        return Response({"error": error}, status=status.HTTP_401_UNAUTHORIZED)
+
+    approved, skipped = [], []
+    for host_id in host_ids:
+        host, denied = scoping.host_or_404(request, host_id)
+        if denied is not None:
+            skipped.append({"id": str(host_id), "reason": "not found or not visible"})
+            continue
+        if host.status != Host.Status.PENDING:
+            skipped.append({"id": str(host.id), "reason": "not pending"})
+            continue
+        host, denied = _approve_host(request, host, approved_by=request.user)
+        if denied:
+            skipped.append({"id": str(host.id),
+                            "reason": denied.data.get("error") or denied.data["detail"]})
+            continue
+        approved.append({"id": str(host.id), "hostname": host.hostname})
+    return Response({"approved": approved, "skipped": skipped})
 
 
 @extend_schema(request=None,
@@ -1035,8 +1282,18 @@ def host_reject(request, host_id):
             status=status.HTTP_404_NOT_FOUND,
         )
 
-    host.status = Host.Status.REJECTED
-    host.save()
+    if denied := _decision_denied(request.user, host):
+        return denied
+
+    with transaction.atomic():
+        # Locked and looked at again: it may have been approved meanwhile.
+        host = Host.objects.select_for_update(of=("self",)).filter(
+            pk=host.pk, status=Host.Status.PENDING).first()
+        if host is None:
+            return Response({"error": "Host not found or not pending"},
+                            status=status.HTTP_404_NOT_FOUND)
+        host.status = Host.Status.REJECTED
+        host.save(update_fields=["status", "updated_at"])
 
     from vigil.hooks import emit
     emit("host_rejected", host=host, rejected_by=request.user)
@@ -1071,6 +1328,11 @@ def host_rdp(request, host_id):
     target = host.ip_address or host.hostname
     if not target:
         return Response({"error": "Host has no address"}, status=status.HTTP_400_BAD_REQUEST)
+    if not host.ip_address and not is_valid_hostname(target):
+        # Rows written before registration checked the name can still carry a
+        # hostname that would break the file's one-instruction-per-line format.
+        return Response({"error": "Host has no usable address"},
+                        status=status.HTTP_400_BAD_REQUEST)
 
     port = request.GET.get("port", "3389")
     try:

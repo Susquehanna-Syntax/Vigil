@@ -9,6 +9,13 @@ class TaskSerializer(serializers.ModelSerializer):
         source="requested_by.username", read_only=True, default=None
     )
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        from apps.escrow.tasks import public_params
+
+        data["params"] = public_params(data.get("params"))
+        return data
+
     class Meta:
         model = Task
         fields = [

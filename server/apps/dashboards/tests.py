@@ -7,7 +7,13 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from .models import Dashboard, DashboardWidget, starter_dashboard
-from .widgets import GRID_COLUMNS, WIDGET_REGISTRY
+from .widgets import (
+    GRID_COLUMNS,
+    STAT_LABELS,
+    WIDGET_REGISTRY,
+    default_settings,
+    stat_title,
+)
 
 
 class DashboardTests(TestCase):
@@ -750,3 +756,74 @@ class RendererCoverageTests(TestCase):
     def test_no_renderer_points_at_a_widget_that_does_not_exist(self):
         orphans = self._renderer_map() - set(WIDGET_REGISTRY)
         self.assertEqual(orphans, set(), f"renderers with no widget: {sorted(orphans)}")
+
+
+class StatTileTitleTests(TestCase):
+    """An untitled stat tile is named by the number it counts (issue #80).
+
+    Four of them sit on every new user's dashboard, all four saying "Stat
+    tile", which names none of them. The default is applied where the widget is
+    serialized; nothing rewrites the stored settings JSON.
+    """
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("statter", password="x")
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        self.board = starter_dashboard(self.user)
+
+    def _untitled_stat(self, stat):
+        widget = DashboardWidget.objects.create(
+            dashboard=self.board, kind="stat_tile", x=0, y=20, w=3, h=2,
+            settings={**default_settings("stat_tile"), "title": "", "stat": stat})
+        self._login()
+        body = self.client.get("/api/v1/dashboards/").json()
+        return next(w for w in body[0]["widgets"] if w["id"] == str(widget.id))
+
+    def _login(self):
+        self.client.force_authenticate(self.user)
+
+    def test_an_untitled_tile_carries_the_metric_label(self):
+        tile = self._untitled_stat("online")
+        self.assertEqual(tile["settings"]["title"], "")
+        self.assertEqual(tile["stat_label"], "Online")
+
+    def test_each_stat_names_its_own_tile(self):
+        for stat, label in STAT_LABELS.items():
+            with self.subTest(stat=stat):
+                self.assertEqual(stat_title("stat_tile", {"stat": stat}), label)
+
+    def test_a_blank_or_unknown_stat_falls_back_to_the_default_choice(self):
+        # clean_settings keeps the default when a posted choice names nothing,
+        # but a row predating that rule can hold anything.
+        self.assertEqual(stat_title("stat_tile", {"stat": ""}), STAT_LABELS["hosts"])
+        self.assertEqual(stat_title("stat_tile", {}), STAT_LABELS["hosts"])
+        self.assertEqual(stat_title("stat_tile", {"stat": "nonsense"}),
+                         STAT_LABELS["hosts"])
+
+    def test_no_other_kind_inherits_a_stat_label(self):
+        widget = DashboardWidget.objects.create(
+            dashboard=self.board, kind="alert_list", x=0, y=21, w=6, h=4, settings={})
+        self._login()
+        body = self.client.get("/api/v1/dashboards/").json()
+        tile = next(w for w in body[0]["widgets"] if w["id"] == str(widget.id))
+        self.assertEqual(tile["stat_label"], "")
+
+    def test_the_default_is_not_written_to_the_stored_settings(self):
+        widget = DashboardWidget.objects.create(
+            dashboard=self.board, kind="stat_tile", x=0, y=22, w=3, h=2,
+            settings={**default_settings("stat_tile"), "stat": "pending", "title": ""})
+        widget.refresh_from_db()
+        self.assertEqual(widget.settings["title"], "",
+                         "the render-time default leaked into the stored JSON")
+        self.assertEqual(stat_title("stat_tile", widget.settings), "Pending approval")
+
+    def test_a_titled_tile_keeps_its_title_and_an_empty_label_changes_nothing(self):
+        titled = DashboardWidget.objects.create(
+            dashboard=self.board, kind="stat_tile", x=0, y=23, w=3, h=2,
+            settings={**default_settings("stat_tile"), "stat": "offline",
+                      "title": "Down right now"})
+        self._login()
+        body = self.client.get("/api/v1/dashboards/").json()
+        tile = next(w for w in body[0]["widgets"] if w["id"] == str(titled.id))
+        self.assertEqual(tile["settings"]["title"], "Down right now")

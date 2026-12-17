@@ -44,6 +44,13 @@ class StackError(ValueError):
     line = None
 
 
+#: The one host path an env_file may name from outside its stack folder:
+#: the 0600 DNS-01 token file the agent keeps in the edge's own directory
+#: (dom.2). edge.py imports this as EDGE_DNS_ENV; the agent keeps its own
+#: copy of the same literal.
+EDGE_DNS_ENV = "/var/lib/vigil-edge/dns.env"
+
+
 #: Capabilities that hand a container the host (kernel modules, mounts, other
 #: processes' memory, raw devices, LSM policy). NET_ADMIN and friends stay
 #: allowed: VPN and network containers need them and they do not escape.
@@ -59,6 +66,12 @@ def _local_path_problem(value, what: str, name: str) -> None:
     """A path compose reads on the host must stay inside the stack's folder."""
     text = str(value or "").strip()
     if not text:
+        return
+    if what == "env_file" and text == EDGE_DNS_ENV:
+        # The edge stack's DNS-01 token file (dom.2): server-rendered compose
+        # only — and a compose editor could already bind-mount the edge's own
+        # host directory (its compose does), so this one exact path adds no
+        # reach a stack did not already have.
         return
     parts = text.replace("\\", "/").split("/")
     if text.startswith(("/", "~")) or ".." in parts:

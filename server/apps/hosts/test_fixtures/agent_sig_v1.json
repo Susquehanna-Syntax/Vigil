@@ -1,0 +1,14 @@
+{
+  "_comment": "Issue #66 conformance vector: one Ed25519 agent request signature. Generated once with PyNaCl and never regenerated. Byte-identical copies live in server/apps/hosts/test_fixtures/ and agent/tests/fixtures/, and a server test asserts they match \u2014 so changing one byte here is a protocol change made on both sides in the same commit. See docs/wire-protocol.md, \"Agent request signatures\".",
+  "seed_b64": "6h6lmwVGaHLX57t46/M3YS7zrNQzncjzbJ2nxLQComs=",
+  "pubkey_b64": "dP+SxpyFHpI04ampElhGgblZjSlZ07zfoEp0lZ1BWaE=",
+  "kid": "620c24e46696fb11",
+  "method": "POST",
+  "path": "/api/v1/tasks/result/",
+  "body_b64": "eyJvdXRwdXQiOiAib2siLCAic3RhdGUiOiAic3VjY2VzcyIsICJ0YXNrX2lkIjogIjViOGYxYzkzLTZkMmUtNGE3Ny05YzFiLTBlMmY0YTZkOGIyMSJ9",
+  "ts": "1767225600",
+  "unix_ts": 1767225600,
+  "nonce": "3f9a1c72b5e84d016a2c7d90ef4b8153",
+  "canonical": "VIGIL-AGENT-SIG-v1\nPOST\n/api/v1/tasks/result/\n6eb49ec3bf9c15a684bb397713eefbf43951fb88f854d5d9343f91c68fa2e3d6\n1767225600\n3f9a1c72b5e84d016a2c7d90ef4b8153",
+  "sig_b64": "pXfZ9A0fvT5gcHzuQhr4rjw/4/XfbJVTLoi9CyWM/frA1NNiOSqCpVR6wsWpmsd+7QlcailU+US64TCEK5sACA=="
+}

@@ -1,5 +1,5 @@
-from django.conf import settings as django_settings
 from django.conf import settings
+from django.conf import settings as django_settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.contrib.auth.decorators import login_required
@@ -7,30 +7,34 @@ from django.shortcuts import render
 from django.urls import include, path
 from django.views.i18n import JavaScriptCatalog
 from drf_spectacular.utils import extend_schema
+from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from apps.accounts import login_mfa
 from apps.accounts.views import login_view, logout_view, setup_view
-from apps.instance.config import setting
+from apps.instance import first_run
+from apps.instance.urls import first_run_urlpatterns as _instance_first_run_urls
 from apps.alerts.models import Alert
-from apps.hosts.models import Host
-from apps.hosts import views as hosts_views
 from apps.hosts import search as hosts_search
+from apps.hosts import views as hosts_views
 from apps.hosts.enrollment import replacement_candidate
 from apps.hosts.logtail import agent_log_lines
-from apps.stacks.registries import agent_registry_auth
-from apps.stacks.git_views import agent_stack_source
-from apps.stacks.views import agent_stack_adopt, agent_stack_env
+from apps.compliance.page_views import compliance_page
+from apps.filetransfer.views import agent_file_ticket, push_files, stage_file
+from apps.hosts.models import Host
 from apps.hosts.views import checkin, register
+from apps.instance.config import setting
 from apps.playbooks.urls import legacy_urlpatterns as _legacy_playbook_urls
-from apps.reprovision.installer_views import enroll as reprovision_enroll
 from apps.remote.views import agent_wake
+from apps.reprovision.installer_views import enroll as reprovision_enroll
+from apps.stacks.git_views import agent_stack_source
+from apps.stacks.registries import agent_registry_auth
+from apps.stacks.views import agent_stack_adopt, agent_stack_env
+from apps.stacks.views_edge import agent_edge_dns
 from apps.statuspage.views import public_status as status_public_view
 from apps.statuspage.views import public_status_data as status_public_data_view
-from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView
-
 from vigil import api_schema, health_view, metrics_endpoint, scoping, views_scope
 from vigil.ui_kit import ui_kit
 
@@ -93,10 +97,12 @@ def about(request):
 
 
 @login_required(login_url="/login/")
-def dashboard(request):
+def dashboard(request, open_pane=""):
     # The dashboard page itself is the widget grid; these feed the pages that
     # still render host lists server-side (the Monitor host dropdown and the
     # Settings "All Agents" table) plus the header sub-line counts.
+    # ``open_pane`` exists so a real URL can name a Settings pane
+    # (/settings/upgrade/, mig.3): the SPA itself routes nothing.
     hosts = (
         scoping.filter_by_site(Host.objects.exclude(status=Host.Status.REJECTED), request.user)
         .select_related("inventory")
@@ -105,6 +111,10 @@ def dashboard(request):
     pending_hosts = list(hosts.filter(status=Host.Status.PENDING))
     for _h in pending_hosts:
         _h.replaces = replacement_candidate(_h)
+
+    from vigil.editions import active_edition, business_routes, enabled_features
+
+    first_run_context = first_run.card_context(request)
 
     return render(request, "dashboard.html", {
         "hosts": list(hosts),
@@ -115,11 +125,41 @@ def dashboard(request):
             Alert.objects.filter(state=Alert.State.FIRING), request.user, path="host__"
         ).count(),
         "pending_hosts": pending_hosts,
+        "first_run": first_run_context,
         "vigil_timezone": setting("VIGIL_TIMEZONE"),
         "vigil_time_format": setting("VIGIL_TIME_FORMAT"),
         "vigil_username": request.user.username,
         "vigil_public_url": django_settings.VIGIL_PUBLIC_URL,
+        # Issue #79: the same list the license endpoint reports, so scripts gate
+        # their Business-only calls (branding, sites, api-keys) at render time
+        # instead of discovering a 404 on every page load.
+        "vigil_edition": active_edition(),
+        "vigil_features": sorted(enabled_features()),
+        # Which Business route groups this install mounts. A lapsed licence
+        # drops features but keeps the routes, and their reads stay open
+        # (branding still applies, sites still list, old keys stay revocable),
+        # so reads gate on the route and only writes on the feature.
+        "vigil_business_routes": business_routes(),
+        "open_pane": open_pane,
     })
+
+
+@login_required(login_url="/login/")
+def upgrade_wizard(request):
+    """``/settings/upgrade/`` — the dashboard opened onto the wizard pane.
+
+    The report reads a site's config, but the wizard applies fixes and runs
+    upgrade waves across the install, so this entry point is admin-only: a
+    viewer gets the 403 rather than a page of greyed-out buttons. The panes'
+    own settings-access grey-out still covers the dashboard's Settings tab.
+    """
+    from django.core.exceptions import PermissionDenied
+
+    from apps.accounts.permissions import OWNER, Role, role_of
+
+    if role_of(request.user) not in (Role.ADMIN, OWNER):
+        raise PermissionDenied("The upgrade wizard is for install administrators.")
+    return dashboard(request, open_pane="upgrade")
 
 
 def _admin_login(request, extra_context=None):
@@ -136,6 +176,9 @@ admin.site.login = _admin_login
 
 urlpatterns = [
     path("", dashboard, name="dashboard"),
+    # The one Settings pane with a URL of its own (mig.3): the banner and the
+    # docs both point admins straight at the wizard.
+    path("settings/upgrade/", upgrade_wizard, name="settings-upgrade"),
     # Translations for strings scripts build (t() / tn() in vigil-utils.js).
     # Only English ships, so the catalog is empty until a locale is added.
     path("jsi18n/", JavaScriptCatalog.as_view(), name="javascript-catalog"),
@@ -157,9 +200,11 @@ urlpatterns = [
     path("api/v1/checkin", checkin, name="checkin"),
     path("api/v1/agent/log-tail/<uuid:session_id>/", agent_log_lines, name="agent-log-tail"),
     path("api/v1/agent/stack-env/<uuid:ticket_id>/", agent_stack_env, name="agent-stack-env"),
+    path("api/v1/agent/edge-dns/<uuid:ticket_id>/", agent_edge_dns, name="agent-edge-dns"),
     path("api/v1/agent/stack-source/<uuid:ticket_id>/", agent_stack_source, name="agent-stack-source"),
     path("api/v1/agent/stack-adopt/<uuid:ticket_id>/", agent_stack_adopt, name="agent-stack-adopt"),
     path("api/v1/agent/registry-auth/", agent_registry_auth, name="agent-registry-auth"),
+    path("api/v1/agent/file-ticket/<uuid:ticket_id>/", agent_file_ticket, name="agent-file-ticket"),
     path("api/v1/agent/wake", agent_wake, name="agent-wake"),
     path("api/v1/hosts/", include("apps.hosts.urls")),
     path("api/v1/metrics/", include("apps.metrics.urls")),
@@ -171,11 +216,15 @@ urlpatterns = [
     path("api/v1/vulns/", include("apps.vulns.urls")),
     path("api/v1/accounts/", include("apps.accounts.urls")),
     path("api/v1/instance-settings/", include("apps.instance.urls")),
+    path("api/v1/instance/", include("apps.instance.upgrade_urls")),
+    path("api/v1/instance/first-run/", include(_instance_first_run_urls)),
     path("api/v1/jackil/", include("apps.jackil.urls")),
     path("api/v1/license/", include("apps.licensing.urls")),
     path("api/v1/playbooks/", include("apps.playbooks.urls")),
     path("api/v1/software/", include("apps.software.urls")),
     path("api/v1/policies/", include("apps.policies.urls")),
+    path("api/v1/compliance/", include("apps.compliance.urls")),
+    path("api/v1/services/", include("apps.services.urls")),
     path("api/v1/stacks/", include("apps.stacks.urls")),
     path("api/v1/search/", hosts_search.search, name="search"),
     path("api/v1/catalog/", include("apps.catalog.urls")),
@@ -193,12 +242,20 @@ urlpatterns = [
     path("api/v1/relays/", include("apps.relays.urls")),
     path("api/v1/sessions/", include("apps.remote.urls")),
     path("api/v1/agent-profiles/", include("apps.agentprofiles.urls")),
+    path("api/v1/enrollment-keys/", include("apps.agentprofiles.enrollment_urls")),
     path("api/v1/reprovision/", include("apps.reprovision.urls")),
+    path("api/v1/escrow/", include("apps.escrow.urls")),
+    # Staged file transfer (issue #98 phase 1): upload once, push the same
+    # bytes to many hosts through per-host tickets.
+    path("api/v1/files/staged/", stage_file, name="stage-file"),
+    path("api/v1/files/push/", push_files, name="push-files"),
     # Unauthenticated by necessity — the installer and the freshly-installed
     # agent hold no credentials. Security is the unguessable one-time token;
     # see docs/reprovisioning.md §4.2 and §4.3.
     path("api/v1/reprovision/enroll", reprovision_enroll, name="reprovision-enroll"),
     path("reprovision/", include("apps.reprovision.installer_urls")),
+    # The Compliance page: a URL of its own, not another dashboard section.
+    path("compliance/", compliance_page, name="compliance-page"),
     path("", include("apps.civilsso.urls")),
     # The installer redeems a one-time config token here for its agent.yml.
     # Unauthenticated by necessity, and it must be mounted before /agent/ so
@@ -248,5 +305,7 @@ if settings.BUSINESS_API_KEYS:
     urlpatterns += [path("api/v1/api-keys/", include("apps_business.apikeys.urls"))]
 if settings.BUSINESS_WEBHOOKS:
     urlpatterns += [path("api/v1/webhooks/", include("apps_business.webhooks.urls"))]
+if settings.BUSINESS_CLIENT_REPORTS:
+    urlpatterns += [path("api/v1/client-reports/", include("apps_business.clientreports.urls"))]
 if settings.BUSINESS_CONFIG_BACKUP:
     urlpatterns += [path("api/v1/config-backups/", include("apps_business.configbackup.urls"))]
