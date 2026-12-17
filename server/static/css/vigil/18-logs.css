@@ -127,9 +127,6 @@
   .logs-rules-table .logs-col-scope, .logs-rules-table .logs-col-sources { display: none; }
   .logs-rules-head { flex-direction: column; }
   .logs-detail { width: 100vw; padding: 24px 18px; }
-  .logs-live-line { grid-template-columns: max-content minmax(0, 1fr); }
-  .logs-live-stream { display: none; }
-  .logs-live-text { grid-column: 1 / -1; min-width: 0; }
 }
 
 /* Live: the newest line at the bottom, in a box that scrolls on its own. */
@@ -167,6 +164,12 @@
   color: var(--text-1);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .logs-live-line { grid-template-columns: 88px minmax(0, 1fr); }
+  .logs-live-stream { display: none; }
+  .logs-live-text { grid-column: 1 / -1; min-width: 0; }
 }
 
 /* AI analysis: what to ask and of which model, then one column per answer. */
