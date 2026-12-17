@@ -23,9 +23,11 @@ from urllib.parse import urlsplit
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib.auth import get_user
+from django.contrib.auth.models import AnonymousUser
 from django.http.request import validate_host
 from django.utils.timezone import now
 
+from apps.accounts import session_timeout
 from apps.hosts.models import Host
 from apps.relays.models import direct_allowed
 from apps.relays.trust import link_token
@@ -401,8 +403,6 @@ async def _agent_writer(send, b2a, raw=False):
 # ---------------------------------------------------------------------------
 
 async def _authorize_browser(scope, receive, sid):
-    from django.contrib.auth.models import AnonymousUser
-
     if not _origin_allowed(scope):
         raise Closed(4403)
     cookie = _cookie_from_scope(scope)
@@ -469,11 +469,15 @@ def _user_from_cookie(cookie: str):
     store = engine.SessionStore(cookie)
     # get_user re-checks the session auth hash, so a password change or logout
     # invalidates the login this socket was opened with.
-    return get_user(types.SimpleNamespace(session=store))
+    user = get_user(types.SimpleNamespace(session=store))
+    # The middleware ends an idle or over-long sign-in, but never sees a socket.
+    left = session_timeout.remaining(store)
+    if not left["idle_seconds_left"] or not left["max_seconds_left"]:
+        return AnonymousUser()
+    return user
 
 
 async def _still_signed_in(user, cookie: str) -> bool:
-    from django.contrib.auth.models import AnonymousUser
 
     resolved = await sync_to_async(_user_from_cookie, thread_sensitive=True)(cookie)
     return not isinstance(resolved, AnonymousUser) and resolved.id == user.id

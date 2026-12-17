@@ -22,8 +22,8 @@ def _user(username, role):
 
 
 class CapabilityRegistryTests(TestCase):
-    def test_logs_registered_with_view_and_manage(self):
-        self.assertEqual(CAPABILITIES["logs"], frozenset({"view", "manage"}))
+    def test_logs_registered_with_its_verbs(self):
+        self.assertEqual(CAPABILITIES["logs"], frozenset({"view", "tail", "manage"}))
 
 
 class SearchPermissionTests(TestCase):

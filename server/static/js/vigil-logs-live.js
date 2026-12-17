@@ -50,7 +50,7 @@ function _liveEndText(code) {
   switch (code) {
     case 'offline': return t('This host is offline.');
     case 'agent_unsupported': return t('Live logs need agent 2027.1 on this host, with log reading switched on.');
-    case 'forbidden': return t('You may not read this host’s logs.');
+    case 'forbidden': return t('You may not follow logs live on this host.');
     case 'signed_out': return t('You have been signed out.');
     case 'bad_request': return t('Vigil did not understand this request. Check the fields and start again.');
     case 'host_busy': return t('Five people are already following logs on this host. Try again when one has stopped.');

@@ -15,7 +15,9 @@
 
       <div class="tab-bar logs-tabs" data-tab-group="logs" role="tablist">
         <div class="tab t-sky active" data-tab="logs-search" role="tab">{% translate "Search" %}</div>
+        {% if logs_can_tail %}
         <div class="tab t-lav" data-tab="logs-live" role="tab">{% translate "Live" %}</div>
+        {% endif %}
         {% if logs_can_manage %}
         <div class="tab t-peach" data-tab="logs-rules" role="tab">{% translate "Rules" %}</div>
         {% endif %}
@@ -143,6 +145,7 @@
         </div>
       </div>
 
+      {% if logs_can_tail %}
       {# Live: one host's log as it is written, over /ws/logtail/. Logic: static/js/vigil-logs-live.js #}
       <div class="tab-content" id="logs-live">
         <form class="logs-filters" id="logs-live-form" data-submit="startLiveLog" data-a1="$event" autocomplete="off">
@@ -180,6 +183,7 @@
         <div class="logs-live-status" id="logs-live-status" role="status">{% translate "Choose a host to follow its log as it is written. Nothing shown here is stored." %}</div>
         <div class="logs-live-out" id="logs-live-out" role="log" aria-live="off" tabindex="0" aria-label="{% translate "Live log lines" %}"></div>
       </div>
+      {% endif %}
 
       {% if logs_can_manage %}
       {# Rules: shipping rules and the retention setting. Only whoever may manage logs sees this tab. #}

@@ -45,7 +45,8 @@ CAPABILITIES = {
     # Log entries are read by whoever watches the machines, but ship rules
     # steer what every agent sends and retention how long the store lives —
     # both volume and disclosure decisions, so management stays admin.
-    "logs": frozenset({"view", "manage"}),
+    # tail follows a host's log live, shipped or not, so it is not "view".
+    "logs": frozenset({"view", "tail", "manage"}),
     # Wizards fill in the other editors: manage writes the wizard, run answers
     # one, and never more than the target editor would let that user make.
     "wizards": frozenset({"view", "manage", "run"}),
@@ -69,7 +70,8 @@ LEGACY_OPERATOR = frozenset({
     # Same reasoning as ("reprovision", …) above.
     # Reading logs is watching; deciding what ships and how long it lives
     # (logs:manage) is not, so it is not inherited here.
-    ("logs", "view"),
+    # Following a log live (logs:tail) shows nothing a task could not print.
+    ("logs", "view"), ("logs", "tail"),
     # Running one still asks the target editor's own permission, so for an
     # operator this means task wizards.
     ("wizards", "view"), ("wizards", "run"),

@@ -146,6 +146,7 @@ def dashboard(request, open_pane=""):
         "open_pane": open_pane,
         # The Logs page's Rules tab and its sidebar entry show only to whoever
         # may change what ships; the rules API refuses everyone else anyway.
+        "logs_can_tail": can(request.user, None, "logs", "tail"),
         "logs_can_manage": can(request.user, None, "logs", "manage"),
         "logs_can_set_retention": scoping.is_instance_admin(request.user),
         # The Wizards page shows its list to whoever may view wizards, and its

@@ -59,6 +59,8 @@ class HostsHostSerializer(serializers.Serializer):
                   "window this server release declares, or never reported a "
                   "version at all (issue #67). Below-window agents keep working; "
                   "the UI flags them.")
+    live_logs = serializers.BooleanField(
+        help_text="True when this host's agent can follow a log live.")
     agent_key_id = serializers.CharField(
         help_text='This host\'s Ed25519 key id — first 16 hex of its public key. '
                   '"" until a new enough agent enrols one (issue #66).')

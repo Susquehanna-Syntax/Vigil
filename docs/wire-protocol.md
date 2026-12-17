@@ -578,7 +578,8 @@ plain text, matched without regard to case. The agent answers `{"ok": true}`, or
 
 The same files and channels may be read as for log shipping
 (`docs/AGENT-PRIVILEGES.md`). The server redacts every line as it does stored
-ones, keeps none, and checks once a minute that the user may still read the log.
+ones, keeps none, and checks once a minute that the user is still signed in and still has
+`logs:tail` at the host's site.
 
 ## 5. Expression language
 

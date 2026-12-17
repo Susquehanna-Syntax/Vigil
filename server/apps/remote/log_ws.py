@@ -3,7 +3,8 @@
 ``/ws/logtail/<host_id>/`` follows the live Docker socket's rules — the same
 origin and cookie checks, the same agent attach path, the same look again at
 who is asking once a minute, the same end for a browser that stops reading —
-and adds its own: reading a log takes ``logs:view`` at the host's own site.
+and adds its own: following a log takes ``logs:tail`` at the host's own site,
+since it shows more than the ship rules an admin chose let through.
 
 The page's first frame says what to follow. Whatever ends the tail, the page is
 told with one ``{"done": <code>}`` frame and puts it into words. Lines are
@@ -126,7 +127,7 @@ async def _wanted(receive) -> dict:
 
 
 def _allowed(user, host) -> None:
-    if not can(user, scoping.scope_of(host), "logs", "view"):
+    if not can(user, scoping.scope_of(host), "logs", "tail"):
         raise Done("forbidden")
     if host.status != Host.Status.ONLINE:
         raise Done("offline")
@@ -227,7 +228,8 @@ async def _from_agent(browser, session, wanted) -> None:
         elif isinstance(item.get("lines"), list):
             # Redacting a screenful of long lines takes a while; not on the
             # loop every other socket shares.
-            lines = await asyncio.to_thread(_clean, item["lines"][:MAX_FRAME_LINES])
+            lines = await asyncio.to_thread(
+                _clean, item["lines"][:MAX_FRAME_LINES], wanted["grep"])
             if lines:
                 browser.put({"lines": lines})
 
@@ -236,9 +238,12 @@ def _code(value) -> str:
     return value if isinstance(value, str) and _CODE.fullmatch(value) else "agent_error"
 
 
-def _clean(lines) -> list[dict]:
+def _clean(lines, grep="") -> list[dict]:
     """The lines as the store would keep them: cut, redacted, and only the
-    parts the page shows."""
+    parts the page shows.
+
+    The agent matched *grep* against the line as it was written. It is matched
+    again here, redacted, so a filter cannot be used to guess what was hidden."""
     from apps.logs.models import LogEntry, clean_text
 
     out = []
@@ -249,6 +254,8 @@ def _clean(lines) -> list[dict]:
                 for key in ("stream", "ts", "message")}
         entry = LogEntry(message=text["message"])
         entry.normalize_message()
+        if grep.lower() not in entry.message.lower():
+            continue
         out.append({"source": line["source"], "stream": clean_text(text["stream"])[:200],
                     "severity": LogEntry.normalize_severity(line.get("severity")),
                     "ts": clean_text(text["ts"])[:40] or None, "message": entry.message})

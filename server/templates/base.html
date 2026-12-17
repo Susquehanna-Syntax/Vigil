@@ -248,7 +248,7 @@
           <button type="button" class="sb-sub-toggle" data-sb-sub-toggle="logs" aria-expanded="false" aria-controls="sb-subs-logs" aria-label="{% translate "Show sections" %}"><svg class="sb-chev" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg></button>
           <div class="sb-subs" id="sb-subs-logs" data-sb-subs="logs" hidden>
             <button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-search">{% translate "Search" %}</button>
-            <button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-live">{% translate "Live" %}</button>
+            {% if logs_can_tail %}<button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-live">{% translate "Live" %}</button>{% endif %}
             {% if logs_can_manage %}<button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-rules">{% translate "Rules" %}</button>{% endif %}
           </div>
         </div>

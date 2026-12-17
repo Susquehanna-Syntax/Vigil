@@ -169,7 +169,7 @@ remote_desktop_port: 3389
 #
 # log_ship is the local kill switch, on by default. Set it false and the agent
 # stops advertising the feature and reads nothing at all. It also decides whether
-# someone with log access may follow a log live in the dashboard.
+# an administrator or operator may follow a log live in the dashboard.
 log_ship: true
 
 # Reading the Windows Security event log is held to a higher bar than the

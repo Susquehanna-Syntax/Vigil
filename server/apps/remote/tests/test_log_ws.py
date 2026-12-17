@@ -1,6 +1,6 @@
 """The browser's live log tail socket (logs.3).
 
-One browser, one host, one log: ``logs:view`` at the host's own site, the
+One browser, one host, one log: ``logs:tail`` at the host's own site, the
 host's own word that it can tail, redaction on the way through, and nothing
 kept. The page always hears why a tail ended.
 """
@@ -25,7 +25,7 @@ TOKEN = "h" * 64
 START = {"op": "start", "source": "journald"}
 
 
-def _user(name, role=Role.VIEWER):
+def _user(name, role):
     user = get_user_model().objects.create_user(username=name, password="pw")
     UserProfile.objects.create(user=user, role=role)
     return user
@@ -47,7 +47,7 @@ class _TailCase(TransactionTestCase):
         if apps.is_installed("apps_business.sites"):   # flushed by the case before
             apps.get_model("business_sites", "Site").objects.get_or_create(
                 is_global=True, defaults={"name": "Global", "slug": "global"})
-        self.user = _user("val")
+        self.user = _user("val", Role.OPERATOR)
         self.host = self.make_host("tail1", TOKEN)
 
     def make_host(self, name, token, **over):
@@ -111,10 +111,14 @@ class RefusalTests(_TailCase):
                 host = await _db(self.make_host)(code, code[0] * 64, **over)
                 self.assertEqual(await self.refusal(host=host, start=None), {"done": code})
 
-    async def test_without_logs_view_nothing_starts(self):
+    async def test_without_the_permission_nothing_starts(self):
         with patch.object(log_ws, "can", return_value=False) as asked:
             self.assertEqual(await self.refusal(), {"done": "forbidden"})
-        self.assertEqual(asked.call_args.args[2:], ("logs", "view"))
+        self.assertEqual(asked.call_args.args[2:], ("logs", "tail"))
+
+    async def test_a_viewer_reads_what_was_shipped_and_no_more(self):
+        viewer = await _db(_user)("vera", Role.VIEWER)
+        self.assertEqual(await self.refusal(user=viewer), {"done": "forbidden"})
 
     @requires_business
     async def test_the_permission_is_asked_at_the_hosts_own_site(self):
@@ -211,6 +215,15 @@ class FollowTests(_TailCase):
         await page.close()
         await agent.close()
 
+    async def test_a_filter_cannot_find_what_redaction_hid(self):
+        page, agent, _ = await self.tail(grep="HUNTER")
+        await agent.send_json({"lines": [_line("login password=hunter2")]})
+        await agent.send_json({"lines": [_line("the hunter is here")]})
+        self.assertEqual([e["message"] for e in (await page.receive_json())["lines"]],
+                         ["the hunter is here"])
+        await page.close()
+        await agent.close()
+
     async def test_the_agents_reason_reaches_the_page(self):
         for said, code in (({"ok": False, "error": "no_journal"}, "no_journal"),
                            ({"done": "time_limit"}, "time_limit"),
@@ -265,6 +278,32 @@ class AccessTests(_TailCase):
             self.assertEqual(await page.receive_json(), {"done": "signed_out"})
         await self.ended(row, "signed_out")
         await agent.close()
+
+    def age(self, stamp, seconds):
+        from importlib import import_module
+
+        from django.contrib.sessions.models import Session
+
+        store = import_module(settings.SESSION_ENGINE).SessionStore(Session.objects.get().session_key)
+        store[stamp] -= seconds
+        store.save()
+
+    async def test_an_idle_or_over_long_sign_in_ends_the_tail_and_opens_no_other(self):
+        for stamp in ("vigil_last_active", "vigil_login_at"):
+            with self.subTest(stamp=stamp), patch.object(log_ws, "SIGNIN_CHECK_SECONDS", 0.1):
+                await _db(RemoteSession.objects.all().delete)()
+                cookie = await _db(self.cookie)(self.user)
+                with patch.object(self, "cookie", return_value=cookie):
+                    page, agent, row = await self.tail()
+                    await _db(self.age)(stamp, 13 * 3600)
+                    self.assertEqual(await page.receive_json(), {"done": "signed_out"})
+                    await self.ended(row, "signed_out")
+                    await agent.close()
+                    again = await self.browser(start=None)
+                    await again.settle()
+                    self.assertEqual((again.accepted, again.closed_code), (False, 4401))
+                from django.contrib.sessions.models import Session
+                await _db(Session.objects.all().delete)()
 
     async def test_a_running_tail_keeps_its_heartbeat(self):
         with patch.object(log_ws, "SIGNIN_CHECK_SECONDS", 0.1):
