@@ -9,6 +9,11 @@ urlpatterns = [
          name="device-alert-acknowledge"),
     path("rules/", views.rule_list, name="alert-rule-list"),
     path("rules/<uuid:rule_id>/", views.rule_detail, name="alert-rule-detail"),
+    # Per-host / per-tag threshold overrides (issue #96 phase 2), admin only.
+    path("rules/<uuid:rule_id>/overrides/", views.rule_overrides,
+         name="alert-rule-overrides"),
+    path("rules/<uuid:rule_id>/overrides/<uuid:override_id>/",
+         views.rule_override_detail, name="alert-rule-override-detail"),
     path("bulk/", views.alert_bulk, name="alert-bulk"),
     path("<uuid:alert_id>/acknowledge/", views.alert_acknowledge, name="alert-acknowledge"),
     path("<uuid:alert_id>/unacknowledge/", views.alert_unacknowledge, name="alert-unacknowledge"),

@@ -287,6 +287,12 @@ ALLOWLIST = {
     # admin may create or change one, and its optional scope is checked against
     # what the writer may see. Nothing here is behind the site boundary.
     "api/v1/alerts/rules/<uuid:rule_id>/": "instance-wide; an alert rule carries no owning site",
+    # Overrides tune that instance-wide rule. Every method is admin-only, and a
+    # site admin is held to what stays inside their sites: a row aimed at a host
+    # needs the admin role where that host lives, a tag row needs the rule's own
+    # write authority. The list leaves out hosts the reader cannot see.
+    "api/v1/alerts/rules/<uuid:rule_id>/overrides/": "instance-wide; rule overrides are admin-only rows on a site-less rule, each checked against what the writer may reach",
+    "api/v1/alerts/rules/<uuid:rule_id>/overrides/<uuid:override_id>/": "instance-wide; see the overrides collection above",
 }
 
 #: Route -> {kwarg: filler} for routes whose kwarg name means a different

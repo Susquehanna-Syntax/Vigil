@@ -1,6 +1,7 @@
 import json
 import logging
 import operator as op
+from collections import namedtuple
 from datetime import timedelta
 from uuid import UUID
 
@@ -91,8 +92,57 @@ def _send_offline_notices(alerts, event) -> list:
     return sent
 
 
-def _check_rule(rule, host, current_time):
+#: What ``effective_rule`` resolves for one (rule, host) pair: the values the
+#: evaluator actually applies.
+EffectiveRule = namedtuple("EffectiveRule",
+                           ["threshold", "duration_seconds", "enabled"])
+
+
+def effective_rule(rule, host, overrides):
+    """The (threshold, duration_seconds, enabled) *host* gets under *rule*.
+
+    *overrides* are the rule's ``AlertRuleOverride`` rows (any iterable, read
+    once per rule by the evaluator). A host override beats a tag override
+    beats the rule's own values; a null field on the winning row inherits the
+    next level down, so a row changes only what it means to change. Among
+    several tag overrides whose tag the host carries, the lowest pk decides —
+    arbitrary but stable, so two tags on one host never flip the
+    threshold between passes. An override with ``enabled=False`` excludes the
+    host from the rule (the caller checks the resolved ``enabled``).
+    """
+    tags = {str(t).lower() for t in (host.tags or [])}
+    host_override = None
+    tag_override = None
+    for override in overrides:
+        if override.host_id == host.pk:
+            if host_override is None or override.pk < host_override.pk:
+                host_override = override
+        elif override.tag and str(override.tag).lower() in tags:
+            if tag_override is None or override.pk < tag_override.pk:
+                tag_override = override
+
+    threshold = rule.threshold
+    duration_seconds = rule.duration_seconds
+    enabled = rule.enabled
+    # Lowest level first, so the higher row overwrites only its non-null
+    # fields and the rest inherit.
+    for override in (tag_override, host_override):
+        if override is None:
+            continue
+        if override.threshold is not None:
+            threshold = override.threshold
+        if override.duration_seconds is not None:
+            duration_seconds = override.duration_seconds
+        if override.enabled is not None:
+            enabled = override.enabled
+    return EffectiveRule(threshold, duration_seconds, enabled)
+
+
+def _check_rule(rule, host, current_time, effective=None):
     """Evaluate a single AlertRule against a host's recent metrics.
+
+    *effective* is what ``effective_rule`` resolved for this host; without it
+    the rule's own threshold and duration apply.
 
     Returns (is_breaching, value, labels) tuple, where *value* and *labels*
     describe the worst series in the window (`{}` when the metric is
@@ -111,8 +161,12 @@ def _check_rule(rule, host, current_time):
     if compare is None:
         return False, None, {}
 
+    threshold = rule.threshold if effective is None else effective.threshold
+    duration = (rule.duration_seconds if effective is None
+                else effective.duration_seconds)
+
     # Look back over the rule's duration window (minimum 60s for a meaningful sample)
-    window = max(rule.duration_seconds, 60)
+    window = max(duration, 60)
     since = current_time - timedelta(seconds=window)
 
     points = MetricPoint.objects.filter(
@@ -141,7 +195,7 @@ def _check_rule(rule, host, current_time):
     values = []
     for series in groups.values():
         labels, latest = series[0]
-        if rule.duration_seconds == 0:
+        if duration == 0:
             # Instantaneous check — the series' newest point on its own.
             value = latest
         else:
@@ -150,7 +204,7 @@ def _check_rule(rule, host, current_time):
         values.append((labels, value))
 
     breaching = [
-        (labels, value) for labels, value in values if compare(value, rule.threshold)
+        (labels, value) for labels, value in values if compare(value, threshold)
     ]
     worst_labels, worst_value = _worst_series(rule.operator, breaching, values)
     return bool(breaching), worst_value, worst_labels
@@ -267,8 +321,15 @@ def _evaluate_alert_rules():
     resolved = 0
 
     for rule in rules:
+        # Read the override rows once per rule; a rule without them resolves
+        # to its own values for every host, unchanged.
+        overrides = list(rule.overrides.all())
         for host in hosts_in_scope(rule, online_hosts):
-            is_breaching, value, labels = _check_rule(rule, host, current_time)
+            effective = effective_rule(rule, host, overrides)
+            if not effective.enabled:
+                continue
+            is_breaching, value, labels = _check_rule(
+                rule, host, current_time, effective=effective)
 
             # Check for existing firing/acknowledged alert for this rule+host
             existing = Alert.objects.filter(
@@ -280,7 +341,7 @@ def _evaluate_alert_rules():
             if is_breaching and not existing:
                 message = (f"{rule.name}: {rule.category}/{rule.metric} is "
                            f"{value:.2f}{_series_text(labels)} (threshold: "
-                           f"{rule.operator} {rule.threshold})")
+                           f"{rule.operator} {effective.threshold})")
 
                 # Flap suppression. The `existing` check above only stops two
                 # simultaneous FIRING alerts; it does nothing about the cycle
@@ -351,23 +412,25 @@ def _evaluate_alert_rules():
                 logger.info("Alert resolved: %s on %s", rule.name, host.hostname)
                 dispatch_alert_notification(existing, event="resolved")
 
-        # A host that dropped out of this rule's scope while its alert was open
-        # is resolved here: the loop above only ever visits hosts still in
-        # scope, so nothing else would close the row. Empty-scope rules resolve
-        # nothing, because no host is ever out of their scope.
-        if _rule_has_scope(rule):
+        # A host that dropped out of this rule while its alert was open, by
+        # leaving the targets or through an override that switches it off, is
+        # resolved here: the loop above only visits hosts still in the rule.
+        # With no scope and no overrides no host is ever out of it.
+        if _rule_has_scope(rule) or overrides:
             stragglers = Alert.objects.filter(
                 rule=rule, state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
             ).select_related("host")
             in_scope = {h.pk for h in hosts_in_scope(rule, [a.host for a in stragglers])}
             for alert in stragglers:
-                if alert.host_id in in_scope:
+                if (alert.host_id in in_scope
+                        and effective_rule(rule, alert.host, overrides).enabled):
                     continue
                 alert.state = Alert.State.RESOLVED
                 alert.resolved_at = current_time
                 alert.save(update_fields=["state", "resolved_at"])
                 resolved += 1
-                logger.info("Alert auto-resolved (host left scope): %s on %s",
+                logger.info("Alert auto-resolved (host left scope or an "
+                            "override disabled it): %s on %s",
                             rule.name, alert.host.hostname)
                 dispatch_alert_notification(alert, event="resolved")
 

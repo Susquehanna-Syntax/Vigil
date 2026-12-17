@@ -93,6 +93,51 @@ class NotificationChannel(models.Model):
         return f"{self.name} ({self.kind})"
 
 
+class AlertRuleOverride(models.Model):
+    """A per-host or per-tag value set for one AlertRule (issue #96, phase 2).
+
+    A DB server at 98% memory is normal while the fleet default is 90%: the
+    rule keeps its default and one row says what applies where. Precedence is
+    host, then tag, then the rule; a null field inherits the next level down,
+    and ``enabled=False`` takes that host out of the rule entirely. Resolved
+    per pass by ``tasks.effective_rule`` — changing a row pages nothing itself.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    rule = models.ForeignKey(AlertRule, on_delete=models.CASCADE,
+                             related_name="overrides")
+    #: Set for a host override; null for a tag override.
+    host = models.ForeignKey(Host, on_delete=models.CASCADE, null=True,
+                             blank=True, related_name="alert_rule_overrides")
+    #: Set for a tag override; empty for a host override. Matched against
+    #: ``hosts.Host.tags`` case-insensitively, like the rule's own target_tags.
+    tag = models.CharField(max_length=120, blank=True)
+    threshold = models.FloatField(null=True, blank=True)
+    duration_seconds = models.IntegerField(null=True, blank=True)
+    #: Null = inherit; False = this host (or these hosts) never fire this rule.
+    enabled = models.BooleanField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                check=(models.Q(host__isnull=False) & models.Q(tag=""))
+                      | (models.Q(host__isnull=True) & ~models.Q(tag="")),
+                name="alertruleoverride_exactly_one_target"),
+            # Partial so the empty partner of each row kind cannot collide:
+            # host rows all carry tag="" and tag rows all carry host NULL.
+            models.UniqueConstraint(fields=["rule", "host"],
+                                    condition=models.Q(host__isnull=False),
+                                    name="unique_rule_host_override"),
+            models.UniqueConstraint(fields=["rule", "tag"],
+                                    condition=~models.Q(tag=""),
+                                    name="unique_rule_tag_override"),
+        ]
+
+    def __str__(self):
+        where = self.host_id or f"tag:{self.tag}"
+        return f"{self.rule_id} override for {where}"
+
+
 class Alert(models.Model):
     """An instance of a fired alert."""
 

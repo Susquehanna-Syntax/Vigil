@@ -50,6 +50,32 @@ class AlertRuleWriteSerializer(serializers.Serializer):
     target_hosts = serializers.ListField(child=serializers.UUIDField(), required=False)
 
 
+class AlertRuleOverrideSerializer(serializers.Serializer):
+    """One row of ``/alerts/rules/<id>/overrides/``: a per-host or per-tag
+    value layered on the rule. Exactly one of host/tag is set; a null field
+    inherits the next level down, and ``enabled=False`` excludes the host."""
+
+    id = serializers.CharField()
+    rule = serializers.CharField()
+    host = serializers.UUIDField(allow_null=True)
+    hostname = serializers.CharField(allow_null=True)
+    tag = serializers.CharField(allow_null=True)
+    threshold = serializers.FloatField(allow_null=True)
+    duration_seconds = serializers.IntegerField(allow_null=True)
+    enabled = serializers.BooleanField(allow_null=True)
+
+
+class AlertRuleOverrideWriteSerializer(serializers.Serializer):
+    """Create an override: exactly one of host or tag, plus only the values
+    to change there; omitted or null means inherit from the next level."""
+
+    host = serializers.UUIDField(required=False, allow_null=True)
+    tag = serializers.CharField(required=False)
+    threshold = serializers.FloatField(required=False, allow_null=True)
+    duration_seconds = serializers.IntegerField(required=False, allow_null=True)
+    enabled = serializers.BooleanField(required=False, allow_null=True)
+
+
 class AlertRuleBriefSerializer(serializers.Serializer):
     """The rule an alert fired for, nested in the alert. Null when Vigil
     raised the alert itself rather than a metric rule."""
