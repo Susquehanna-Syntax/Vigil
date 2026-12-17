@@ -198,9 +198,12 @@ function initTabBar(bar) {
     });
     const group = list.closest('.page');
     if (!group) return;
-    group.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+    // A tab that names no panel shows its own content (the wizard builder's
+    // do); the page's panels are not its to hide.
     const target = document.getElementById(tab.dataset.tab);
-    if (target) target.classList.add('active');
+    if (!target) return;
+    group.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+    target.classList.add('active');
   }
 
   tabs.forEach(tab => {
