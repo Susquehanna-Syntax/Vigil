@@ -81,28 +81,31 @@ SYSTEM_PROMPT = (
 )
 
 
+#: The numbers a drafted alert rule may watch, as (category, metric). Written
+#: out here, never read from the rules people wrote: this goes in the system
+#: prompt, where their text would pass for instructions.
+RULE_METRICS = (
+    ("cpu", "usage_percent"), ("cpu", "load_1m"), ("cpu", "load_5m"), ("cpu", "load_15m"),
+    ("memory", "usage_percent"), ("memory", "swap_usage_percent"),
+    ("disk", "usage_percent"),
+    ("network", "errors_in"), ("network", "errors_out"),
+    ("network", "drops_in"), ("network", "drops_out"),
+    ("process", "cpu_percent"), ("process", "memory_percent"),
+    ("zfs", "pools_unhealthy"), ("zfs", "max_capacity_percent"),
+    ("zfs", "total_errors"), ("zfs", "max_scrub_age_days"),
+)
+
+
 def system_prompt() -> str:
     """The rules, with the task actions and the metrics that really exist: a
     model left to guess at either thinks for minutes and drafts what cannot work."""
     from apps.aisuggest.prompt import action_catalog
 
-    metrics = "; ".join(f"category {c}, metric {m}" for c, m in _rule_metrics()) or "none"
+    metrics = "; ".join(f"category {c}, metric {m}" for c, m in RULE_METRICS)
     return (f"{SYSTEM_PROMPT}{action_catalog()}\n\n"
             f"An alert_rule watches a number Vigil measures on each host, never "
             f"log text. It may use only these: {metrics}.")
 
-
-def _rule_metrics() -> list[tuple[str, str]]:
-    from apps.alerts.models import AlertRule
-
-    return sorted(set(AlertRule.objects.values_list("category", "metric")))
-
-
-def _is_measured(category, metric) -> bool:
-    from apps.metrics.models import MetricPoint
-
-    return (category, metric) in _rule_metrics() or MetricPoint.objects.filter(
-        category=category, metric=metric).exists()
 
 #: The second chance when the answer was not parseable JSON at all: the model
 #: is told what it got wrong, in its own words.
@@ -308,7 +311,7 @@ def validate_drafts(parsed: dict) -> dict:
             rejected["rule"] = str(err.data.get("error", "invalid rule draft"))
         elif not math.isfinite(values["threshold"]):
             rejected["rule"] = "threshold must be a number."
-        elif not _is_measured(values["category"], values["metric"]):
+        elif (values["category"], values["metric"]) not in RULE_METRICS:
             # It would be a valid rule that never fires.
             rejected["rule"] = f"Vigil does not measure {values['category']} {values['metric']}."
         analysis["alert_rule"] = None if rejected["rule"] else values
