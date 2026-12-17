@@ -8,7 +8,8 @@ waits for a human, as everywhere else.
 import logging
 from datetime import timedelta
 
-from django.db.models import Q
+from django.db.models import F, Q, Window
+from django.db.models.functions import RowNumber
 from django.http import QueryDict
 from django.utils import timezone
 
@@ -142,10 +143,9 @@ def _read_and_tell(review, at):
     qs = qs.filter(received_at__lte=at - SETTLE,
                    received_at__gt=review.read_to or at - FIRST_WINDOW)
     total = qs.count()
-    entries = list(qs.select_related("host").order_by("-ts", "-id")[:review.max_lines])
+    entries = _share(qs, review.max_lines)
     if not entries:
         return None
-    entries.reverse()
     answer = _ask(review, entries)
     unread = answer.pop("unread")
     run = LogAnalysis.objects.create(
@@ -157,6 +157,24 @@ def _read_and_tell(review, at):
     old = list(review.runs.order_by("-created_at").values_list("pk", flat=True)[KEEP_RUNS:])
     LogAnalysis.objects.filter(pk__in=old).delete()
     return run
+
+
+def _share(qs, limit) -> list:
+    """At most *limit* lines, and no more than the model will be asked about,
+    oldest first. The hosts take turns, each with its newest line, so a host that
+    floods its log cannot crowd the others out of the run."""
+    turns = qs.select_related("host").annotate(turn=Window(
+        RowNumber(), partition_by=F("host_id"),
+        order_by=[F("received_at").desc(), F("ts").desc(), F("id").desc()],
+    )).order_by("turn", "-received_at", "-id")[:limit]
+    # A part is rarely packed full, so not all of its room is counted on.
+    room, kept = ai.MAX_CHARS * MAX_PARTS * 0.8, []
+    for entry in turns:
+        room -= len(ai._prompt_line(entry)) + 9
+        if kept and room < 0:
+            break
+        kept.append(entry)
+    return sorted(kept, key=lambda entry: (entry.ts, entry.id))
 
 
 def _ask(review, entries) -> dict:
@@ -200,52 +218,59 @@ def _title(finding) -> str:
 
 
 def _tell(review, run, entries, at) -> None:
-    """One alert for the run's findings at or above the bar. When all of them
-    already paged within the window, the open alert is brought up to date."""
+    """One alert for the run's findings at or above the bar. A finding that paged
+    within the window, where that alert is still open, pages again only when it
+    has got worse. The earlier alert is left as it is: it may be another site's."""
     hosts = {str(entry.pk): entry.host for entry in entries if entry.host_id}
     meeting = []
     for finding in run.result["analysis"]["findings"]:
-        if _RANK[finding["severity"]] >= _BAR[review.min_finding_severity]:
+        rank = _RANK[finding["severity"]]
+        if rank >= _BAR[review.min_finding_severity]:
             cited = {h.pk: h for ref in finding["evidence"] if (h := hosts.get(ref))}
-            meeting.append((finding, list(cited.values()),
-                            [_title(finding), *sorted(str(pk) for pk in cited)]))
+            key = [_title(finding), *sorted(str(pk) for pk in cited)]
+            meeting.append((finding, list(cited.values()), key, rank))
     if not meeting:
         return
 
-    said = {}   # what earlier runs paged for, where that alert is still open
-    for earlier in review.runs.filter(created_at__gte=at - REPEAT_WINDOW * 2).exclude(pk=run.pk):
-        for key in earlier.result.get("alerted", []):
-            said.setdefault(tuple(key), earlier.result.get("alert_id"))
-    still = {str(a.pk): a for a in Alert.objects.filter(
-        pk__in=set(filter(None, said.values())), state__in=_OPEN,
-        fired_at__gte=at - REPEAT_WINDOW)}
-    fresh = [m for m in meeting if said.get(tuple(m[2])) not in still]
-    finding, cited, key = (fresh or meeting)[0]
+    earlier = [(tuple(key), rank, past.result["alert_id"])
+               for past in review.runs.filter(created_at__gte=at - REPEAT_WINDOW * 2)
+               .exclude(pk=run.pk)
+               for key, rank in past.result.get("alerted", [])]
+    still = {str(pk) for pk in Alert.objects.filter(
+        pk__in={alert_id for _key, _rank, alert_id in earlier}, state__in=_OPEN,
+        fired_at__gte=at - REPEAT_WINDOW).values_list("pk", flat=True)}
+
+    def paged(key, rank):
+        return next((alert_id for k, r, alert_id in earlier
+                     if k == tuple(key) and r >= rank and alert_id in still), None)
+
+    fresh = [m for m in meeting if not paged(m[2], m[3])]
+    if not fresh:
+        run.result["alert_id"] = paged(meeting[0][2], meeting[0][3])
+        run.save(update_fields=["result"])
+        return
+    finding, cited, _key, _rank = fresh[0]
     host = cited[0] if cited else next((e.host for e in reversed(entries) if e.host_id), None)
     if host is None:
         return
-    message, severity = _message(review, finding, cited, host, len(fresh or meeting))
-    if fresh:
-        alert = Alert.objects.create(
-            host=host, severity=severity, message=message, source_key=f"logreview:{review.pk}")
-    else:
-        alert = still[said[tuple(key)]]
-        Alert.objects.filter(pk=alert.pk).update(message=message, severity=severity)
-    run.result.update(alert_id=str(alert.pk), alerted=[m[2] for m in fresh])
+    one_site = len({scoping.site_id_of(h) for h in {h.pk: h for h in hosts.values()}.values()}) == 1
+    alert = Alert.objects.create(
+        host=host, severity=_ALERT_SEVERITY[finding["severity"]],
+        message=_message(review, finding, len(fresh), one_site),
+        source_key=f"logreview:{review.pk}")
+    run.result.update(alert_id=str(alert.pk), alerted=[[m[2], m[3]] for m in fresh])
     run.save(update_fields=["result"])
-    if fresh:
-        dispatch_alert_notification(alert, "firing")
-        hooks.emit("log_review_finding", alert=alert, review=review)
+    dispatch_alert_notification(alert, "firing")
+    hooks.emit("log_review_finding", alert=alert, review=review)
 
 
-def _message(review, finding, cited, host, count) -> tuple[str, str]:
-    """An alert is read by everyone who may see its host. So it quotes a finding
-    only when every line behind it is from that host's own site."""
-    own = {scoping.site_id_of(h) for h in cited} == {scoping.site_id_of(host)}
-    title = " ".join(finding["title"].split())[:300] if own else "a problem was found"
-    more = f" (and {count - 1} more)" if count > 1 else ""
-    return (f"AI log review \"{review.name}\": {title}{more}. Open Logs, Reviews to read it.",
-            _ALERT_SEVERITY[finding["severity"]])
+def _message(review, finding, count, one_site) -> str:
+    """An alert is read by everyone who may see its host. The model's own words
+    are quoted only when every line it was given came from one site: whatever a
+    finding cites, its title could repeat something from any of them."""
+    title = " ".join(finding["title"].split())[:300] if one_site else "a problem was found"
+    more = f" (and {count - 1} more)" if count > 1 and one_site else ""
+    return f"AI log review \"{review.name}\": {title}{more}. Open Logs, Reviews to read it."
 
 
 def _failure_alerts(review):

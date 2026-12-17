@@ -91,7 +91,7 @@ function _reviewRunText(result) {
   const read = result.lines_read || 0;
   return (found ? tn('{n} finding', '{n} findings', found, { n: found }) : t('Nothing found'))
     + ' · ' + tn('{n} line read', '{n} lines read', read, { n: read })
-    + (result.skipped_lines ? ' · ' + tn('{n} older line left out', '{n} older lines left out',
+    + (result.skipped_lines ? ' · ' + tn('{n} line left out', '{n} lines left out',
       result.skipped_lines, { n: result.skipped_lines }) : '');
 }
 

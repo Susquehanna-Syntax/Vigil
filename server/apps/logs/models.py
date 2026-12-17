@@ -363,7 +363,7 @@ class LogReview(models.Model):
     cron_dow = models.CharField(max_length=64, default="*")
     min_finding_severity = models.CharField(max_length=10, choices=Severity.choices,
                                             default=Severity.MEDIUM)
-    #: The most lines one run reads. The newest win, and the run says how many
+    #: The most lines one run reads, shared between the hosts; it says how many
     #: it left out.
     max_lines = models.PositiveIntegerField(
         default=2000, validators=[MinValueValidator(1), MaxValueValidator(10000)])

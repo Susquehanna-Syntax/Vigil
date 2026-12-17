@@ -161,7 +161,18 @@ class LinesReadTests(ReviewCase):
             self.line("x" * 200, ts=self.at - timedelta(minutes=10 - n))
         with mock.patch.object(ai, "MAX_CHARS", 100), mock.patch.object(reviews, "MAX_PARTS", 2):
             run = self.run_it(self.review())
-        self.assertEqual((run.result["lines_read"], run.result["skipped_lines"]), (2, 4))
+        self.assertEqual(len(self.model.prompts), 1)
+        self.assertEqual((run.result["lines_read"], run.result["skipped_lines"]), (1, 5))
+
+    def test_a_host_that_floods_its_log_does_not_crowd_out_another(self):
+        quiet = self.make_host("quiet-1")
+        self.line("the one that matters", host=quiet, ts=self.at - timedelta(hours=1),
+                  arrived=timedelta(hours=-1))
+        for n in range(30):
+            self.line(f"noise-{n}", ts=self.at + timedelta(days=1))
+        run = self.run_it(self.review(max_lines=5))
+        self.assertIn("the one that matters", self.model.prompts[0])
+        self.assertEqual((run.result["lines_read"], run.result["skipped_lines"]), (5, 26))
 
     def test_the_scope_and_focus_are_used_and_vigils_own_log_never_is(self):
         other = self.make_host("db-1")
@@ -233,6 +244,21 @@ class AlertTests(ReviewCase):
         self.assertIn("New", Alert.objects.order_by("-fired_at").first().message)
         self.assertEqual(self.again(review, 25, finding()), 1)
 
+    def test_a_finding_that_got_worse_pages_again_and_one_that_eased_does_not(self):
+        review = self.review()
+        self.assertEqual(self.again(review, 0, finding("x", "warning")), 1)
+        self.assertEqual(self.again(review, 1, finding("x", "critical")), 1)
+        self.assertEqual(self.again(review, 2, finding("x", "warning")), 0)
+
+    def test_a_repeat_links_to_its_alert_and_leaves_it_alone(self):
+        review = self.review()
+        self.again(review, 0, finding())
+        Alert.objects.update(message="as it was")
+        self.again(review, 1, finding())
+        alert = Alert.objects.get()
+        self.assertEqual(alert.message, "as it was")
+        self.assertEqual({run.result["alert_id"] for run in review.runs.all()}, {str(alert.pk)})
+
     def test_a_resolved_alert_does_not_silence_the_next_one(self):
         review = self.review()
         self.again(review, 0, finding())
@@ -240,16 +266,22 @@ class AlertTests(ReviewCase):
         self.assertEqual(self.again(review, 2, finding()), 1)
 
     @requires_business
-    def test_an_alert_does_not_quote_another_sites_lines(self):
+    def test_the_models_words_stay_out_of_an_alert_when_it_read_several_sites(self):
         from apps_business.sites.models import HostSiteAssignment, Site
         db = self.make_host("db-1")
         for host, name in ((self.host, "east"), (db, "west")):
             HostSiteAssignment.objects.create(
                 host=host, site=Site.objects.create(name=name, slug=name))
         a, b = self.line(), self.line(host=db)
-        self.run_it(self.review(), Model(
-            finding("db-1 leaks to web-1", "error", str(a.pk), str(b.pk))))
-        self.assertNotIn("leaks", Alert.objects.get().message)
+        for cited in ([a, b], [a]):   # citing one site's line proves nothing
+            Alert.objects.all().delete()
+            LogReview.objects.all().delete()
+            self.run_it(self.review(), Model(
+                finding("db-1 leaks", "error", *(str(e.pk) for e in cited)), finding("leaks too")))
+            self.assertNotIn("leaks", Alert.objects.get().message)
+        self.run_it(self.review(name="one", scope={"host": [str(self.host.pk)]}),
+                    Model(finding("web leaks")))
+        self.assertIn("web leaks", Alert.objects.get(message__contains='"one"').message)
 
     def test_three_failures_in_a_row_raise_one_alert_and_a_good_run_clears_it(self):
         self.line("kept for later")
