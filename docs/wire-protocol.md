@@ -249,6 +249,13 @@ answers `{"id", "ok": true, "stream": "sN"}` and then pushes
 `{"stream", "event"}` until `{"op": "cancel", "stream": "sN"}`; at most 8 streams
 per session.
 
+One session serves every permitted browser on its host: the server forwards a
+browser's request id unchanged while it is unambiguous and rewrites colliding
+ones in both directions, so ids on this wire stay unique in flight. Stream
+events reach only the browser that opened the stream; when that browser leaves,
+its streams are cancelled with an id-less `{"op": "cancel", "stream": "sN"}`.
+The session lives 60 s past the last browser's departure, cancelled by a rejoin.
+
 - Reads, allowed by the ticket alone: `list`, `inspect` (container, image,
   volume, network; environment values shown as `•••` everywhere in the reply,
   including the raw `spec`), `images`, `volumes`, `networks` (with `used_by`),

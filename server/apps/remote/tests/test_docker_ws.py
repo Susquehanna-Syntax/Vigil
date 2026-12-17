@@ -1,10 +1,14 @@
-"""dx.2b: the browser's docker socket.
+"""The browser's docker socket: dx.2b, hubbed in dx.2c.
 
 One browser, one host, one live docker session: auth copied from the shell
 socket, a per-op permission check, a server signature on every privileged
-frame, and nothing refused ever reaching the agent.
+frame, and nothing refused ever reaching the agent. The hub on top: several
+browsers sharing one session, ids that stay each browser's own, streams that
+belong to whoever opened them, a grace period before the close, a mutation
+budget per user, and an audit line for every privileged frame.
 """
 
+import json
 from unittest.mock import patch
 
 from django.conf import settings
@@ -44,6 +48,13 @@ def _enroll_totp(user):
 class _DockerSocketCase(TransactionTestCase):
     def setUp(self):
         bus.reset()
+        docker_ws.reset_for_tests()
+        # A grace period measured in minutes cannot be waited out in a test;
+        # every case that ends with the last browser leaving uses the short
+        # timer and still checks the same close frame and reason.
+        grace = patch.object(docker_ws, "GRACE_SECONDS", 0.2)
+        grace.start()
+        self.addCleanup(grace.stop)
         _seed_global_site()   # TransactionTestCase flushes the seeded row.
         self.host = Host.objects.create(
             hostname="dock1", agent_token=HOST_TOKEN, status=Host.Status.ONLINE,
@@ -124,6 +135,30 @@ class BrowserRefusalTests(_DockerSocketCase):
         await conn.settle()
         self.assertEqual(conn.closed_code, 4404)
         self.assertEqual(await _get(RemoteSession.objects.count), 0)
+
+    @requires_business
+    async def test_a_second_browser_out_of_scope_cannot_join_an_existing_session(self):
+        from apps_business.sites.models import HostSiteAssignment, Site, UserSiteRole
+
+        viewer = await _get(lambda: _user("val", Role.VIEWER))
+        browser, agent, session = await self.pair(viewer)
+
+        elsewhere = await _get(lambda: Site.objects.create(name="Elsewhere", slug="elsewhere"))
+        mine = await _get(lambda: Site.objects.create(name="Mine", slug="mine"))
+        await _get(lambda: HostSiteAssignment.objects.create(host=self.host, site=elsewhere))
+        scoped = await _get(lambda: _user("limited", Role.ADMIN))
+        await _get(lambda: UserSiteRole.objects.create(user=scoped, site=mine, role=Role.ADMIN))
+        conn = await self.browser(scoped)
+        await conn.settle()
+        self.assertEqual(conn.closed_code, 4404)
+        self.assertEqual(await _get(lambda: RemoteSession.objects.filter(
+            kind=RemoteSession.Kind.DOCKER).count()), 1)
+
+        # The joiner that was refused changed nothing: the session goes on.
+        await browser.send_json({"id": 1, "op": "list"})
+        self.assertEqual((await agent.receive_json())["id"], 1)
+        await browser.close()
+        await agent.close()
 
     async def test_a_foreign_origin_is_refused(self):
         conn = await self.browser(await _get(lambda: _user("root", Role.ADMIN)),
@@ -334,6 +369,397 @@ class AgentNeverConnectsTests(_DockerSocketCase):
         row = await self.created_session()
         row = await _get(lambda: RemoteSession.objects.get(pk=row.pk))
         self.assertEqual(row.state, RemoteSession.State.EXPIRED)
+
+
+class SharedSessionTests(_DockerSocketCase):
+    async def test_two_browsers_share_one_session_and_answer_only_their_own_ids(self):
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        watcher = await _get(lambda: _user("watch", Role.VIEWER))
+        a, agent, _ = await self.pair(operator)
+        b = await self.browser(watcher)
+        self.assertTrue(await b.answered())
+        self.assertEqual(await _get(RemoteSession.objects.count), 1)
+
+        await a.send_json({"id": 1, "op": "list"})
+        await b.send_json({"id": 1, "op": "list"})
+        first = await agent.receive_json()
+        second = await agent.receive_json()
+        self.assertEqual(first["op"], "list")
+        self.assertEqual(second["op"], "list")
+        self.assertNotEqual(first["id"], second["id"],
+                            "one session must never carry the same id twice")
+
+        await agent.send_json({"id": first["id"], "ok": True,
+                               "data": [{"name": "web-a"}]})
+        self.assertEqual(await a.receive_json(),
+                         {"id": 1, "ok": True, "data": [{"name": "web-a"}]})
+        self.assertIsNone(await b.receive_json(timeout=0.3))
+        await agent.send_json({"id": second["id"], "ok": True,
+                               "data": [{"name": "web-b"}]})
+        self.assertEqual(await b.receive_json(),
+                         {"id": 1, "ok": True, "data": [{"name": "web-b"}]})
+        await b.close()
+        await a.close()
+        await agent.close()
+
+    async def test_a_stream_reaches_only_its_owner_and_leaving_cancels_it(self):
+        owner = await _get(lambda: _user("op", Role.OPERATOR))
+        other = await _get(lambda: _user("watch", Role.VIEWER))
+        a, agent, _ = await self.pair(owner)
+        b = await self.browser(other)
+        self.assertTrue(await b.answered())
+
+        await a.send_json({"id": 1, "op": "events"})
+        self.assertEqual(await agent.receive_json(), {"id": 1, "op": "events"})
+        await agent.send_json({"id": 1, "ok": True, "stream": "s1"})
+        self.assertEqual(await a.receive_json(), {"id": 1, "ok": True, "stream": "s1"})
+        await agent.send_json({"stream": "s1", "event": {"Action": "start"}})
+        self.assertEqual(await a.receive_json(),
+                         {"stream": "s1", "event": {"Action": "start"}})
+        self.assertIsNone(await b.receive_json(timeout=0.3))
+
+        await b.send_json({"id": 1, "op": "cancel", "stream": "s1"})
+        self.assertEqual(await b.receive_json(),
+                         {"id": 1, "ok": False, "error": "unknown stream"})
+        self.assertIsNone(await agent.receive_json(timeout=0.3))
+
+        await a.close()
+        self.assertEqual(await agent.receive_json(), {"op": "cancel", "stream": "s1"})
+        await b.close()
+        await agent.close()
+
+
+class GraceCloseTests(_DockerSocketCase):
+    async def test_the_session_closes_after_the_grace_period_and_not_before(self):
+        admin = await _get(lambda: _user("root", Role.ADMIN))
+        with patch.object(docker_ws, "GRACE_SECONDS", 1.0):
+            browser, agent, session = await self.pair(admin)
+            await browser.close()
+            self.assertIsNone(await agent.receive_json(timeout=0.3))
+            frame = await agent.receive_json(timeout=5)
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame["t"], "close")
+        row = await _get(lambda: RemoteSession.objects.get(pk=session.pk))
+        self.assertEqual(row.state, RemoteSession.State.CLOSED)
+        self.assertEqual(row.close_reason, "browser closed")
+        await agent.close()
+
+    async def test_a_browser_joining_within_the_grace_keeps_the_session(self):
+        one = await _get(lambda: _user("one", Role.VIEWER))
+        two = await _get(lambda: _user("two", Role.VIEWER))
+        with patch.object(docker_ws, "GRACE_SECONDS", 0.8):
+            a, agent, session = await self.pair(one)
+            await a.close()
+            b = await self.browser(two)
+            self.assertTrue(await b.answered())
+            self.assertIsNone(await agent.receive_json(timeout=1.2))
+            self.assertEqual(await _get(RemoteSession.objects.count), 1)
+            row = await _get(lambda: RemoteSession.objects.get(pk=session.pk))
+            self.assertEqual(row.state, RemoteSession.State.OPEN)
+
+            await b.send_json({"id": 1, "op": "list"})
+            self.assertEqual((await agent.receive_json())["id"], 1)
+            await b.close()
+            frame = await agent.receive_json(timeout=5)
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame["t"], "close")
+        row = await _get(lambda: RemoteSession.objects.get(pk=session.pk))
+        self.assertEqual(row.state, RemoteSession.State.CLOSED)
+        await agent.close()
+
+    async def test_the_hard_cap_closes_even_a_busy_session(self):
+        admin = await _get(lambda: _user("root", Role.ADMIN))
+        with patch.object(docker_ws, "MAX_SESSION_SECONDS", 0.4):
+            browser, agent, session = await self.pair(admin)
+            frame = await agent.receive_json(timeout=5)
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame["t"], "close")
+        self.assertEqual(browser.closed_code, 1000)
+        row = await _get(lambda: RemoteSession.objects.get(pk=session.pk))
+        self.assertEqual(row.state, RemoteSession.State.CLOSED)
+        self.assertEqual(row.close_reason, "time limit")
+        await agent.close()
+
+
+class RateLimitTests(_DockerSocketCase):
+    async def test_the_twenty_first_mutation_within_ten_seconds_is_rate_limited(self):
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        browser, agent, _ = await self.pair(operator)
+        for n in range(1, 21):
+            await browser.send_json({"id": n, "op": "restart",
+                                     "args": {"container_name": "web"}})
+        for n in range(1, 21):
+            self.assertEqual((await agent.receive_json())["id"], n)
+
+        await browser.send_json({"id": 21, "op": "restart",
+                                 "args": {"container_name": "web"}})
+        self.assertEqual(await browser.receive_json(),
+                         {"id": 21, "ok": False, "error": "rate limited"})
+        self.assertIsNone(await agent.receive_json(timeout=0.3))
+
+        # Reads are not counted and keep flowing while mutations are throttled.
+        await browser.send_json({"id": 22, "op": "list"})
+        self.assertEqual((await agent.receive_json())["id"], 22)
+        await browser.close()
+        await agent.close()
+
+    async def test_the_budget_is_shared_across_one_users_sockets(self):
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        a, agent, _ = await self.pair(operator)
+        b = await self.browser(operator)
+        self.assertTrue(await b.answered())
+        for n in range(1, 20):
+            await a.send_json({"id": n, "op": "stop", "args": {"container_name": "web"}})
+        await b.send_json({"id": 1, "op": "stop", "args": {"container_name": "web"}})
+        forwarded = [(await agent.receive_json())["id"] for _ in range(20)]
+        self.assertEqual(forwarded, list(range(1, 21)))
+
+        await b.send_json({"id": 2, "op": "stop", "args": {"container_name": "web"}})
+        self.assertEqual(await b.receive_json(),
+                         {"id": 2, "ok": False, "error": "rate limited"})
+        self.assertIsNone(await agent.receive_json(timeout=0.3))
+        await a.close()
+        await b.close()
+        await agent.close()
+
+
+@requires_business
+class DockerAuditTests(_DockerSocketCase):
+    async def _events(self, action):
+        from apps_business.audits.models import AuditEvent
+
+        return await _get(lambda: list(
+            AuditEvent.objects.filter(action=action).order_by("created_at")))
+
+    async def _docker_detail_blob(self) -> str:
+        from apps_business.audits.models import AuditEvent
+
+        return await _get(lambda: json.dumps(list(
+            AuditEvent.objects.filter(action__startswith="remote.docker")
+            .values_list("detail", flat=True))))
+
+    async def test_a_mutation_writes_an_op_row_then_a_result_row(self):
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        browser, agent, session = await self.pair(operator)
+        await browser.send_json({"id": 1, "op": "restart",
+                                 "args": {"container_name": "web"}})
+        self.assertEqual((await agent.receive_json())["id"], 1)
+
+        rows = await self._events("remote.docker_op")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].username, "op")
+        self.assertEqual(rows[0].target, "dock1")
+        self.assertEqual(rows[0].detail["op"], "restart")
+        self.assertEqual(rows[0].detail["args"], {"container_name": "web"})
+        self.assertEqual(rows[0].detail["session"], str(session.id))
+
+        await agent.send_json({"id": 1, "ok": True, "data": {"restarted": True}})
+        self.assertEqual(await browser.receive_json(),
+                         {"id": 1, "ok": True, "data": {"restarted": True}})
+        results = await self._events("remote.docker_op_result")
+        self.assertEqual(len(results), 1)
+        self.assertIs(results[0].detail["ok"], True)
+        self.assertEqual(results[0].detail["op"], "restart")
+
+        await browser.send_json({"id": 2, "op": "stop", "args": {"container_name": "web"}})
+        self.assertEqual((await agent.receive_json())["id"], 2)
+        await agent.send_json({"id": 2, "ok": False, "error": "no such container"})
+        self.assertEqual(await browser.receive_json(),
+                         {"id": 2, "ok": False, "error": "no such container"})
+        results = await self._events("remote.docker_op_result")
+        self.assertEqual(len(results), 2)
+        self.assertIs(results[1].detail["ok"], False)
+        self.assertEqual(results[1].detail["error"], "no such container")
+
+        self.assertEqual(len(await self._events("remote.docker_op_refused")), 0)
+        await browser.close()
+        await agent.close()
+
+    async def test_a_refused_mutation_is_audited_as_refused(self):
+        viewer = await _get(lambda: _user("val", Role.VIEWER))
+        browser, agent, _ = await self.pair(viewer)
+        await browser.send_json({"id": 1, "op": "restart",
+                                 "args": {"container_name": "web"}})
+        self.assertEqual((await browser.receive_json())["error"], "forbidden")
+        rows = await self._events("remote.docker_op_refused")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].username, "val")
+        self.assertEqual(rows[0].target, "dock1")
+        self.assertEqual(rows[0].detail["op"], "restart")
+        self.assertEqual(rows[0].detail["reason"], "forbidden")
+        self.assertEqual(len(await self._events("remote.docker_op")), 0)
+        self.assertEqual(len(await self._events("remote.docker_op_result")), 0)
+        await browser.close()
+        await agent.close()
+
+    async def test_a_rate_limited_mutation_is_audited_as_refused(self):
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        browser, agent, _ = await self.pair(operator)
+        with patch.object(docker_ws, "RATE_LIMIT_MUTATIONS", 1):
+            await browser.send_json({"id": 1, "op": "restart",
+                                     "args": {"container_name": "web"}})
+            self.assertEqual((await agent.receive_json())["id"], 1)
+            await browser.send_json({"id": 2, "op": "restart",
+                                     "args": {"container_name": "web"}})
+            self.assertEqual(await browser.receive_json(),
+                             {"id": 2, "ok": False, "error": "rate limited"})
+        rows = await self._events("remote.docker_op_refused")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].detail["op"], "restart")
+        self.assertEqual(rows[0].detail["reason"], "rate limited")
+        await browser.close()
+        await agent.close()
+
+    async def test_audit_detail_never_carries_the_totp_the_auth_or_env_values(self):
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        browser, agent, _ = await self.pair(operator)
+        await browser.send_json({"id": 1, "op": "recreate",
+                                 "args": {"container_name": "web",
+                                          "env": {"TOP_SECRET": "hunter2"},
+                                          "totp": "123456"}})
+        frame = await agent.receive_json()
+        # The agent still gets the real args: sanitizing is only for the audit.
+        self.assertEqual(frame["args"], {"container_name": "web",
+                                         "env": {"TOP_SECRET": "hunter2"},
+                                         "totp": "123456"})
+        rows = await self._events("remote.docker_op")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].detail["args"], {"container_name": "web"})
+
+        await agent.send_json({"id": 1, "ok": True, "data": {}})
+        self.assertIsNotNone(await browser.receive_json())
+        blob = await self._docker_detail_blob()
+        for needle in ("hunter2", "123456", "totp", "auth", "env", "sig"):
+            self.assertNotIn(needle, blob)
+        await browser.close()
+        await agent.close()
+
+    async def test_a_reveal_is_audited_as_reveal_env_without_the_totp(self):
+        admin = await _get(lambda: _user("root", Role.ADMIN))
+        secret = await _get(lambda: _enroll_totp(admin))
+        code = generate_totp(secret)
+        browser, agent, _ = await self.pair(admin)
+        await browser.send_json({"id": 1, "op": "inspect", "kind": "container",
+                                 "ref": "web", "reveal_env": True, "totp": code})
+        frame = await agent.receive_json()
+        self.assertTrue(frame["reveal_env"])
+        self.assertNotIn("totp", frame)
+
+        rows = await self._events("remote.docker_op")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].username, "root")
+        self.assertEqual(rows[0].detail["op"], "reveal_env")
+        self.assertEqual(rows[0].detail["args"], {"kind": "container", "ref": "web"})
+        blob = await self._docker_detail_blob()
+        for needle in (code, "totp", "auth", "sig"):
+            self.assertNotIn(needle, blob)
+        await browser.close()
+        await agent.close()
+
+
+class AbandonedRequestTests(_DockerSocketCase):
+    async def test_an_answer_after_the_asker_left_is_not_handed_to_another_browser(self):
+        left = await _get(lambda: _user("val", Role.VIEWER))
+        stayed = await _get(lambda: _user("kim", Role.VIEWER))
+        a, agent, _ = await self.pair(left)
+        b = await self.browser(stayed)
+        self.assertTrue(await b.answered())
+
+        await a.send_json({"id": 1, "op": "list"})
+        self.assertEqual((await agent.receive_json())["id"], 1)
+        await a.close()
+
+        # The answer to a's list is still owed, so b's id 1 must not ride the
+        # same number: the reply would land on the wrong socket.
+        await b.send_json({"id": 1, "op": "list"})
+        second = await agent.receive_json()
+        self.assertNotEqual(second["id"], 1)
+
+        await agent.send_json({"id": 1, "ok": True, "data": "for-a"})
+        self.assertIsNone(await b.receive_json(timeout=0.3))
+        await agent.send_json({"id": second["id"], "ok": True, "data": "for-b"})
+        self.assertEqual(await b.receive_json(), {"id": 1, "ok": True, "data": "for-b"})
+        await b.close()
+        await agent.close()
+
+    async def test_a_stream_opened_after_the_asker_left_is_cancelled(self):
+        left = await _get(lambda: _user("val", Role.VIEWER))
+        stayed = await _get(lambda: _user("kim", Role.VIEWER))
+        a, agent, _ = await self.pair(left)
+        b = await self.browser(stayed)
+        self.assertTrue(await b.answered())
+
+        await a.send_json({"id": 1, "op": "events"})
+        self.assertEqual((await agent.receive_json())["id"], 1)
+        await a.close()
+        await agent.send_json({"id": 1, "ok": True, "stream": "s1"})
+        self.assertEqual(await agent.receive_json(), {"op": "cancel", "stream": "s1"})
+        await agent.send_json({"stream": "s1", "event": {"from": "engine"}})
+        self.assertIsNone(await b.receive_json(timeout=0.3))
+        await b.close()
+        await agent.close()
+
+
+@requires_business
+class AbandonedAuditTests(_DockerSocketCase):
+    async def test_a_result_arriving_after_the_requester_left_is_still_written(self):
+        from apps_business.audits.models import AuditEvent
+
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        other = await _get(lambda: _user("kim", Role.VIEWER))
+        a, agent, _ = await self.pair(operator)
+        b = await self.browser(other)
+        self.assertTrue(await b.answered())
+
+        await a.send_json({"id": 1, "op": "restart", "args": {"container_name": "web"}})
+        self.assertEqual((await agent.receive_json())["id"], 1)
+        await a.close()
+        await agent.send_json({"id": 1, "ok": False, "error": "no such container"})
+
+        # Nobody is answered on this path, so the row itself is the signal;
+        # wait for the hub to write it instead of assuming it already did.
+        results: list = []
+        for _ in range(40):
+            results = await _get(lambda: list(
+                AuditEvent.objects.filter(action="remote.docker_op_result")
+                .order_by("created_at")))
+            if results:
+                break
+            await _sleep(0.05)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].username, "op")
+        self.assertEqual(results[0].detail["op"], "restart")
+        self.assertIs(results[0].detail["ok"], False)
+        self.assertEqual(results[0].detail["error"], "no such container")
+        self.assertIsNone(await b.receive_json(timeout=0.3))
+        await b.close()
+        await agent.close()
+
+
+class HeartbeatTests(_DockerSocketCase):
+    async def test_the_beat_sweep_leaves_a_live_docker_session_alone(self):
+        from datetime import timedelta
+
+        from apps.remote import tasks
+
+        viewer = await _get(lambda: _user("val", Role.VIEWER))
+        with patch.object(docker_ws, "SIGNIN_CHECK_SECONDS", 0.2):
+            browser, agent, session = await self.pair(viewer)
+            # The hub beats once a second, on the pop timeout, so the waits
+            # below are comfortably longer than one beat.
+            await _sleep(1.5)     # several heartbeats have gone by
+            stale = now() - timedelta(seconds=400)
+            await _get(lambda: RemoteSession.objects.filter(pk=session.pk).update(
+                opened_at=stale, last_seen=stale))
+            await _sleep(1.5)     # the heartbeat retouches the aged row
+            closed = await _get(lambda: tasks._sweep(
+                now(), tasks.HEARTBEAT_STALE_SECONDS,
+                tasks.ANSWER_GRACE_SECONDS, tasks.HARD_LIMIT_GRACE_SECONDS))
+            self.assertEqual(closed, 0)
+            row = await _get(lambda: RemoteSession.objects.get(pk=session.pk))
+            self.assertEqual(row.state, RemoteSession.State.OPEN)
+        await browser.close()
+        await agent.close()
 
 
 class _UnknownHost:
