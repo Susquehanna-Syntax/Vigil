@@ -18,6 +18,7 @@ forwarded or refused — leaves a line in the audit trail.
 
 import asyncio
 import collections
+import json
 import logging
 import secrets
 import time
@@ -82,6 +83,7 @@ RATE_LIMIT_WINDOW_SECONDS = 10.0
 MAX_UNANSWERED = 64
 MAX_STREAMS_EACH = 8
 MAX_UNREAD = 1000
+MAX_UNREAD_BYTES = 16 * 1024 * 1024
 
 #: Audit args never carry these keys, whatever a client puts under them: the
 #: trail records identity, never authority or secret values.
@@ -145,20 +147,26 @@ async def docker_socket(scope, receive, send, host_id):
         await send({"type": "websocket.accept"})
         tasks = [asyncio.create_task(_browser_reader(hub, browser, receive)),
                  asyncio.create_task(_browser_writer(browser, send)),
-                 asyncio.create_task(_watch_access(hub, browser))]
+                 asyncio.create_task(_watch_access(hub, browser)),
+                 # Its writer may be stuck in a send, so it cannot say this.
+                 asyncio.create_task(browser.stuck.wait())]
         done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             if task.exception() is not None:
                 logger.error("docker socket for session %s broke: %r",
                              hub.session.id, task.exception())
             else:
-                code = task.result() or code
+                result = task.result()
+                code = result if type(result) is int else code
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await hub.leave(browser)
-    await _close_quietly(send, code)
+    try:
+        await asyncio.wait_for(_close_quietly(send, code), 5)
+    except TimeoutError:
+        logger.debug("a docker socket would not take its close")
 
 
 async def _watch_access(hub, browser) -> int:
@@ -263,15 +271,29 @@ class _Browser:
         self.cookie = cookie
         self.over_rate = False
         self.out: asyncio.Queue = asyncio.Queue()
+        self.unread_bytes = 0
+        self.stuck = asyncio.Event()
 
     def put(self, payload) -> None:
         """Queue a frame; one that has stopped reading is let go instead, and
         its page connects again."""
-        if self.out.qsize() >= MAX_UNREAD:
+        if self.stuck.is_set():
+            return
+        text = None if payload is None else json.dumps(payload)
+        size = len(text or "")
+        if self.out.qsize() >= MAX_UNREAD or (
+                self.unread_bytes and self.unread_bytes + size > MAX_UNREAD_BYTES):
             while not self.out.empty():
                 self.out.get_nowait()
-            payload = None
-        self.out.put_nowait(payload)
+            self.stuck.set()
+            return
+        self.unread_bytes += size
+        self.out.put_nowait(text)
+
+    async def next(self) -> str | None:
+        text = await self.out.get()
+        self.unread_bytes -= len(text or "")
+        return text
 
 
 class _Hub:
@@ -289,6 +311,9 @@ class _Hub:
         # id) / (user, op)
         self.pending: dict[int, tuple[_Browser | None, int]] = {}
         self.privileged: dict[int, tuple] = {}
+        # forwarded ids whose answer will open a stream: each holds a place in
+        # its browser's share from the moment it is asked for
+        self.opening: set[int] = set()
         # agent stream id -> the browser that opened it
         self.streams: dict[str, _Browser] = {}
         self.preopen: list[dict] = []
@@ -382,6 +407,8 @@ class _Hub:
         out = dict(frame)
         out["id"] = fwd
         self.pending[fwd] = (browser, requested)
+        if _opens_stream(frame):
+            self.opening.add(fwd)
         if privileged is not None:
             self.privileged[fwd] = privileged
         if self.opened.is_set():
@@ -401,12 +428,14 @@ class _Hub:
             if self.next_id not in self.pending:
                 return self.next_id
 
-    def busy(self, browser, op) -> str | None:
+    def busy(self, browser, frame) -> str | None:
         """Why this browser may not ask for more just now, if it may not."""
-        asked = sum(owner is browser for owner, _ in self.pending.values())
-        if asked >= MAX_UNANSWERED:
+        asked = [fwd for fwd, (owner, _) in self.pending.items() if owner is browser]
+        if len(asked) >= MAX_UNANSWERED:
             return "too many requests at once"
-        if op in STREAMS and sum(o is browser for o in self.streams.values()) >= MAX_STREAMS_EACH:
+        held = (sum(owner is browser for owner in self.streams.values())
+                + sum(fwd in self.opening for fwd in asked))
+        if _opens_stream(frame) and held >= MAX_STREAMS_EACH:
             return f"at most {MAX_STREAMS_EACH} streams at once"
         return None
 
@@ -473,6 +502,7 @@ class _Hub:
         fwd = item.get("id")
         if isinstance(fwd, int) and not isinstance(fwd, bool):
             entry = self.pending.pop(fwd, None)
+            self.opening.discard(fwd)
             if entry is None:
                 logger.debug("session %s dropped a reply to %r", self.session.id, fwd)
                 return
@@ -579,7 +609,7 @@ async def _browser_reader(hub, browser, receive):
         # TOTP is still in the frame, and neither that nor a forged auth goes on.
         frame.pop("auth", None)
         totp = frame.pop("totp", None)
-        if op != "cancel" and (busy := hub.busy(browser, op)):
+        if op != "cancel" and (busy := hub.busy(browser, frame)):
             await _send_json(browser.send, {"id": frame_id, "ok": False, "error": busy})
             continue
         if op in MUTATIONS:
@@ -590,6 +620,11 @@ async def _browser_reader(hub, browser, receive):
             await _process_cancel(hub, browser, frame, frame_id)
         else:
             await hub.forward(browser, frame)
+
+
+def _opens_stream(frame) -> bool:
+    """A log that is followed is a stream too, whatever its op says."""
+    return frame["op"] in STREAMS or (frame["op"] == "logs" and bool(frame.get("follow")))
 
 
 def _audited_op(frame):
@@ -696,11 +731,11 @@ def _may_reveal(browser, host, frame) -> bool:
 async def _browser_writer(browser, send):
     """Everything addressed to this browser, in order; None ends the socket."""
     while True:
-        payload = await browser.out.get()
-        if payload is None:
+        text = await browser.next()
+        if text is None:
             await _close_quietly(send, 1000)
             return
-        await _send_json(send, payload)
+        await send({"type": "websocket.send", "text": text})
 
 
 async def _close_with_reason(send, code: int, reason: str) -> None:

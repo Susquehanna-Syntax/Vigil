@@ -817,13 +817,60 @@ class FairShareTests(_DockerSocketCase):
         await browser.close()
         await agent.close()
 
+    async def test_a_followed_log_and_an_unanswered_stream_hold_a_place(self):
+        viewer = await _get(lambda: _user("val", Role.VIEWER))
+        browser, agent, _ = await self.pair(viewer)
+        follow = {"op": "logs", "ref": "web", "follow": True}
+        with patch.object(docker_ws, "MAX_STREAMS_EACH", 2):
+            for frame_id, frame in enumerate((follow, {"op": "events"}, follow), 1):
+                await browser.send_json({"id": frame_id, **frame})
+            self.assertEqual(await browser.receive_json(),
+                             {"id": 3, "ok": False, "error": "at most 2 streams at once"})
+            await agent.receive_json()
+            await agent.receive_json()
+            await agent.send_json({"id": 1, "ok": False, "error": "no"})  # frees its place
+            await browser.receive_json()
+            await browser.send_json({"id": 4, **follow})
+            self.assertEqual((await agent.receive_json())["id"], 4)
+        await browser.close()
+        await agent.close()
+
     async def test_a_browser_that_stopped_reading_is_let_go(self):
-        browser = docker_ws._Browser(None, None)
+        for limit, value in (("MAX_UNREAD", 3), ("MAX_UNREAD_BYTES", 30)):
+            browser = docker_ws._Browser(None, None)
+            with patch.object(docker_ws, limit, value):
+                for number in range(9):
+                    browser.put({"n": number})
+            self.assertTrue(browser.stuck.is_set())
+            self.assertTrue(browser.out.empty())
+
+    async def test_a_socket_blocked_in_a_send_still_ends(self):
+        import asyncio
+
+        viewer = await _get(lambda: _user("val", Role.VIEWER))
+        cookie = await _get(lambda: self.cookie_for(viewer))
+        connects = [{"type": "websocket.connect"}]
+
+        async def receive():
+            return connects.pop() if connects else await asyncio.Event().wait()
+
+        async def send(event):
+            if event["type"] == "websocket.send":
+                await asyncio.Event().wait()
+
+        scope = {"headers": [(b"cookie", cookie.encode()), (b"origin", b"http://testserver"),
+                             (b"host", b"testserver")], "client": ("127.0.0.1", 1), "scheme": "ws"}
         with patch.object(docker_ws, "MAX_UNREAD", 3):
-            for number in range(4):
+            socket = asyncio.create_task(docker_ws.docker_socket(scope, receive, send, self.host.id))
+            await self.created_session()
+            await _sleep(0.2)
+            (hub,) = docker_ws._STATE.hubs.values()
+            (browser,) = hub.browsers
+            for number in range(9):
                 browser.put({"n": number})
-        self.assertIsNone(browser.out.get_nowait())
-        self.assertTrue(browser.out.empty())
+                await _sleep(0)
+            await asyncio.wait_for(socket, 5)
+        self.assertEqual(hub.browsers, set())
 
     async def test_a_browser_gone_before_it_was_accepted_does_not_hold_the_session(self):
         viewer = await _get(lambda: _user("val", Role.VIEWER))
