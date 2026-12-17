@@ -77,6 +77,40 @@ class FakeEngine:
         yield self.streams.get(path.split("?")[0], FakeResp([], self.hold))
 
 
+class FleetEngine(FakeEngine):
+    """A fake engine that also answers the fleet ``stats`` calls: one
+    non-streaming sample per container, and the running list to round."""
+
+    def __init__(self):
+        super().__init__()
+        self.running = []          # /containers/json rows
+        self.samples = {}          # container id -> sample dict, or exception to raise
+        self.inflight = 0
+        self.max_inflight = 0
+        self._tally = threading.Lock()
+
+    def get(self, path, query=None, **kw):
+        if path == "/containers/json":
+            self.calls.append(("GET", path, query))
+            return list(self.running)
+        if path.endswith("/stats"):
+            self.calls.append(("GET", path, query))
+            container_id = path.split("/")[2]
+            with self._tally:
+                self.inflight += 1
+                self.max_inflight = max(self.max_inflight, self.inflight)
+            try:
+                time.sleep(0.02)    # the interval a one-shot sample costs the engine
+                outcome = self.samples.get(container_id, RuntimeError("no such container"))
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                return dict(outcome)
+            finally:
+                with self._tally:
+                    self.inflight -= 1
+        return super().get(path, query=query, **kw)
+
+
 class FakeWs:
     def __init__(self, frames=()):
         self.sent = []
@@ -348,6 +382,135 @@ class StreamTests(_Live):
 
     def test_tail_above_the_cap_is_refused(self):
         self.assertFalse(self.ask(1, "logs", target="web", tail=docker_live.MAX_TAIL + 1)["ok"])
+
+
+WEB_ID, DB_ID = "a" * 64, "b" * 64
+
+
+def _running(container_id, name):
+    return {"Id": container_id, "Names": ["/" + name], "Image": "nginx:1",
+            "State": "running", "Status": "Up 1 minute", "Created": 1,
+            "Ports": [], "Labels": {}}
+
+
+def _sample(total_usage):
+    return {"cpu_stats": {"cpu_usage": {"total_usage": total_usage},
+                          "system_cpu_usage": 2000, "online_cpus": 2},
+            "precpu_stats": {"cpu_usage": {"total_usage": 0}, "system_cpu_usage": 1000},
+            "memory_stats": {"usage": 500, "limit": 1000, "stats": {"inactive_file": 100}}}
+
+
+class FleetStatsTests(_Live):
+    """dx.3b: ``stats`` with no target covers every running container on one stream."""
+
+    def setUp(self):
+        self.engine = FleetEngine()
+        self.ws = FakeWs()
+        self.config = _config(self.mode, self.allowlist)
+        self.live = docker_live.DockerLive(self.config, {"sid": SID, "kind": "docker"}, self.ws,
+                                           get_verify_key=lambda: RING, engine=self.engine,
+                                           stats_seconds=0.05, poll_seconds=0.02)
+        self.addCleanup(self.live.close)
+        self.addCleanup(self.engine.hold.set)
+
+    def events(self):
+        return [f for f in self.ws.sent if "event" in f]
+
+    def test_no_target_samples_every_running_container_on_one_stream(self):
+        self.engine.running = [_running(WEB_ID, "web"), _running(DB_ID, "db")]
+        self.engine.samples = {WEB_ID: _sample(200), DB_ID: _sample(400)}
+        reply = self.ask(1, "stats")
+        self.assertIn("stream", reply)
+        self.assertTrue(_wait(lambda: len(self.events()) >= 2))
+        rows = {f["event"]["id"]: f["event"] for f in self.events()}
+        self.assertEqual(set(rows), {WEB_ID, DB_ID})
+        self.assertEqual(rows[WEB_ID]["name"], "web")
+        self.assertEqual((rows[WEB_ID]["cpu_percent"], rows[WEB_ID]["mem_usage_bytes"],
+                          rows[WEB_ID]["mem_percent"]), (40.0, 400, 40.0))
+        # The fleet reads one non-streaming sample per container per round and
+        # re-lists each round: no connection per container held open forever.
+        self.assertIn(("GET", "/containers/json", {"all": "0"}), self.engine.calls)
+        for call in self.engine.calls:
+            if call[1].endswith("/stats"):
+                self.assertEqual(call[2], {"stream": "false", "one-shot": "true"})
+                self.assertNotIn("stream", (self.engine.streams or {}))
+
+    def test_cpu_is_the_change_since_the_round_before(self):
+        self.engine.running = [_running(WEB_ID, "web")]
+        first = _sample(200)
+        first["precpu_stats"] = {"cpu_usage": {"total_usage": 0}}   # what one-shot answers
+        self.engine.samples = {WEB_ID: first}
+        self.ask(1, "stats")
+        self.assertTrue(_wait(lambda: self.events()))
+        self.assertNotIn("cpu_percent", self.events()[0]["event"])
+        later = {**first, "cpu_stats": {"cpu_usage": {"total_usage": 700},
+                                        "system_cpu_usage": 4000, "online_cpus": 2}}
+        self.engine.samples = {WEB_ID: later}
+        self.assertTrue(_wait(lambda: any("cpu_percent" in f["event"] for f in self.events())))
+        self.assertEqual(next(f["event"]["cpu_percent"] for f in self.events()
+                              if "cpu_percent" in f["event"]), 50.0)
+
+    def test_a_container_that_vanishes_mid_round_skips_only_itself(self):
+        self.engine.running = [_running(WEB_ID, "web"), _running(DB_ID, "db")]
+        self.engine.samples = {WEB_ID: _sample(200), DB_ID: RuntimeError("removed")}
+        stream = self.ask(1, "stats")["stream"]
+        self.assertTrue(_wait(lambda: any(f["event"]["id"] == WEB_ID for f in self.events())))
+        self.assertEqual([f for f in self.ws.sent if f.get("ok") is False and "stream" in f], [])
+        self.assertIn(stream, self.live._streams)
+        # The stream goes on sampling the container that is still there.
+        self.assertTrue(_wait(lambda: sum(1 for f in self.events()
+                                          if f["event"]["id"] == WEB_ID) > 1))
+
+    def test_a_container_that_starts_after_the_stream_opened_appears(self):
+        self.engine.running = [_running(WEB_ID, "web")]
+        self.engine.samples = {WEB_ID: _sample(200)}
+        self.ask(1, "stats")
+        self.assertTrue(_wait(lambda: self.events()))
+        self.engine.running.append(_running(DB_ID, "db"))
+        self.engine.samples[DB_ID] = _sample(400)
+        self.assertTrue(_wait(lambda: any(f["event"]["id"] == DB_ID for f in self.events())))
+
+    def test_cancel_stops_the_round_frees_the_slot_and_leaves_no_thread(self):
+        self.engine.running = [_running(WEB_ID, "web")]
+        self.engine.samples = {WEB_ID: _sample(200)}
+        stream = self.ask(1, "stats")["stream"]
+        self.assertTrue(_wait(lambda: bool(self.events())))
+        self.assertEqual(self.ask(2, "cancel", stream=stream)["data"], {"cancelled": True})
+        self.assertTrue(_wait(lambda: stream not in self.live._streams))
+        self.assertTrue(_wait(lambda: not any(t.name == f"vigil-docker-{stream}"
+                                              for t in threading.enumerate())))
+        seen = len(self.events())
+        time.sleep(0.2)    # several rounds would have gone by
+        self.assertEqual(len(self.events()), seen)
+
+    def test_it_counts_as_one_stream_for_the_session_limit(self):
+        fleet = self.ask(1, "stats")["stream"]
+        for i in range(docker_live.MAX_STREAMS - 1):
+            self.assertIn("stream", self.ask(i + 2, "events"))
+        self.assertFalse(self.ask(99, "stats")["ok"])
+        self.assertTrue(self.ask(100, "cancel", stream=fleet)["data"]["cancelled"])
+
+    def test_the_round_reads_at_most_four_containers_at_once(self):
+        ids = [f"{n:064x}" for n in range(1, 11)]
+        self.engine.running = [_running(c, f"c{n}") for n, c in enumerate(ids)]
+        self.engine.samples = {c: _sample(200) for c in ids}
+        self.ask(1, "stats")
+        self.assertTrue(_wait(lambda: len({f["event"]["id"] for f in self.events()}) == len(ids)))
+        self.assertLessEqual(self.engine.max_inflight, 4)
+
+    def test_a_target_still_uses_the_single_container_stream(self):
+        self.engine.running = [_running(WEB_ID, "web"), _running(DB_ID, "db")]
+        self.engine.samples = {WEB_ID: _sample(200)}
+        self.engine.streams["/containers/web/stats"] = FakeResp(
+            [json.dumps(_sample(200)).encode() + b"\n"], self.engine.hold)
+        stream = self.ask(1, "stats", target="web")["stream"]
+        self.assertTrue(_wait(lambda: self.events()))
+        event = self.events()[0]["event"]
+        self.assertEqual((stream, event["id"], event["name"], event["cpu_percent"]),
+                         (self.ws.reply(1)["stream"], WEB_ID, "web", 40.0))
+        self.assertNotIn(("GET", "/containers/json", {"all": "0"}), self.engine.calls)
+        self.assertEqual([c for c in self.engine.calls if c[1].endswith("/stats")],
+                         [("GET", "/containers/web/stats", {})])
 
 
 class SessionTests(unittest.TestCase):
