@@ -242,6 +242,7 @@
           <div class="form-group">
             <label class="form-label" for="logs-rule-exclude">{% translate "Drop lines matching, one regex per line" %}</label>
             <textarea class="form-control" id="logs-rule-exclude" rows="3"></textarea>
+            <div class="logs-meta">{% translate "Each is tried on the first 512 characters of a line." %}</div>
             <div class="logs-field-error" data-field-error="exclude_patterns"></div>
           </div>
           <div class="form-group">

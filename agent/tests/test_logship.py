@@ -2,14 +2,17 @@
 
 The safety net blocks the real journald/docker/powershell binaries, so the
 readers are exercised through their pure ``parse``/``build_command`` halves and
-the shipper through injected seams; nothing here runs a system tool.
+the shipper through a fake ``run`` and a fake server; files are real ones in a
+temporary ``/var/log``. Nothing here runs a system tool.
 """
 import json
 import os
+import shutil
 import sys
 import tempfile
+import threading
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # isort: split
 from vigil_agent import features
 from vigil_agent.config import AgentConfig, load_config
-from vigil_agent.logship import shipper
+from vigil_agent.logship import shipper, sources
 from vigil_agent.logship.shipper import BatchTooLarge, RateCap, RuleSet, Shipper
 from vigil_agent.logship.sources import (ContainerLogReader, JournaldReader,
                                          SyslogFileReader, WindowsEventLogReader)
@@ -78,189 +81,251 @@ class ConfigTests(unittest.TestCase):
 
 # ── journald ─────────────────────────────────────────────────────────────────
 
-class JournaldTests(unittest.TestCase):
-    FIXTURE = "\n".join([
-        json.dumps({"__CURSOR": "s=dead;v=1", "PRIORITY": "3", "MESSAGE": "disk failing",
-                    "_SYSTEMD_UNIT": "nginx.service", "__REALTIME_TIMESTAMP": "1790856000000000"}),
-        json.dumps({"__CURSOR": "s=dead;v=2", "PRIORITY": "6", "MESSAGE": ["one", "two"],
-                    "SYSLOG_IDENTIFIER": "cron", "__REALTIME_TIMESTAMP": "1790856001000000"}),
-    ]) + "\n"
+def _journal(*records):
+    return "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n"
 
-    def test_parse_maps_severity_stream_and_cursor(self):
-        entries, cursor = JournaldReader.parse(self.FIXTURE)
-        self.assertEqual(len(entries), 2)
-        self.assertEqual(entries[0]["severity"], 3)
-        self.assertEqual(entries[0]["stream"], "nginx.service")
-        self.assertEqual(entries[0]["source"], "journald")
-        self.assertEqual(entries[0]["message"], "disk failing")
-        self.assertEqual(entries[1]["severity"], 6)
-        self.assertEqual(entries[1]["stream"], "cron")
-        self.assertEqual(entries[1]["message"], "one\ntwo")
-        # __CURSOR of the last record is the resume point.
-        self.assertEqual(cursor, "s=dead;v=2")
-        datetime.fromisoformat(entries[0]["ts"])  # ts is a real ISO-8601 time
+
+class JournaldTests(unittest.TestCase):
+    def test_parse_maps_severity_stream_time_and_cursor(self):
+        entries, cursor = JournaldReader.parse(_journal(
+            {"__CURSOR": "v=1", "PRIORITY": "3", "MESSAGE": "disk failing",
+             "_SYSTEMD_UNIT": "nginx.service", "SYSLOG_IDENTIFIER": "nginx", "__REALTIME_TIMESTAMP": "1790856000000000"},
+            {"__CURSOR": "v=2", "MESSAGE": "job ran", "SYSLOG_IDENTIFIER": "cron"}))
+        self.assertEqual([(e["severity"], e["stream"], e["message"]) for e in entries],
+                         [(3, "nginx.service", "disk failing"), (6, "cron", "job ran")])
+        self.assertEqual(datetime.fromisoformat(entries[0]["ts"]).timestamp(), 1790856000)
+        self.assertEqual(entries[0]["fields"], {"program": "nginx"})
+        self.assertEqual(cursor, "v=2")
+
+    def test_every_form_a_message_takes(self):
+        for value, text in (([0x63, 0x61, 0x66, 0xe9], "caf\ufffd"), (["one", "two"], "one\ntwo"),
+                            (None, ""), ("@alice logged in", "@alice logged in"),
+                            ("a\u2028b", "a\u2028b")):
+            entries, _ = JournaldReader.parse(_journal({"MESSAGE": value}))
+            self.assertEqual([e["message"] for e in entries], [text])
 
     def test_parse_skips_garbage(self):
-        entries, cursor = JournaldReader.parse("not json\n" + json.dumps({"PRIORITY": 1, "MESSAGE": "x"}) + "\n")
+        entries, cursor = JournaldReader.parse("not json\n[1]\n" + _journal({"MESSAGE": "x"}))
         self.assertEqual([e["message"] for e in entries], ["x"])
         self.assertIsNone(cursor)
 
-    def test_build_command(self):
-        initial = JournaldReader.build_command(None, [])
-        self.assertEqual(initial[:3], ["journalctl", "-o", "json"])
-        self.assertIn("--no-pager", initial)
-        self.assertIn("-n", initial)
-        self.assertNotIn("--after-cursor", initial)
-        resume = JournaldReader.build_command("s=1", ["nginx*", "ssh"])
-        i = resume.index("--after-cursor")
-        self.assertEqual(resume[i + 1], "s=1")
-        self.assertNotIn("-n", resume)
-        self.assertEqual(resume.count("--unit"), 2)
+    def test_every_read_is_bounded(self):
+        for cursor in (None, "s=1"):
+            argv = JournaldReader.build_command(cursor)
+            self.assertTrue(any(a.startswith("--lines=") for a in argv))
+            self.assertIn("--all", argv)  # without it a long message is null
+        self.assertIn("--after-cursor=s=1", argv)
 
 
-# ── syslog files ─────────────────────────────────────────────────────────────
+# ── files under /var/log ─────────────────────────────────────────────────────
 
-class SyslogPathTests(unittest.TestCase):
-    def test_refuses_outside_varlog(self):
-        self.assertIsNone(SyslogFileReader.safe_path("/etc/passwd"))
-        self.assertIsNone(SyslogFileReader.safe_path("/var/log"))
-        self.assertIsNone(SyslogFileReader.safe_path("../var/log/x"))
+class VarLogCase(unittest.TestCase):
+    """A real folder standing in for ``/var/log``."""
 
-    def test_refuses_symlink_escape(self):
-        with tempfile.TemporaryDirectory() as d:
-            outside = Path(d) / "secret"
-            outside.write_text("hi")
-            vdir = Path(d) / "varlog"
-            vdir.mkdir()
-            link = vdir / "syslog"
-            try:
-                link.symlink_to(outside)
-            except (OSError, NotImplementedError):
-                self.skipTest("symlinks unavailable here")
-            # A symlink is refused outright, and one that resolves out of /var/log too.
-            self.assertIsNone(SyslogFileReader.safe_path(str(link)))
-
-    def test_accepts_real_varlog_path(self):
-        self.assertEqual(SyslogFileReader.safe_path("/var/log/syslog"), "/var/log/syslog")
-        self.assertEqual(SyslogFileReader.safe_path("/var/log/foo/bar.log"), "/var/log/foo/bar.log")
-
-
-class SyslogReadTests(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp()
-        self.path = Path(self.dir) / "app.log"
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.root = os.path.join(self.dir, "log")
+        os.mkdir(self.root)
+        patcher = patch.object(SyslogFileReader, "ROOT", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.path = os.path.join(self.root, "app.log")
 
-    def tearDown(self):
-        import shutil
-        shutil.rmtree(self.dir, ignore_errors=True)
+    def write(self, text, path=None, mode="w"):
+        with open(path or self.path, mode) as fh:
+            fh.write(text)
 
-    def test_tracks_inode_and_offset(self):
-        self.path.write_text("a\nb\n")
-        lines, state1 = SyslogFileReader.read(str(self.path), None)
+    def read(self, state=None, path=None):
+        lines, after = SyslogFileReader.read(path or self.path, state)
+        return [text for text, _ in lines], after
+
+
+@unittest.skipIf(sys.platform == "win32", "files are read on unix only")
+class SyslogPathTests(VarLogCase):
+    def test_only_files_below_the_root_open(self):
+        self.write("x\n")
+        outside = os.path.join(self.dir, "shadow")
+        self.write("secret\n", outside)
+        os.symlink(outside, os.path.join(self.root, "link"))
+        os.symlink(self.dir, os.path.join(self.root, "folder"))
+        os.mkfifo(os.path.join(self.root, "pipe"))
+        for path in (outside, self.root, "app.log", f"{self.root}/../shadow", f"{self.root}/link",
+                     f"{self.root}/folder/shadow", f"{self.root}/pipe", f"{self.root}/gone", None):
+            self.assertIsNone(SyslogFileReader.open(path), path)
+        with SyslogFileReader.open(self.path) as fh:
+            self.assertEqual(fh.read(), b"x\n")
+
+    def test_the_root_may_itself_be_a_link(self):
+        """On a Mac /var is one."""
+        self.write("x\n")
+        link = os.path.join(self.dir, "var")
+        os.symlink(self.root, link)
+        with patch.object(SyslogFileReader, "ROOT", link):
+            self.assertEqual(self.read(path=f"{link}/app.log")[0], ["x"])
+
+    def test_a_file_swapped_for_a_link_after_the_check_is_not_read(self):
+        folder = os.path.join(self.root, "db")
+        os.mkdir(folder)
+        self.write("ok\n", f"{folder}/shadow")
+        self.write("secret\n", os.path.join(self.dir, "shadow"))
+        real_open = os.open
+
+        def swap(path, flags, *a, **kw):
+            os.rename(folder, folder + ".moved")
+            os.symlink(self.dir, folder)
+            return real_open(path, flags, *a, **kw)
+
+        with patch.object(sources.os, "open", swap):
+            self.assertIsNone(SyslogFileReader.open(f"{folder}/shadow"))
+
+    def test_files_named_by_a_rule_match_as_the_server_matches(self):
+        os.mkdir(os.path.join(self.root, "nginx"))
+        for name in ("syslog", "nginx/access.log", "nginx/access.log.1", "nginx/access.log.2.gz",
+                     "cron-20261201", "app.log"):
+            self.write("", os.path.join(self.root, name))
+        def found(patterns, defaults=False):
+            return [os.path.relpath(p, self.root) for p in SyslogFileReader.files(patterns, defaults)]
+        self.assertEqual(found([f"{self.root}/*"]), ["app.log", "syslog", "nginx/access.log"])
+        self.assertEqual(found(["*/nginx/*"]), ["nginx/access.log"])
+        self.assertEqual(found(["access.log"]), [])  # the server would refuse it too
+        self.assertEqual(found([], defaults=True), ["syslog"])
+
+
+@unittest.skipIf(sys.platform == "win32", "files are read on unix only")
+class SyslogReadTests(VarLogCase):
+    def test_only_new_complete_lines(self):
+        self.write("a\r\nb\npart")
+        lines, state = self.read()
         self.assertEqual(lines, ["a", "b"])
-        with self.path.open("a") as fh:
-            fh.write("c\n")
-        lines, state2 = SyslogFileReader.read(str(self.path), state1)
-        self.assertEqual(lines, ["c"])
-        self.assertNotEqual(state1, state2)
+        self.write("ial\nc\n", mode="a")
+        lines, state = self.read(state)
+        self.assertEqual(lines, ["partial", "c"])
+        self.assertEqual(self.read(state)[0], [])
 
-    def test_partial_line_is_not_shipped_until_complete(self):
-        self.path.write_text("full\npart")
-        lines, state = SyslogFileReader.read(str(self.path), None)
-        self.assertEqual(lines, ["full"])          # the incomplete tail waits
-        with self.path.open("a") as fh:            # append the rest (same inode)
-            fh.write("ial\n")
-        lines2, _ = SyslogFileReader.read(str(self.path), state)
-        self.assertEqual(lines2, ["partial"])      # the completed line ships once
+    def test_the_state_after_each_line_resumes_there(self):
+        self.write("a\nb\nc\n")
+        lines, _ = SyslogFileReader.read(self.path, None)
+        self.assertEqual(self.read(lines[0][1])[0], ["b", "c"])
 
-    def test_rotation_restarts_from_new_inode(self):
-        self.path.write_text("old1\nold2\n")
-        _, state1 = SyslogFileReader.read(str(self.path), None)
-        # Rotate: remove and recreate, so the inode changes.
-        self.path.unlink()
-        self.path.write_text("new1\n")
-        lines, state2 = SyslogFileReader.read(str(self.path), state1)
-        self.assertEqual(lines, ["new1"])
-        self.assertNotEqual(state1.split(":")[0], state2.split(":")[0])
+    def test_rotation_finishes_the_old_file_first(self):
+        self.write("one\n")
+        _, state = self.read()
+        self.write("two\n", mode="a")
+        os.rename(self.path, self.path + ".1")
+        self.write("three\n")
+        lines, state = self.read(state)
+        self.assertEqual(lines, ["two"])
+        self.assertEqual(self.read(state)[0], ["three"])
+
+    def test_a_file_cut_short_in_place_starts_over(self):
+        self.write("a long first line\n")
+        _, state = self.read()
+        self.write("new\n")
+        self.assertEqual(self.read(state)[0], ["new"])
+
+    def test_the_first_read_of_a_big_file_takes_its_end(self):
+        self.write("".join(f"line {i}\n" for i in range(100)))
+        with patch.object(SyslogFileReader, "INITIAL_BYTES", 30):
+            self.assertEqual(self.read()[0], ["line 97", "line 98", "line 99"])
+
+    def test_one_read_is_bounded_and_the_next_goes_on(self):
+        self.write("aaaa\nbbbb\nx" + "y" * 40 + "\nend\n")
+        seen, state = [], None
+        with patch.object(SyslogFileReader, "PASS_BYTES", 12):
+            for _ in range(8):
+                lines, state = self.read(state)
+                seen += lines
+        self.assertEqual("".join(seen), "aaaabbbbx" + "y" * 40 + "end")
+
+    def test_a_file_that_is_not_text_is_passed_over(self):
+        with open(self.path, "wb") as fh:
+            fh.write(b"\0\1binary\n")
+        lines, state = self.read()
+        self.assertEqual(lines, [])
+        self.write("text\n", mode="a")
+        self.assertEqual(self.read(state)[0], ["text"])
 
     def test_parse_line(self):
-        e = SyslogFileReader.parse("/var/log/syslog", "plain text line")
-        self.assertEqual(e["source"], "syslog")
-        self.assertEqual(e["stream"], "/var/log/syslog")
-        self.assertEqual(e["severity"], 6)
-        self.assertEqual(e["message"], "plain text line")
-
-    def test_parse_priority_header(self):
-        e = SyslogFileReader.parse("/var/log/syslog", "<3>kernel: failing")
-        self.assertEqual(e["severity"], 3)
-        self.assertEqual(e["message"], "kernel: failing")
+        now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        entry = SyslogFileReader.parse("/var/log/x", "<3>kernel: failing", now)
+        self.assertEqual((entry["severity"], entry["message"], entry["ts"], entry["stream"]),
+                         (3, "kernel: failing", None, "/var/log/x"))
+        iso = "2026-01-01T10:00:00.123456+02:00"
+        self.assertEqual(SyslogFileReader.parse("f", iso + " h app: x", now)["ts"], iso)
+        for line, year in (("Dec 31 23:00:00 h app: x", 2025), ("Jan  1 08:00:00 h app: x", 2026)):
+            self.assertEqual(datetime.fromisoformat(
+                SyslogFileReader.parse("f", line, now)["ts"]).year, year)
+        for line in ("Feb 31 10:00:00 h", "Foo 1 10:00:00 h", "no time"):
+            self.assertIsNone(SyslogFileReader.parse("f", line, now)["ts"])
 
 
 # ── Windows Event Log ────────────────────────────────────────────────────────
 
 class WindowsEventLogTests(unittest.TestCase):
-    FIXTURE = json.dumps([
-        {"Id": 1001, "Level": 2, "Provider": "Microsoft-Windows-Kernel-Power",
-         "TimeCreated": "2026-10-01T12:00:00.000Z", "Message": "the system rebooted",
-         "RecordId": 5001},
-        {"Id": 4624, "LevelDisplayName": "Information", "Provider": "Security",
-         "TimeCreated": "2026-10-01T12:00:05.000Z", "Message": "an account signed in",
-         "RecordId": 5002},
-    ])
-
     def test_channels_gate_security(self):
-        base = WindowsEventLogReader.channels(False)
-        self.assertIn("Application", base)
-        self.assertIn("System", base)
-        self.assertNotIn("Security", base)
+        self.assertEqual(WindowsEventLogReader.channels(False), ["Application", "System"])
         self.assertIn("Security", WindowsEventLogReader.channels(True))
 
-    def test_parse_maps_level_to_severity(self):
-        entries, floor = WindowsEventLogReader.parse("System", self.FIXTURE)
-        self.assertEqual(len(entries), 2)
-        self.assertEqual(entries[0]["source"], "eventlog")
-        self.assertEqual(entries[0]["stream"], "System")
-        self.assertEqual(entries[0]["severity"], 3)  # Level 2 (Error) -> syslog 3
-        self.assertEqual(entries[1]["severity"], 6)  # Information -> 6
-        self.assertEqual(entries[0]["fields"]["id"], 1001)
-        self.assertEqual(floor, 5002)
+    def test_parse(self):
+        event = {"Id": 41, "Level": 2, "Provider": "Kernel-Power", "Message": "rebooted",
+                 "TimeCreated": "2026-10-01T12:00:00.0000000Z", "RecordId": 5001}
+        entries, floor = WindowsEventLogReader.parse(
+            "System", json.dumps([event, {**event, "Level": 0, "RecordId": 5002, "Message": None}]))
+        self.assertEqual([(e["severity"], e["message"]) for e in entries], [(3, "rebooted"), (6, "")])
+        self.assertEqual(entries[0]["fields"], {"id": 41, "provider": "Kernel-Power"})
+        self.assertEqual(floor, "5002")
+        self.assertEqual(WindowsEventLogReader.parse("System", json.dumps(event))[1], "5001")
+        for nothing in ("", "[]", "oops"):
+            self.assertEqual(WindowsEventLogReader.parse("System", nothing), ([], None))
 
-    def test_map_level(self):
-        self.assertEqual(WindowsEventLogReader.map_level(1), 2)      # Critical
-        self.assertEqual(WindowsEventLogReader.map_level("Warning"), 4)
-        self.assertEqual(WindowsEventLogReader.map_level("nonsense"), 6)
-
-    def test_build_command_validates_channel(self):
-        cmd = WindowsEventLogReader.build_command("System", 5002)
-        self.assertEqual(cmd[:4], ["powershell", "-NoProfile", "-NonInteractive", "-Command"])
-        self.assertIn("System", cmd)
-        self.assertIn("5002", cmd)
-        with self.assertRaises(ValueError):
-            WindowsEventLogReader.build_command("System; rm -rf /", 0)
+    def test_the_script_holds_its_values(self):
+        """-Command passes no arguments on, so they must be in the script."""
+        argv = WindowsEventLogReader.build_command("System", "5002")
+        self.assertEqual(len(argv), 5)
+        self.assertIn("-LogName 'System'", argv[-1])
+        self.assertIn("[int64]5002", argv[-1])
+        self.assertIn("[int64]0;", WindowsEventLogReader.build_command("System", "1;evil")[-1])
+        for channel in ("System; rm", "Setup", "'"):
+            with self.assertRaises(ValueError):
+                WindowsEventLogReader.build_command(channel, 0)
 
 
 # ── container logs ───────────────────────────────────────────────────────────
 
 class ContainerReaderTests(unittest.TestCase):
-    FIXTURE = (
-        "2026-10-01T12:00:00.000000000Z hello\n"
-        "2026-10-01T12:00:01.500000000Z world\n"
-    )
+    ONE, TWO, THREE = (f"2026-10-01T12:00:0{i}.000000000Z" for i in (1, 2, 3))
 
-    def test_parse_timestamped_lines(self):
-        entries = ContainerLogReader.parse("api", self.FIXTURE)
-        self.assertEqual(len(entries), 2)
-        self.assertEqual(entries[0]["source"], "container")
-        self.assertEqual(entries[0]["stream"], "api")
-        self.assertEqual(entries[0]["message"], "hello")
-        self.assertEqual(entries[0]["ts"], "2026-10-01T12:00:00.000000000Z")
+    def test_parse_orders_both_outputs_and_skips_what_was_read(self):
+        text = f"{self.ONE} out\r\n{self.THREE} last\n{self.TWO} err\nError response from daemon\n"
+        entries, last = ContainerLogReader.parse("api", text, None)
+        self.assertEqual([e["message"] for e in entries], ["out", "err", "last"])
+        self.assertEqual((entries[0]["ts"], entries[0]["stream"], last), (self.ONE, "api", self.THREE))
+        # --since includes its own moment
+        self.assertEqual([e["message"] for e in ContainerLogReader.parse("api", text, self.TWO)[0]], ["last"])
 
-    def test_build_command(self):
-        cmd = ContainerLogReader.build_command("api", "2026-10-01T12:00:00Z")
-        self.assertEqual(cmd[:3], ["docker", "logs", "--timestamps"])
-        self.assertIn("--since", cmd)
-        self.assertEqual(cmd[-1], "api")
-        self.assertNotIn("--since", ContainerLogReader.build_command("api", None))
+    def test_every_read_is_bounded(self):
+        self.assertIn("--tail", ContainerLogReader.build_command("api", None))
+        argv = ContainerLogReader.build_command("api", self.ONE)
+        self.assertIn("--tail", argv)
+        self.assertEqual(argv[argv.index("--since") + 1], self.ONE)
+        self.assertEqual(argv[-1], "api")
+
+    def test_list(self):
+        self.assertEqual(ContainerLogReader.parse_list("web\tUp 3 hours\nold,x/y\tExited (1) 2 days ago\n"),
+                         (["web"], ["old"]))
+
+
+class RunTests(unittest.TestCase):
+    def test_bad_bytes_and_both_outputs(self):
+        code = "import sys;sys.stdout.buffer.write(b'caf\\xe9');sys.stdout.flush();sys.stderr.write('err')"
+        self.assertEqual(sources.run([sys.executable, "-c", code], 20), "caf\ufffd")
+        self.assertIn("err", sources.run([sys.executable, "-c", code], 20, merge_stderr=True))
+
+    def test_refused_missing_and_slow_are_told_apart(self):
+        self.assertIsNone(sources.run([sys.executable, "-c", "raise SystemExit(1)"], 20))
+        self.assertEqual(sources.run(["no-such-program-here"], 1), "")
+        self.assertEqual(sources.run([sys.executable, "-c", "import time;time.sleep(9)"], 0.2), "")
 
 
 # ── rule matching + rate cap + batching ──────────────────────────────────────
@@ -307,49 +372,46 @@ class RuleSetTests(unittest.TestCase):
         rs = self._rules([{"sources": [], "streams": [], "min_severity": 7, "exclude_patterns": ["[unclosed"]}])
         self.assertTrue(rs.ships("journald", "x", 7, "anything"))  # the broken pattern just isn't applied
 
-    def test_exclude_only_reads_first_4096_chars(self):
+    def test_an_exclude_sees_the_start_of_a_line(self):
         rs = self._rules([{"sources": [], "streams": [], "min_severity": 7, "exclude_patterns": ["needle"]}])
-        long = "x" * 4090 + "needle"      # needle is within the first 4096
-        self.assertFalse(rs.ships("journald", "x", 7, long))
-        far = "x" * 4096 + "needle"        # needle is past the window
-        self.assertTrue(rs.ships("journald", "x", 7, far))
+        self.assertFalse(rs.ships("journald", "x", 7, "x" * (shipper.EXCLUDE_WINDOW - 6) + "needle"))
+        self.assertTrue(rs.ships("journald", "x", 7, "x" * shipper.EXCLUDE_WINDOW + "needle"))
 
-    def test_max_lines_per_minute(self):
-        self.assertEqual(self._rules([{"sources": [], "streams": [], "min_severity": 7,
-                                       "exclude_patterns": []}], mlpm=42).max_lines_per_minute, 42)
+    def test_a_slow_exclude_sees_less_each_time(self):
+        rs = self._rules([{"sources": [], "streams": [], "min_severity": 7, "exclude_patterns": ["a"]}])
+        with patch.object(shipper, "SLOW_MATCH", -1):
+            for _ in range(9):
+                rs.ships("journald", "x", 7, "b")
+        self.assertEqual(rs.rules[0]["excludes"][0][1], shipper.EXCLUDE_WINDOW_MIN)
+        self.assertFalse(rs.ships("journald", "x", 7, "a"))
+
+    def test_a_payload_of_the_wrong_shape_ships_nothing_or_falls_back(self):
+        for payload in (None, [], {"rules": "x"}, {"rules": [3]}):
+            self.assertFalse(RuleSet(payload).ships("journald", "x", 0, "m"))
+        self.assertEqual(RuleSet({"max_lines_per_minute": "x"}).max_lines_per_minute, 600)
 
 
 class RateCapTests(unittest.TestCase):
-    def test_caps_within_a_minute_and_counts_drops(self):
+    def test_caps_within_a_minute(self):
         cap = RateCap(10)
-        self.assertEqual(cap.allow(7, now=0.0), 7)
-        self.assertEqual(cap.allow(7, now=30.0), 3)   # only 3 left in this minute
-        self.assertEqual(cap.allow(1, now=30.0), 0)   # exhausted
-        self.assertEqual(cap.allow(10, now=61.0), 10)  # new minute window
-
-    def test_zero_cap_ships_nothing(self):
-        self.assertEqual(RateCap(0).allow(5, now=0.0), 0)
+        self.assertEqual([cap.allow(7, 0.0), cap.allow(7, 30.0), cap.allow(1, 30.0), cap.allow(10, 61.0)],
+                         [7, 3, 0, 10])
+        self.assertEqual(RateCap(0).allow(5, 0.0), 0)
 
 
 class BatchTests(unittest.TestCase):
-    def test_respects_entry_count_cap(self):
-        entries = [_entry(message=str(i)) for i in range(5000)]
-        batches = shipper.batch(entries, max_entries=2000, max_bytes=10 * 1024 * 1024)
-        self.assertEqual([len(b) for b in batches], [2000, 2000, 1000])
+    def test_respects_both_limits_as_sent(self):
+        entries = [_entry(message=f"é{i} " + "x" * 1000) for i in range(50)]
+        self.assertEqual([len(b) for b in shipper.batch(entries, max_entries=20)], [20, 20, 10])
+        groups = shipper.batch(entries, max_bytes=20_000)
+        self.assertGreater(len(groups), 1)
+        self.assertEqual([e for g in groups for e in g], entries)
+        for group in groups:
+            self.assertLessEqual(len(json.dumps(group)), 20_000)
 
-    def test_respects_byte_cap(self):
-        big = "x" * 1024
-        entries = [_entry(message=big) for _ in range(50)]
-        budget = 20 * 1024  # ~20 KiB
-        batches = shipper.batch(entries, max_entries=2000, max_bytes=budget)
-        self.assertGreater(len(batches), 1)
-        for b in batches:
-            self.assertLessEqual(len(json.dumps(b, separators=(",", ":")).encode()), budget)
-
-    def test_oversized_single_entry_is_its_own_batch(self):
-        huge = _entry(message="x" * (30 * 1024))
-        batches = shipper.batch([huge, _entry()], max_entries=2000, max_bytes=20 * 1024)
-        self.assertEqual(batches[0], [huge])  # never merged, never dropped by the batcher
+    def test_an_oversized_entry_stands_alone(self):
+        huge = _entry(message="x" * 30_000)
+        self.assertEqual([len(b) for b in shipper.batch([_entry(), huge, _entry()], max_bytes=20_000)], [1, 1, 1])
 
 
 # ── cursor store ─────────────────────────────────────────────────────────────
@@ -361,7 +423,6 @@ class CursorStoreTests(unittest.TestCase):
         self.store = CursorStore(self.path)
 
     def tearDown(self):
-        import shutil
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_round_trip(self):
@@ -395,127 +456,284 @@ class CursorStoreTests(unittest.TestCase):
         self.assertEqual(os.replace, real_replace)
 
 
-# ── shipper: cursors, backoff, bounded buffer ────────────────────────────────
+# ── the shipper ──────────────────────────────────────────────────────────────
 
-class _FakeStore:
-    def __init__(self):
-        self.saved = []
+ALL = {"sources": [], "streams": [], "min_severity": 7, "exclude_patterns": []}
+
+
+class _Store:
+    def __init__(self, cursors=None):
+        self.saved = [dict(cursors or {})]
 
     def load(self):
-        return {}
+        return dict(self.saved[-1])
 
     def save(self, cursors):
         self.saved.append(dict(cursors))
 
 
-class ShipperLearnTests(unittest.TestCase):
-    def _shipper(self):
-        cfg = AgentConfig(server_url="https://v", agent_token="t", mode="monitor")
-        return Shipper(cfg, store=_FakeStore(), send=lambda *a, **k: {"accepted": 0, "dropped": 0})
+class _Server:
+    """Takes what it is sent, or refuses it."""
 
-    def test_learn_adopts_rules_and_cursors(self):
-        s = self._shipper()
-        s.learn({"log_ship": {"rules": [{"sources": ["journald"], "streams": [],
-                                         "min_severity": 5, "exclude_patterns": []}],
-                              "max_lines_per_minute": 7},
-                 "log_cursors": {"journald": "s=9"}})
-        self.assertEqual(s.rules.max_lines_per_minute, 7)
-        self.assertTrue(s.rules.ships("journald", "u", 5, "x"))
-        self.assertFalse(s.rules.ships("journald", "u", 6, "x"))
-        self.assertEqual(s.current_cursors().get("journald"), "s=9")
+    def __init__(self):
+        self.lines, self.cursors, self.calls = [], {}, 0
+        self.down, self.most = False, 10_000
 
-    def test_learn_ignores_response_without_the_key(self):
-        s = self._shipper()
-        s.learn({"tasks": []})
-        self.assertFalse(s.rules.ships("journald", "u", 0, "x"))
+    def __call__(self, config, entries, cursors):
+        self.calls += 1
+        if self.down:
+            raise ConnectionError("down")
+        if len(entries) > self.most:
+            raise BatchTooLarge
+        assert not any("_cursor" in e for e in entries)
+        self.lines += [e["message"] for e in entries]
+        self.cursors = cursors
 
 
-class ShipperSendTests(unittest.TestCase):
-    def _shipper(self, collect, send):
-        cfg = AgentConfig(server_url="https://v", agent_token="t", mode="monitor")
-        t = [0.0]
-        return Shipper(cfg, store=_FakeStore(), send=send, collect=collect,
-                       clock=lambda: t[0]), t
+class ShipperCase(unittest.TestCase):
+    def setUp(self):
+        self.server, self.store, self.log, self.now = _Server(), _Store(), [], 100.0
+        self.shipper = self.make()
 
-    def test_cursors_persisted_only_after_success(self):
-        entry = _entry(stream="nginx", message="up")
-        entry["_cursor"] = {"key": "journald", "value": "s=2"}
-        calls = []
+    def make(self, *rules, cap=100_000, **kw):
+        config = AgentConfig(server_url="https://v", agent_token="t", mode="monitor")
+        kw.setdefault("collect", self.collect)
+        made = Shipper(config, store=self.store, send=self.server, **kw)
+        made.learn({"log_ship": {"rules": list(rules) or [ALL], "max_lines_per_minute": cap}})
+        return made
 
-        def send(config, entries, cursors):
-            calls.append((entries, cursors))
-            return {"accepted": len(entries), "dropped": 0}
+    def collect(self, rules, now):
+        """A journal whose cursor is a line number."""
+        start = int(self.shipper.position("journald") or 0)
+        for i, message in enumerate(self.log[start:], start + 1):
+            yield {**_entry(message=message), "_cursor": {"key": "journald", "value": str(i)}}
+        self.shipper.advance("journald", str(len(self.log)))
 
-        s, t = self._shipper(lambda: [entry], send)
-        s.rules = RuleSet({"rules": [{"sources": [], "streams": [], "min_severity": 7,
-                                      "exclude_patterns": []}], "max_lines_per_minute": 1000})
-        s.run_once(now=100.0)
-        self.assertEqual(len(calls), 1)
-        sent_entries, sent_cursors = calls[0]
-        self.assertEqual([e["message"] for e in sent_entries], ["up"])
-        self.assertNotIn("_cursor", sent_entries[0])       # stripped before the wire
-        self.assertEqual(sent_cursors, {"journald": "s=2"})  # cursors ride with the batch
-        self.assertEqual(s.store.saved[-1], {"journald": "s=2"})  # persisted after 2xx
+    def step(self, seconds=5.0):
+        self.now += seconds
+        self.shipper.run_once(self.now)
 
-    def test_failure_does_not_persist_cursors_and_backs_off(self):
-        entry = _entry(message="x")
-        entry["_cursor"] = {"key": "journald", "value": "s=1"}
 
-        def send(config, entries, cursors):
-            raise RuntimeError("server down")
+class ShipperTests(ShipperCase):
+    def test_each_line_is_sent_once_in_order(self):
+        for count in (3, 0, 4500, 1):  # 4500 takes three requests
+            self.log += [f"{len(self.log) + i}" for i in range(count)]
+            self.step()
+        self.assertEqual(self.server.lines, self.log)
+        self.assertEqual(self.server.cursors, {"journald": str(len(self.log))})
 
-        s, t = self._shipper(lambda: [entry], send)
-        s.rules = RuleSet({"rules": [{"sources": [], "streams": [], "min_severity": 7,
-                                      "exclude_patterns": []}], "max_lines_per_minute": 1000})
-        s.run_once(now=100.0)
-        self.assertEqual(s.store.saved, [])          # nothing persisted on failure
-        self.assertEqual(len(s.buffer()), 1)         # entry kept for retry
-        self.assertEqual(s.backoff, 5.0)
-        # Next cycle inside the backoff window must not hit the server again.
-        t[0] = 101.0
-        s.run_once(now=101.0)
-        self.assertEqual(s.store.saved, [])
+    def test_lines_not_to_be_sent_are_read_once(self):
+        self.shipper = self.make({**ALL, "exclude_patterns": ["noise"]})
+        self.log += ["noise"] * 5
+        self.step()
+        self.assertEqual(self.shipper.position("journald"), "5")
+        self.assertEqual((self.server.calls, self.store.saved[-1]), (0, {"journald": "5"}))
 
-    def test_backoff_doubles_to_the_ceiling(self):
-        def send(config, entries, cursors):
-            raise RuntimeError("down")
+    def test_an_outage_loses_nothing_and_holds_one_read(self):
+        self.log += ["a", "b"]
+        self.server.down = True
+        self.step()
+        self.log += ["c", "d"]
+        self.step(6)
+        self.assertEqual(len(self.store.saved), 1)  # nothing delivered, nothing written down
+        self.assertEqual(len(self.shipper._pending), 2)
+        self.server.down = False
+        self.step(400)
+        self.assertEqual(self.server.lines, ["a", "b", "c", "d"])
 
-        s, t = self._shipper(lambda: [], send)
-        s.rules = RuleSet({"rules": [{"sources": [], "streams": [], "min_severity": 7,
-                                      "exclude_patterns": []}], "max_lines_per_minute": 1000})
-        now = 0.0
-        seen = []
+    def test_a_restart_during_an_outage_loses_nothing(self):
+        self.log += ["a"]
+        self.step()
+        self.server.down = True
+        self.log += ["b", "c"]
+        self.step()
+        self.server.down, self.shipper = False, self.make()
+        self.step()
+        self.assertEqual(self.server.lines, ["a", "b", "c"])
+
+    def test_a_down_server_is_asked_less_and_less_often(self):
+        self.log += ["a"]
+        self.server.down = True
+        waits = []
         for _ in range(8):
-            s._fail(now)             # a failed send advances the schedule
-            seen.append(s.backoff)
-            now += s.backoff
-        self.assertEqual(seen[:4], [5.0, 10.0, 20.0, 40.0])
-        self.assertLessEqual(max(seen), 300.0)
-        self.assertEqual(seen[-1], 300.0)
+            self.step(1000)
+            waits.append(self.shipper.backoff)
+            calls = self.server.calls
+            self.shipper.run_once(self.now + self.shipper.backoff - 1)
+            self.assertEqual(self.server.calls, calls)
+        self.assertEqual(waits, [5, 10, 20, 40, 80, 160, 300, 300])
 
-    def test_batch_too_large_splits_and_keeps_everything(self):
-        entries = [_entry(message=f"e{i}") for i in range(4)]
+    def test_a_batch_too_large_is_split(self):
+        self.server.most = 2
+        self.log += list("abcdefg")
+        self.step()
+        self.assertEqual(self.server.lines, self.log)
 
-        def send(config, batch, cursors):
-            if len(batch) > 2:
-                raise BatchTooLarge()
-            return {"accepted": len(batch), "dropped": 0}
+    def test_half_a_batch_taken_is_not_sent_again(self):
+        self.log += list("abcd")
+        taken = []
 
-        s, t = self._shipper(lambda: entries, send)
-        s.rules = RuleSet({"rules": [{"sources": [], "streams": [], "min_severity": 7,
-                                      "exclude_patterns": []}], "max_lines_per_minute": 1000})
-        s.run_once(now=100.0)
-        self.assertEqual(s.buffer(), [])   # all four eventually sent (in halves)
-        self.assertEqual(s.dropped_send, 0)
+        def send(config, entries, cursors):
+            if len(entries) > 2:
+                raise BatchTooLarge
+            if taken and not self.server.down:
+                self.server.down = True
+                raise ConnectionError
+            taken.extend(e["message"] for e in entries)
 
-    def test_bounded_buffer_drops_oldest_and_counts(self):
-        cfg = AgentConfig(server_url="https://v", agent_token="t", mode="monitor")
-        s = Shipper(cfg, store=_FakeStore(), send=lambda *a, **k: {"accepted": 0, "dropped": 0},
-                    collect=lambda: [], clock=lambda: 0.0)
-        s.MAX_BUFFER = 3
-        s._push([_entry(message=str(i)) for i in range(6)])
-        self.assertEqual([e["message"] for e in s.buffer()], ["3", "4", "5"])
-        self.assertEqual(s.dropped_buffer, 3)
+        self.shipper = self.make()
+        self.shipper._send = send
+        self.step()
+        self.assertEqual((taken, self.store.saved[-1]), (["a", "b"], {"journald": "2"}))
+        self.step(10)
+        self.assertEqual(taken, list("abcd"))
+
+    def test_a_line_the_server_cannot_take_does_not_block_the_rest(self):
+        self.server.most = 0
+        self.log += ["huge"]
+        self.step()
+        self.server.most = 9
+        self.log += ["next"]
+        self.step()
+        self.assertEqual(self.server.lines, ["next"])
+
+    def test_the_allowance_holds_across_check_ins_and_keeps_the_worst(self):
+        entries = [_entry(severity=s, message=str(s)) for s in (6, 3, 7, 2)]
+        self.shipper = self.make(cap=2, collect=lambda rules, now: entries)
+        self.step()
+        self.assertEqual(self.server.lines, ["3", "2"])
+        self.shipper.learn({"log_ship": {"rules": [ALL], "max_lines_per_minute": 2}})
+        self.step()
+        self.assertEqual(len(self.server.lines), 2)
+        self.step(60)
+        self.assertEqual(len(self.server.lines), 4)
+
+    def test_the_position_is_not_written_on_every_idle_pass(self):
+        self.shipper = self.make({**ALL, "exclude_patterns": ["."]})
+        for _ in range(12):
+            self.log.append("x")
+            self.step(5)
+        self.assertEqual(len(self.store.saved), 2)
+
+    def test_a_check_in_never_waits_for_a_slow_log(self):
+        reading, done = threading.Event(), threading.Event()
+        self.addCleanup(done.set)
+
+        def slow(rules, now):
+            reading.set()
+            done.wait(10)
+            return []
+
+        made = self.make(collect=slow)
+        threading.Thread(target=made.run_once, args=(1.0,), daemon=True).start()
+        self.assertTrue(reading.wait(5))
+        learned = threading.Thread(target=made.learn, args=({"log_ship": {"rules": []}},), daemon=True)
+        learned.start()
+        learned.join(5)
+        self.assertFalse(learned.is_alive())
+
+    def test_learn(self):
+        made = self.shipper
+        made.learn({"log_cursors": {"journald": "7", "bad": 3}})
+        self.assertEqual(made.position("journald"), "7")  # a reinstalled agent goes on from there
+        made.learn({"log_cursors": {"journald": "5"}})
+        self.assertEqual(made.position("journald"), "7")  # an older answer takes nothing back
+        rules = made.rules
+        made.learn({"log_ship": {"rules": [ALL], "max_lines_per_minute": 100_000}})
+        self.assertIs(made.rules, rules)
+        for nothing in (None, [], {"tasks": []}, {"log_ship": 3, "log_cursors": 3}):
+            made.learn(nothing)
+        self.assertIs(made.rules, rules)
+        made.learn({"log_ship": {"rules": []}})
+        self.log += ["a"]
+        self.step()
+        self.assertEqual(self.server.calls, 0)
+
+
+class CollectTests(VarLogCase):
+    """What the rules make the shipper read, with ``run`` faked."""
+
+    def collect(self, *rules, platform="linux", journal=True, now=0.0, cursors=None, security=False):
+        self.argv = []
+        config = AgentConfig(server_url="https://v", agent_token="t", mode="monitor",
+                             allow_security_log=security)
+        self.shipper = made = getattr(self, "shipper", None) or Shipper(config, store=_Store(cursors))
+        with patch.object(shipper, "run", self.run_fake), \
+             patch.object(shipper.sys, "platform", platform), \
+             patch.object(JournaldReader, "available", staticmethod(lambda: journal)):
+            return made._collect_sources(RuleSet({"rules": list(rules)}), now)
+
+    def run_fake(self, argv, timeout, merge_stderr=False):
+        self.argv.append(argv)
+        answer = self.answers.get(argv[0], "")
+        return answer(argv) if callable(answer) else answer
+
+    def setUp(self):
+        super().setUp()
+        self.answers = {}
+        self.write("line\n", os.path.join(self.root, "syslog"))
+        self.write("app\n")
+
+    def test_only_the_sources_a_rule_names_are_read(self):
+        self.collect({**ALL, "sources": ["container"]})
+        self.assertEqual({argv[0] for argv in self.argv}, {"docker"})
+        self.collect({**ALL, "sources": ["journald"]})
+        self.assertEqual({argv[0] for argv in self.argv}, {"journalctl"})
+
+    def test_system_files_do_not_repeat_the_journal(self):
+        def files(*rules, **kw):
+            self.shipper = None
+            return [e["message"] for e in self.collect(*rules, **kw) if e["source"] == "syslog"]
+        self.assertEqual(files(ALL), [])
+        self.assertEqual(files(ALL, journal=False), ["line"])
+        self.assertEqual(files({**ALL, "sources": ["syslog"]}), ["line"])
+        self.assertEqual(files({**ALL, "streams": ["*/app.log"]}), ["app"])
+        self.assertEqual(files({**ALL, "sources": ["syslog"]}, platform="win32"), [])
+
+    def test_a_cursor_the_journal_refuses_is_forgotten(self):
+        self.answers["journalctl"] = None
+        self.collect({**ALL, "sources": ["journald"]}, cursors={"journald": "bad"})
+        self.assertIn("--after-cursor=bad", self.argv[0])
+        self.collect({**ALL, "sources": ["journald"]})
+        self.assertFalse(any("after-cursor" in a for a in self.argv[0]))
+
+    def test_security_needs_this_hosts_consent(self):
+        rule = {**ALL, "sources": ["eventlog"], "streams": ["S*"]}
+        for security, count in ((False, 1), (True, 2)):
+            self.shipper = None
+            self.collect(rule, platform="win32", security=security)
+            self.assertEqual(len([a for a in self.argv if a[0] == "powershell"]), count)
+
+    def test_containers(self):
+        listing = ["web\tUp 1 hour\ndb\tUp 1 hour\nold\tExited (0)\n"]
+        stamp = "2026-10-01T12:00:01.000000000Z"
+        self.answers["docker"] = lambda argv: listing[0] if argv[1] == "ps" else f"{stamp} hi from {argv[-1]}\n"
+        rule = {**ALL, "sources": ["container"], "streams": ["web"]}
+        self.assertEqual([e["message"] for e in self.collect(rule)], ["hi from web"])
+        self.assertEqual(self.collect(rule, now=5.0), [])
+        self.assertEqual(self.argv, [])  # docker is not asked every pass
+        # It stopped: its last words are read once more, from where we were.
+        listing[0] = "web\tExited (1)\n"
+        self.assertEqual(self.collect(rule, now=20.0), [])
+        self.assertIn(stamp, self.argv[-1])
+        self.collect(rule, now=40.0)
+        self.assertEqual(len(self.argv), 1)
+        listing[0] = "db\tUp 1 hour\n"  # it is gone, and so is its place
+        self.collect(rule, now=60.0)
+        self.assertIsNone(self.shipper.position("container:web"))
+
+    def test_one_source_failing_costs_no_line_of_any(self):
+        real = SyslogFileReader.read
+
+        def read(path, state):
+            if path.endswith("syslog"):
+                raise RuntimeError
+            return real(path, state)
+
+        rule = {**ALL, "sources": ["journald", "syslog"], "streams": [f"{self.root}/*", "u"]}
+        self.answers["journalctl"] = _journal({"MESSAGE": "j", "SYSLOG_IDENTIFIER": "u", "__CURSOR": "1"})
+        with patch.object(SyslogFileReader, "read", read):
+            self.assertEqual([e["message"] for e in self.collect(rule)], ["j", "app"])
 
 
 if __name__ == "__main__":

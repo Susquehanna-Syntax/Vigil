@@ -9,6 +9,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from vigil import scoping
+from vigil.regexcost import regex_cost
 
 #: Anything past this many bytes is cut with a visible marker. 8 KiB keeps a
 #: single line's redaction cheap and a 2000-entry batch inside the POST limit.
@@ -45,30 +46,10 @@ def _clean_field(name, value, depth=0):
     return value
 
 
-def _slow_regex(pattern) -> bool:
-    """Does *pattern* repeat something that itself repeats or branches? Such a
-    pattern can take practically forever on one unlucky line, and every agent
-    runs it on every line."""
-    from re import _constants as sre, _parser
-
-    def walk(parsed, repeated):
-        for op, arg in parsed:
-            if op in (sre.MAX_REPEAT, sre.MIN_REPEAT):
-                unbounded = arg[1] == sre.MAXREPEAT
-                if (repeated and unbounded) or walk(arg[2], repeated or unbounded):
-                    return True
-            elif op is sre.BRANCH:
-                if repeated or any(walk(branch, repeated) for branch in arg[1]):
-                    return True
-            elif op is sre.SUBPATTERN:
-                if walk(arg[3], repeated):
-                    return True
-            elif op in (sre.ASSERT, sre.ASSERT_NOT):
-                if walk(arg[1], repeated):
-                    return True
-        return False
-
-    return walk(_parser.parse(pattern), False)
+#: How much of a line an agent shows an exclude pattern, and the most single
+#: comparisons one match may come to: an agent does nothing else meanwhile.
+EXCLUDE_WINDOW = 512
+EXCLUDE_WORK = 1_000_000_000
 
 
 class LogEntry(models.Model):
@@ -255,13 +236,15 @@ class LogShipRule(models.Model):
                                        f"Pattern longer than {self.MAX_EXCLUDE_LEN} characters."})
             try:
                 re.compile(pattern)
-            except re.error as exc:
+                cost = regex_cost(pattern, EXCLUDE_WINDOW)
+            except (re.error, OverflowError, RecursionError) as exc:
                 raise ValidationError({"exclude_patterns":
                                        f"{pattern!r} is not a valid regex: {exc}"})
-            if _slow_regex(pattern):
+            if cost > EXCLUDE_WORK:
                 raise ValidationError({"exclude_patterns":
-                                       f"{pattern!r} repeats a part that itself repeats or "
-                                       "branches, which can hang on some lines. Simplify it."})
+                                       f"{pattern!r} could take too long on some lines. Use fewer "
+                                       "open-ended repeats (a pattern need not match the whole "
+                                       "line), and no repeat inside another."})
 
     def matches(self, host) -> bool:
         """Is this rule aimed at *host*? (ignores enabled — callers filter)

@@ -1,26 +1,19 @@
-"""The shipper: the shipper's own thread, its buffer, and its one loop.
+"""The shipper: one thread that reads what the server's rules ask for and
+delivers it, off the check-in path, so neither a slow log nor a slow server ever
+delays a check-in.
 
-The check-in hands us rules (:meth:`Shipper.learn`); this turns them into log
-lines delivered to the server, off the check-in path so a slow or down server
-never delays a check-in. Three promises shape every branch here:
+Two positions are kept per source. ``_read`` is how far this process has read;
+``_cursors`` is how far the server has taken it, and only that is written down.
+So a crash sends a few lines again and loses none.
 
-* **Nothing leaves until the server took it.** A cursor is committed and
-  persisted only after a batch is accepted, so a crash or a dead server loses at
-  most the in-flight batch — a line is sent at least once, never skipped.
-* **The server's size limits are respected by splitting, not dropping.** A batch
-  it answers ``413`` to is cut in half and retried, so a single oversized batch
-  never costs a whole minute of logs.
-* **Backpressure is local and bounded.** When the server is down we hold a fixed
-  number of lines, drop the oldest past that, and back off, so a long outage is
-  lost data plus a low retry rate — never an unbounded pile and a hammering agent.
+While the server is away nothing is read at all. The lines wait where they
+already are, in the journal and the log files, instead of in our memory.
 """
 from __future__ import annotations
 
 import fnmatch
-import glob
 import json
 import logging
-import os
 import re
 import sys
 import threading
@@ -32,353 +25,281 @@ from .sources import (ContainerLogReader, JournaldReader, SyslogFileReader,
 
 logger = logging.getLogger("vigil.logship")
 
-#: Flush cadence and the buffer depth that forces an early flush.
-FLUSH_SECONDS = 5.0
-FLUSH_ENTRIES = 500
-#: The server's own per-request ceilings (apps.logs.views); we never exceed them.
+#: Seconds between passes, and between reads of the sources that start a process
+#: for every channel or container.
+PASS_SECONDS = 5.0
+SLOW_SOURCE_SECONDS = {"eventlog": 30.0, "container": 15.0}
+#: The server's per-request ceilings (apps.logs.views), the second one less the
+#: room the cursors and the rest of the body take.
 MAX_REQUEST_ENTRIES = 2000
-MAX_REQUEST_BYTES = 2 * 1024 * 1024
-#: Send retry schedule: 5 s, doubling, capped, so an outage costs a trickle.
+MAX_REQUEST_BYTES = 2 * 1024 * 1024 - 256 * 1024
+#: Wait after a failed delivery: 5 s, doubling to 5 minutes.
 BACKOFF_BASE = 5.0
 BACKOFF_MAX = 300.0
-#: How long a single reader (journalctl, docker, powershell) may run.
+#: How long one journalctl, docker or powershell may run, and one delivery.
 SOURCE_TIMEOUT = 15.0
-#: Wall-clock seconds a POST waits on the server.
 SEND_TIMEOUT = 30
-#: Exclude patterns are matched against at most this many leading characters.
-EXCLUDE_WINDOW = 4096
-#: Sources we can read, in the server's vocabulary.
-SOURCES = ("journald", "syslog", "eventlog", "container")
+#: The most lines one pass keeps, whatever the rules allow.
+MAX_BUFFER = 20000
+#: How often to note the position when every line read was one not to send.
+IDLE_SAVE_SECONDS = 60.0
+#: An exclude pattern sees this much of a line. One that takes longer than
+#: SLOW_MATCH seconds sees half as much from then on: matching cannot be
+#: interrupted, and the rest of the agent waits while it runs.
+EXCLUDE_WINDOW = 512
+EXCLUDE_WINDOW_MIN = 64
+SLOW_MATCH = 0.05
 
 
 class BatchTooLarge(Exception):
-    """The server answered ``413``: this batch must be split and retried."""
+    """The server answered ``413``: split this batch."""
 
 
 def batch(entries, max_entries=MAX_REQUEST_ENTRIES, max_bytes=MAX_REQUEST_BYTES) -> list[list]:
-    """Greedy chunking into requests that each fit both caps.
-
-    The size estimate counts a comma and a byte per entry, so the JSON we
-    actually serialize is always a hair under ``max_bytes``. An entry larger
-    than the whole budget still gets its own batch: it is the batcher's job to
-    group, never to silently drop — dropping oversized lines is the shipper's
-    call, made only once the server has refused them."""
+    """*entries* in order, in groups that each fit one request. An entry larger
+    than a whole request stands alone: the server decides about that one."""
     out: list[list] = []
-    cur: list = []
-    cur_bytes = 0
+    size = 0
     for entry in entries:
-        item = len(json.dumps(entry, separators=(",", ":")).encode()) + 1
-        if cur and (len(cur) >= max_entries or cur_bytes + item + 1 > max_bytes):
-            out.append(cur)
-            cur = []
-            cur_bytes = 0
-        cur.append(entry)
-        cur_bytes += item
-    if cur:
-        out.append(cur)
+        item = len(json.dumps(_strip(entry))) + 2  # as requests writes it, with its comma
+        if not out or len(out[-1]) >= max_entries or size + item > max_bytes:
+            out.append([])
+            size = 2
+        out[-1].append(entry)
+        size += item
     return out
 
 
 class RuleSet:
-    """The ``log_ship`` check-in payload, judged exactly as the server does.
+    """The ``log_ship`` check-in payload.
 
-    A line ships when one rule admits it — source, stream, severity and excludes
-    are read together within an entry, never across entries, so one rule's
-    wildcard cannot widen another and one rule's exclude cannot silence another.
-    Volume is the exception: the smallest ``max_lines_per_minute`` governs the
-    whole host."""
+    A line ships when any one rule admits it: source, stream, severity and
+    excludes of one rule are read together, never across rules. Volume is the
+    exception: ``max_lines_per_minute`` holds for the host as a whole."""
 
     def __init__(self, payload=None):
         payload = payload if isinstance(payload, dict) else {}
-        raw_rules = payload.get("rules")
-        self.rules: list[dict] = []
-        if isinstance(raw_rules, list):
-            for entry in raw_rules:
-                rule = self._compile(entry)
-                if rule is not None:
-                    self.rules.append(rule)
-        try:
-            self._mlpm = int(payload.get("max_lines_per_minute", 600))
-        except (TypeError, ValueError):
-            self._mlpm = 600
-        self._mlpm = max(0, self._mlpm)
+        rules = payload.get("rules")
+        self.rules = [self._compile(rule) for rule in rules if isinstance(rule, dict)] \
+            if isinstance(rules, list) else []
+        self.max_lines_per_minute = max(0, _int(payload.get("max_lines_per_minute"), 600))
 
     @staticmethod
-    def _str_list(value) -> list[str]:
-        return [str(v) for v in value] if isinstance(value, list) else []
-
-    @classmethod
-    def _compile(cls, entry):
-        if not isinstance(entry, dict):
-            return None
-        try:
-            min_severity = int(entry.get("min_severity", 7))
-        except (TypeError, ValueError):
-            min_severity = 7
+    def _compile(rule) -> dict:
         excludes = []
-        for pattern in cls._str_list(entry.get("exclude_patterns")):
+        for pattern in _strings(rule.get("exclude_patterns")):
             try:
-                excludes.append(re.compile(pattern))
-            except re.error:  # a broken pattern is skipped, never fatal
-                continue
-        return {
-            "sources": cls._str_list(entry.get("sources")),
-            "streams": cls._str_list(entry.get("streams")),
-            "min_severity": min_severity,
-            "excludes": excludes,
-        }
+                excludes.append([re.compile(pattern), EXCLUDE_WINDOW])
+            except (re.error, OverflowError, RecursionError):
+                logger.warning("ignoring a log exclude pattern that does not compile")
+        return {"sources": _strings(rule.get("sources")), "streams": _strings(rule.get("streams")),
+                "min_severity": _int(rule.get("min_severity"), 7), "excludes": excludes}
 
-    @property
-    def max_lines_per_minute(self) -> int:
-        return self._mlpm
+    @staticmethod
+    def _excluded(exclude, message) -> bool:
+        pattern, window = exclude
+        began = time.perf_counter()
+        hit = pattern.search(message[:window]) is not None
+        if time.perf_counter() - began > SLOW_MATCH:
+            exclude[1] = max(EXCLUDE_WINDOW_MIN, window // 2)
+        return hit
 
     def ships(self, source, stream, severity, message) -> bool:
-        stream = stream or ""
-        message = message or ""
-        head = message[:EXCLUDE_WINDOW]
         for rule in self.rules:
             if rule["sources"] and source not in rule["sources"]:
                 continue
-            if rule["streams"] and not any(fnmatch.fnmatch(stream, pat)
-                                           for pat in rule["streams"]):
+            if rule["streams"] and not any(fnmatch.fnmatch(stream, p) for p in rule["streams"]):
                 continue
             if severity > rule["min_severity"]:
                 continue
-            if any(pattern.search(head) for pattern in rule["excludes"]):
-                continue
-            return True
+            if not any(self._excluded(exclude, message) for exclude in rule["excludes"]):
+                return True
         return False
+
+    def streams_of(self, source) -> tuple[bool, bool, list[str]]:
+        """What the rules want of *source*: whether anything, whether all of it
+        because a rule names it without naming streams, and the named streams."""
+        rules = [r for r in self.rules if not r["sources"] or source in r["sources"]]
+        patterns = [p for r in rules for p in r["streams"]]
+        return bool(rules), any(not r["streams"] for r in rules), patterns
+
+    def names(self, source) -> bool:
+        """Does a rule ask for *source* by name, and for all of it?"""
+        return any(source in r["sources"] and not r["streams"] for r in self.rules)
 
 
 class RateCap:
-    """A rolling per-minute allowance, host-wide, mirroring the server's cap."""
+    """The host's allowance per minute, as the server counts it too."""
 
     def __init__(self, limit: int):
-        try:
-            self.limit = max(0, int(limit))
-        except (TypeError, ValueError):
-            self.limit = 0
+        self.limit = limit
         self._window_start = None
         self._used = 0
 
     def allow(self, requested: int, now: float) -> int:
-        if self.limit <= 0 or requested <= 0:
-            return 0
         if self._window_start is None or now - self._window_start >= 60.0:
             self._window_start = now
             self._used = 0
-        room = max(0, self.limit - self._used)
-        allowed = min(requested, room)
+        allowed = max(0, min(requested, self.limit - self._used))
         self._used += allowed
         return allowed
 
 
 class Shipper:
-    MAX_BUFFER = 20000
-
     def __init__(self, config, *, store, send=None, collect=None, clock=time.monotonic):
         self._config = config
         self.store = store
-        self._send = send if send is not None else _default_send
-        self._collect = collect
+        self._send = send or _default_send
+        self._collect = collect or self._collect_sources
         self._clock = clock
-        self._lock = threading.RLock()
-        self._buffer: list = []
-        self._cursors: dict = dict(store.load() or {})
+        # Guards only what the check-in thread hands over, and only for a moment:
+        # nothing is read, matched or sent while it is held.
+        self._lock = threading.Lock()
         self.rules = RuleSet()
+        self._payload: dict | None = None
+        self._cursors: dict[str, str] = store.load()
+        self._read: dict[str, str] = {}
+        self._pending: list[dict] = []
         self._rate = RateCap(self.rules.max_lines_per_minute)
+        self._source_read_at: dict[str, float] = {}
+        self._running: set[str] = set()
+        self._saved_at: float | None = None
         self.backoff = 0.0
-        self._retry_at = 0.0
-        self._last_flush = 0.0
-        self.dropped_send = 0
-        self.dropped_buffer = 0
-        self.dropped_filter = 0
-        self.dropped_rate = 0
-        self._logged: set = set()
-        self._stop = threading.Event()
+        self._retry_at: float | None = None
+        self._warned: set = set()
 
     # ── what the check-in hands us ───────────────────────────────────────
 
     def learn(self, response, verify_key=None, pq_key=None) -> None:
-        """Adopt the ship rules and resume points from a check-in response.
+        """Adopt the rules and, for a source we know nothing of, the position
+        the server last took: that is how a reinstalled agent picks up where it
+        left off. Ours are newer for every other source.
 
-        Unlike the device-check list, these rules are not separately signed:
-        they only ever name the four fixed sources and, for files, paths under
-        ``/var/log``, and the server re-checks every delivered line against them
-        anyway. So an unsigned set can widen what we *send*, not what the server
-        *keeps*."""
+        The rules are not signed. They can only choose among four fixed sources
+        and files under ``/var/log``, and ``log_ship: false`` here outranks
+        them."""
         if not isinstance(response, dict):
             return
-        payload = response.get("log_ship")
-        if isinstance(payload, dict):
-            rules = RuleSet(payload)
-            with self._lock:
+        payload, cursors = response.get("log_ship"), response.get("log_cursors")
+        rules = None
+        if isinstance(payload, dict) and payload != self._payload:
+            rules = RuleSet(payload)  # kept while unchanged, with what it learned
+            self._payload = payload
+        with self._lock:
+            if rules is not None:
                 self.rules = rules
-                self._rate = RateCap(rules.max_lines_per_minute)
-        cursors = response.get("log_cursors")
-        if isinstance(cursors, dict):
-            with self._lock:
-                # The server's resume points reflect what it actually stored, so
-                # they win over our local idea of the same key.
-                self._cursors.update({str(k): str(v) for k, v in cursors.items()})
+            for key, value in cursors.items() if isinstance(cursors, dict) else ():
+                if isinstance(key, str) and isinstance(value, str):
+                    self._cursors.setdefault(key, value)
 
     def current_cursors(self) -> dict:
         with self._lock:
             return dict(self._cursors)
 
-    # ── the buffer ───────────────────────────────────────────────────────
-
-    def buffer(self) -> list:
+    def position(self, key) -> str | None:
+        """Where to read *key* from next."""
+        if key in self._read:
+            return self._read[key]
         with self._lock:
-            return list(self._buffer)
+            return self._cursors.get(key)
 
-    def _push(self, entries) -> int:
-        """Add entries, dropping the oldest past ``MAX_BUFFER``. Dropped lines
-        still advance their source cursor: we have read them, and re-reading a
-        backlog we have already decided to lose would only delay the live edge."""
-        dropped = 0
+    def advance(self, key, value) -> None:
+        """Note that *key* was read up to *value*."""
+        if value is not None:
+            self._read[key] = value
+
+    def _forget(self, key) -> None:
+        self._read.pop(key, None)
         with self._lock:
-            self._buffer.extend(entries)
-            overflow = len(self._buffer) - self.MAX_BUFFER
-            if overflow > 0:
-                lost = self._buffer[:overflow]
-                del self._buffer[:overflow]
-                for entry in lost:
-                    self._commit_cursor(entry)
-                self.dropped_buffer += overflow
-                dropped = overflow
-        return dropped
-
-    def _requeue(self, entries) -> None:
-        """Put an un-sent batch back at the front, newest-first on overflow so
-        the retry keeps what it already paid to read."""
-        with self._lock:
-            self._buffer = list(entries) + self._buffer
-            overflow = len(self._buffer) - self.MAX_BUFFER
-            if overflow > 0:
-                lost = self._buffer[len(self._buffer) - overflow:]
-                del self._buffer[len(self._buffer) - overflow:]
-                for entry in lost:
-                    self._commit_cursor(entry)
-                self.dropped_buffer += overflow
-
-    # ── filtering ────────────────────────────────────────────────────────
-
-    def _select(self, entries, now):
-        """Split raw reads into (to ship, filtered drops, rate drops). The rules
-        decide what is worth sending; the per-minute cap decides how much of
-        that fits this minute."""
-        matched = []
-        filtered = 0
-        for entry in entries:
-            try:
-                severity = int(entry.get("severity", 6))
-            except (TypeError, ValueError):
-                severity = 6
-            if self.rules.ships(entry.get("source"), entry.get("stream"),
-                                severity, entry.get("message")):
-                matched.append(entry)
-            else:
-                filtered += 1
-        allowed = self._rate.allow(len(matched), now)
-        kept = matched[:allowed]
-        return kept, filtered, len(matched) - allowed
-
-    # ── batching ─────────────────────────────────────────────────────────
-
-    def _take_batch(self):
-        """Pop the front request off the buffer and return it with the resume
-        points its entries carry (so the server advances exactly as far as this
-        batch read, not as far as the whole buffer)."""
-        with self._lock:
-            if not self._buffer:
-                return [], {}
-            groups = batch(self._buffer)
-            front = groups[0] if groups else []
-            del self._buffer[:len(front)]
-            return front, _cursors_of(front)
+            self._cursors.pop(key, None)
 
     # ── the loop ─────────────────────────────────────────────────────────
 
     def run_once(self, now=None) -> None:
-        """One scheduler pass: read, filter, buffer, and flush if due. A no-op
-        while inside a back-off window, so a down server is not hammered."""
+        """Deliver what is waiting; once nothing is, read more and deliver it."""
         now = self._clock() if now is None else now
+        if self._retry_at is not None and now < self._retry_at:
+            return
+        if not self._deliver(now):
+            return
         with self._lock:
-            if now < self._retry_at:
-                return
-            if self._collect is not None:
-                raw = list(self._collect())
-            elif self.rules.rules:
-                raw = self._collect_sources()
-            else:
-                raw = []
-            kept, filtered, rate_dropped = self._select(raw, now)
-            self.dropped_filter += filtered
-            self.dropped_rate += rate_dropped
-            self._push(kept)
-            due = bool(self._buffer) and (
-                len(self._buffer) >= self.FLUSH_ENTRIES
-                or now - self._last_flush >= self.FLUSH_SECONDS)
-            if not due:
-                return
-            entries, cursors = self._take_batch()
-            send_cursors = {**self._cursors, **cursors}
-        self._attempt(entries, send_cursors, cursors, now)
+            rules = self.rules
+        if not rules.rules:
+            return
+        self._pending = self._select(rules, self._collect(rules, now), now)
+        if self._deliver(now):
+            self._settle(now)
 
-    def _attempt(self, entries, send_cursors, cursors, now) -> None:
-        """Send one request. ``413`` splits it; any other failure requeues the
-        whole batch and starts a back-off. Only a success commits cursors."""
-        if not entries:
-            return
-        payload = [_strip(entry) for entry in entries]
+    def _select(self, rules, entries, now) -> list[dict]:
+        """The entries to send. Over the allowance the least severe go first."""
+        matched = [e for e in entries
+                   if rules.ships(e["source"], e["stream"], e["severity"], e["message"])]
+        self._rate.limit = rules.max_lines_per_minute
+        allowed = min(MAX_BUFFER, self._rate.allow(len(matched), now))
+        if allowed < len(matched):
+            self._warn_once("rate", "More log lines match than the rules allow in a minute; "
+                                    "the least severe are not sent")
+            keep = set(sorted(range(len(matched)), key=lambda i: matched[i]["severity"])[:allowed])
+            matched = [e for i, e in enumerate(matched) if i in keep]
+        return matched
+
+    def _deliver(self, now) -> bool:
+        """Send everything pending. False when the server did not take it."""
+        while self._pending:
+            group = batch(self._pending[:MAX_REQUEST_ENTRIES])[0]
+            if not self._send_group(group, now):
+                return False
+        return True
+
+    def _send_group(self, group, now) -> bool:
+        """Send the first entries of ``_pending``, in halves if need be."""
+        cursors = _cursors_of(group)
+        with self._lock:
+            known = {**self._cursors, **cursors}
         try:
-            self._send(self._config, payload, send_cursors)
+            self._send(self._config, [_strip(entry) for entry in group], known)
         except BatchTooLarge:
-            if len(entries) == 1:
-                # A single line the server will not take: count it and lose it,
-                # rather than split down to nothing.
-                with self._lock:
-                    self.dropped_send += 1
-                return
-            mid = len(entries) // 2
-            first, second = entries[:mid], entries[mid:]
-            self._attempt(first, send_cursors, _cursors_of(first), now)
-            self._attempt(second, send_cursors, _cursors_of(second), now)
-            return
-        except Exception as exc:  # noqa: BLE001 - a send failure is expected
-            with self._lock:
-                self._requeue(entries)
-                self._fail(now)
+            if len(group) > 1:
+                middle = len(group) // 2
+                return self._send_group(group[:middle], now) and self._send_group(group[middle:], now)
+            self._warn_once("size", "The server refused a log line as too large; it is not sent")
+        except Exception as exc:  # noqa: BLE001 - an unreachable server is expected
+            self.backoff = min(BACKOFF_MAX, self.backoff * 2) or BACKOFF_BASE
+            self._retry_at = now + self.backoff
             self._warn_once(("send", type(exc).__name__),
-                            "log ship failed; holding and retrying later")
-            return
+                            f"Log lines could not be delivered ({type(exc).__name__}); "
+                            "they stay on this host until they can")
+            return False
+        del self._pending[:len(group)]
+        self.backoff = 0.0
+        self._retry_at = None
         with self._lock:
             self._cursors.update(cursors)
-            self._last_flush = now
-            self.backoff = 0.0
-            self._retry_at = 0.0
-            persisted = dict(self._cursors)
-        try:
-            self.store.save(persisted)
-        except OSError:
-            # The batch is already on the server; a cursor write that fails only
-            # risks re-sending, so we keep going and try again next success.
-            self._warn_once(("persist", None), "could not persist log cursors")
+        if cursors:
+            self._save(now)
+        return True
 
-    def _fail(self, now=None) -> None:
-        """Advance the retry schedule after a failed send: 5 s, doubling to a
-        300 s ceiling."""
-        now = self._clock() if now is None else now
+    def _settle(self, now) -> None:
+        """Everything read is delivered or was not to be sent, so the place read
+        up to is the place to start from after a restart."""
         with self._lock:
-            self.backoff = BACKOFF_BASE if self.backoff <= 0 else min(BACKOFF_MAX, self.backoff * 2)
-            self._retry_at = now + self.backoff
+            changed = any(self._cursors.get(k) != v for k, v in self._read.items())
+            self._cursors.update(self._read)
+        if changed and (self._saved_at is None or now - self._saved_at >= IDLE_SAVE_SECONDS):
+            self._save(now)
+
+    def _save(self, now) -> None:
+        self._saved_at = now
+        try:
+            self.store.save(self.current_cursors())
+        except OSError:
+            self._warn_once("save", "The log positions could not be saved; after a restart "
+                                    "some lines are sent again")
 
     def start(self, should_stop) -> None:
         """Ship on a daemon thread until should_stop() is true."""
-        thread = threading.Thread(target=self._loop, args=(should_stop,),
-                                  name="vigil-logship", daemon=True)
-        thread.start()
+        threading.Thread(target=self._loop, args=(should_stop,),
+                         name="vigil-logship", daemon=True).start()
 
     def _loop(self, should_stop) -> None:
         while not should_stop():
@@ -386,169 +307,124 @@ class Shipper:
                 self.run_once()
             except Exception:  # noqa: BLE001 - the thread must survive any pass
                 logger.exception("log ship pass failed")
-            self._sleep(should_stop)
+            for _ in range(int(PASS_SECONDS / 0.5)):
+                if should_stop():
+                    return
+                time.sleep(0.5)
 
-    def _sleep(self, should_stop) -> None:
-        # Wake often enough to honour shutdown, rarely enough to matter.
-        slices = max(1, int(FLUSH_SECONDS / 0.5))
-        for _ in range(slices):
-            if should_stop() or self._stop.wait(0.5):
-                return
+    # ── reading ──────────────────────────────────────────────────────────
 
-    # ── production collection ────────────────────────────────────────────
-
-    def _collect_sources(self) -> list:
-        """Read every source the rules name. Each source is guarded on its own:
-        one unreadable or slow source must not stop the others or the thread."""
-        if self._config is None:
-            return []
-        want = self._wanted_streams()
-        entries: list = []
-        for collect in (self._collect_journald, self._collect_syslog,
-                        self._collect_eventlog, self._collect_containers):
+    def _collect_sources(self, rules, now) -> list[dict]:
+        """New lines of every source the rules want. A source that fails keeps
+        none of the others from being read, nor loses what it had read: each
+        collector moves a position only after handing over the lines before it."""
+        entries: list[dict] = []
+        for source, collect in (("journald", self._collect_journald),
+                                ("syslog", self._collect_syslog),
+                                ("eventlog", self._collect_eventlog),
+                                ("container", self._collect_containers)):
+            wanted, everything, patterns = rules.streams_of(source)
+            every = SLOW_SOURCE_SECONDS.get(source, 0.0)
+            last = self._source_read_at.get(source)
+            if not wanted or (last is not None and now - last < every):
+                continue
+            self._source_read_at[source] = now
             try:
-                entries.extend(collect(want))
-            except Exception as exc:  # noqa: BLE001 - one source must not stop the pass
-                self._warn_once((collect.__name__, type(exc).__name__),
-                                f"log source {collect.__name__} failed")
+                entries.extend(collect(rules, everything, patterns))
+            except Exception:  # noqa: BLE001
+                self._warn_once(("source", source), f"Reading {source} logs failed")
+                logger.debug("reading %s logs failed", source, exc_info=True)
         return entries
 
-    def _wanted_streams(self) -> dict:
-        """source -> (set of stream patterns, open?) where open means some rule
-        names this source with no stream filter, i.e. read it all."""
-        want = {source: (set(), False) for source in SOURCES}
-        for rule in self.rules.rules:
-            sources = rule["sources"] or list(SOURCES)
-            open_streams = not rule["streams"]
-            for source in sources:
-                if source not in want:
-                    continue
-                patterns, open_ = want[source]
-                patterns.update(rule["streams"])
-                want[source] = (patterns, open_ or open_streams)
-        return want
+    def _collect_journald(self, rules, everything, patterns):
+        position = self.position("journald")
+        text = run(JournaldReader.build_command(position), SOURCE_TIMEOUT)
+        if text is None and position:
+            # A cursor the journal refuses would be refused every time.
+            self._forget("journald")
+        entries, cursor = JournaldReader.parse(text or "")
+        yield from entries
+        self.advance("journald", cursor)
 
-    def _collect_journald(self, want) -> list:
-        if "journald" not in want:
-            return []
-        patterns, _open = want["journald"]
-        cursor = self._cursors.get("journald")
-        argv = JournaldReader.build_command(cursor, sorted(patterns))
-        entries, _cursor = JournaldReader.parse(run(argv, SOURCE_TIMEOUT))
-        return entries
+    def _collect_syslog(self, rules, everything, patterns):
+        if sys.platform == "win32":
+            return
+        # The system's own log files repeat the journal where there is one, so
+        # there they are read only for a rule that asks for this source by name.
+        defaults = rules.names("syslog") or (everything and not JournaldReader.available())
+        for path in SyslogFileReader.files(patterns, defaults):
+            key = f"syslog:{path}"
+            lines, after = SyslogFileReader.read(path, self.position(key))
+            for line, state in lines:
+                if line.strip():
+                    yield {**SyslogFileReader.parse(path, line),
+                           "_cursor": {"key": key, "value": state}}
+            self.advance(key, after)
 
-    def _collect_syslog(self, want) -> list:
-        if "syslog" not in want:
-            return []
-        patterns, _open = want["syslog"]
-        # A tailer cannot read "everything under /var/log" safely, so only the
-        # files a rule names (as paths or globs) are collected.
-        entries: list = []
-        with self._lock:
-            states = {k: v for k, v in self._cursors.items() if k.startswith("syslog:")}
-        for path in _expand_varlog(patterns):
-            state = states.get(f"syslog:{path}")
-            tracked, _new = SyslogFileReader.read_tracked(path, state)
-            for line, offset_after in tracked:
-                entry = SyslogFileReader.parse(path, line)
-                entry["_cursor"] = {"key": f"syslog:{path}",
-                                    "value": f"{_state_inode(_new)}:{offset_after}"}
-                entries.append(entry)
-        return entries
-
-    def _collect_eventlog(self, want) -> list:
-        if "eventlog" not in want:
-            return []
+    def _collect_eventlog(self, rules, everything, patterns):
         if sys.platform != "win32":
-            return []
-        patterns, open_ = want["eventlog"]
-        allowed = set(WindowsEventLogReader.channels(
-            getattr(self._config, "allow_security_log", False)))
-        channels = (WindowsEventLogReader.channels(getattr(self._config, "allow_security_log", False))
-                    if open_ and not patterns else
-                    [c for c in patterns if c in allowed])
-        entries: list = []
-        for channel in channels:
-            floor = self._cursors.get(f"eventlog:{channel}") or "0"
-            argv = WindowsEventLogReader.build_command(channel, floor)
-            parsed, _floor = WindowsEventLogReader.parse(channel, run(argv, SOURCE_TIMEOUT))
-            entries.extend(parsed)
-        return entries
+            return
+        for channel in WindowsEventLogReader.channels(
+                getattr(self._config, "allow_security_log", False) is True):
+            if everything or _any_match(channel, patterns):
+                key = f"eventlog:{channel}"
+                argv = WindowsEventLogReader.build_command(channel, self.position(key))
+                entries, floor = WindowsEventLogReader.parse(channel, run(argv, SOURCE_TIMEOUT) or "")
+                yield from entries
+                self.advance(key, floor)
 
-    def _collect_containers(self, want) -> list:
-        if "container" not in want or not ContainerLogReader.available():
-            return []
-        patterns, open_ = want["container"]
-        names = _docker_names()
-        if not open_ and patterns:
-            names = [n for n in names
-                     if any(fnmatch.fnmatch(n, pat) for pat in patterns)]
-        entries: list = []
+    def _collect_containers(self, rules, everything, patterns):
+        listed = run(ContainerLogReader.LIST, SOURCE_TIMEOUT)
+        if not listed:
+            return
+        running, stopped = ContainerLogReader.parse_list(listed)
+        # A container that stopped since the last read still has its last words.
+        names = running + [name for name in stopped if name in self._running]
+        self._running = set(running)
         for name in names:
-            since = self._cursors.get(f"container:{name}")
-            argv = ContainerLogReader.build_command(name, since)
-            entries.extend(ContainerLogReader.parse(name, run(argv, SOURCE_TIMEOUT)))
-        return entries
-
-    # ── logging ──────────────────────────────────────────────────────────
+            if everything or _any_match(name, patterns):
+                key = f"container:{name}"
+                since = self.position(key)
+                text = run(ContainerLogReader.build_command(name, since), SOURCE_TIMEOUT,
+                           merge_stderr=True)
+                entries, last = ContainerLogReader.parse(name, text or "", since)
+                yield from entries
+                self.advance(key, last)
+        for key in set(self.current_cursors()) | set(self._read):
+            if key.startswith("container:") and key[len("container:"):] not in {*running, *stopped}:
+                self._forget(key)
 
     def _warn_once(self, key, message) -> None:
-        with self._lock:
-            if key in self._logged:
-                return
-            if len(self._logged) >= 1000:
-                self._logged.clear()
-            self._logged.add(key)
-        logger.warning(message)
+        if key not in self._warned:
+            self._warned.add(key)
+            logger.warning(message)
 
-    def _commit_cursor(self, entry) -> None:
-        cursor = entry.get("_cursor")
-        if isinstance(cursor, dict) and "key" in cursor and "value" in cursor:
-            self._cursors[cursor["key"]] = cursor["value"]
 
-    FLUSH_SECONDS = FLUSH_SECONDS
-    FLUSH_ENTRIES = FLUSH_ENTRIES
+def _int(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _strings(value) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _any_match(name, patterns) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
 
 
 def _strip(entry) -> dict:
     return {k: v for k, v in entry.items() if k != "_cursor"}
 
 
-def _cursors_of(entries) -> dict:
-    out = {}
-    for entry in entries:
-        cursor = entry.get("_cursor")
-        if isinstance(cursor, dict) and "key" in cursor:
-            out[cursor["key"]] = cursor.get("value")
-    return out
+def _cursors_of(entries) -> dict[str, str]:
+    return {e["_cursor"]["key"]: e["_cursor"]["value"] for e in entries if "_cursor" in e}
 
 
-def _default_send(config, entries, cursors):
-    """The production send: POST the batch and translate ``413`` into a split."""
+def _default_send(config, entries, cursors) -> None:
     response = client.post_log_entries(config, entries, cursors, timeout=SEND_TIMEOUT)
     if response.status_code == 413:
-        raise BatchTooLarge("batch over the server's size limit")
+        raise BatchTooLarge
     response.raise_for_status()
-    return response.json()
-
-
-def _expand_varlog(patterns) -> list[str]:
-    out = []
-    for pattern in patterns:
-        candidate = (pattern if pattern.startswith("/")
-                     else os.path.join(SyslogFileReader.ROOT, pattern))
-        for path in sorted(glob.glob(candidate)):
-            safe = SyslogFileReader.safe_path(path)
-            if safe:
-                out.append(safe)
-    return out
-
-
-def _state_inode(state) -> int:
-    head, _, _tail = (state or "").partition(":")
-    return int(head) if head.isdigit() else 0
-
-
-def _docker_names() -> list[str]:
-    out = run(["docker", "ps", "--format", "{{.Names}}"], SOURCE_TIMEOUT)
-    return [line for line in out.splitlines() if line]

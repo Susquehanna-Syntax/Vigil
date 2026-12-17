@@ -15,9 +15,10 @@ rule can be evaluated against it anyway.
 """
 from __future__ import annotations
 
-import math
 import re
 from typing import Any, NoReturn
+
+from vigil.regexcost import regex_cost
 
 MAX_STEPS = 20
 MAX_FIELDS = 30
@@ -81,7 +82,7 @@ def validate_steps(steps: Any) -> None:
             known_field_ids.add(_validate_field(field, known_field_ids, field_path))
             # One request answers every field, so the patterns share one limit.
             if "regex" in field:
-                work += _regex_work(field["regex"])
+                work += regex_cost(field["regex"], _REGEX_TEXT)
                 if work > _REGEX_WORK:
                     _fail(f"{field_path}.regex", "makes the wizard's patterns too slow together; "
                                                  "starting a pattern with ^ makes it faster")
@@ -170,92 +171,11 @@ def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
     return field_id
 
 
-#: How many times a varying part may repeat, the longest text an answer is
-#: matched against, how often anything may repeat in all, how long a pattern may
-#: be, and the most single comparisons a match may come to.
-_REGEX_COMBINATIONS = 16
+#: The longest text an answer is matched against, how long a pattern may be, and
+#: the most single comparisons the patterns of one wizard may come to.
 _REGEX_TEXT = 255
-_REGEX_REPEATS = 1000
 _REGEX_LENGTH = 500
 _REGEX_WORK = 200_000_000
-
-
-def _regex_work(pattern: str) -> float:
-    """The most comparisons *pattern* can cost on one unlucky answer, infinite for
-    one whose cost cannot be told. Python has no match timeout, so only the parts of the language whose worst case can be
-    worked out are accepted: text, character sets, anchors, groups, alternatives
-    and repeats. Flags, look-arounds, back-references and the rest are refused."""
-    from re import _constants as sre
-    from re import _parser
-
-    simple = (sre.LITERAL, sre.NOT_LITERAL, sre.ANY, sre.IN, sre.AT)
-    never = float("inf")
-    # The choices of each repeat that is inside no other. Every round of these
-    # takes a character, so together they can only share out one answer's length.
-    shared: list[int] = []
-
-    def worst(nodes, outer):
-        """Upper bounds for *nodes* inside *outer* repeats: the ways they can
-        match, and the comparisons one way takes."""
-        ways, steps = 1, 0
-        for op, arg in nodes:
-            if op in simple:
-                steps += 1
-            elif op in (sre.MAX_REPEAT, sre.MIN_REPEAT):
-                low, high, body = arg
-                high = never if high == sre.MAXREPEAT else high
-                if low * outer > _REGEX_REPEATS or (high > 1 and body.getwidth()[0] == 0):
-                    return never, never
-                if low != high:
-                    if outer > 1 and outer * high > _REGEX_COMBINATIONS:
-                        return never, never
-                    rounds = min(high, _REGEX_TEXT) - min(low, _REGEX_TEXT) + 1
-                    if outer == 1 and high > 1:
-                        shared.append(rounds)
-                    else:
-                        ways *= rounds ** outer
-                more, each = worst(body, outer * max(high, 1))
-                ways *= more
-                # Beyond its minimum, every further round is a way of its own.
-                steps += each * max(low, 1)
-            elif op is sre.BRANCH:
-                if outer <= _REGEX_COMBINATIONS:
-                    ways *= len(arg[1]) ** outer
-                elif _branches_overlap(arg[1]):
-                    return never, never
-                for branch in arg[1]:
-                    more, each = worst(branch, outer)
-                    ways *= more
-                    steps += each
-            elif op is sre.SUBPATTERN and not arg[1] and not arg[2]:
-                more, each = worst(arg[3], outer)
-                ways *= more
-                steps += each
-            else:
-                return never, never
-        return ways, steps
-
-    tree = _parser.parse(pattern)
-    if tree.state.flags & ~re.UNICODE:
-        return never
-    anchored = len(tree) and tree[0] in ((sre.AT, sre.AT_BEGINNING), (sre.AT, sre.AT_BEGINNING_STRING))
-    ways, steps = worst(tree, 1)
-    ways *= min(math.prod(shared), math.comb(_REGEX_TEXT + len(shared), len(shared)))
-    return ways * max(steps, 1) * (1 if anchored else _REGEX_TEXT)
-
-
-def _branches_overlap(branches) -> bool:
-    """Could two alternatives start on the same text? Only plain words that do
-    not begin one another are known not to."""
-    from re import _constants as sre
-
-    words = []
-    for branch in branches:
-        if any(op is not sre.LITERAL for op, _ in branch):
-            return True
-        words.append("".join(chr(arg) for _, arg in branch))
-    return any(left.startswith(right) for i, left in enumerate(words)
-               for j, right in enumerate(words) if i != j)
 
 
 def _validate_text(field: dict, path: str) -> None:
@@ -273,7 +193,7 @@ def _validate_text(field: dict, path: str) -> None:
             _fail(f"{path}.regex", f"is longer than {_REGEX_LENGTH} characters")
         try:
             re.compile(regex)
-            work = _regex_work(regex)
+            work = regex_cost(regex, _REGEX_TEXT)
         except (re.error, OverflowError, RecursionError):
             _fail(f"{path}.regex", "must compile as a regular expression")
         if work > _REGEX_WORK:

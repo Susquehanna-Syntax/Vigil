@@ -115,12 +115,15 @@ class RuleHardeningTests(TestCase):
         for body in ({"scope": "site"}, {"scope": "host"}, {"scope": "tags"},
                      {"sources": ["nope"]}, {"streams": ["x"] * 51}, {"streams": ["x" * 201]},
                      {"exclude_patterns": ["(a+)+$"]}, {"exclude_patterns": ["(a|a)*b"]},
+                     {"exclude_patterns": [".*.*.*x"]}, {"exclude_patterns": ["a{99999999999999999999}"]},
+                     {"exclude_patterns": ["(?i)(ab|AB)+$"]},
                      {"max_lines_per_minute": 1_000_000_000}):
             with self.subTest(body):
                 self.assertEqual(self._create(**body).status_code, 400)
 
     def test_ordinary_excludes_are_accepted(self):
-        response = self._create(exclude_patterns=[r"GET /health.* 200", r"(debug|trace): \d+"])
+        response = self._create(exclude_patterns=[r"GET /health.* 200", r"(debug|trace): \d+", r"(?i)heartbeat",
+                                                  r"GET /health.* 200 .*curl", r"^\S+ \S+ ok$"])
         self.assertEqual(response.status_code, 201, response.content)
 
     def test_a_site_rule_with_no_site_reaches_nobody(self):

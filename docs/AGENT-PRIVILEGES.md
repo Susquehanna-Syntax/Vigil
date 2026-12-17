@@ -111,18 +111,20 @@ anyone the socket.
 The agent can read this host's logs and ship the lines the dashboard's rules
 select, so they land in Vigil's unified log screen. It is a read path only: the
 agent opens logs, never edits or removes them, and a background thread does the
-shipping — a slow or unreachable server only holds and retries, and never delays
-a check-in.
+shipping, so a slow or unreachable server never delays a check-in. While it is
+away nothing is read: the lines wait in the logs themselves.
 
 What it may read:
 
 - **journald** through `journalctl`, as root in managed/full_control. Monitor
   mode runs unprivileged and sees only what its own journal access already
   allows.
-- **files under `/var/log`** — only real paths beneath that directory, resolved
-  with `realpath`; a symlink or any path that escapes `/var/log` is refused, so a
-  planted link cannot turn log shipping into a read of `/etc/shadow`.
-- **the Windows Event Log**, for the channels the rules name. The **Security**
+- **files under `/var/log`** that a rule names, or the system's own (`syslog`,
+  `messages`, `auth.log` and the like) when a rule asks for all of this source.
+  A symlink anywhere below `/var/log` is refused, and the file is checked again
+  once it is open, so a link planted there cannot turn log shipping into a read
+  of `/etc/shadow`. Rotated and compressed copies are not read.
+- **the Windows Event Log**: the Application and System channels. The **Security**
   channel is held to a higher bar and is read only when this host's `agent.yml`
   says `allow_security_log: true` — never inferred, and never widened by
   anything the server sends.

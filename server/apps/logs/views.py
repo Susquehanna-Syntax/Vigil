@@ -42,6 +42,8 @@ MAX_LIMIT = 500
 #: Cursor values are the agent's own opaque strings; bounded storage only.
 MAX_CURSOR_LEN = 512
 MAX_CURSORS = 500
+#: A key names its source and the file, channel or container it is a place in.
+MAX_CURSOR_KEY = 300
 #: How far ahead of the server a host's clock may run before its times are ignored.
 MAX_CLOCK_AHEAD = timedelta(minutes=5)
 
@@ -193,7 +195,7 @@ def agent_logs(request):
         host_row.log_ship_state = state
         if isinstance(cursors, dict):
             host_row.log_cursors = {
-                clean_text(str(key))[:64]: clean_text(str(value))[:MAX_CURSOR_LEN]
+                clean_text(str(key))[:MAX_CURSOR_KEY]: clean_text(str(value))[:MAX_CURSOR_LEN]
                 for key, value in list(cursors.items())[:MAX_CURSORS]}
         host_row.save(update_fields=["log_ship_state", "log_cursors"])
 

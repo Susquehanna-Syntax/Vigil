@@ -168,6 +168,12 @@ class IngestBehaviourTests(TestCase):
         self.assertEqual(self.host.log_cursors,
                          {"journald": "s=99:i=4", "syslog": "file+17"})
 
+    def test_a_long_cursor_key_is_kept_whole(self):
+        key = "syslog:/var/log/" + "a" * 200 + "/access.log"
+        self.post({"entries": [], "cursors": {key: "1:2"}})
+        self.host.refresh_from_db()
+        self.assertEqual(self.host.log_cursors, {key: "1:2"})
+
     def test_cursors_replace_previous(self):
         self.post({"entries": [], "cursors": {"journald": "a"}})
         self.post({"entries": [], "cursors": {"journald": "b"}})
