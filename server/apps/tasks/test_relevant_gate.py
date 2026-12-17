@@ -82,10 +82,13 @@ class FeatureGateTests(TestCase):
 
 class ActionFeatureGateTests(TestCase):
     """The same gate for actions, not task-language blocks (issue #98):
-    ``fetch_file`` runs only on an agent advertising ``file_transfer``."""
+    ``fetch_file`` runs only on an agent advertising ``file_transfer``,
+    and phase 2's ``upload_file`` only on one advertising ``file_pull``."""
 
     FETCH_PARAMS = {"ticket_id": "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
                     "sha256": "a" * 64, "size": 2048, "dest": "/srv/note.bin"}
+    UPLOAD_PARAMS = {"ticket_id": "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+                     "path": "/var/log/app.log"}
 
     def setUp(self):
         self.client = APIClient()
@@ -131,6 +134,19 @@ class ActionFeatureGateTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.state, Task.State.FAILED)
         self.assertIn("file_transfer", task.result_output)
+
+    def test_upload_file_without_the_feature_is_refused(self):
+        task = self._fetch_task(action="upload_file", params=self.UPLOAD_PARAMS)
+        self._checkin(features=["file_transfer"])  # knows pushes, not pulls
+        task.refresh_from_db()
+        self.assertEqual(task.state, Task.State.FAILED)
+        self.assertIn("does not understand the file_pull feature",
+                      task.result_output)
+
+    def test_upload_file_with_the_feature_is_dispatched(self):
+        task = self._fetch_task(action="upload_file", params=self.UPLOAD_PARAMS)
+        resp = self._checkin(features=["file_transfer", "file_pull"])
+        self.assertEqual([t["id"] for t in resp.json()["tasks"]], [str(task.id)])
 
 
 class ProbeEvidenceTests(TestCase):

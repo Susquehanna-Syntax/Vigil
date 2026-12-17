@@ -336,6 +336,16 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": ["chunk_bytes", "mode", "owner", "group"],
         "outputs": {"path": "str", "bytes": "int", "sha256": "str"},
     },
+    # Phase 2 reads the other way: a pull queues this per request, and the
+    # agent refuses sensitive paths and anything over the size_limit before
+    # it PUTs its first chunk.
+    "upload_file": {
+        "label": "Upload file to server",
+        "risk": "standard",
+        "required": ["path", "ticket_id"],
+        "optional": ["size_limit", "chunk_bytes"],
+        "outputs": {"path": "str", "bytes": "int", "sha256": "str"},
+    },
     # ── Package management ──────────────────────────────────────────────────
     "install_package": {
         "label": "Install package",

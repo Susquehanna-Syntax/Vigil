@@ -15,6 +15,8 @@ fails the run, and an empty table is the milestone's finish line.
 import re
 import base64
 import json
+import shutil
+import tempfile
 import time
 import uuid
 from datetime import timedelta
@@ -23,6 +25,7 @@ from unittest import mock
 from nacl.signing import SigningKey
 
 from django.contrib.auth import get_user_model
+from django.core.files.base import ContentFile
 from django.db import transaction
 from django.test import TestCase, override_settings
 from django.urls import get_resolver
@@ -39,6 +42,7 @@ from apps.alerts.models import Alert, AlertRule, DeviceAlert, MaintenanceWindow,
 from apps.automations.models import Automation
 from apps.compliance.models import ComplianceException
 from apps.dashboards.models import Dashboard
+from apps.filetransfer.models import FileUpload
 from apps.hosts.models import (DeviceCheck, DiscoveredHost, DiscoveryScan, Host,
                                LogTailSession, SecurityRequirement, Tag, UnmanagedDevice)
 from apps.jackil.models import IntegrationKey
@@ -173,6 +177,7 @@ ALLOWLIST = {
     "api/v1/agent/edge-dns/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-source/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/file-ticket/<uuid:ticket_id>/": "agent-token auth",
+    "api/v1/agent/file-upload/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-adopt/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/registry-auth/": "agent-token auth",
     "api/v1/agent/logs/": "agent-token auth",
@@ -300,6 +305,7 @@ ALLOWLIST = {
 #: model than FILLERS assumes.
 ROUTE_FILLERS = {
     "api/v1/hosts/log-tails/<uuid:session_id>/": {"session_id": lambda o: o["logtail"].id},
+    "api/v1/files/uploads/<uuid:upload_id>/download/": {"upload_id": lambda o: o["upload"].id},
     # The device-alert acknowledge names the *alert*, so without this the walk
     # would fill it with site B's host alert and ask a different question.
     "api/v1/alerts/devices/<uuid:alert_id>/acknowledge/": {
@@ -532,6 +538,11 @@ def _business_license():
     return f"{licensing.PREFIX}.{b64u(payload)}.{b64u(_LICENSE_KEY.sign(payload).signature)}"
 
 
+#: The fixtures create a FileUpload per site; its blob belongs in a scratch
+#: media tree, not in server/media.
+_ISOLATION_MEDIA = tempfile.mkdtemp(prefix="vigil-isolation-media-")
+
+
 @override_settings(VIGIL_LICENSE_PUBLIC_KEY=base64.b64encode(
     _LICENSE_KEY.verify_key.encode()).decode())
 class SiteIsolationTests(TestCase):
@@ -540,6 +551,10 @@ class SiteIsolationTests(TestCase):
 
     @classmethod
     def setUpTestData(cls):
+        # Enabled here rather than as a decorator: the fixtures build below,
+        # before any method-level override would be active.
+        cls._media_override = override_settings(MEDIA_ROOT=_ISOLATION_MEDIA)
+        cls._media_override.enable()
         cls.west = Site.objects.create(name="West Campus", slug="west-campus")
         cls.lab = Site.objects.create(name="Lab", slug="lab")
         cls.dana = get_user_model().objects.create_user("dana", password="x")
@@ -757,7 +772,22 @@ class SiteIsolationTests(TestCase):
                 events=["alert.sent"], created_by=member)
             o["webhook"].sites.set([site])
 
+            # A pulled file: the download route names the upload, and its
+            # site is its host's.
+            o["upload"] = FileUpload.objects.create(
+                host=o["host"], name=f"{tag}.bin", size=1, sha256="0" * 64,
+                blob=ContentFile(b"x", name=f"{tag}.bin"),
+                expires_at=timezone.now() + timedelta(days=1))
+
             cls.objs[tag] = o
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        override = getattr(cls, "_media_override", None)
+        if override is not None:
+            override.disable()
+        shutil.rmtree(_ISOLATION_MEDIA, ignore_errors=True)
 
     def setUp(self):
         self.client.raise_request_exception = False

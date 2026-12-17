@@ -3996,6 +3996,21 @@ vigil login --url https://vigil.example.com</pre></div>
       <span class="hl-key">dest</span>: <span class="hl-string">/srv/note.bin</span>
       <span class="hl-key">mode</span>: <span class="hl-string">&quot;0644&quot;</span></pre></div>
 </div></details>
+<details class="action" id="action-upload_file" data-group="files" data-risk="standard" data-keywords="upload_file path ticket_id size_limit chunk_bytes"><summary><code class="action-name">upload_file</code><span class="risk risk-std">standard</span><span class="action-label">Upload file to server</span><span class="action-required">path, ticket_id</span></summary><div class="action-body">
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>path</code></td><td><span class="param-req">required</span></td><td>Absolute path on the host.</td></tr><tr><td><code>ticket_id</code></td><td><span class="param-req">required</span></td><td>The one-time ticket a pull request left for this host. Only that host&#x27;s agent may send bytes to it, and only before it expires.</td></tr><tr><td><code>size_limit</code></td><td><span class="param-opt">optional</span></td><td>Largest file the agent will read and send, in bytes (default 10 MiB, maximum 25 MiB). A bigger file fails before the first chunk.</td></tr><tr><td><code>chunk_bytes</code></td><td><span class="param-opt">optional</span></td><td>Bytes per upload request (default and maximum 8 MiB; a smaller value only splits the transfer further).</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>path</code></td><td>str</td><td>The file on the host that was read.</td></tr><tr><td><code>bytes</code></td><td>int</td><td>The number of bytes uploaded.</td></tr><tr><td><code>sha256</code></td><td>str</td><td>The digest of the bytes as sent — what the download reports too.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Pull app.log</span>
+<span class="hl-key">description</span>: <span class="hl-string">&quot;What Vigil queues when you pull a file from a host.&quot;</span>
+<span class="hl-key">risk</span>: <span class="hl-string">standard</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">upload-file</span>
+    <span class="hl-key">type</span>: <span class="hl-string">upload_file</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">ticket_id</span>: <span class="hl-string">6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d</span>
+      <span class="hl-key">path</span>: <span class="hl-string">/var/log/app.log</span>
+      <span class="hl-key">size_limit</span>: <span class="hl-string">26214400</span>
+      <span class="hl-key">chunk_bytes</span>: <span class="hl-string">8388608</span></pre></div>
+</div></details>
 </div>
 <div class="action-group" data-group="packages">
 <h4 class="action-group-title">Package management</h4>

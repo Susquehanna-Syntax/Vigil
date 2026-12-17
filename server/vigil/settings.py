@@ -749,6 +749,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "logs.run_due_log_reviews",
         "schedule": 60.0,  # each review keeps its own crontab; this asks which are due
     },
+    "prune-expired-transfers": {
+        "task": "filetransfer.prune_expired_transfers",
+        "schedule": 3600.0,  # hourly: staged files expire daily, tickets hourly
+    },
     "sync-vulns": {
         "task": "vulns.sync_vulns",
         "schedule": 3600.0,  # every hour — iterates every configured scanner

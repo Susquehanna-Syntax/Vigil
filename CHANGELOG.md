@@ -102,6 +102,8 @@ patch release fixes things. Business-only items say so; everything else is in ev
   It does not install them.
 
 **Machines**
+- **Get a file from a host** (issue #98): an admin asks for one file, up to 25 MB, confirms with a 2FA code and downloads
+  it. Password files, private keys and the agent's own secrets are refused. Needs agent 2027.1 (`upload_file`).
 - **A Windows MSI** (issue #99) for Group Policy, Intune and SCCM, with the server address and an enrollment key as
   properties. It is under Settings → Distribution and is not signed. See `docs/mass-deployment.md`.
 - The Windows installers start with a fresh `agent.yml` when the one they find was not written by an administrator.

@@ -23,7 +23,14 @@ from apps.hosts import views as hosts_views
 from apps.hosts.enrollment import replacement_candidate
 from apps.hosts.logtail import agent_log_lines
 from apps.compliance.page_views import compliance_page
-from apps.filetransfer.views import agent_file_ticket, push_files, stage_file
+from apps.filetransfer.views import (
+    agent_file_ticket,
+    agent_file_upload,
+    download_upload,
+    pull_file,
+    push_files,
+    stage_file,
+)
 from apps.hosts.models import Host, HostPin
 from apps.hosts.views import checkin, register
 from apps.instance.config import setting
@@ -242,6 +249,7 @@ urlpatterns = [
     path("api/v1/agent/registry-auth/", agent_registry_auth, name="agent-registry-auth"),
     path("api/v1/agent/file-ticket/<uuid:ticket_id>/", agent_file_ticket, name="agent-file-ticket"),
     path("api/v1/agent/logs/", agent_logs, name="agent-logs"),
+    path("api/v1/agent/file-upload/<uuid:ticket_id>/", agent_file_upload, name="agent-file-upload"),
     path("api/v1/agent/wake", agent_wake, name="agent-wake"),
     path("api/v1/hosts/", include("apps.hosts.urls")),
     path("api/v1/metrics/", include("apps.metrics.urls")),
@@ -288,6 +296,10 @@ urlpatterns = [
     path("api/v1/files/staged/", stage_file, name="stage-file"),
     path("api/v1/files/push/", push_files, name="push-files"),
     path("api/v1/wizards/", include("apps.wizards.urls")),
+    # Phase 2: pull a file back from one host and download what it handed us.
+    path("api/v1/files/pull/", pull_file, name="pull-file"),
+    path("api/v1/files/uploads/<uuid:upload_id>/download/", download_upload,
+         name="file-upload-download"),
     # Unauthenticated by necessity — the installer and the freshly-installed
     # agent hold no credentials. Security is the unguessable one-time token;
     # see docs/reprovisioning.md §4.2 and §4.3.

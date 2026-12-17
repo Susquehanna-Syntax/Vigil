@@ -455,6 +455,30 @@ def fetch_file_chunk(config: AgentConfig, ticket: str, start: int, end: int) -> 
     return bytes(body)
 
 
+def upload_file_chunk(config: AgentConfig, ticket: str, start: int, end: int,
+                      total: int, data: bytes, sha256: str | None = None) -> dict:
+    """One piece of a pulled file (issue #98 phase 2): a Content-Range PUT
+    against a one-time pull ticket. The server appends in order, and only the
+    piece that carries the last byte — the one bearing the whole file's
+    sha256 — becomes the upload."""
+    url = f"{config.server_url}/api/v1/agent/file-upload/{ticket}/"
+    path, body = _wire(config, requests.Request("PUT", url, data=data))
+    headers = {**_auth_headers(config, "PUT", path, body),
+               "Content-Range": f"bytes {start}-{end}/{total}",
+               "Content-Type": "application/octet-stream"}
+    if sha256:
+        headers["X-Vigil-Sha256"] = sha256
+    resp = requests.put(url, data=data, headers=headers, timeout=_TIMEOUT)
+    if resp.status_code not in (200, 201, 202):
+        raise RuntimeError(f"the server refused this upload chunk "
+                           f"({resp.status_code}) — the ticket is used or expired, "
+                           f"or the chunks are out of order")
+    try:
+        return resp.json()
+    except ValueError:
+        return {}
+
+
 def post_stack_read(config: AgentConfig, ticket: str, payload: dict) -> None:
     """Hand an adopted stack's files to the server (M11) — over the agent's
     own connection, never in the task result, because .env holds secrets."""

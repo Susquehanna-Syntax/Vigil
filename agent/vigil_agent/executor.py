@@ -309,6 +309,60 @@ def _validate_write_path(path_str: str, config: AgentConfig | None,
     return path
 
 
+#: Password hashes and keys, and the copies systems keep of them.
+_SENSITIVE_READ_PATHS = _SENSITIVE_WRITE_PATHS | frozenset({
+    "/etc/shadow-", "/etc/gshadow-", "/etc/security/opasswd", "/etc/krb5.keytab",
+    "/etc/spwd.db", "/var/backups/shadow.bak", "/var/backups/gshadow.bak",
+})
+
+
+def _open_for_read(path_str: str, config: AgentConfig | None):
+    """Open a file whose bytes leave this host; return ``(path, file)``.
+
+    What may not leave is checked on the open file too, not only on the name:
+    a user who owns the folder can point the name somewhere else between the
+    two, or hard-link a file they cannot read. Private keys are refused by
+    content, since they can be anywhere.
+    """
+    path = _validate_path(path_str, "path")
+    sensitive = set(_SENSITIVE_READ_PATHS)
+    if config is not None:
+        if _is_under(str(path), config.data_dir):
+            raise ValueError("Refusing to read the agent's own data directory")
+        if config.config_path is not None:
+            sensitive.add(str(Path(config.config_path).resolve()))
+        try:
+            sensitive.update(str(f) for f in config.data_dir.iterdir())
+        except OSError:
+            pass
+    if os.path.normcase(str(path)) in {os.path.normcase(s) for s in sensitive}:
+        raise ValueError(f"Refusing to read sensitive file: {path}")
+    try:
+        # Non-blocking: a named pipe would otherwise hold the agent for good.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except OSError as exc:
+        raise ValueError(f"cannot read {path}: {exc.strerror}") from None
+    fh = os.fdopen(fd, "rb") if stat.S_ISREG(os.fstat(fd).st_mode) else None
+    if fh is None:
+        os.close(fd)
+        raise ValueError(f"not a regular file: {path}")
+    try:
+        opened = os.fstat(fd)
+        for name in sensitive:
+            try:
+                if os.path.samestat(opened, os.stat(name)):
+                    raise ValueError(f"Refusing to read sensitive file: {path}")
+            except OSError:
+                continue
+        if b"PRIVATE KEY-----" in fh.read(64 * 1024):
+            raise ValueError(f"Refusing to read a private key: {path}")
+        fh.seek(0)
+    except BaseException:
+        fh.close()
+        raise
+    return path, fh
+
+
 def _validate_delete_path(path_str: str, recursive: bool,
                           config: AgentConfig | None = None,
                           strict: bool = False) -> Path:
@@ -491,7 +545,7 @@ from .actions.docker_resources import (  # noqa: E402,F401
 )
 from .actions.escrow import recovery_keys_collect  # noqa: E402,F401
 from .actions.edge import _edge_apply  # noqa: E402,F401
-from .actions.filetransfer import _fetch_file  # noqa: E402,F401
+from .actions.filetransfer import _fetch_file, _upload_file  # noqa: E402,F401
 from .actions.files import (  # noqa: E402,F401
     _copy_file,
     _create_directory,
@@ -668,6 +722,7 @@ _HANDLERS: dict[str, callable] = {
     # File / directory operations
     "write_file": _write_file,
     "fetch_file": _fetch_file,
+    "upload_file": _upload_file,
     "create_directory": _create_directory,
     "delete_path": _delete_path,
     "copy_file": _copy_file,

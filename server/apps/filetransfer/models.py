@@ -1,11 +1,14 @@
-"""Staged file transfer (issue #98, phase 1): upload once, push many times.
+"""Staged file transfer (issue #98): upload once, push many times, pull
+on request.
 
-The bytes live on the server exactly once — in a ``StagedFile`` blob — and
-never inside a task. A push signs the upload and leaves one ``FileTicket``
-per host; each agent redeems its own ticket in Range pieces over its already
-authenticated connection, and only the piece holding the final byte marks the
-ticket completed. A pull (phase 2) will reuse the ticket with the direction
-flipped, which is why ``staged`` is already nullable here.
+The bytes live on the server exactly once per transfer — in a ``StagedFile``
+blob for a push, in a ``FileUpload`` blob for a pull — and never inside a
+task. A push signs the upload and leaves one ``FileTicket`` per host; each
+agent redeems its own ticket in Range pieces over its already authenticated
+connection, and only the piece holding the final byte marks the ticket
+completed. A pull (phase 2) reuses the ticket with the direction flipped,
+which is why ``staged`` is nullable here: the agent PUTs the file back in the
+same pieces, and the last piece creates the ``FileUpload``.
 """
 
 import uuid
@@ -14,6 +17,13 @@ from django.conf import settings
 from django.db import models
 
 from vigil.scoping import SiteScopedManager
+
+
+def upload_part_path(ticket_id) -> str:
+    """Storage name of a pull's part file: where chunks land until the one
+    carrying the final byte turns them into a ``FileUpload`` (or the prune
+    sweeps an abandoned ticket away with it)."""
+    return f"upload_parts/{ticket_id}"
 
 
 class StagedFile(models.Model):
@@ -74,3 +84,34 @@ class FileTicket(models.Model):
 
     def __str__(self):
         return f"{self.direction} {self.staged_id} → {self.host_id}"
+
+
+class FileUpload(models.Model):
+    """A file a host handed back (issue #98, phase 2).
+
+    It exists only once the last chunk has been verified against the sha256
+    the agent carried — a stalled pull leaves a part file and no row here.
+    The blob lives until ``expires_at``; the prune task sweeps it away."""
+
+    TTL_DAYS = 7
+
+    objects = SiteScopedManager(path="host__", app="filetransfer")
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    ticket = models.ForeignKey(FileTicket, null=True, blank=True,
+                               on_delete=models.SET_NULL, related_name="uploads")
+    host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE,
+                             related_name="file_uploads")
+    #: Basename of the pulled path — display and download filename only.
+    name = models.CharField(max_length=255)
+    size = models.BigIntegerField()
+    sha256 = models.CharField(max_length=64)
+    blob = models.FileField(upload_to="pulled_files/", max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return self.name

@@ -1,16 +1,26 @@
-"""The three endpoints of a push (issue #98, phase 1).
+"""The endpoints of a transfer (issue #98).
 
-``POST /api/v1/files/staged/`` streams an upload into a ``StagedFile`` while
-hashing it — the cap is checked against the stream, not a header, so a
-client cannot lie about its size. ``POST /api/v1/files/push/`` takes TOTP
-confirmation before it creates anything and then leaves one ticket and one
-``fetch_file`` task per host, in one transaction. ``GET
+A push: ``POST /api/v1/files/staged/`` streams an upload into a
+``StagedFile`` while hashing it — the cap is checked against the stream, not
+a header, so a client cannot lie about its size. ``POST /api/v1/files/push/``
+takes TOTP confirmation before it creates anything and then leaves one
+ticket and one ``fetch_file`` task per host, in one transaction. ``GET
 /api/v1/agent/file-ticket/<id>/`` is the agent's side: a Range request over
 its own token, capped at the chunk size the task names, answered from the
 blob, completed only by the piece that carries the last byte.
+
+A pull (phase 2) is the same walk in the other direction: ``POST
+/api/v1/files/pull/`` confirms with TOTP and queues one ``upload_file``
+task; ``PUT /api/v1/agent/file-upload/<id>/`` appends each Content-Range
+piece to a part file and only the piece bearing the whole file's sha256
+turns it into a ``FileUpload``; ``GET /api/v1/files/uploads/<id>/download/``
+hands those bytes back to an admin. Every chunk redeemed — either
+direction — slides the ticket's expiry a little, so a slow link can
+outlive the initial window without outliving the day.
 """
 
 import hashlib
+import io
 import os
 import re
 import secrets
@@ -18,9 +28,11 @@ import tempfile
 import uuid as uuid_mod
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.files import File
+from django.core.files.storage import default_storage
 from django.db import transaction
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.utils.timezone import now
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
@@ -35,12 +47,16 @@ from vigil import scoping
 
 from .api_schema import (
     FiletransferErrorSerializer,
+    FiletransferPullResponseSerializer,
+    FiletransferPullSerializer,
     FiletransferPushResponseSerializer,
     FiletransferPushSerializer,
     FiletransferStagedSerializer,
     FiletransferStageSerializer,
+    FiletransferUploadAckSerializer,
+    FiletransferUploadDoneSerializer,
 )
-from .models import FileTicket, StagedFile
+from .models import FileTicket, FileUpload, StagedFile, upload_part_path
 
 #: A push names its hosts one request at a time; a fleet-wide roll is a
 #: rollout's job (a later phase), and 200 is where one of these POSTs stops
@@ -51,11 +67,26 @@ MAX_PUSH_HOSTS = 200
 #: request is a bug or an attempt to turn the endpoint into a bulk copy.
 CHUNK_BYTES = 8 * 1024 * 1024
 
-_RANGE = re.compile(r"bytes=(\d+)-(\d+)")
+#: The ceiling on one pulled file, whichever end asks. A pull is a log or a
+#: config, not a disk image; the instance cap can only pull this down.
+#: Mirrors the agent's SIZE_LIMIT_MAX.
+PULL_MAX_BYTES = 25 * 1024 * 1024
+
+#: The agent's own window into the day: a transfer redeemed in pieces slides
+#: its expiry, but never past this from creation.
+TICKET_MAX_AGE = timedelta(hours=24)
+
+#: Bounded to twenty ASCII digits: the int() of a header must not be able
+#: to trip the interpreter's integer-conversion limit, and a number this
+#: long is no file size.
+_RANGE = re.compile(r"bytes=([0-9]{1,20})-([0-9]{1,20})")
+_CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,20})-([0-9]{1,20})/([0-9]{1,20})")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _MODE = re.compile(r"^0?[0-7]{3,4}$")
 _NAME_SAFE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
 _PUSH_NAME = "Push staged file"
+_PULL_NAME = "Pull file from host"
 
 
 def _max_bytes() -> int:
@@ -73,6 +104,34 @@ def _is_uuid(value) -> bool:
         return True
     except (ValueError, TypeError, AttributeError):
         return False
+
+
+def _audit(request, action: str, target: str) -> None:
+    """Business keeps the audit log; Community has none to write to."""
+    try:
+        from apps_business.audits.models import record
+    except ImportError:
+        return
+    record(action, user=request.user, target=target)
+
+
+def _pull_cap() -> int:
+    """The largest file a pull may carry: the product ceiling, pulled down
+    further by the instance cap when there is one."""
+    configured = _max_bytes()
+    return min(PULL_MAX_BYTES, configured) if configured else PULL_MAX_BYTES
+
+
+def _slide_ticket_expiry(ticket: FileTicket) -> None:
+    """A transfer still moving should not expire mid-file (carry-over from
+    the 98.1 review): every redeemed chunk pushes the deadline out by the
+    full TTL, but a ticket never outlives a day from its creation — an
+    abandoned transfer still ends, and the prune sweeps what is left."""
+    ceiling = ticket.created_at + TICKET_MAX_AGE
+    target = min(now() + timedelta(minutes=FileTicket.TTL_MINUTES), ceiling)
+    if ticket.expires_at < target:
+        ticket.expires_at = target
+        ticket.save(update_fields=["expires_at"])
 
 
 @extend_schema(
@@ -290,11 +349,226 @@ def agent_file_ticket(request, ticket_id):
         if end == total - 1:
             ticket.completed_at = now()
             ticket.save(update_fields=["completed_at"])
+        else:
+            _slide_ticket_expiry(ticket)
 
     response = HttpResponse(data, content_type="application/octet-stream",
                             status=status.HTTP_206_PARTIAL_CONTENT)
     response["Content-Range"] = f"bytes {start}-{end}/{total}"
     response["Content-Length"] = str(len(data))
     response["X-Vigil-Total-Size"] = str(total)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@extend_schema(
+    request=FiletransferPullSerializer,
+    responses={201: FiletransferPullResponseSerializer, 400: FiletransferErrorSerializer,
+               401: FiletransferErrorSerializer, 403: FiletransferErrorSerializer,
+               404: FiletransferErrorSerializer},
+)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def pull_file(request):
+    """One named file, back from one host: a pull ticket and one
+    ``upload_file`` task, in one transaction.
+
+    The whole point is reading a stranger's disk on request, so it costs an
+    admin plus a second factor, and the host's agent must have said it can
+    do pulls — refused here, before any task exists to fail.
+    """
+    from apps.hosts.models import Host
+    from apps.tasks.authz import run_denied
+    from apps.tasks.models import Task, TaskRun
+
+    body = request.data if isinstance(request.data, dict) else {}
+    host_id = str(body.get("host_id") or "")
+    path = str(body.get("path") or "")
+
+    if not _is_uuid(host_id):
+        return _bad("host_id must be a host id")
+    if not path.startswith("/") or len(path) > 4096:
+        return _bad("path must be absolute")
+
+    hosts = list(Host.objects.filter(pk__in=[host_id]))
+    if len(hosts) != 1:
+        return Response({"error": "One or more hosts were not found"},
+                        status=status.HTTP_404_NOT_FOUND)
+    host = hosts[0]
+    if denied := run_denied(request.user, hosts):
+        return denied
+
+    # Same rule as the push: only an agent that has actually spoken refuses
+    # outright; a silent one is refused by the check-in gate, where it is
+    # also upgraded.
+    if host.agent_features and "file_pull" not in set(host.agent_features):
+        return _bad(f"{host.hostname} does not report the file_pull feature")
+
+    from apps.accounts.totp import require_totp_confirmation
+
+    if error := require_totp_confirmation(request.user, {"totp": str(body.get("totp_code") or "")}):
+        return Response({"detail": f"This needs confirmation: {error}", "needs_totp": True},
+                        status=status.HTTP_401_UNAUTHORIZED)
+
+    with transaction.atomic():
+        run = TaskRun.objects.create(name_snapshot=_PULL_NAME[:120],
+                                     requested_by=request.user,
+                                     host_count=1, step_count=1)
+        ticket = FileTicket.objects.create(
+            staged=None, host=host, direction=FileTicket.Direction.PULL, dest=path,
+            expires_at=now() + timedelta(minutes=FileTicket.TTL_MINUTES))
+        Task.objects.create(host=host, run=run, requested_by=request.user,
+                            step_label=_PULL_NAME[:120], action="upload_file",
+                            params={"ticket_id": str(ticket.id), "path": path,
+                                    "size_limit": _pull_cap(),
+                                    # Never more than this server accepts in one body.
+                                    "chunk_bytes": min(CHUNK_BYTES, settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+                                                       or CHUNK_BYTES)},
+                            risk_level=Task.RiskLevel.STANDARD,
+                            state=Task.State.PENDING,
+                            expires_at=now() + timedelta(minutes=FileTicket.TTL_MINUTES),
+                            nonce=secrets.token_hex(32))
+
+    _audit(request, "file.pulled", f"{host.hostname}:{path}")
+    return Response({"run": str(run.id), "ticket_id": str(ticket.id)},
+                    status=status.HTTP_201_CREATED)
+
+
+@scoping.system_view(reason="agent API: the caller is a host, authenticated by its agent token")
+@extend_schema(
+    request=OpenApiTypes.BINARY,
+    responses={(202, "application/json"): FiletransferUploadAckSerializer,
+               (201, "application/json"): FiletransferUploadDoneSerializer,
+               400: FiletransferErrorSerializer, 404: FiletransferErrorSerializer,
+               409: FiletransferErrorSerializer, 413: FiletransferErrorSerializer,
+               422: FiletransferErrorSerializer},
+)
+@api_view(["PUT", "POST"])
+@permission_classes([AllowAny])
+def agent_file_upload(request, ticket_id):
+    """The agent walks a pull ticket back to us, one Content-Range piece at
+    a time. Pieces append in order — the one replayed or early is refused,
+    the one ending at the last byte must carry the whole file's sha256, and
+    only then does the part file become a ``FileUpload`` and the ticket a
+    used ticket."""
+    from apps.hosts.authentication import authenticate_agent
+
+    host, err = authenticate_agent(request)
+    if err:
+        return err
+
+    match = _CONTENT_RANGE.fullmatch(request.headers.get("Content-Range", "") or "")
+    if not match:
+        return _bad("a `bytes START-END/TOTAL` Content-Range is required")
+    start, end, total = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    if start > end or total <= 0 or end >= total:
+        return _bad("malformed Content-Range")
+    width = end - start + 1
+    if width > CHUNK_BYTES or total > _pull_cap():
+        return Response(
+            {"detail": f"chunk is wider than {CHUNK_BYTES} bytes, or the file "
+                       f"is over the pull cap of {_pull_cap()} bytes"},
+            status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+
+    sha256 = (request.headers.get("X-Vigil-Sha256") or "").strip().lower()
+    if sha256 and not _SHA256.match(sha256):
+        return _bad("X-Vigil-Sha256 must be 64 hex characters")
+
+    # The header arithmetic above ran without touching the body; only now
+    # does a request earn its read into memory (width ≤ one chunk, and the
+    # wire cap in settings covers exactly that).
+    data = request.body
+    if len(data) != width:
+        return _bad(f"body is {len(data)} bytes; the range says {width}")
+
+    part = upload_part_path(ticket_id)
+    final = end == total - 1
+    with transaction.atomic():
+        ticket = (FileTicket.objects.select_for_update()
+                  .filter(pk=ticket_id, host=host).first())
+        if (ticket is None or ticket.completed_at is not None
+                or ticket.expires_at <= now()
+                or ticket.direction != FileTicket.Direction.PULL):
+            return Response({"detail": "ticket unknown, used or expired"},
+                            status=status.HTTP_404_NOT_FOUND)
+
+        have = default_storage.size(part) if default_storage.exists(part) else 0
+        # A byte zero may restart only a part already holding the whole
+        # file — the retry after a refused last chunk. Any other replay is
+        # a lost response, not a resume: two writers cannot both be right.
+        if start != have and not (start == 0 and have >= total):
+            return Response(
+                {"detail": f"out of order: expected offset {have}, got {start}"},
+                status=status.HTTP_409_CONFLICT)
+
+        if not default_storage.exists(part):
+            default_storage.save(part, File(io.BytesIO(b""), name=str(ticket_id)))
+        with default_storage.open(part, "r+b" if start else "w+b") as fh:
+            fh.seek(start)
+            fh.write(data)
+            fh.flush()
+
+        if not final:
+            _slide_ticket_expiry(ticket)
+            return Response({"received": end + 1, "total": total},
+                            status=status.HTTP_202_ACCEPTED)
+
+        if not sha256:
+            return _bad("the chunk carrying the last byte must name X-Vigil-Sha256")
+        digest = hashlib.sha256()
+        with default_storage.open(part, "rb") as fh:
+            for piece in iter(lambda: fh.read(CHUNK_BYTES), b""):
+                digest.update(piece)
+        if digest.hexdigest() != sha256:
+            # The part stays as it is: the agent can re-send from byte zero.
+            return Response(
+                {"detail": "the uploaded bytes do not match the sha256 of the last chunk",
+                 "expected": sha256, "actual": digest.hexdigest()},
+                status=422)
+
+        upload = FileUpload.objects.create(
+            ticket=ticket, host=host,
+            name=os.path.basename(ticket.dest.replace("\\", "/"))[:255] or "upload",
+            size=total, sha256=sha256,
+            expires_at=now() + timedelta(days=FileUpload.TTL_DAYS))
+        with default_storage.open(part, "rb") as fh:
+            upload.blob.save(upload.name, File(fh), save=True)
+        ticket.completed_at = now()
+        ticket.save(update_fields=["completed_at"])
+
+    default_storage.delete(part)
+    return Response({"id": str(upload.id), "name": upload.name,
+                     "size": upload.size, "sha256": upload.sha256},
+                    status=status.HTTP_201_CREATED)
+
+
+@extend_schema(
+    responses={(200, "application/octet-stream"): OpenApiTypes.BINARY,
+               403: FiletransferErrorSerializer, 404: FiletransferErrorSerializer},
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def download_upload(request, upload_id):
+    """The pulled bytes, as a download. Admin only: these are files read
+    off someone's host, which is the most sensitive category of thing this
+    instance stores."""
+    if not _is_uuid(upload_id):
+        return Response({"detail": "upload not found"},
+                        status=status.HTTP_404_NOT_FOUND)
+    upload = FileUpload.objects.filter(pk=upload_id).first()
+    if upload is None:
+        return Response({"detail": "upload not found"},
+                        status=status.HTTP_404_NOT_FOUND)
+    try:
+        fh = upload.blob.open("rb")
+    except (FileNotFoundError, OSError):
+        return Response({"detail": "the stored bytes are gone"},
+                        status=status.HTTP_404_NOT_FOUND)
+    _audit(request, "file.downloaded", f"{upload.host.hostname}:{upload.name}")
+    response = FileResponse(fh, as_attachment=True,
+                            filename=upload.name or "upload.bin",
+                            content_type="application/octet-stream")
+    response["X-Vigil-Sha256"] = upload.sha256
+    response["X-Vigil-Total-Size"] = str(upload.size)
     response["Cache-Control"] = "no-store"
     return response

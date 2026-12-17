@@ -67,6 +67,8 @@ import sys
 # log_tail (logs.3): this agent opens live log tails, under the same switch.
 # macos_updates (2027.1): this agent knows the macos_update_scan action, which
 # reads ``softwareupdate --list``.
+# file_pull (issue #98): upload_file sends one file the server asked for. A
+# feature of its own, so push can ship without pull.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
@@ -74,7 +76,7 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "recovery_escrow",
             "service_watch", "security_posture",
             "edge_proxy", "edge_dns",
-            "file_transfer",
+            "file_transfer", "file_pull",
             "container_update",
             "log_ship", "log_tail", "macos_updates")
 

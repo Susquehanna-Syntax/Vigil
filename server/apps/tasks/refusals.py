@@ -119,6 +119,7 @@ AGENT_ACTIONS = frozenset({
     "update_agent",
     "update_container",
     "update_package",
+    "upload_file",
     "windows_update_install",
     "windows_update_scan",
     # wake_on_lan (2027.1 wol.1a): the server's refuse-before-deploy warning is

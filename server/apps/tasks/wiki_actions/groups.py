@@ -30,7 +30,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
     ]),
     ("files", "Files and directories", [
         "write_file", "create_directory", "delete_path", "copy_file",
-        "move_file", "set_permissions", "fetch_file",
+        "move_file", "set_permissions", "fetch_file", "upload_file",
     ]),
     ("packages", "Package management", [
         "install_package", "remove_package", "update_package",
