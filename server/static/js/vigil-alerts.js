@@ -10,6 +10,7 @@
 // API: GET  /api/v1/alerts/?state=...
 //      POST /api/v1/alerts/{id}/acknowledge/  /unacknowledge/
 //      POST /api/v1/alerts/bulk/
+//      GET/POST /api/v1/alerts/rules/{id}/overrides/  ·  DELETE .../overrides/{oid}/
 
 /* ── State ───────────────────────────────────────────────────────────── */
 /** One alert row from /api/v1/alerts/?state=... . `id` is a server UUID, and
@@ -333,6 +334,152 @@ const _RULE_OPERATOR_OPTIONS = _RULE_OPERATORS
 const _RULE_SEVERITY_OPTIONS = _RULE_SEVERITIES
   .map((s) => `<option value="${s}">${escHtml(s)}</option>`).join('');
 
+/* ── Rule exceptions (issue #96): per-host / per-tag overrides of a saved
+   rule. They live on their own endpoint and are saved as they are added,
+   separately from the rule form's own Save. ─────────────────────────────── */
+
+/** One override row from /api/v1/alerts/rules/<id>/overrides/
+ *  (views.py::_override_row). A null field inherits from the rule. */
+/** @typedef {{id: any, rule?: any, host: any, hostname?: string|null, tag?: string|null,
+ *  threshold?: number|null, duration_seconds?: number|null, enabled?: boolean|null}} RuleOverride */
+
+/** @param {any} e @returns {string} */
+function _serverErrorText(e) {
+  return (e && e.body && (e.body.error || e.body.detail)) || (e && e.message) || t('Request failed');
+}
+
+/** One exception row: what it targets, what it changes, and Remove.
+ *  @param {RuleOverride} row @returns {string} */
+function _exceptionRowHtml(row) {
+  const changes = [];
+  if (row.threshold != null) changes.push(t('threshold {n}', { n: row.threshold }));
+  if (row.duration_seconds != null) changes.push(t('sustained for {n} s', { n: row.duration_seconds }));
+  if (row.enabled === false) changes.push(t('no alerts'));
+  if (row.enabled === true) changes.push(t('alerts on'));
+  const target = row.tag ? t('Tag: {tag}', { tag: row.tag }) : (row.hostname || String(row.host || ''));
+  return '<div class="arf-exception-row">'
+    + `<div class="arf-exception-target">${escHtml(target)}</div>`
+    + `<div class="arf-exception-changes">${escHtml(changes.join(' · '))}</div>`
+    + `<button class="btn btn-sm btn-outline" data-act="removeRuleException"`
+      + ` data-a1="${escAttr(row.rule)}" data-a2="${escAttr(row.id)}" data-a3="$el">`
+      + `${escHtml(t('Remove'))}</button>`
+    + '</div>';
+}
+
+/** The POST body for the add row: the target plus only the fields that were
+ *  filled. Returns null when there is nothing to post (no target, or a
+ *  target that changes no value — that is an exception that inherits).
+ *  @param {{kind: string, host: string, tag: string, threshold: string,
+ *  duration: string, neverAlert: boolean}} f @returns {Record<string, any>|null} */
+function _exceptionAddBody(f) {
+  /** @type {Record<string, any>} */
+  const body = {};
+  if (f.kind === 'tag') {
+    const tag = String(f.tag || '').trim();
+    if (!tag) return null;
+    body.tag = tag;
+  } else {
+    const host = String(f.host || '').trim();
+    if (!host) return null;
+    body.host = host;
+  }
+  const num = (/** @type {string} */ v) =>
+    (String(v === undefined || v === null ? '' : v).trim() === '' || isNaN(Number(v)) ? null : Number(v));
+  const threshold = num(f.threshold);
+  if (threshold !== null) body.threshold = threshold;
+  const duration = num(f.duration);
+  if (duration !== null) body.duration_seconds = duration;
+  if (f.neverAlert) body.enabled = false;
+  if (!('threshold' in body) && !('duration_seconds' in body) && !('enabled' in body)) return null;
+  return body;
+}
+
+/** @returns {string} */
+function _exceptionSectionHtml() {
+  return '<div class="form-group arf-exceptions">'
+    + `<span class="form-label">${escHtml(t('Exceptions'))}</span>`
+    + '<div class="arf-exception-list" id="arf-exception-list"></div>'
+    + '<div class="arf-exception-add">'
+      + `<select class="form-control" id="arf-exception-kind" aria-label="${escAttr(t('Exception for'))}">`
+        + `<option value="host">${escHtml(t('Host'))}</option>`
+        + `<option value="tag">${escHtml(t('Tag'))}</option></select>`
+      + '<select class="form-control arf-exception-which" id="arf-exception-host" aria-label="'
+        + `${escAttr(t('Host'))}"></select>`
+      + `<input type="text" class="form-control arf-exception-which" id="arf-exception-tag" autocomplete="off" hidden`
+        + ` aria-label="${escAttr(t('Tag'))}" placeholder="${escAttr(t('Tag'))}">`
+      + `<input type="number" class="form-control" id="arf-exception-threshold" step="any"`
+        + ` aria-label="${escAttr(t('Threshold'))}" placeholder="${escAttr(t('Threshold'))}">`
+      + `<input type="number" class="form-control" id="arf-exception-duration" min="0" step="1"`
+        + ` aria-label="${escAttr(t('Sustained for seconds'))}" placeholder="${escAttr(t('Seconds'))}">`
+      + `<label class="setting-check"><input type="checkbox" id="arf-exception-nonalarm">`
+        + ` ${escHtml(t('Never alert'))}</label>`
+      + `<button class="btn btn-sm btn-outline" id="arf-exception-add">${escHtml(t('Add'))}</button>`
+    + '</div>'
+    + `<div class="totp-sub">${escHtml(t("Exceptions are saved as you add them. A host's exception beats a tag's."))}</div>`
+    + '</div>';
+}
+
+/** @param {any} ruleId @param {HTMLElement|null} list @returns {Promise<void>} */
+async function _loadRuleExceptions(ruleId, list) {
+  if (!list) return;
+  showLoading(list);
+  try {
+    /** @type {RuleOverride[]} */
+    const rows = await apiJson(`/api/v1/alerts/rules/${encodeURIComponent(ruleId)}/overrides/`);
+    list.innerHTML = rows.length ? rows.map((r) => _exceptionRowHtml(r)).join('')
+      : `<p class="muted">${escHtml(t('No exceptions yet.'))}</p>`;
+  } catch (e) {
+    // The form itself stays usable; only this section loses its rows.
+    list.innerHTML = `<p class="muted">${escHtml(t('Could not load exceptions.'))}</p>`;
+    showToast(_serverErrorText(e), 'error');
+  }
+}
+
+/** @param {HTMLSelectElement|null} sel @returns {Promise<void>} */
+async function _fillExceptionHosts(sel) {
+  if (!sel || typeof fetchAllHosts !== 'function') return;
+  // fetchAllHosts keeps the pages it read when one fails, like every other
+  // picker here; a short list is no reason to hide the tag half of the row.
+  const hosts = await fetchAllHosts();
+  sel.innerHTML = `<option value="">${escHtml(t('Choose a host…'))}</option>`
+    + hosts.map((h) => `<option value="${escAttr(h.id)}">${escHtml(h.hostname || h.id)}</option>`).join('');
+}
+
+/** @param {any} ruleId @param {Record<string, any>|null} body @param {any} button
+ *  @param {HTMLElement|null} list @returns {Promise<boolean>} whether it was saved */
+async function addRuleException(ruleId, body, button, list) {
+  if (!body) { showToast(t('Pick a host or tag, and change at least one value'), 'error'); return false; }
+  if (button) button.disabled = true;
+  try {
+    await apiJson(`/api/v1/alerts/rules/${encodeURIComponent(ruleId)}/overrides/`, {
+      method: 'POST', body: JSON.stringify(body),
+    });
+  } catch (e) {
+    if (button) button.disabled = false;
+    showToast(_serverErrorText(e), 'error');
+    return false;
+  }
+  await _loadRuleExceptions(ruleId, list);
+  if (button) button.disabled = false;
+  return true;
+}
+
+/** @param {any} ruleId @param {any} overrideId @param {any} button @returns {Promise<void>} */
+async function removeRuleException(ruleId, overrideId, button) {
+  if (button) button.disabled = true;
+  try {
+    await apiJson(
+      `/api/v1/alerts/rules/${encodeURIComponent(ruleId)}/overrides/${encodeURIComponent(overrideId)}/`,
+      { method: 'DELETE' });
+  } catch (e) {
+    if (button) button.disabled = false;
+    showToast(_serverErrorText(e), 'error');
+    return;
+  }
+  await _loadRuleExceptions(ruleId, document.getElementById('arf-exception-list'));
+  if (button) button.disabled = false;
+}
+
 /** @param {AlertRule|null=} rule @returns {Promise<void>} */
 async function openRuleForm(rule) {
   const editing = Boolean(rule && rule.id);
@@ -372,6 +519,7 @@ async function openRuleForm(rule) {
       <div class="arf-site-field" hidden><label class="form-label" for="arf-site">${escHtml(t('Site'))}</label>
         <select class="form-control" id="arf-site"></select></div>
       <div class="totp-sub">${escHtml(t('Leave both empty to apply to every host.'))}</div></div>
+    ${editing ? _exceptionSectionHtml() : ''}
     <label class="setting-check"><input type="checkbox" id="arf-enabled" checked> ${escHtml(t('Enabled'))}</label>
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" id="arf-cancel">${escHtml(t('Cancel'))}</button>
@@ -393,6 +541,37 @@ async function openRuleForm(rule) {
   const close = () => m.close();
   $('#arf-x').onclick = close;
   $('#arf-cancel').onclick = close;
+  if (editing) {
+    // Exceptions save straight to their own endpoint as they are added or
+    // removed; the rule Save below never carries them.
+    const excList = $('#arf-exception-list');
+    const excKind = $('#arf-exception-kind');
+    const excHost = $('#arf-exception-host');
+    const excTag = $('#arf-exception-tag');
+    const excAdd = $('#arf-exception-add');
+    const showExcTarget = () => {
+      const isTag = excKind.value === 'tag';
+      excHost.hidden = isTag;
+      excTag.hidden = !isTag;
+    };
+    excKind.onchange = showExcTarget;
+    showExcTarget();
+    excAdd.onclick = async () => {
+      const saved = await addRuleException(rule.id, _exceptionAddBody({
+        kind: excKind.value,
+        host: excHost.value,
+        tag: excTag.value,
+        threshold: $('#arf-exception-threshold').value,
+        duration: $('#arf-exception-duration').value,
+        neverAlert: $('#arf-exception-nonalarm').checked,
+      }), excAdd, excList);
+      if (!saved) return;
+      [excHost, excTag, $('#arf-exception-threshold'), $('#arf-exception-duration')].forEach((el) => { el.value = ''; });
+      $('#arf-exception-nonalarm').checked = false;
+    };
+    _loadRuleExceptions(rule.id, excList);
+    _fillExceptionHosts(excHost);
+  }
   $('#arf-save').onclick = async () => {
     const name = $('#arf-name').value.trim();
     const metric = $('#arf-metric').value.trim();

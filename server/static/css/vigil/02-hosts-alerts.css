@@ -278,3 +278,22 @@
 /* A resolved alert's title is dimmer than a firing one's, and `.alert-title`
    sizes that same div two rules above, so the colour carries its class twice. */
 .alert-title.alert-title-muted { color: var(--text-2); }
+
+/* ── Rule exceptions (issue #96) ───────────────────────────────────────────
+   The saved-override rows in the alert rule editor, and the add row under
+   them. The add row wraps like .auto-cond-row above; on a narrow screen the
+   changed values drop under the target instead of squeezing out Remove. */
+.arf-exception-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.arf-exception-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 6px 10px; background: var(--s2); border-radius: var(--r-sm); font-size: 13px;
+}
+.arf-exception-target { font-weight: 600; }
+.arf-exception-changes { color: var(--text-2); flex: 1; min-width: 120px; }
+.arf-exception-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.arf-exception-add .form-control { display: inline-block; width: auto; }
+.arf-exception-add .arf-exception-which { flex: 1 1 140px; min-width: 0; }
+.arf-exception-add [hidden] { display: none; }
+@media (max-width: 600px) {
+  .arf-exception-changes { flex-basis: 100%; order: 3; }
+}

@@ -90,6 +90,16 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - A rollout finishes a wave when some hosts report "not applicable" (#110).
 - An acknowledged alert closes when the metric recovers (#114).
 - Check-ins a relay held while offline add their readings on reconnect and no longer use up waiting tasks (#86).
+- **Exceptions to an alert rule** (issue #96). The rule editor lists them: for one host or one tag, a different threshold,
+  a different sustained-for time, or no alerts at all. A host's exception beats a tag's.
+- **Escalation** (issue #95). An alert nobody acknowledges goes to more channels as time passes: up to 10 steps for one
+  alert rule or one kind of device check, under Settings → Notifications.
+- **Security requirements** (issue #103). Require antivirus, disk encryption or a limit on local administrators, per site
+  or everywhere. Vigil alerts on each check a host fails, and exports the fleet's state as CSV.
+- **Windows helpdesk templates** (issue #106): flush DNS, update group policy, reset the print spooler, reset Windows
+  Update.
+- **Apple updates** (issue #104). A patch policy also lists the updates macOS is offering each Mac, on the Software page.
+  It does not install them.
 
 **Machines**
 - Approving or rejecting a machine, or editing its tags, at the moment it checks in no longer gets undone by that

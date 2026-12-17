@@ -789,6 +789,8 @@ has no name, so *contains* cannot match it and *does not contain* passes it.
 
 Vigil ships with **20 default alert rules** created automatically on first migration. Rules evaluate every 60 seconds via Celery beat. Alerts auto-resolve when the metric returns below the threshold.
 
+A saved rule can list **exceptions**: per-host or per-tag overrides that change its threshold, its sustained-for window, or silence it (`no alerts`) for just that target — a host's exception beats a tag's. Manage them in the rule editor; `GET/POST /api/v1/alerts/rules/<id>/overrides/` and `DELETE /api/v1/alerts/rules/<id>/overrides/<override_id>/` carry the same data.
+
 **CPU**
 
 | Rule | Threshold | Severity | Duration |
