@@ -256,6 +256,10 @@ if _use_sqlite:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",
+            # Take the write lock when a transaction starts. SQLite refuses at
+            # once, without waiting, when one that began with a read goes on to
+            # write after another has written: a 500 that Postgres never gives.
+            "OPTIONS": {"transaction_mode": "IMMEDIATE"},
         }
     }
 else:
