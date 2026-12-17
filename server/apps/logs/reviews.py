@@ -167,7 +167,8 @@ def _share(qs, limit) -> list:
         RowNumber(), partition_by=F("host_id"),
         order_by=[F("received_at").desc(), F("ts").desc(), F("id").desc()],
     )).order_by("turn", "-received_at", "-id")[:limit]
-    # A part is rarely packed full, so not all of its room is counted on.
+    # A part stops at the line that does not fit, and no line is longer than
+    # ai.MAX_LINE_CHARS, so every part is at least this full: all of *kept* is read.
     room, kept = ai.MAX_CHARS * MAX_PARTS * 0.8, []
     for entry in turns:
         room -= len(ai._prompt_line(entry)) + 9

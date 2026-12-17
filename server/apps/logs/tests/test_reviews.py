@@ -174,6 +174,16 @@ class LinesReadTests(ReviewCase):
         self.assertIn("the one that matters", self.model.prompts[0])
         self.assertEqual((run.result["lines_read"], run.result["skipped_lines"]), (5, 26))
 
+    def test_huge_lines_do_not_crowd_out_another_host_either(self):
+        quiet = self.make_host("quiet-1")
+        self.line("the one that matters", host=quiet, ts=self.at - timedelta(hours=1))
+        for _n in range(160):   # just over half a prompt each, once indented
+            self.line("a\n" * 5200, ts=self.at + timedelta(days=1))
+        run = self.run_it(self.review())
+        self.assertTrue(any("the one that matters" in p for p in self.model.prompts))
+        self.assertLessEqual(len(self.model.prompts), reviews.MAX_PARTS)
+        self.assertEqual(run.result["lines_read"] + run.result["skipped_lines"], 161)
+
     def test_the_scope_and_focus_are_used_and_vigils_own_log_never_is(self):
         other = self.make_host("db-1")
         self.line("mine")

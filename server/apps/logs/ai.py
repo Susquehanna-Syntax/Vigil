@@ -31,6 +31,8 @@ MAX_LINES = 2000
 #: Total characters the log lines may occupy in the prompt, oldest dropped
 #: until they fit: about 20,000 tokens.
 MAX_CHARS = 60_000
+#: One line's share of that. Without it a few huge lines would fill a prompt.
+MAX_LINE_CHARS = 4000
 #: A question is an aside, not a second log dump.
 MAX_QUESTION = 1000
 
@@ -93,7 +95,8 @@ def _prompt_line(entry) -> str:
     who = f"{entry.host.hostname} " if entry.host_id else ""
     level = _SEVERITY_NAMES[entry.severity] if 0 <= entry.severity <= 7 else "info"
     text = f"{when} {who}{entry.source}/{entry.stream or '-'} {level} {redact(entry.message)}"
-    return "\n    ".join(text.splitlines())
+    text = "\n    ".join(part for part in text.splitlines() if part.strip())
+    return text if len(text) <= MAX_LINE_CHARS else text[:MAX_LINE_CHARS] + "… [cut]"
 
 
 def build_prompt(entries, question: str = "") -> tuple[str, str, dict[str, str]]:
