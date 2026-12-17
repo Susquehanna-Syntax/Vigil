@@ -60,6 +60,11 @@ class LogsSearchResultSerializer(serializers.Serializer):
         help_text="Cursor for the next page, or null. Pass back as `cursor`.")
 
 
+class LogsContextSerializer(serializers.Serializer):
+    entries = LogsSearchEntrySerializer(many=True, help_text="Newest first, the line itself among them.")
+    anchor = serializers.UUIDField(help_text="The id of the line the context was asked for.")
+
+
 class LogsRuleSerializer(serializers.ModelSerializer):
     class Meta:
         model = LogShipRule
@@ -140,7 +145,8 @@ class LogsRetentionSerializer(serializers.ModelSerializer):
 
 
 __all__ = [
-    "LogsErrorSerializer", "LogsIngestBodySerializer", "LogsIngestEntrySerializer",
+    "LogsContextSerializer", "LogsErrorSerializer", "LogsIngestBodySerializer",
+    "LogsIngestEntrySerializer",
     "LogsIngestResultSerializer", "LogsRetentionSerializer", "LogsRuleListSerializer",
     "LogsRuleSerializer", "LogsRuleWriteSerializer", "LogsSearchEntrySerializer",
     "LogsSearchResultSerializer",

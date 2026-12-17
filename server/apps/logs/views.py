@@ -5,11 +5,14 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
 
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.db.models import Q
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -23,8 +26,8 @@ from vigil import scoping
 
 from .api_schema import (
     LogsErrorSerializer, LogsIngestBodySerializer, LogsIngestResultSerializer,
-    LogsRetentionSerializer, LogsRuleListSerializer, LogsRuleSerializer,
-    LogsRuleWriteSerializer, LogsSearchResultSerializer,
+    LogsContextSerializer, LogsRetentionSerializer, LogsRuleListSerializer,
+    LogsRuleSerializer, LogsRuleWriteSerializer, LogsSearchResultSerializer,
 )
 from .models import LogEntry, LogRetention, LogShipRule, clean_text
 from .rules import DEFAULT_MAX_LINES_PER_MINUTE, matching_rules, permits
@@ -231,48 +234,45 @@ def _parse_bound(value, name):
     return ts
 
 
-@extend_schema(methods=["GET"], parameters=SEARCH_PARAMS,
-               responses={200: LogsSearchResultSerializer,
-                          400: LogsErrorSerializer, 401: LogsErrorSerializer,
-                          403: LogsErrorSerializer})
-@api_view(["GET"])
-@permission_classes([AllowAny])
-def search(request):
-    """Search kept log entries, newest first, over one page of filters.
+def _visible_entries(user):
+    """Every kept line *user* may read, before any filter.
 
-    Scope is the caller's: the store's manager limits entries to the hosts the
-    user can see, and no filter can widen that. Vigil's own lines name people,
-    hosts and settings of the whole install, so only its administrators read
-    them."""
-    denied = _gate(request, "view")
-    if denied:
-        return denied
-
-    params = request.query_params
-    if any("\x00" in value for _, values in params.lists() for value in values):
-        return _detail("A filter cannot contain a NUL character.",
-                       status.HTTP_400_BAD_REQUEST)
+    Search, context and export all start here, so the rule that Vigil's own
+    lines stay with the install's administrators lives in one place."""
     qs = LogEntry.objects.all()
-    if not scoping.is_instance_admin(request.user):
+    if not scoping.is_instance_admin(user):
         qs = qs.exclude(source=LogEntry.Source.VIGIL)
+    return qs
+
+
+def _filtered_entries(user, params):
+    """``(queryset, None)`` with every filter in *params* applied, or
+    ``(None, response)`` naming the first filter that cannot be read.
+
+    Search, export and the cursor paging of search all build on this, so an
+    export names exactly the lines the same filters would page through."""
+    if any("\x00" in value for _, values in params.lists() for value in values):
+        return None, _detail("A filter cannot contain a NUL character.",
+                             status.HTTP_400_BAD_REQUEST)
+    qs = _visible_entries(user)
 
     host_ids = params.getlist("host")
     if host_ids:
         try:
             ids = {uuid.UUID(value) for value in host_ids}
         except ValueError:
-            return _detail("'host' must be host ids.", status.HTTP_400_BAD_REQUEST)
+            return None, _detail("'host' must be host ids.", status.HTTP_400_BAD_REQUEST)
         qs = qs.filter(host_id__in=ids)
 
     site_id = params.get("site")
     if site_id:
         if scoping._sites_models() is None:
-            return _detail("Site filtering needs the sites app.",
-                           status.HTTP_400_BAD_REQUEST)
+            return None, _detail("Site filtering needs the sites app.",
+                                 status.HTTP_400_BAD_REQUEST)
         try:
             sid = uuid.UUID(site_id)
         except ValueError:
-            return _detail("'site' must be a site id.", status.HTTP_400_BAD_REQUEST)
+            return None, _detail("'site' must be a site id.", status.HTTP_400_BAD_REQUEST)
         # Scoped through the caller's own Host visibility: naming a foreign
         # site narrows to nothing, it does not reach it.
         qs = qs.filter(host_id__in=scoping.hosts_in_site(Host.objects.all(), sid)
@@ -292,8 +292,8 @@ def search(request):
     if sources:
         for source in sources:
             if source not in LogEntry.Source.values:
-                return _detail(f"Unknown source {source!r}.",
-                               status.HTTP_400_BAD_REQUEST)
+                return None, _detail(f"Unknown source {source!r}.",
+                                     status.HTTP_400_BAD_REQUEST)
         qs = qs.filter(source__in=sources)
 
     stream = params.get("stream")
@@ -305,11 +305,11 @@ def search(request):
         try:
             severity = int(severity)
         except ValueError:
-            return _detail("'severity' must be a number 0-7.",
-                           status.HTTP_400_BAD_REQUEST)
+            return None, _detail("'severity' must be a number 0-7.",
+                                 status.HTTP_400_BAD_REQUEST)
         if not 0 <= severity <= 7:
-            return _detail("'severity' must be a number 0-7.",
-                           status.HTTP_400_BAD_REQUEST)
+            return None, _detail("'severity' must be a number 0-7.",
+                                 status.HTTP_400_BAD_REQUEST)
         qs = qs.filter(severity__lte=severity)  # syslog: lower is worse
 
     since = params.get("since")
@@ -317,17 +317,57 @@ def search(request):
         try:
             qs = qs.filter(ts__gte=_parse_bound(since, "since"))
         except ValueError:
-            return _detail("'since' must be ISO-8601.", status.HTTP_400_BAD_REQUEST)
+            return None, _detail("'since' must be ISO-8601.", status.HTTP_400_BAD_REQUEST)
     until = params.get("until")
     if until:
         try:
             qs = qs.filter(ts__lte=_parse_bound(until, "until"))
         except ValueError:
-            return _detail("'until' must be ISO-8601.", status.HTTP_400_BAD_REQUEST)
+            return None, _detail("'until' must be ISO-8601.", status.HTTP_400_BAD_REQUEST)
 
     q = params.get("q")
     if q:
         qs = qs.filter(Q(message__icontains=q) | Q(stream__icontains=q))
+    return qs, None
+
+
+def _entry_row(entry):
+    """One line as the API and the export write it."""
+    return {
+        "id": str(entry.id),
+        "host": str(entry.host_id) if entry.host_id else None,
+        "hostname": entry.host.hostname if entry.host_id else None,
+        "source": entry.source,
+        "stream": entry.stream,
+        "severity": entry.severity,
+        "ts": entry.ts,
+        "received_at": entry.received_at,
+        "message": entry.message,
+        "fields": entry.fields,
+    }
+
+
+@extend_schema(methods=["GET"], parameters=SEARCH_PARAMS,
+               responses={200: LogsSearchResultSerializer,
+                          400: LogsErrorSerializer, 401: LogsErrorSerializer,
+                          403: LogsErrorSerializer})
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def search(request):
+    """Search kept log entries, newest first, over one page of filters.
+
+    Scope is the caller's: the store's manager limits entries to the hosts the
+    user can see, and no filter can widen that. Vigil's own lines name people,
+    hosts and settings of the whole install, so only its administrators read
+    them."""
+    denied = _gate(request, "view")
+    if denied:
+        return denied
+
+    params = request.query_params
+    qs, refused = _filtered_entries(request.user, params)
+    if refused:
+        return refused
 
     cursor = params.get("cursor")
     if cursor:
@@ -349,20 +389,75 @@ def search(request):
     page = list(qs.select_related("host").order_by("-ts", "-id")[:limit + 1])
     has_more = len(page) > limit
     page = page[:limit]
-    rows = [{
-        "id": str(entry.id),
-        "host": str(entry.host_id) if entry.host_id else None,
-        "hostname": entry.host.hostname if entry.host_id else None,
-        "source": entry.source,
-        "stream": entry.stream,
-        "severity": entry.severity,
-        "ts": entry.ts,
-        "received_at": entry.received_at,
-        "message": entry.message,
-        "fields": entry.fields,
-    } for entry in page]
-    return Response({"entries": rows,
+    return Response({"entries": [_entry_row(entry) for entry in page],
                      "next": _encode_cursor(page[-1]) if has_more else None})
+
+
+#: Context reads this many lines on each side of the one clicked.
+CONTEXT_RADIUS = 50
+
+
+@extend_schema(methods=["GET"],
+               responses={200: LogsContextSerializer, 401: LogsErrorSerializer,
+                          403: LogsErrorSerializer, 404: LogsErrorSerializer})
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def context(request, entry_id):
+    """The lines around one line, from the same host, source and stream,
+    newest first.
+
+    The anchor is looked up through the same visibility as search, so a line
+    a caller could not find by search is a 404 here too."""
+    denied = _gate(request, "view")
+    if denied:
+        return denied
+    anchor = get_object_or_404(_visible_entries(request.user).select_related("host"),
+                               pk=entry_id)
+    same_stream = _visible_entries(request.user).filter(
+        host_id=anchor.host_id, source=anchor.source, stream=anchor.stream)
+    newer = list(same_stream.filter(Q(ts__gt=anchor.ts) | Q(ts=anchor.ts, id__gt=anchor.id))
+                 .select_related("host").order_by("ts", "id")[:CONTEXT_RADIUS])
+    older = list(same_stream.filter(Q(ts__lt=anchor.ts) | Q(ts=anchor.ts, id__lt=anchor.id))
+                 .select_related("host").order_by("-ts", "-id")[:CONTEXT_RADIUS])
+    rows = [*reversed(newer), anchor, *older]
+    return Response({"entries": [_entry_row(entry) for entry in rows], "anchor": str(anchor.id)})
+
+
+#: An export is built in memory (under ASGI Django collects a streamed body
+#: before sending it anyway), so it is bounded in lines and in bytes.
+EXPORT_MAX_LINES = 50_000
+EXPORT_MAX_BYTES = 32 * 1024 * 1024
+
+
+@extend_schema(methods=["GET"], parameters=SEARCH_PARAMS,
+               responses={(200, "application/x-ndjson"): OpenApiTypes.STR,
+                          400: LogsErrorSerializer, 401: LogsErrorSerializer,
+                          403: LogsErrorSerializer})
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def export(request):
+    """The search's filtered lines as NDJSON, newest first, at most 50,000
+    lines or 32 MiB. An export cut short carries ``X-Logs-Truncated: 1``."""
+    denied = _gate(request, "view")
+    if denied:
+        return denied
+    qs, refused = _filtered_entries(request.user, request.query_params)
+    if refused:
+        return refused
+    newest = qs.select_related("host").order_by("-ts", "-id")[:EXPORT_MAX_LINES + 1]
+    body, truncated = bytearray(), False
+    for count, entry in enumerate(newest.iterator(chunk_size=500)):
+        line = json.dumps(_entry_row(entry), cls=DjangoJSONEncoder).encode() + b"\n"
+        if count == EXPORT_MAX_LINES or len(body) + len(line) > EXPORT_MAX_BYTES:
+            truncated = True
+            break
+        body += line
+
+    response = HttpResponse(bytes(body), content_type="application/x-ndjson")
+    response["Content-Disposition"] = 'attachment; filename="vigil-logs.ndjson"'
+    if truncated:
+        response["X-Logs-Truncated"] = "1"
+    return response
 
 
 # --- ship rules -------------------------------------------------------------

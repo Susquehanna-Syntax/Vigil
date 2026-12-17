@@ -113,6 +113,7 @@ def dashboard(request, open_pane=""):
     for _h in pending_hosts:
         _h.replaces = replacement_candidate(_h)
 
+    from apps.accounts.permissions import can
     from vigil.editions import active_edition, business_routes, enabled_features
 
     first_run_context = first_run.card_context(request)
@@ -142,6 +143,10 @@ def dashboard(request, open_pane=""):
         # so reads gate on the route and only writes on the feature.
         "vigil_business_routes": business_routes(),
         "open_pane": open_pane,
+        # The Logs page's Rules tab and its sidebar entry show only to whoever
+        # may change what ships; the rules API refuses everyone else anyway.
+        "logs_can_manage": can(request.user, None, "logs", "manage"),
+        "logs_can_set_retention": scoping.is_instance_admin(request.user),
     })
 
 

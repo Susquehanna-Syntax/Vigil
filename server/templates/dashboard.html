@@ -67,6 +67,10 @@
   {# Logic: static/js/vigil-firewall.js | Data: /api/v1/hosts/<id>/firewall/ #}
   {% include "pages/_firewall.html" %}
 
+  {# Logs page — shipped log lines, search, rules and retention #}
+  {# Logic: static/js/vigil-logs.js | Data: client-side fetch /api/v1/logs/ #}
+  {% include "pages/_logs.html" %}
+
   {# Reprovision page — OS image library, pull controls, install profiles, rebuild jobs #}
   {# Logic: static/js/vigil-reprovision.js | Data: /api/v1/reprovision/{images,catalog,profiles,jobs}/ #}
   {% include "pages/_reprovision.html" %}
