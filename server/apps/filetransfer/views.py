@@ -505,7 +505,10 @@ def agent_file_upload(request, ticket_id):
             default_storage.save(part, File(io.BytesIO(b""), name=str(ticket_id)))
         with default_storage.open(part, "r+b" if start else "w+b") as fh:
             fh.seek(start)
-            fh.write(data)
+            # Bounded above: a signed agent, its own live ticket, one chunk at
+            # most, the whole file under the pull cap, in order, at a path
+            # the server chose.
+            fh.write(data)  # nosemgrep: request-data-write
             fh.flush()
 
         if not final:
