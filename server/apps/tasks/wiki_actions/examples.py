@@ -34,6 +34,9 @@ EXAMPLE_TITLES: dict[str, tuple[str, str]] = {
                             "Read-only. Reports what is missing without installing."),
     "windows_update_install": ("Install Windows security updates",
                                "Scan first, then install what the scan found."),
+    "macos_update_scan": ("List the Apple updates a Mac is missing",
+                          ("Read-only: it asks macOS which updates it would "
+                           "install and files the list on the Software page.")),
     "execute_script": ("Run an allowlisted script",
                        ("Give a script_name to run a file from the agent's "
                         "script directory, or a shell and an inline script "

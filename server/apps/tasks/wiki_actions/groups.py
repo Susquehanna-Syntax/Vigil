@@ -43,6 +43,9 @@ GROUPS: list[tuple[str, str, list[str]]] = [
     ("winupdate", "Windows Update", [
         "windows_update_scan", "windows_update_install",
     ]),
+    ("macupdate", "Apple software update", [
+        "macos_update_scan",
+    ]),
     ("system", "System", [
         "clear_temp_files", "execute_script", "reboot", "run_command",
         "set_hostname",
@@ -104,6 +107,9 @@ GROUP_NOTES: dict[str, str] = {
             "check-in reports the change.",
     "winupdate": "Windows only. These drive the Windows Update COM API "
                  "directly rather than shelling out to a module.",
+    "macupdate": "macOS only. The scan reads the Apple updates macOS is "
+                 "offering and files them on the Software page; nothing is "
+                 "installed by it.",
     "system": "The broadest actions, and most of the high-risk ones.",
     "power": "powercfg on Windows, logind on Linux, pmset on macOS. Where a "
              "platform has no equivalent the step fails with 'not supported' "

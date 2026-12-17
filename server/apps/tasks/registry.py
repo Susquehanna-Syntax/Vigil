@@ -380,6 +380,14 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": ["classifications", "include_kb", "exclude_kb", "severity_floor"],
         "outputs": {"installed_count": "int", "failed_count": "int", "reboot_required": "bool"},
     },
+    # ── Apple software update ───────────────────────────────────────────────
+    "macos_update_scan": {
+        "label": "Scan for Apple updates",
+        "risk": "low",
+        "required": [],
+        "optional": [],
+        "outputs": {"count": "int"},
+    },
     # ── System ──────────────────────────────────────────────────────────────
     "clear_temp_files": {
         "label": "Clear /tmp",

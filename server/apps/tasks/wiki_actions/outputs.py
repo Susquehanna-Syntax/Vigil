@@ -123,6 +123,7 @@ OUTPUT_NOTES: dict[str, dict[str, str]] = {
         "installed_version": "Version now installed; empty when this manager is not queried (apk, winget) or the query failed.",
     },
     "windows_update_scan": {"count": "How many updates matched the filters."},
+    "macos_update_scan": {"count": "How many updates macOS is offering."},
     "windows_update_install": {
         "installed_count": "How many updates the installer reported as installed.",
         "failed_count": "How many selected updates failed to install.",

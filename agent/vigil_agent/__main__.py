@@ -22,6 +22,7 @@ from . import (
     collector,
     discovery,
     failover,
+    features,
     netmap,
     outbox,
     procenv,
@@ -644,6 +645,11 @@ def _build_when_context(config, params: dict) -> dict:
             "arch": arch,
             "pkg_manager": pkg,
             "hostname": _plat.node(),
+            # So a step can ask for what it needs: an agent that predates the
+            # patch policy's Apple scan, or whose owner does not allow it,
+            # skips that step instead of failing the whole patch run.
+            "features": [name for name in features.advertised(config)
+                         if name != "macos_updates" or config.task_allowed("macos_update_scan")],
         },
         "inputs": (params.get("variables") or {}),
         "host": {},   # reserved for future server-pushed context

@@ -484,7 +484,7 @@ actions:
 ```
 
 **`when:`** gates a single step on a predicate over `agent.*` (platform facts:
-`os`, `arch`, `pkg_manager`, `hostname`) and `inputs.*` (the values supplied at
+`os`, `arch`, `pkg_manager`, `hostname`, `features`) and `inputs.*` (the values supplied at
 deploy time). A step whose predicate is false is skipped and recorded, and does
 not block later steps. Referencing an input you did not declare is rejected when
 the task is saved — otherwise the step would silently never run.

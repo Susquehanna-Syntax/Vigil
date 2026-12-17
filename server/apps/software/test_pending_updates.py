@@ -1,5 +1,7 @@
 """Pending updates: the Windows list from the check-in, Linux from inventory,
 and first_seen surviving every report so an update's age is real."""
+import json
+import secrets
 from datetime import timedelta
 from unittest import mock
 
@@ -10,6 +12,7 @@ from apps.hosts.models import Host
 
 from .models import PendingUpdate, SoftwareItem
 from .test_software_ingest import digest_of, ingest_software, item, payload
+from .updates import update_macos_pending
 
 
 def _update(kb, severity="critical", categories=("Security Updates",), **extra):
@@ -107,3 +110,108 @@ class LinuxPendingTests(TestCase):
         self._report(item("dpkg", "curl", "curl", "8.6", "8.6"))
         self.assertIsNone(SoftwareItem.objects.get(package_id="curl").outdated_since)
         self.assertFalse(PendingUpdate.objects.exists())
+
+
+def _macos_row(label, title=None, version="", restart=False, recommended=True):
+    return {"label": label, "title": title or label, "version": version,
+            "restart_required": restart, "recommended": recommended}
+
+
+class MacOSPendingTests(TestCase):
+    def setUp(self):
+        self.host = Host.objects.create(hostname="mac-1", agent_token="mtok",
+                                        status=Host.Status.ONLINE, mode="managed")
+
+    def _rows(self):
+        return {p.key: p for p in PendingUpdate.objects.filter(host=self.host)}
+
+    def test_rows_land_as_the_macos_kind(self):
+        update_macos_pending(self.host, [
+            _macos_row("macOS Sonoma 14.5-23F79", "macOS Sonoma 14.5", "14.5", restart=True),
+            _macos_row("Security Update 2024-004", version="13.6.8")])
+        rows = self._rows()
+        self.assertEqual(set(rows), {"macOS Sonoma 14.5-23F79", "Security Update 2024-004"})
+        big = rows["macOS Sonoma 14.5-23F79"]
+        self.assertEqual((big.kind, big.title, big.version),
+                         ("macos", "macOS Sonoma 14.5", "14.5"))
+        self.assertTrue(big.reboot_required)
+        self.assertFalse(rows["Security Update 2024-004"].reboot_required)
+
+    def test_a_rescan_replaces_rows_and_keeps_first_seen(self):
+        update_macos_pending(self.host, [_macos_row("A", version="1.0"),
+                                         _macos_row("B", version="2.0")])
+        old = timezone.now() - timedelta(days=12)
+        PendingUpdate.objects.filter(key="A").update(first_seen=old)
+
+        update_macos_pending(self.host, [_macos_row("A", version="1.1")])
+        rows = self._rows()
+        self.assertEqual(set(rows), {"A"}, "an installed update drops out")
+        self.assertEqual(rows["A"].first_seen, old)
+        self.assertEqual(rows["A"].version, "1.1", "the new version is reported")
+
+    def test_other_kinds_survive_a_macos_scan(self):
+        PendingUpdate.objects.create(host=self.host, kind=PendingUpdate.Kind.LINUX,
+                                     key="curl", title="curl", version="8.5",
+                                     first_seen=timezone.now(), last_seen=timezone.now())
+        update_macos_pending(self.host, [_macos_row("A")])
+        self.assertEqual(set(PendingUpdate.objects.values_list("kind", flat=True)),
+                         {"linux", "macos"})
+
+    def test_junk_is_ignored(self):
+        self.assertFalse(update_macos_pending(self.host, "nope"),
+                         "a payload that is not a list changes nothing")
+        self.assertTrue(update_macos_pending(self.host, [None, {"title": "no label"}, 7]))
+        self.assertEqual(PendingUpdate.objects.count(), 0)
+
+    def test_an_empty_scan_clears_the_rows(self):
+        update_macos_pending(self.host, [_macos_row("A")])
+        self.assertTrue(update_macos_pending(self.host, []))
+        self.assertEqual(PendingUpdate.objects.count(), 0)
+
+
+class MacOSScanIngestTests(TestCase):
+    """The scan task's result_output is what fills the rows."""
+
+    def setUp(self):
+        self.host = Host.objects.create(hostname="mac-2", agent_token="m2tok",
+                                        status=Host.Status.ONLINE, mode="managed")
+
+    def _complete(self, payload, action="macos_update_scan", params=None, prefix=""):
+        from apps.tasks.models import Task
+        from apps.tasks.views import _maybe_ingest_macos_updates
+
+        output = prefix + json.dumps(payload)
+        task = Task.objects.create(host=self.host, action=action, params=params or {},
+                                  state=Task.State.COMPLETED,
+                                  nonce=secrets.token_hex(16), result_output=output)
+        _maybe_ingest_macos_updates(task, output)
+        return task
+
+    def test_a_scan_result_becomes_pending_rows(self):
+        self._complete({"kind": "macos_update_scan", "supported": True, "count": 1,
+                        "truncated": False,
+                        "updates": [_macos_row("macOS Sonoma 14.5", version="14.5",
+                                               restart=True)]})
+        row = PendingUpdate.objects.get(host=self.host)
+        self.assertEqual((row.kind, row.key, row.version), ("macos", "macOS Sonoma 14.5", "14.5"))
+        self.assertTrue(row.reboot_required)
+
+    def test_a_multi_step_transcript_is_handled(self):
+        out = {"kind": "macos_update_scan", "supported": True, "count": 1,
+               "truncated": False, "updates": [_macos_row("A", version="1")]}
+        self._complete(out, action="_script",
+                       params={"steps": [{"action": "macos_update_scan"}]},
+                       prefix="[OK] scan: ")
+        self.assertEqual(PendingUpdate.objects.filter(host=self.host).count(), 1)
+
+    def test_another_action_is_left_alone(self):
+        self._complete({"kind": "macos_update_scan", "supported": True, "count": 1,
+                        "truncated": False, "updates": [_macos_row("A")]},
+                       action="check_service")
+        self.assertEqual(PendingUpdate.objects.count(), 0,
+                         "the marker only counts when the task ran the scan")
+
+    def test_a_broken_or_empty_payload_stores_nothing(self):
+        self._complete({"kind": "macos_update_scan", "supported": True, "count": 0,
+                        "truncated": False, "updates": "nope"})
+        self.assertEqual(PendingUpdate.objects.count(), 0)

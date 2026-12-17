@@ -2175,7 +2175,7 @@ actions:
       <p class="prose">Without a wave ladder, every drifted host gets the task at once and it expires when the window closes, so nothing starts late. With one, the run is a normal staged rollout restricted to the drifted hosts, and the task carries the window as its <code>schedule</code>, so later waves still land inside a window.</p>
 
       <h3>The Patching tab</h3>
-      <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. macOS hosts get the same window step and run a full Homebrew upgrade — formulae and casks (security-only is Linux-only). The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
+      <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. macOS hosts get the same window step and run a full Homebrew upgrade — formulae and casks (security-only is Linux-only). On a Mac the policy also runs <code>macos_update_scan</code>, which lists the Apple updates macOS is offering on the Software page. It does not install them. The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
       <p class="prose">A pending Linux package says which version would install but not whether it is a security update, so with <em>Security updates only</em> Vigil does not list those packages as drift; switch the policy to <em>All updates</em> to have them counted. The step still installs the security updates the host's own manager reports.</p>
       <p class="prose">A restart follows the policy: <em>in the window</em> when an update asks for one, <em>ask the user</em> (they can postpone a few times), or <em>never</em>. A restart is high risk, so the policy must be allowed to restart unattended — a checkbox that asks for your TOTP code, as automations do. Until then, a run refuses and says why.</p>
 
@@ -2228,7 +2228,11 @@ actions:
   type: run_package_updates
   when: agent.os in ("linux", "macos", "darwin")
   params:
-    security_only: true</pre>
+    security_only: true
+- id: macos_updates
+  type: macos_update_scan
+  when: agent.os in ("macos", "darwin") and "macos_updates" in agent.features
+  params: {}</pre>
       </div>
       <p class="prose"><code>app_ensure</code> takes <code>app</code> and <code>state</code>, plus optional <code>source</code> and (pinned only) <code>version</code>, and reports <code>changed</code>, <code>action</code> (none, install, upgrade, pin or uninstall), <code>version_before</code> and <code>version_after</code>. It is a normal action: use it in your own tasks too. A rule that names a source runs only where that package manager exists (winget, Chocolatey and Scoop on Windows; dpkg where apt is; rpm where dnf, yum or zypper is; Flatpak and Snap on Linux), so one policy can keep the same app current on every platform.</p>
 
@@ -3440,6 +3444,7 @@ vigil login --url https://vigil.example.com</pre></div>
     <option value="packages">Package management</option>
     <option value="apps">Apps</option>
     <option value="winupdate">Windows Update</option>
+    <option value="macupdate">Apple software update</option>
     <option value="system">System</option>
     <option value="power">Power</option>
     <option value="network">Networking</option>
@@ -4156,6 +4161,21 @@ vigil login --url https://vigil.example.com</pre></div>
 <span class="hl-key">actions</span>:
   - <span class="hl-key">id</span>: <span class="hl-string">windows-update-install</span>
     <span class="hl-key">type</span>: <span class="hl-string">windows_update_install</span></pre></div>
+</div></details>
+</div>
+<div class="action-group" data-group="macupdate">
+<h4 class="action-group-title">Apple software update</h4>
+<p class="action-group-note">macOS only. The scan reads the Apple updates macOS is offering and files them on the Software page; nothing is installed by it.</p>
+<details class="action" id="action-macos_update_scan" data-group="macupdate" data-risk="low" data-keywords="macos_update_scan"><summary><code class="action-name">macos_update_scan</code><span class="risk risk-low">low</span><span class="action-label">Scan for Apple updates</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">Read-only: it asks macOS which updates it would install and files the list on the Software page.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>count</code></td><td>int</td><td>How many updates macOS is offering.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">List the Apple updates a Mac is missing</span>
+<span class="hl-key">description</span>: <span class="hl-string">Scan for Apple updates on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">macos-update-scan</span>
+    <span class="hl-key">type</span>: <span class="hl-string">macos_update_scan</span></pre></div>
 </div></details>
 </div>
 <div class="action-group" data-group="system">
@@ -4910,6 +4930,7 @@ vigil login --url https://vigil.example.com</pre></div>
             <tr><td><code>agent.arch</code></td><td><code>amd64</code> / <code>arm64</code> / <code>arm</code> / <code>i386</code></td></tr>
             <tr><td><code>agent.pkg_manager</code></td><td><code>apt</code> / <code>dnf</code> / <code>yum</code> / <code>pacman</code> / <code>apk</code> / <code>brew</code> / <code>winget</code> / <code>choco</code></td></tr>
             <tr><td><code>agent.hostname</code></td><td>This agent's local hostname (<code>platform.node()</code>)</td></tr>
+            <tr><td><code>agent.features</code></td><td>What this agent supports, as in <code>"macos_updates" in agent.features</code>. Agents older than 2027.1 skip a step that asks for it.</td></tr>
             <tr><td><code>inputs.&lt;id&gt;</code></td><td>Any input declared at the top level. The resolved value, not the placeholder.</td></tr>
             <tr><td><code>host.*</code></td><td>Reserved for server-pushed context in a future release</td></tr>
           </tbody>

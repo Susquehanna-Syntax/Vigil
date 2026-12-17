@@ -1,0 +1,8 @@
+Software Update Tool
+
+Finding available software
+Software Update found the following new or updated software:
+* Label: macOS Sonoma 14.5-23F79
+	Title: macOS Sonoma 14.5, Version: 14.5, Recommended: YES, Action: restart,
+* Label: Security Update 2024-004 Ventura 13.6.8-22G720
+	Title: Security Update 2024-004, Version: 13.6.8, Recommended: YES, Action: install,

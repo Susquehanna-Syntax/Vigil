@@ -65,6 +65,8 @@ import sys
 # rules on check-in. Whether it actually ships is its own config.log_ship
 # kill switch; the feature only says it speaks the protocol at all.
 # log_tail (logs.3): this agent opens live log tails, under the same switch.
+# macos_updates (2027.1): this agent knows the macos_update_scan action, which
+# reads ``softwareupdate --list``.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
@@ -74,7 +76,7 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "edge_proxy", "edge_dns",
             "file_transfer",
             "container_update",
-            "log_ship", "log_tail")
+            "log_ship", "log_tail", "macos_updates")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose

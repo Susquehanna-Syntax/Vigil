@@ -133,7 +133,7 @@ class SoftwareUpdateHostsSerializer(serializers.Serializer):
 
 
 class SoftwareUpdateDecideSerializer(serializers.Serializer):
-    kind = serializers.CharField(help_text="windows or linux")
+    kind = serializers.CharField(help_text="windows, linux or macos")
     keys = serializers.ListField(child=serializers.CharField(),
                                  help_text="1 to 300 characters each; at least one")
     decision = serializers.CharField(help_text="approved, declined or clear")

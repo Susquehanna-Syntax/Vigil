@@ -104,12 +104,31 @@ class PatchStepTests(TestCase):
         definition = compile_policy(policy)
         self.assertEqual(definition.risk_level, "high")
         self.assertEqual([a["id"] for a in definition.parsed_spec["actions"]],
-                         ["app-1", "windows_updates", "reboot", "linux_updates"])
+                         ["app-1", "windows_updates", "reboot", "linux_updates",
+                          "macos_updates"])
         self.assertEqual(definition.parsed_spec["actions"][1]["params"],
                          {"classifications": "Security Updates,Drivers",
                           "include_kb": "KB1", "exclude_kb": "KB7"})
         quiet = compile_policy(make_policy(name="q", patch_enabled=True, reboot="never"))
         self.assertEqual(quiet.risk_level, "standard")
+
+    def test_macos_hosts_are_scanned_for_apple_updates(self):
+        ids = steps_by_id(make_policy(name="u", rules=[], patch_enabled=True,
+                                      deferral_days=0))
+        scan = ids["macos_updates"]
+        self.assertEqual(scan["type"], "macos_update_scan")
+        self.assertEqual(
+            scan["when"],
+            'agent.os in ("macos", "darwin") and "macos_updates" in agent.features')
+        self.assertEqual(scan["params"], {})
+
+    def test_apple_updates_are_not_claimed_as_installs_yet(self):
+        # The scan reports them; nothing installs them until the next phase, so
+        # a policy must not promise an install for a macos row.
+        mac = make_host("mac-1")
+        pending(mac, "macOS Sonoma 14.5", days_ago=10, kind="macos")
+        policy = make_policy(name="p", rules=[], patch_enabled=True, deferral_days=0)
+        self.assertEqual(patch_changes(policy, [mac.pk]), {})
 
 
 class PatchDriftAndRunTests(TestCase):

@@ -16,6 +16,7 @@ from apps.software.models import PendingUpdate, UpdateDecision
 
 WINDOWS = PendingUpdate.Kind.WINDOWS
 LINUX = PendingUpdate.Kind.LINUX
+MACOS = PendingUpdate.Kind.MACOS
 
 
 def declined(kind=WINDOWS) -> set[str]:
@@ -91,6 +92,15 @@ def patch_steps(policy, at=None) -> list[dict]:
     steps.append({"id": "linux_updates", "type": "run_package_updates",
                   "when": 'agent.os in ("linux", "macos", "darwin")',
                   "params": {"security_only": policy.linux_updates == policy.LinuxUpdates.SECURITY}})
+    # Apple updates are their own list, not brew's, so the package step above
+    # never reports them. Read-only, so no deferral or decision list gates it;
+    # the rows land on the Software page for the operator to work through.
+    # The when: tests the agent feature too: an agent that predates the scan
+    # skips this step and still runs the rest of the patch pass.
+    steps.append({"id": "macos_updates", "type": "macos_update_scan",
+                  "when": 'agent.os in ("macos", "darwin") '
+                          'and "macos_updates" in agent.features',
+                  "params": {}})
     return steps
 
 
@@ -117,6 +127,9 @@ def patch_changes(policy, host_ids, at=None) -> dict:
     linux = linux_is_drift(policy)
     out: dict = {}
     for row in PendingUpdate.objects.filter(host_id__in=host_ids).order_by("key"):
+        if row.kind == MACOS:
+            # Scanned and listed, but no policy installs these yet.
+            continue
         if row.kind == WINDOWS:
             if row.key in skip:
                 continue

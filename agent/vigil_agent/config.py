@@ -107,6 +107,8 @@ _ALL_ACTIONS = {
     "set_firewall_policy", "enable_firewall", "disable_firewall",
     # Windows Update
     "windows_update_scan", "windows_update_install",
+    # macOS software updates (scan only; the install is a later phase)
+    "macos_update_scan",
     # Apps
     "app_inventory", "app_install", "app_upgrade", "app_uninstall", "app_pin",
     "app_install_custom", "app_ensure",

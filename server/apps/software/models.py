@@ -127,6 +127,7 @@ class PendingUpdate(models.Model):
     class Kind(models.TextChoices):
         WINDOWS = "windows", "Windows Update"
         LINUX = "linux", "Linux package"
+        MACOS = "macos", "Apple software update"
 
     host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE,
                              related_name="pending_updates")

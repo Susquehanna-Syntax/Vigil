@@ -87,6 +87,35 @@ def ingest_windows_updates(host, raw) -> bool:
     return True
 
 
+def update_macos_pending(host, rows) -> bool:
+    """Store the agent's ``macos_update_scan`` list as this host's Apple rows.
+
+    Keyed by the ``softwareupdate`` label, which is what the install phase
+    hands back. Anything but a list of labelled rows is ignored — an old
+    agent, or a scan that never ran, must not wipe what we already know.
+    """
+    if not isinstance(rows, list):
+        return False
+    stamp = timezone.now()
+    pending: dict[str, dict] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("label") or "").strip()[:300]
+        if not key:
+            continue
+        pending[key] = {
+            "title": str(item.get("title") or key)[:300],
+            "severity": "",
+            "classification": "Apple" if item.get("recommended") else "",
+            "reboot_required": bool(item.get("restart_required")),
+            "version": str(item.get("version") or "")[:120],
+        }
+    with transaction.atomic():
+        _replace(host, PendingUpdate.Kind.MACOS, pending, stamp)
+    return True
+
+
 def sync_linux_pending(host, stamp=None) -> None:
     """Mirror the host's outdated primary-manager packages as pending rows."""
     stamp = stamp or timezone.now()

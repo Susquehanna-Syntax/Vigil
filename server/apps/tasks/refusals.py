@@ -75,6 +75,7 @@ AGENT_ACTIONS = frozenset({
     "jackil_resolve",
     "jackil_ticket",
     "list_firewall_rules",
+    "macos_update_scan",
     "move_file",
     "pull_image",
     "reboot",
