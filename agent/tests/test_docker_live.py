@@ -98,10 +98,10 @@ class FakeWs:
         return next((f for f in self.sent if f.get("id") == rid), None)
 
 
-def _config(mode="full_control", allowlist=(), allow_live_docker=True, data_dir=None):
+def _config(mode="full_control", allowlist=(), allow_live_docker=True, data_dir=None, **over):
     return AgentConfig(server_url="http://server", agent_token=TOKEN, mode=mode,
                        allowlist=set(allowlist), allow_live_docker=allow_live_docker,
-                       data_dir=Path(data_dir or tempfile.mkdtemp()))
+                       data_dir=Path(data_dir or tempfile.mkdtemp()), **over)
 
 
 def _auth(op, args, ts=None, nonce=None, key=SERVER, sid=SID):
@@ -370,7 +370,7 @@ class SessionTests(unittest.TestCase):
 
     def test_wake_loop_stays_silent_on_a_host_without_an_engine(self):
         calls = []
-        wake = sessions.WakeThread(_config(), lambda: RING, lambda: len(calls) > 0)
+        wake = sessions.WakeThread(_config(log_ship=False), lambda: RING, lambda: len(calls) > 0)
         wake.idle_poll_seconds = 0.01
         engine_probe.remember(False)
         self.addCleanup(engine_probe.remember, False, float("-inf"))
@@ -412,7 +412,7 @@ class FeatureTests(unittest.TestCase):
         with mock.patch.object(agent_client.requests, "post", side_effect=post), \
                 mock.patch.object(agent_client, "_system_info", return_value={}):
             agent_client.checkin(_config(), [])
-        self.assertIn("docker_live", sent["features"])
+        self.assertIn("docker_live", sent["features"] + sent.get("features_more", []))
 
     def test_the_probe_is_cached_and_bounded(self):
         engine_probe.remember(False, float("-inf"))

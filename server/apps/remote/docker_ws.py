@@ -239,24 +239,28 @@ def _lookup_host(user, host_id):
 
     One sync call so the lookup and the scope check sit on one database
     connection; a half-checked refusal is a row nobody owns."""
-    try:
-        host = Host.objects.filter(pk=uuid.UUID(str(host_id))).first()
-    except (ValueError, TypeError):
-        raise Closed(4404)
-    if host is None or not scoping.host_in_scope(user, host):
-        raise Closed(4404)
+    host = _lookup_visible(user, host_id)
     state = docker_live_state(host)
     if not state["live"]:
         raise LiveRefused(state["reason"])
     return host
 
 
-def _create_session_row(host, user, client_ip):
-    """Open a session for this host and wake its agent — dx.2b's path, now
-    taken only by the first browser to look."""
+def _lookup_visible(user, host_id):
+    try:
+        host = Host.objects.filter(pk=uuid.UUID(str(host_id))).first()
+    except (ValueError, TypeError):
+        raise Closed(4404)
+    if host is None or not scoping.host_in_scope(user, host):
+        raise Closed(4404)
+    return host
+
+
+def _create_session_row(host, user, client_ip, kind=RemoteSession.Kind.DOCKER):
+    """Open a session for this host and wake its agent."""
     session = RemoteSession.objects.create(
         host=host, user=user, username=user.username,
-        kind=RemoteSession.Kind.DOCKER, state=RemoteSession.State.PENDING,
+        kind=kind, state=RemoteSession.State.PENDING,
         nonce=secrets.token_hex(16), client_ip=client_ip)
     bus.push_sync(bus.WAKE_KEY.format(host_id=host.id), make_ticket(session))
     return session

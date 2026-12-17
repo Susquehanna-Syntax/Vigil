@@ -23,6 +23,8 @@ class HostSerializer(serializers.ModelSerializer):
     #: whether `agent_version` is present, and says "version unknown" rather
     #: than "Update required" for it.
     agent_supported = serializers.SerializerMethodField()
+    #: True when this host's agent can follow a log live (logs.3).
+    live_logs = serializers.SerializerMethodField()
 
     class Meta:
         model = Host
@@ -47,6 +49,7 @@ class HostSerializer(serializers.ModelSerializer):
             "agent_update",
             "agent_outdated",
             "agent_supported",
+            "live_logs",
             # This host's Ed25519 key identity (issue #66). Read-only, and the
             # public key itself is deliberately not exposed: an admin decides
             # whether a machine is signed by the key they enrolled from its id
@@ -70,6 +73,9 @@ class HostSerializer(serializers.ModelSerializer):
 
         expected = getattr(settings, "VIGIL_AGENT_VERSION", "") or ""
         return bool(expected and obj.agent_version and _is_older(obj.agent_version, expected))
+
+    def get_live_logs(self, obj) -> bool:
+        return "log_tail" in (obj.agent_features or [])
 
     def get_pinned(self, obj) -> bool:
         ids = self.context.get("pinned_host_ids")

@@ -15,8 +15,7 @@
 
       <div class="tab-bar logs-tabs" data-tab-group="logs" role="tablist">
         <div class="tab t-sky active" data-tab="logs-search" role="tab">{% translate "Search" %}</div>
-        <div class="tab t-lav" data-tab="logs-live" role="tab" aria-disabled="true" disabled
-             title="{% translate "Live tail arrives with agent 2027.1" %}">{% translate "Live" %}</div>
+        <div class="tab t-lav" data-tab="logs-live" role="tab">{% translate "Live" %}</div>
         {% if logs_can_manage %}
         <div class="tab t-peach" data-tab="logs-rules" role="tab">{% translate "Rules" %}</div>
         {% endif %}
@@ -144,11 +143,42 @@
         </div>
       </div>
 
-      {# Live: the tail arrives with agent 2027.1; this tab is a placeholder until then. #}
+      {# Live: one host's log as it is written, over /ws/logtail/. Logic: static/js/vigil-logs-live.js #}
       <div class="tab-content" id="logs-live">
-        <div class="empty-state">
-          <div class="empty-state-title">{% translate "Live tail arrives with agent 2027.1" %}</div>
-        </div>
+        <form class="logs-filters" id="logs-live-form" data-submit="startLiveLog" data-a1="$event" autocomplete="off">
+          <div class="form-group">
+            <label class="form-label" for="logs-live-host">{% translate "Host" %}</label>
+            <select class="form-control" id="logs-live-host" data-change="pickLiveHost"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-live-source">{% translate "Log" %}</label>
+            <select class="form-control" id="logs-live-source" data-change="pickLiveSource"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-live-stream" id="logs-live-stream-label">{% translate "Service or program" %}</label>
+            <input class="form-control" type="text" id="logs-live-stream" maxlength="200">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-live-severity">{% translate "Severity" %}</label>
+            <select class="form-control" id="logs-live-severity">
+              <option value="">{% translate "Any severity" %}</option>
+              <option value="3">{% translate "Error and worse" %}</option>
+              <option value="4">{% translate "Warning and worse" %}</option>
+              <option value="6">{% translate "Info and worse" %}</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-live-grep">{% translate "Contains" %}</label>
+            <input class="form-control" type="text" id="logs-live-grep" maxlength="200" placeholder="{% translate "Any text" %}">
+          </div>
+          <div class="logs-filter-buttons">
+            <button type="button" class="btn btn-ghost btn-sm" data-act="clearLiveLog">{% translate "Clear lines" %}</button>
+            <button type="submit" class="btn btn-mint btn-sm" id="logs-live-start">{% translate "Start" %}</button>
+            <button type="button" class="btn btn-rose btn-sm" id="logs-live-stop" data-act="stopLiveLog" hidden>{% translate "Stop" %}</button>
+          </div>
+        </form>
+        <div class="logs-live-status" id="logs-live-status" role="status">{% translate "Choose a host to follow its log as it is written. Nothing shown here is stored." %}</div>
+        <div class="logs-live-out" id="logs-live-out" role="log" aria-live="off" tabindex="0" aria-label="{% translate "Live log lines" %}"></div>
       </div>
 
       {% if logs_can_manage %}

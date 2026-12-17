@@ -31,6 +31,13 @@ class AgentFeatureListTests(TestCase):
                                      features_more=["relevant", "signed_pq"]),
                          ["signed_v2", "relevant", "signed_pq"])
 
+    def test_the_host_list_says_who_can_follow_a_log(self):
+        from apps.hosts.serializers import HostSerializer
+
+        self.assertFalse(HostSerializer(self.host).data["live_logs"])
+        self.stored(features=["log_tail"])
+        self.assertTrue(HostSerializer(self.host).data["live_logs"])
+
     def test_a_corrupt_list_grants_nothing(self):
         self.assertEqual(self.stored(features=["relevant", 7], features_more="signed_pq"), [])
         self.assertEqual(self.stored(features=["x"] * 65), [])

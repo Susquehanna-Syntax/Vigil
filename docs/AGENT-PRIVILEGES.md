@@ -137,6 +137,11 @@ line leaves the host. The whole path sits behind the `log_ship` kill switch in
 `agent.yml` (on by default): set it `false` and the agent stops advertising the
 feature and reads nothing at all.
 
+**Live logs.** Someone with log access can also follow one of these logs in the
+dashboard as it is written. It reads the same files and channels under the same
+rules and the same `log_ship` switch, but is not limited to what a ship rule
+selects. Nothing is stored, and it ends after 30 minutes.
+
 ## Switching modes
 
 Edit `mode:` in `agent.yml`, then **re-run the installer**:

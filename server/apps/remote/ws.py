@@ -51,6 +51,7 @@ WATCHDOG_TICK = 5.0
 BROWSER_ROUTE = re.compile(r"^/ws/session/(?P<sid>[0-9a-f-]{36})/$")
 AGENT_ROUTE = re.compile(r"^/ws/agent/session/(?P<sid>[0-9a-f-]{36})/$")
 DOCKER_ROUTE = re.compile(r"^/ws/docker/(?P<host_id>[0-9a-f-]{36})/$")
+LOGTAIL_ROUTE = re.compile(r"^/ws/logtail/(?P<host_id>[0-9a-f-]{36})/$")
 
 
 class Closed(Exception):
@@ -84,6 +85,11 @@ async def websocket_app(scope, receive, send):
         from .docker_ws import docker_socket
 
         return await docker_socket(scope, receive, send, match.group("host_id"))
+    match = LOGTAIL_ROUTE.match(path)
+    if match:
+        from .log_ws import logtail_socket
+
+        return await logtail_socket(scope, receive, send, match.group("host_id"))
 
     message = await receive()
     if message["type"] == "websocket.connect":
@@ -317,10 +323,10 @@ async def agent_socket(scope, receive, send, sid):
         await _close_quietly(send, exc.code)
         return
 
-    # A docker session carries frames of its own vocabulary — request, reply and
+    # A docker session or a log tail carries frames of its own vocabulary — request, reply and
     # stream events with no "t" at all — which pass through untouched in both
     # directions. Every other kind keeps the terminal rules exactly as they were.
-    raw = session.kind == RemoteSession.Kind.DOCKER
+    raw = session.kind in (RemoteSession.Kind.DOCKER, RemoteSession.Kind.LOGTAIL)
     await send({"type": "websocket.accept"})
     # Only the server decides a session is open; the agent is told, never asked.
     await bus.push(bus.A2B_KEY.format(sid=sid), {"t": "open"})

@@ -509,8 +509,8 @@ in `agent/tests/fixtures/`.
 An agent advertises `docker_live` when `allow_live_docker` is on (the default)
 and a container engine answers `/_ping` (probed at most every 10 minutes, never
 blocking a check-in more than 2 s). The server may then open a remote session of
-kind `docker` through the usual wake ticket. Only such hosts poll the wake
-endpoint for it.
+kind `docker` through the usual wake ticket. A host polls the wake
+endpoint only while it allows some kind of session.
 
 Frames are JSON text, one object each: `{"id": <int>, "op": <name>, ...}` in;
 `{"id", "ok": true, "data"}` or `{"id", "ok": false, "error"}` out. A stream op
@@ -551,6 +551,31 @@ The session lives 60 s past the last browser's departure, cancelled by a rejoin.
   `stop_container`, `unpause` as `start_container`. A bad reveal claim keeps the values masked.
 - Names travel as URL segments: no whitespace, no `.` or `..` segments, and `/`
   only in image references.
+
+### Live log tails (`log_tail`, 2027.1)
+
+An agent advertises `log_tail` while `log_ship` is on (the default), and polls
+the wake endpoint for it. The server may then open a remote session of kind
+`logtail` through the usual wake ticket, one per browser: at most 5 on a host
+(the agent refuses a sixth) and 20 for one user. Tails and other sessions are
+counted apart.
+
+Frames are JSON text, one object each. The server sends one request:
+`{"op": "start", "source", "stream", "min_severity", "grep"}`, where `source` is
+`journald`, `syslog`, `eventlog` or `container`, `min_severity` is a syslog
+number or null, and `stream` and `grep` hold at most 200 characters. `grep` is
+plain text, matched without regard to case. The agent answers `{"ok": true}`, or
+`{"ok": false, "error": <code>}` and ends. Then it sends:
+
+- `{"lines": [...]}`: at most 100 entries in the shape log shipping uses. The
+  first holds up to 20 lines from just before the start.
+- `{"dropped": n}`: lines left out because they came faster than 200 a second,
+  or 1 MiB a second.
+- `{"done": <code>}`: the last frame. A tail ends by itself after 30 minutes.
+
+The same files and channels may be read as for log shipping
+(`docs/AGENT-PRIVILEGES.md`). The server redacts every line as it does stored
+ones, keeps none, and checks once a minute that the user may still read the log.
 
 ## 5. Expression language
 

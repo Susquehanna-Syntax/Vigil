@@ -38,10 +38,10 @@ WAKE_URL = "https://vigil.example.com/api/v1/agent/wake"
 
 
 def _config(**kwargs) -> AgentConfig:
-    # These tests are about shells and RDP; the live docker kind (on by default)
-    # has its own tests in test_docker_live.
+    # These tests are about shells and RDP; live docker and log tails (both on
+    # by default) have their own in test_docker_live and test_logtail.
     base = {"server_url": "https://vigil.example.com", "agent_token": TOKEN,
-            "mode": "full_control", "allow_live_docker": False}
+            "mode": "full_control", "allow_live_docker": False, "log_ship": False}
     base.update(kwargs)
     return AgentConfig(**base)
 

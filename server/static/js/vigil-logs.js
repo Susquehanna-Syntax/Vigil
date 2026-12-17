@@ -771,6 +771,7 @@ async function _logsFillFilters() {
     }
     for (const opt of options) sel.appendChild(opt.cloneNode(true));
   }
+  fillLiveHosts(hosts);
   const tagList = document.getElementById('logs-tag-list');
   if (tagList) {
     tagList.innerHTML = [...tags].sort().map((tag) => `<option value="${escAttr(tag)}"></option>`).join('');

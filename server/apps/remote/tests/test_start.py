@@ -218,6 +218,15 @@ class StartApiTests(_Audited):
         self.assertEqual(resp.status_code, 429)
         self._assert_refused("already open", sessions=3)
 
+    def test_a_live_page_takes_none_of_the_three_places(self):
+        for kind in ("docker", "logtail"):
+            for _ in range(3):
+                RemoteSession.objects.create(host=self.host, user=self.admin, kind=kind,
+                                             nonce="n", state="open")
+        enroll_totp(self.admin)
+        with patch("apps.accounts.totp.consume_totp", return_value=(True, None)):
+            self.assertEqual(self.post(totp="111111").status_code, 201)
+
     def test_the_refusal_names_the_sessions_holding_the_slots_and_frees_one(self):
         enroll_totp(self.admin)
         with patch("apps.accounts.totp.consume_totp", return_value=(True, None)):

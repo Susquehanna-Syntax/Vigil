@@ -64,6 +64,7 @@ import sys
 # log_ship (logs.2): this agent ships log lines and asks for the server's ship
 # rules on check-in. Whether it actually ships is its own config.log_ship
 # kill switch; the feature only says it speaks the protocol at all.
+# log_tail (logs.3): this agent opens live log tails, under the same switch.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
@@ -73,7 +74,7 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "edge_proxy", "edge_dns",
             "file_transfer",
             "container_update",
-            "log_ship")
+            "log_ship", "log_tail")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose
@@ -108,14 +109,14 @@ def advertised(config=None) -> tuple[str, ...]:
     have tasks signed for a language it cannot read; one that cannot advertise
     it keeps getting Ed25519-only signatures, exactly as before.
 
-    ``log_ship`` is dropped when *config*'s kill switch is off, so the server
-    sends neither the ship rules nor a cursor set to an agent that will not
-    read them."""
+    ``log_ship`` and ``log_tail`` are dropped when *config*'s kill switch is
+    off, so the server sends neither the ship rules nor a cursor set to an agent
+    that will not read them, and offers no tail it would refuse."""
     from . import verify
 
     names = FEATURES
     if config is not None and not getattr(config, "log_ship", True):
-        names = tuple(name for name in names if name != "log_ship")
+        names = tuple(name for name in names if name not in ("log_ship", "log_tail"))
     if not (sys.platform in ("win32", "darwin") or _systemd_running()):
         names = tuple(name for name in names if name != "service_watch")
     if _live_docker_configured(config) and engine_probe.available():

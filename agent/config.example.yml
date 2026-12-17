@@ -168,7 +168,8 @@ remote_desktop_port: 3389
 # here. It is read-only — the agent never edits or deletes a log.
 #
 # log_ship is the local kill switch, on by default. Set it false and the agent
-# stops advertising the feature and reads nothing at all.
+# stops advertising the feature and reads nothing at all. It also decides whether
+# someone with log access may follow a log live in the dashboard.
 log_ship: true
 
 # Reading the Windows Security event log is held to a higher bar than the

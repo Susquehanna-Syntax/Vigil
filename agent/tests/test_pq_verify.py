@@ -394,7 +394,7 @@ class FeaturesTests(unittest.TestCase):
 
     def _checkin_features(self):
         agent_client.checkin(self.config, [])
-        return self.sent["features"]
+        return self.sent["features"] + self.sent.get("features_more", [])
 
     def test_the_checkin_sends_signed_pq_when_mldsa_is_here(self):
         self.assertEqual(self._checkin_features()[-1], "signed_pq")
@@ -529,7 +529,7 @@ class CheckinLoopTests(unittest.TestCase):
         with mock.patch.object(agent_client.requests, "post", side_effect=post), \
                 mock.patch.object(agent_client, "_system_info", return_value={}):
             agent_client.checkin(config, [])
-        self.assertEqual(sent["features"][-1], "signed_pq")
+        self.assertEqual((sent["features"] + sent.get("features_more", []))[-1], "signed_pq")
 
     def test_the_statement_is_learned_before_tasks_are_processed(self):
         fields = task_fields(nonce="loop-1")

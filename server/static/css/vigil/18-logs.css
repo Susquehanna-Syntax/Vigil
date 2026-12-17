@@ -127,6 +127,46 @@
   .logs-rules-table .logs-col-scope, .logs-rules-table .logs-col-sources { display: none; }
   .logs-rules-head { flex-direction: column; }
   .logs-detail { width: 100vw; padding: 24px 18px; }
+  .logs-live-line { grid-template-columns: max-content 1fr; }
+  .logs-live-stream { display: none; }
+  .logs-live-text { grid-column: 1 / -1; }
+}
+
+/* Live: the newest line at the bottom, in a box that scrolls on its own. */
+.logs-live-status { margin-bottom: 8px; min-height: 18px; font-size: 12px; color: var(--text-2); }
+.logs-live-status.is-live::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--mint);
+}
+.logs-live-status.is-error { color: var(--rose-ink); }
+.logs-live-out {
+  height: 60vh;
+  min-height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  background: var(--s1);
+}
+.logs-live-line {
+  display: grid;
+  grid-template-columns: 88px minmax(90px, 170px) 74px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  padding: 2px 0;
+  font-size: 12px;
+}
+.logs-live-time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.logs-live-stream { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.logs-live-text {
+  font-family: var(--font-mono, monospace);
+  color: var(--text-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* AI analysis: what to ask and of which model, then one column per answer. */

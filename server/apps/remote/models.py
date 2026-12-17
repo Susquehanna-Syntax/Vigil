@@ -37,6 +37,8 @@ class RemoteSession(models.Model):
         # dx.2: a live Docker channel. No terminal and no recording; opened
         # only by the docker socket, never by the session-create endpoint.
         DOCKER = "docker", "Live Docker"
+        # logs.3: a live log tail, opened only by its own socket.
+        LOGTAIL = "logtail", "Live log"
 
     class State(models.TextChoices):
         PENDING = "pending", "Pending"
