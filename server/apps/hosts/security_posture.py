@@ -13,6 +13,7 @@ question into a wrong security answer.
 from datetime import timedelta
 
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 #: Same ceilings as the collector, re-applied because a host may be lying.
 _MAX_MEMBERS = 50
@@ -56,14 +57,30 @@ def ingest_security_posture(host, raw) -> bool:
     if not clean:
         return False
     stored = dict(host.security_posture) if isinstance(host.security_posture, dict) else {}
+    at = timezone.now()
+    # When each section arrived: one that stops coming must not look fresh
+    # because the others still do.
+    seen = {**_section_times(host), **{key: at.isoformat() for key in clean}}
     stored.update(clean)
     # Only known keys ever reach the dict: a stored snapshot is rebuilt from
     # these three sections on every write, never merged with stray keys.
     stored = {key: stored[key] for key, _ in sections if key in stored}
+    stored["reported_at"] = {key: seen[key] for key in stored if key in seen}
     host.security_posture = stored
-    host.security_posture_at = timezone.now()
+    host.security_posture_at = at
     host.save(update_fields=["security_posture", "security_posture_at"])
     return True
+
+
+def _section_times(host) -> dict:
+    """{section: ISO time it last arrived}. A snapshot stored before the times
+    were kept has the one time for all of it."""
+    posture = host.security_posture if isinstance(host.security_posture, dict) else {}
+    times = posture.get("reported_at")
+    if isinstance(times, dict):
+        return times
+    at = host.security_posture_at
+    return {key: at.isoformat() for key in posture} if at else {}
 
 
 def _text(value) -> str:
@@ -140,21 +157,24 @@ def _clean_local_admins(raw):
 #
 # The same three-way split the drawer makes (apps.hosts.security_posture was
 # built for it): not reported, unknown, and a definite answer. Only a definite
-# answer can violate a requirement — an unanswered question never pages, and
+# answer decides a requirement — the *_violation functions answer None for an
+# unanswered question, which neither pages nor closes an alert — and
 # a stale or absent snapshot raises nothing *and resolves nothing*: yesterday's
 # unprotected volume is still unprotected until the host says otherwise.
 
 
 def fresh_posture(host):
-    """The host's posture dict while the snapshot is fresh, else None.
+    """The sections of the host's posture that arrived recently, maybe none.
 
-    Null (never reported) and stale answer the same way here: no evidence,
-    so the evaluator must not decide anything about this host."""
-    if not isinstance(host.security_posture, dict) or host.security_posture_at is None:
-        return None
-    if host.security_posture_at <= timezone.now() - timedelta(seconds=POSTURE_FRESH_SECONDS):
-        return None
-    return host.security_posture
+    Never reported and stale answer the same way here: no evidence, so the
+    evaluator must not decide anything from them."""
+    posture = host.security_posture
+    if not isinstance(posture, dict):
+        return {}
+    since = timezone.now() - timedelta(seconds=POSTURE_FRESH_SECONDS)
+    times = _section_times(host)
+    return {key: value for key, value in posture.items()
+            if (at := parse_datetime(str(times.get(key) or ""))) and at > since}
 
 
 def _av_section(posture) -> dict:
@@ -184,28 +204,34 @@ def judged_signature_age(posture):
     return _signature_age(posture)
 
 
-def av_violation(posture, max_signature_age_days) -> bool:
+def av_violation(posture, max_signature_age_days) -> bool | None:
     """AV known off (or none registered), or signatures older than the cap.
 
     Mirrors the drawer's ordering: any product on is on; else any unknown
     keeps the question open. A missing av section is "not reported".
     """
     products = _av_section(posture).get("products")
+    on = None
     if isinstance(products, list):
         states = [p.get("enabled") for p in products if isinstance(p, dict)]
-        if True not in states and None not in states:
+        on = True in states or (None if None in states else False)
+        if on is False:
             return True
     age = judged_signature_age(posture)
-    return age is not None and age > max_signature_age_days
+    if age is not None and age > max_signature_age_days:
+        return True
+    return False if on else None
 
 
-def encryption_violation(posture) -> bool:
+def encryption_violation(posture) -> bool | None:
     """At least one reported volume known unprotected. No volumes at all is
     nothing to encrypt, and an unknown one is an unanswered question."""
     enc = posture.get("encryption")
     volumes = enc.get("volumes") if isinstance(enc, dict) else None
-    return isinstance(volumes, list) and any(
-        isinstance(v, dict) and v.get("protected") is False for v in volumes)
+    if not isinstance(volumes, list):
+        return None
+    states = [v.get("protected") for v in volumes if isinstance(v, dict)]
+    return True if False in states else None if None in states else False
 
 
 def admin_count(posture):
@@ -220,9 +246,9 @@ def admin_count(posture):
     return max(count, len(admins["members"]))
 
 
-def admins_violation(posture, max_local_admins) -> bool:
+def admins_violation(posture, max_local_admins) -> bool | None:
     count = admin_count(posture)
-    return count is not None and count > max_local_admins
+    return None if count is None else count > max_local_admins
 
 
 def posture_csv_row(posture) -> dict:

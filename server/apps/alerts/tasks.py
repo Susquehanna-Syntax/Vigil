@@ -1401,9 +1401,10 @@ def _evaluate_security_requirements():
     open_by_host = {}
     for alert in Alert.objects.filter(source_key__startswith="security:",
                                       rule__isnull=True, state__in=_SECURITY_OPEN).select_related("host"):
-        parts = alert.source_key.split(":")
-        if len(parts) == 3 and parts[1] in posture.SECURITY_CHECKS:
-            open_by_host.setdefault(parts[2], {})[parts[1]] = alert
+        # A task writes its own keys, so one is ours only on the host it names.
+        for check in posture.SECURITY_CHECKS:
+            if alert.source_key == posture.source_key(check, alert.host_id):
+                open_by_host.setdefault(alert.host_id, {})[check] = alert
 
     # Approved hosts only, and as everywhere else none in maintenance. An
     # offline host's last report still counts while it is fresh.
@@ -1415,9 +1416,8 @@ def _evaluate_security_requirements():
 
     for host in hosts:
         req = rows.get(scoping.site_id_of(host), rows.get(None))
-        open_alerts = open_by_host.get(str(host.pk), {})
+        open_alerts = open_by_host.get(host.pk, {})
         fresh = None
-        decided = False
         for check in posture.SECURITY_CHECKS:
             required = req is not None and _check_required(req, check)
             alert = open_alerts.get(check)
@@ -1426,16 +1426,16 @@ def _evaluate_security_requirements():
                 if alert is not None and _resolve_security(alert):
                     resolved += 1
                 continue
-            if not decided:
-                fresh, decided = posture.fresh_posture(host), True
             if fresh is None:
-                continue  # not reported / stale: no evidence either way
+                fresh = posture.fresh_posture(host)
             if check == "av":
                 bad = posture.av_violation(fresh, req.max_signature_age_days)
             elif check == "encryption":
                 bad = posture.encryption_violation(fresh)
             else:
                 bad = posture.admins_violation(fresh, req.max_local_admins)
+            if bad is None:
+                continue  # unknown, not reported or stale: no evidence either way
             if bad:
                 if alert is None:
                     _raise_security(host, check, fresh, req)

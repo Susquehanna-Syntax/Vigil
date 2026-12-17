@@ -8,6 +8,7 @@ CSV — never non-compliant, never a blank lie.
 """
 
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -18,6 +19,7 @@ from apps.accounts.models import Role, UserProfile
 from apps.alerts.models import Alert
 from apps.alerts.tasks import evaluate_security_requirements
 from vigil import scoping
+from vigil.testsupport import requires_business
 
 from .models import Host, SecurityRequirement
 
@@ -89,6 +91,57 @@ class RequirementAlertTests(_EvaluatorCase):
         evaluate_security_requirements()
         self.assertFalse(self._open(host, "av").exists())
         self.assertTrue(self._open(both, "av").exists())
+
+    def test_a_section_that_stops_arriving_goes_stale_on_its_own(self):
+        from .security_posture import fresh_posture, ingest_security_posture
+
+        host = self._host("sec-partial", None)
+        ingest_security_posture(host, _COMPLIANT)
+        late = now() + timedelta(hours=3)
+        with patch("apps.hosts.security_posture.timezone.now", lambda: late):
+            ingest_security_posture(host, {"av": _COMPLIANT["av"]})
+            self.assertEqual(set(fresh_posture(host)), {"av"})
+
+    def test_an_unknown_answer_does_not_close_an_alert(self):
+        off = {"volumes": [{"mount": "C:", "method": "", "protected": False}]}
+        host = self._host("sec-unknown", {**_COMPLIANT, "encryption": off})
+        evaluate_security_requirements()
+        for encryption in ({"volumes": [{"mount": "C:", "method": "", "protected": None}]}, None):
+            posture = {**_COMPLIANT, "encryption": encryption}
+            Host.objects.filter(pk=host.pk).update(security_posture=posture)
+            evaluate_security_requirements()
+            self.assertTrue(self._open(host, "encryption").exists())
+
+    def test_another_hosts_alert_cannot_pose_as_this_ones(self):
+        bad = {**_COMPLIANT, "av": {"products": [{"name": "X", "enabled": False}]}}
+        host, other = self._host("sec-victim", bad), self._host("sec-forger", _COMPLIANT)
+        forged = Alert.objects.create(host=other, rule=None, state=Alert.State.FIRING, severity="info",
+                                      message="mine", source_key=f"security:av:{host.pk}")
+        evaluate_security_requirements()
+        self.assertTrue(self._open(host, "av").exists())
+        forged.refresh_from_db()
+        self.assertEqual(forged.state, Alert.State.FIRING)
+
+    def test_a_task_cannot_open_or_close_vigils_own_alerts(self):
+        from types import SimpleNamespace
+
+        from apps.alerts.task_actions import _raise, _resolve
+
+        host = self._host("sec-task", {**_COMPLIANT, "av": {"products": [{"name": "X", "enabled": False}]}})
+        task = SimpleNamespace(pk=1, host=host)
+
+        def step(key):
+            return {"params": {"key": key, "severity": "info", "message": "m"}}
+
+        own = [f"security:av:{host.pk}", f"service:{host.pk}:{host.pk}", f"logreview:{host.pk}"]
+        for key in own:
+            _raise(task, step(key), {})
+        self.assertFalse(Alert.objects.exists())
+        evaluate_security_requirements()
+        _resolve(task, step(own[0]), {})
+        self.assertTrue(self._open(host, "av").exists())
+        _raise(task, step("service:nginx"), {})
+        self.assertTrue(Alert.objects.filter(source_key="service:nginx").exists())
 
     def test_maintenance_and_unapproved_hosts_raise_nothing(self):
         from apps.alerts.models import MaintenanceWindow
@@ -366,6 +419,24 @@ class FleetPostureCsvTests(TestCase):
         for cell in rows[1]:
             self.assertFalse(cell.startswith(("=", "+", "-", "@", "\t", "\r")),
                              f"CSV cell would run as a formula: {cell!r}")
+
+    @requires_business
+    def test_a_site_admin_exports_only_their_own_sites_hosts(self):
+        from apps_business.sites.models import HostSiteAssignment, Site, UserSiteRole
+
+        west = Site.objects.create(name="West", slug="west-csv")
+        east = Site.objects.create(name="East", slug="east-csv")
+        for name, site in (("mine-1", west), ("theirs-1", east)):
+            host = Host.objects.create(hostname=name, agent_token=f"tok-{name}", status=Host.Status.ONLINE)
+            HostSiteAssignment.objects.create(host=host, site=site)
+        user = _user("west-csv-admin", Role.VIEWER)
+        UserSiteRole.objects.create(user=user, site=west, role="admin")
+        client = APIClient()
+        client.force_authenticate(user)
+        answer = client.get(CSV_URL)
+        self.assertEqual(answer.status_code, 200)
+        self.assertIn("mine-1", answer.content.decode())
+        self.assertNotIn("theirs-1", answer.content.decode())
 
     def test_the_csv_is_admin_only(self):
         self.client.force_authenticate(_user("csv-op", Role.OPERATOR))

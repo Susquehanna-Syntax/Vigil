@@ -188,7 +188,8 @@ def security_posture_csv(request):
     "the agent never said", a value is what the agent said. Requirements do
     not enter here — the CSV reports the fleet as it is, not as it should be.
     """
-    hosts = list(Host.objects.all().order_by("hostname"))
+    hosts = list(scoping.filter_by_site(
+        Host.objects.exclude(status=Host.Status.REJECTED), request.user).order_by("hostname"))
     scoping.prime_site_ids(hosts)
     names = _site_names(hosts)
     buffer = io.StringIO()
