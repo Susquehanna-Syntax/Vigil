@@ -477,7 +477,7 @@ def agent_file_upload(request, ticket_id):
     # The header arithmetic above ran without touching the body; only now
     # does a request earn its read into memory (width ≤ one chunk, and the
     # wire cap in settings covers exactly that).
-    data = request.body
+    data = request.body  # nosemgrep: request-data-write -- bounded, see the write below
     if len(data) != width:
         return _bad(f"body is {len(data)} bytes; the range says {width}")
 
@@ -508,7 +508,7 @@ def agent_file_upload(request, ticket_id):
             # Bounded above: a signed agent, its own live ticket, one chunk at
             # most, the whole file under the pull cap, in order, at a path
             # the server chose.
-            fh.write(data)  # nosemgrep: request-data-write
+            fh.write(data)
             fh.flush()
 
         if not final:
