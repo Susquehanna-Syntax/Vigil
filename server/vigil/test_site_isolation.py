@@ -307,6 +307,7 @@ ROUTE_FILLERS = {
     # Ship rules are not in the fixture; a definite-absent id keeps the walk
     # honest (404 vs 404 for a site-scoped detail that never existed here).
     "api/v1/logs/rules/<uuid:rule_id>/": {"rule_id": uuid.UUID(int=0)},
+    "api/v1/logs/<uuid:entry_id>/context/": {"entry_id": uuid.UUID(int=0)},
     "api/v1/jackil/integration/<str:kind>/<str:id>/": {"kind": "host", "id": lambda o: o["host"].id},
     "api/v1/jackil/integration/devices/<str:id>/": {"id": lambda o: o["device"].id},
     "api/v1/jackil/integration/devices/<uuid:id>/": {"id": lambda o: o["device"].id},

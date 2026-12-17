@@ -113,6 +113,8 @@ def dashboard(request, open_pane=""):
     for _h in pending_hosts:
         _h.replaces = replacement_candidate(_h)
 
+    from apps.accounts.permissions import can
+    from apps.wizards.views import can_manage_wizards
     from vigil.editions import active_edition, business_routes, enabled_features
 
     first_run_context = first_run.card_context(request)
@@ -142,6 +144,14 @@ def dashboard(request, open_pane=""):
         # so reads gate on the route and only writes on the feature.
         "vigil_business_routes": business_routes(),
         "open_pane": open_pane,
+        # The Logs page's Rules tab and its sidebar entry show only to whoever
+        # may change what ships; the rules API refuses everyone else anyway.
+        "logs_can_manage": can(request.user, None, "logs", "manage"),
+        "logs_can_set_retention": scoping.is_instance_admin(request.user),
+        # The Wizards page shows its list to whoever may view wizards, and its
+        # builder only to whoever may change them; the API refuses the rest.
+        "wizards_can_view": can(request.user, None, "wizards", "view"),
+        "wizards_can_manage": can_manage_wizards(request.user),
     })
 
 
@@ -252,6 +262,7 @@ urlpatterns = [
     # bytes to many hosts through per-host tickets.
     path("api/v1/files/staged/", stage_file, name="stage-file"),
     path("api/v1/files/push/", push_files, name="push-files"),
+    path("api/v1/wizards/", include("apps.wizards.urls")),
     # Unauthenticated by necessity — the installer and the freshly-installed
     # agent hold no credentials. Security is the unguessable one-time token;
     # see docs/reprovisioning.md §4.2 and §4.3.

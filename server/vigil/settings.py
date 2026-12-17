@@ -120,6 +120,7 @@ INSTALLED_APPS = [
     "apps.compliance",
     "apps.filetransfer",
     "apps.logs",
+    "apps.wizards",
 ]
 
 # Business features: the vigil-business package (commercial license, its own

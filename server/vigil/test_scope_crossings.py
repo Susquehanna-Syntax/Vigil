@@ -209,6 +209,8 @@ class AnonymousViewsAreDeclaredTests(SimpleTestCase):
         "api/v1/logs/rules/": "_gate denies anonymous; caller-scoped queries only",
         "api/v1/logs/rules/<uuid:rule_id>/": "_gate denies anonymous; caller-scoped queries only",
         "api/v1/logs/retention/": "_gate denies anonymous; caller-scoped queries only",
+        "api/v1/logs/export/": "_gate denies anonymous; the search's visibility filter, streamed",
+        "api/v1/logs/<uuid:entry_id>/context/": "_gate denies anonymous; the anchor is looked up through the search's visibility",
     }
 
     def test_every_allow_any_view_is_declared(self):

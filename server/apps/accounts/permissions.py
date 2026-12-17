@@ -46,6 +46,9 @@ CAPABILITIES = {
     # steer what every agent sends and retention how long the store lives —
     # both volume and disclosure decisions, so management stays admin.
     "logs": frozenset({"view", "manage"}),
+    # Wizards fill in the other editors: manage writes the wizard, run answers
+    # one, and never more than the target editor would let that user make.
+    "wizards": frozenset({"view", "manage", "run"}),
 }
 
 #: What an OPERATOR could do before per-site capabilities existed: deploy and
@@ -67,6 +70,9 @@ LEGACY_OPERATOR = frozenset({
     # Reading logs is watching; deciding what ships and how long it lives
     # (logs:manage) is not, so it is not inherited here.
     ("logs", "view"),
+    # Running one still asks the target editor's own permission, so for an
+    # operator this means task wizards.
+    ("wizards", "view"), ("wizards", "run"),
     # Deliberately no ("reprovision", …): rebuild is destructive and must be
     # granted explicitly per site, never inherited by operators who predate
     # the feature. Same reasoning for ("hosts", "update_agent") and

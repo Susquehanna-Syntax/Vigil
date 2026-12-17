@@ -139,3 +139,17 @@ test('initTabBar twice on one bar adds a single set of listeners', () => {
   assert.equal(ev.defaultPrevented, true);
   assert.ok(tabs[1].classList.contains('active'));
 });
+
+test('a tab that names no panel leaves the page\'s panels alone', () => {
+  const { w, bar, tabs, panels } = tabBar();
+  const inner = new w.StubElement('div');
+  inner.classList.add('tab-bar');
+  const own = new w.StubElement('button');
+  own.classList.add('tab');
+  inner.appendChild(own);
+  bar.closest('.page').appendChild(inner);
+  w.initTabBar(inner);
+  own.click();
+  assert.equal(panels()[0].classList.contains('active'), true);
+  assert.equal(tabs[0].classList.contains('active'), true);
+});

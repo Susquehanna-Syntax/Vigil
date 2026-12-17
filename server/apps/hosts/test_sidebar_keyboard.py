@@ -22,7 +22,7 @@ UTILS_JS = ROOT / "static/js/vigil-utils.js"
 # The pages a signed-in person can reach from the rail, as data-page spells them.
 PAGES = ["dashboard", "search", "alerts", "tasks", "playbooks", "reprovision",
          "inventory", "apps", "store", "policies", "monitor", "reports", "topology",
-         "vulns", "firewall", "containers", "statuspages", "community", "about",
+         "vulns", "firewall", "logs", "wizards", "containers", "statuspages", "community", "about",
          "settings"]
 
 
