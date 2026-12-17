@@ -65,8 +65,8 @@ def _analysis_json(entries, **over):
         "findings": [{"title": "EMFILE", "severity": "error",
                       "evidence": [str(entries[0].id)],
                       "explanation": "too many open files"}],
-        "alert_rule": {"name": "fd headroom", "category": "system",
-                       "metric": "fd_pct", "operator": "gt", "threshold": 90,
+        "alert_rule": {"name": "fd headroom", "category": "cpu",
+                       "metric": "usage_percent", "operator": "gt", "threshold": 90,
                        "severity": "warning"},
         "task_yaml": GOOD_TASK_YAML,
     }
@@ -229,7 +229,7 @@ class RunAnalysisTests(TestCase):
 
     def test_invalid_alert_rule_is_dropped_with_the_error(self):
         text = _analysis_json(self.entries, alert_rule={
-            "name": "half a rule", "category": "system", "metric": "fd_pct",
+            "name": "half a rule", "category": "cpu", "metric": "usage_percent",
             "operator": "gt", "threshold": 90})
         with fake_completions(text):
             out = ai.run_analysis(self.provider, self.entries)
@@ -237,7 +237,7 @@ class RunAnalysisTests(TestCase):
         self.assertIn("severity", out["rejected"]["rule"])
 
     def test_a_rule_draft_carries_only_what_a_new_rule_has(self):
-        rule = {"id": str(uuid.uuid4()), "name": "r", "category": "system", "metric": "m",
+        rule = {"id": str(uuid.uuid4()), "name": "r", "category": "cpu", "metric": "usage_percent",
                 "operator": "gt", "threshold": 1, "severity": "warning",
                 "target_hosts": [str(self.host.id)], "target_tags": ["prod"], "enabled": False}
         with fake_completions(_analysis_json(self.entries, alert_rule=rule)):
@@ -245,8 +245,26 @@ class RunAnalysisTests(TestCase):
         self.assertEqual(set(out["analysis"]["alert_rule"]),
                          {"name", "category", "metric", "operator", "threshold", "severity"})
 
+    def test_a_rule_on_something_vigil_does_not_measure_is_dropped(self):
+        parsed = {"summary": "s", "findings": [], "task_yaml": None,
+                  "alert_rule": {"name": "r", "category": "system", "metric": "failed_logins",
+                                 "operator": "gt", "threshold": 5, "severity": "warning"}}
+        out = ai.validate_drafts(parsed)
+        self.assertIsNone(out["analysis"]["alert_rule"])
+        self.assertIn("does not measure system failed_logins", out["rejected"]["rule"])
+
+    def test_the_model_is_told_the_actions_and_metrics_that_exist(self):
+        prompt = ai.system_prompt()
+        self.assertIn("check_service(service_name", prompt)
+        self.assertNotIn("update_agent(", prompt)
+        self.assertIn("category memory, metric swap_usage_percent", prompt)
+
+    def test_the_example_task_in_the_prompt_is_a_real_one(self):
+        example = ai.SYSTEM_PROMPT.split("in this shape:\n")[1].split("Use only these")[0]
+        self.assertEqual(ai.parse_and_validate(example)["actions"][0]["type"], "check_service")
+
     def test_a_threshold_that_is_no_number_drops_the_rule(self):
-        rule = {"name": "r", "category": "system", "metric": "m", "operator": "gt",
+        rule = {"name": "r", "category": "cpu", "metric": "usage_percent", "operator": "gt",
                 "threshold": "nan", "severity": "warning"}
         with fake_completions(_analysis_json(self.entries, alert_rule=rule)):
             out = ai.run_analysis(self.provider, self.entries)
@@ -276,7 +294,7 @@ class RunAnalysisTests(TestCase):
         with fake_completions(_analysis_json(self.entries)):
             out = ai.run_analysis(self.provider, self.entries)
         self.assertEqual(out["analysis"]["task_yaml"].strip(), GOOD_TASK_YAML.strip())
-        self.assertEqual(out["analysis"]["alert_rule"]["metric"], "fd_pct")
+        self.assertEqual(out["analysis"]["alert_rule"]["metric"], "usage_percent")
         self.assertIsNone(out["rejected"]["task"])
         self.assertIsNone(out["rejected"]["rule"])
 

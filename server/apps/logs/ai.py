@@ -62,10 +62,47 @@ SYSTEM_PROMPT = (
     "\n"
     "summary is required; findings, alert_rule and task_yaml are optional — "
     "omit a key rather than guessing at it. Cite evidence by the L numbers "
-    "in square brackets at the start of each line. A task_yaml must be a real Vigil task: name, "
-    "description, risk and actions; it will be validated and a human decides "
-    "whether to run it. It must never change the Vigil agent itself."
+    "in square brackets at the start of each line. Do not deliberate over the "
+    "drafts: most logs need neither, and a human checks them.\n"
+    "\n"
+    "A task_yaml has name, description, risk (low, standard or high) and "
+    "actions, in this shape:\n"
+    "name: Check nginx\n"
+    "description: Reads the state of nginx.\n"
+    "risk: low\n"
+    "actions:\n"
+    "  - id: check\n"
+    "    type: check_service\n"
+    "    params:\n"
+    "      service_name: nginx\n"
+    "Use only these action types, with only the params listed (? marks an "
+    "optional one), and quote any value that contains a colon. It must never "
+    "change the Vigil agent itself.\n"
 )
+
+
+def system_prompt() -> str:
+    """The rules, with the task actions and the metrics that really exist: a
+    model left to guess at either thinks for minutes and drafts what cannot work."""
+    from apps.aisuggest.prompt import action_catalog
+
+    metrics = "; ".join(f"category {c}, metric {m}" for c, m in _rule_metrics()) or "none"
+    return (f"{SYSTEM_PROMPT}{action_catalog()}\n\n"
+            f"An alert_rule watches a number Vigil measures on each host, never "
+            f"log text. It may use only these: {metrics}.")
+
+
+def _rule_metrics() -> list[tuple[str, str]]:
+    from apps.alerts.models import AlertRule
+
+    return sorted(set(AlertRule.objects.values_list("category", "metric")))
+
+
+def _is_measured(category, metric) -> bool:
+    from apps.metrics.models import MetricPoint
+
+    return (category, metric) in _rule_metrics() or MetricPoint.objects.filter(
+        category=category, metric=metric).exists()
 
 #: The second chance when the answer was not parseable JSON at all: the model
 #: is told what it got wrong, in its own words.
@@ -137,7 +174,7 @@ def build_prompt(entries, question: str = "") -> tuple[str, str, dict[str, str]]
         note += f" The {dropped} oldest lines were dropped to fit the prompt."
     parts.append(note + "\n" + "\n".join(
         f"[L{n}] {text}" for n, (_entry, text) in enumerate(kept, 1)))
-    return SYSTEM_PROMPT, "\n\n".join(parts), refs
+    return system_prompt(), "\n\n".join(parts), refs
 
 
 #: The severities a finding may have, and what models write instead.
@@ -271,6 +308,9 @@ def validate_drafts(parsed: dict) -> dict:
             rejected["rule"] = str(err.data.get("error", "invalid rule draft"))
         elif not math.isfinite(values["threshold"]):
             rejected["rule"] = "threshold must be a number."
+        elif not _is_measured(values["category"], values["metric"]):
+            # It would be a valid rule that never fires.
+            rejected["rule"] = f"Vigil does not measure {values['category']} {values['metric']}."
         analysis["alert_rule"] = None if rejected["rule"] else values
     return {"analysis": analysis, "rejected": rejected}
 
