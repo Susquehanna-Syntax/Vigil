@@ -215,14 +215,24 @@ _REBOOT_GATED_PARAMS = {"notify", "defer_limit", "defer_minutes"}
 _REBOOT_GATE_MIN_AGENT_VERSION = "2026.9.0"
 
 
-def _normalize_agent_features(raw) -> list[str]:
-    """The check-in's ``features``: a list of ≤ 20 short strings.
+#: The most features one list in a check-in may name.
+MAX_AGENT_FEATURES = 64
 
-    Anything else (wrong type, non-strings, oversized entries) is treated as
-    an empty list — a corrupt payload must not grant features the agent
-    never advertised, and an honest agent's list is tiny.
+
+def _normalize_agent_features(raw, more=None) -> list[str]:
+    """The check-in's ``features`` and ``features_more``, as one list.
+
+    An agent names its first 20 in ``features`` and the rest in
+    ``features_more``: servers before 2027.1 take a longer ``features`` for a
+    corrupt one. A list that is not one of short strings counts as empty, so a
+    corrupt payload never grants what the agent did not advertise.
     """
-    if not isinstance(raw, list) or len(raw) > 20:
+    names = _feature_names(raw)
+    return names + [name for name in _feature_names(more) if name not in names]
+
+
+def _feature_names(raw) -> list[str]:
+    if not isinstance(raw, list) or len(raw) > MAX_AGENT_FEATURES:
         return []
     out = []
     for entry in raw:

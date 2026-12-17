@@ -478,7 +478,8 @@ def checkin(request):
         # A list of short strings the agent understands (task-language
         # features). Anything else is treated as absent: a corrupt payload
         # must not silently grant features the agent never advertised.
-        host.agent_features = _normalize_agent_features(data.get("features"))
+        host.agent_features = _normalize_agent_features(
+            data.get("features"), data.get("features_more"))
 
     # reboot_required: an ABSENT key means the agent is too old to report
     # it — leave the stored value alone. An explicit False does write.

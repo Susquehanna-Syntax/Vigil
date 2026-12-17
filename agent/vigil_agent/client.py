@@ -172,6 +172,20 @@ def register(config: AgentConfig) -> dict:
     return result
 
 
+#: How many features a server before 2027.1 takes. It reads a longer list as a
+#: corrupt one and would then believe this agent supports nothing at all.
+FEATURES_FIRST = 20
+
+
+def _feature_lists(names) -> dict:
+    """The features as a check-in carries them: the first 20 where every server
+    looks, the rest in a list older servers do not read."""
+    lists = {"features": list(names[:FEATURES_FIRST])}
+    if len(names) > FEATURES_FIRST:
+        lists["features_more"] = list(names[FEATURES_FIRST:])
+    return lists
+
+
 def checkin(
     config: AgentConfig,
     metrics: list[dict],
@@ -200,7 +214,7 @@ def checkin(
         **_checkin_agent_fields(config),
         "mode": config.mode,
         "metrics": metrics,
-        "features": list(advertised(config)),
+        **_feature_lists(advertised(config)),
         # What this agent will run, so the server can warn before a deploy to
         # a host whose allowlist refuses the task (M7). Empty is meaningful.
         "allowlist": sorted(config.allowlist),
