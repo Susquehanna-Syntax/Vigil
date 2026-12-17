@@ -1,11 +1,12 @@
 """A check-in writes what the agent reported and nothing else: what an operator
 changes while it is being handled stays changed."""
+import base64
 from unittest.mock import patch
 
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from apps.hosts.models import Host
+from apps.hosts.models import Host, hash_agent_token
 from apps.hosts.views import agent as agent_views
 
 TOKEN = "lost-update-token-0123456789"
@@ -20,13 +21,13 @@ class CheckinKeepsConcurrentChangesTests(TestCase):
 
     def _checkin(self, during, **body):
         """A check-in, with *during* run after the request has read the host."""
-        real = agent_views.enrol_agent_key
+        real = agent_views.is_valid_hostname
 
         def read_then(*args, **kwargs):
             during()
             return real(*args, **kwargs)
 
-        with patch.object(agent_views, "enrol_agent_key", side_effect=read_then):
+        with patch.object(agent_views, "is_valid_hostname", side_effect=read_then):
             return self.client.post(
                 "/api/v1/checkin", {"hostname": "web-1", "mode": "managed", **body}, format="json")
 
@@ -64,3 +65,25 @@ class CheckinKeepsConcurrentChangesTests(TestCase):
         response = self._checkin(lambda: Host.objects.filter(pk=self.host.pk).delete())
         self.assertEqual(response.status_code, 200)
         self.assertFalse(Host.objects.filter(hostname="web-1").exists())
+
+    def test_a_token_replaced_during_a_checkin_ends_it(self):
+        response = self._checkin(self._set(agent_token=hash_agent_token("a-new-token-0123456789"),
+                                           status=Host.Status.ONLINE))
+        self.assertEqual(response.status_code, 401)
+        self.host.refresh_from_db()
+        self.assertIsNone(self.host.last_checkin)
+
+    def test_a_key_enrolled_during_a_checkin_is_not_swapped(self):
+        first, second = (base64.b64encode(bytes([n]) * 32).decode() for n in (1, 2))
+        self._checkin(self._set(agent_pubkey=first, agent_key_enrol_open=False), public_key=second)
+        self.host.refresh_from_db()
+        self.assertEqual(self.host.agent_pubkey, first)
+        self.assertFalse(self.host.agent_key_enrol_open)
+
+    def test_a_first_key_is_still_enrolled(self):
+        key = base64.b64encode(bytes([3]) * 32).decode()
+        self._checkin(lambda: None, public_key=key)
+        self.host.refresh_from_db()
+        self.assertEqual(self.host.agent_pubkey, key)
+        self.assertTrue(self.host.agent_key_id)
+        self.assertFalse(self.host.agent_key_enrol_open)

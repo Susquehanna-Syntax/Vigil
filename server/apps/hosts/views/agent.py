@@ -326,6 +326,12 @@ def register(request):
     )
 
 
+#: What a check-in decides on but does not own: people, approval and key
+#: enrolment change these, so they are read again under the lock before saving.
+_DECIDED_ELSEWHERE = ("status", "tags", "agent_token", "agent_pubkey", "agent_key_id",
+                      "agent_key_registered_at", "agent_key_enrol_open")
+
+
 def _stored_values(host) -> dict:
     """Every column of *host* as it stands on the instance, by field name."""
     return {f.name: getattr(host, f.attname) for f in host._meta.concrete_fields}
@@ -369,11 +375,6 @@ def checkin(request):
         return Response({"status": "ok", "tasks": []})
 
     stored = _stored_values(host)
-
-    # The agent's Ed25519 key (issue #66): a first key may be enrolled here,
-    # once, and only while this host's window is open. Nothing enforces a
-    # signature in this phase.
-    enrol_agent_key(host, data)
 
     # Update host metadata from the payload
     host.last_checkin = now()
@@ -484,13 +485,13 @@ def checkin(request):
     if data.get("reboot_required") is not None:
         host.reboot_required = bool(data["reboot_required"])
 
-    # Only what this check-in changed is written, over a fresh look at the two
-    # fields other people change too. The request read the host before doing all
-    # of the above: saving the whole row from that copy would undo an approval
-    # or a tag edit made in between, and bring back a row deleted meanwhile.
+    # Only what this check-in changed is written, over a fresh look at the
+    # fields others change too. The request read the host before doing all of
+    # the above: saving the whole row from that copy would undo an approval or
+    # a tag edit made in between, and bring back a row deleted meanwhile.
     with transaction.atomic():
         current = (Host.objects.select_for_update(of=("self",))
-                   .filter(pk=host.pk).only("status", "tags").first())
+                   .filter(pk=host.pk).only(*_DECIDED_ELSEWHERE).first())
         if current is None:
             # Approval folded this enrolment into the machine's earlier row,
             # which now owns the token; the next check-in lands there.
@@ -498,7 +499,17 @@ def checkin(request):
         if current.status == Host.Status.REJECTED:
             return Response({"error": "Host enrollment has been rejected"},
                             status=status.HTTP_403_FORBIDDEN)
-        host.status, host.tags = current.status, current.tags
+        if current.agent_token != stored["agent_token"]:
+            return Response({"error": "Invalid agent token"},
+                            status=status.HTTP_401_UNAUTHORIZED)
+        for name in _DECIDED_ELSEWHERE:
+            stored[name] = getattr(current, name)
+            setattr(host, name, stored[name])
+
+        # The agent's Ed25519 key (issue #66): a first key may be enrolled here,
+        # once, and only while this host's window is open. Nothing enforces a
+        # signature in this phase.
+        enrol_agent_key(host, data)
 
         # Merge tags advertised by the agent.yml — namespaced under agent:*
         # so a rogue agent can't impersonate operator-set tags used for
