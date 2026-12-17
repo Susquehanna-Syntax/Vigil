@@ -162,10 +162,12 @@ def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
     return field_id
 
 
-#: How many ways a repeated group may be split before a pattern counts as able
-#: to hang, and how many open-ended repeats it may hold side by side.
+#: How many times a varying part may repeat before a pattern counts as able to
+#: hang, the longest text an answer is matched against, and the most ways of
+#: splitting such a text a pattern may have to try.
 _REGEX_COMBINATIONS = 16
-_REGEX_OPEN_REPEATS = 4
+_REGEX_TEXT = 255
+_REGEX_COST = 50_000_000
 
 
 def _regex_can_hang(pattern: str) -> bool:
@@ -175,39 +177,39 @@ def _regex_can_hang(pattern: str) -> bool:
     from re import _constants as sre
     from re import _parser
 
-    open_repeats = 0
-
-    def walk(nodes, outer):
-        nonlocal open_repeats
+    def ways(nodes, outer):
+        """An upper bound on the ways *nodes* can match, repeated *outer* times."""
+        cost = 1
         for op, arg in nodes:
             if op in (sre.MAX_REPEAT, sre.MIN_REPEAT, sre.POSSESSIVE_REPEAT):
                 low, high, body = arg
                 high = float("inf") if high == sre.MAXREPEAT else high
-                open_repeats += high == float("inf")
-                if outer > 1 and low != high and outer * high > _REGEX_COMBINATIONS:
-                    return True
-                if walk(body, outer * max(high, 1)):
-                    return True
+                if low != high:
+                    if outer > 1 and outer * high > _REGEX_COMBINATIONS:
+                        return float("inf")
+                    cost *= (min(high, _REGEX_TEXT) - min(low, _REGEX_TEXT) + 1) ** outer
+                cost *= ways(body, outer * max(high, 1))
             elif op is sre.BRANCH:
-                if outer > _REGEX_COMBINATIONS and _branches_overlap(arg[1]):
-                    return True
-                if any(walk(branch, outer) for branch in arg[1]):
-                    return True
+                if outer <= _REGEX_COMBINATIONS:
+                    cost *= len(arg[1]) ** outer
+                elif _branches_overlap(arg[1]):
+                    return float("inf")
+                for branch in arg[1]:
+                    cost *= ways(branch, outer)
             elif op is sre.SUBPATTERN:
-                if walk(arg[3], outer):
-                    return True
+                cost *= ways(arg[3], outer)
             elif op in (sre.ASSERT, sre.ASSERT_NOT):
-                if walk(arg[1], outer):
-                    return True
+                cost *= ways(arg[1], outer)
             elif op is sre.ATOMIC_GROUP:
-                if walk(arg, outer):
-                    return True
+                cost *= ways(arg, outer)
             elif op is sre.GROUPREF_EXISTS:
-                if any(walk(branch, outer) for branch in arg[1:] if branch):
-                    return True
-        return False
+                for branch in arg[1:]:
+                    cost *= ways(branch or (), outer)
+        return cost
 
-    return walk(_parser.parse(pattern), 1) or open_repeats > _REGEX_OPEN_REPEATS
+    tree = _parser.parse(pattern)
+    anchored = len(tree) and tree[0] in ((sre.AT, sre.AT_BEGINNING), (sre.AT, sre.AT_BEGINNING_STRING))
+    return ways(tree, 1) * (1 if anchored else _REGEX_TEXT) > _REGEX_COST
 
 
 def _branches_overlap(branches) -> bool:
