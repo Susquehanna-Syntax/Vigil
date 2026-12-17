@@ -621,5 +621,7 @@ def wizard_export(request, pk: int):
     wizard = get_object_or_404(Wizard, pk=pk)
     document = {key: getattr(wizard, key) for key in EXPORT_KEYS}
     document["steps"] = wizard.steps or []
-    return HttpResponse(yaml.safe_dump(document, sort_keys=False),
-                        content_type="application/x-yaml")
+    response = HttpResponse(yaml.safe_dump(document, sort_keys=False),
+                            content_type="application/x-yaml")
+    response["Content-Disposition"] = f'attachment; filename="{wizard.slug}.yaml"'
+    return response

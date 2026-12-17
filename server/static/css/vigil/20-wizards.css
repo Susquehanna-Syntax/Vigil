@@ -12,7 +12,7 @@
   margin-bottom: 14px;
   min-width: 0;
 }
-.wb-import summary { cursor: pointer; font-weight: 600; }
+.wb-import summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .wb-import .form-control { min-width: 0; }
 
 .wb-table { width: 100%; }
@@ -61,6 +61,12 @@
   min-width: 0;
 }
 .wb-col > * { min-width: 0; }
+.wb-col .form-group { margin-bottom: 0; }
+.wb-col .tab { font-family: inherit; }
+.wb-col .btn { justify-self: start; }
+#wizards-fields, #wizards-field-editor { display: grid; gap: 10px; min-width: 0; }
+.wb-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; }
+.wb-heading .page-title { font-size: 26px; overflow-wrap: anywhere; min-width: 0; }
 .wb-col-title {
   font-size: 12px;
   font-weight: 700;
@@ -91,13 +97,17 @@
   border: 0;
   color: inherit;
   font: inherit;
+  font-size: 13px;
   padding: 6px;
   cursor: pointer;
   overflow-wrap: anywhere;
 }
 .wb-row-num { color: var(--text-3); font-variant-numeric: tabular-nums; }
-.wb-row-tools { display: flex; gap: 2px; flex-shrink: 0; }
-.wb-add-field { display: grid; gap: 6px; min-width: 0; }
+.wb-row-tools { display: flex; gap: 0; flex-shrink: 0; }
+.wb-row-tools .btn { padding: 5px 7px; font-size: 14px; line-height: 1; }
+.wb-add-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.wb-add-field .form-label { margin: 0; }
+.wb-add-field .form-control { flex: 1 1 140px; width: auto; min-width: 0; }
 
 .wb-fieldset {
   display: grid;
@@ -114,9 +124,12 @@
 .wb-placeholders { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .wb-placeholders .btn { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
 .wb-placeholders-title { font-size: 12px; color: var(--text-3); margin-top: 8px; }
-.wb-template,
-.wb-import-text { min-height: 160px; font-family: var(--font-mono, monospace); }
+.wb-import-text { min-height: 160px; resize: vertical; }
+.wb-template { min-height: 360px; resize: vertical; }
 
+#wizards-panel-try { display: grid; gap: 12px; min-width: 0; }
+#wizards-try-fields { display: grid; gap: 14px; min-width: 0; }
+#wizards-try-fields .logs-meta { margin-top: 4px; }
 .wb-try-object {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -132,6 +145,9 @@
   .wb-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
+  .wb-table thead { display: none; }
+  .wb-table tr { display: block; border-bottom: 1px solid var(--border); padding: 8px 0; }
+  .wb-table td { display: block; border: 0; padding: 4px 0; }
   .wb-meta { grid-template-columns: minmax(0, 1fr); }
   .wb-meta-wide { grid-column: auto; }
 }

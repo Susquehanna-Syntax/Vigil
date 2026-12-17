@@ -703,7 +703,7 @@ function wbRenderList() {
     return `<tr><td><div>${escHtml(row.name)}</div>${badge}${off}`
       + `<div class="logs-meta">${escHtml(row.description || '')}</div></td>`
       + `<td>${escHtml(wbTargetLabel(row.target))}</td>`
-      + `<td class="wb-actions">${actions.join(' ')}</td></tr>`;
+      + `<td><div class="wb-actions">${actions.join('')}</div></td></tr>`;
   }).join('');
   const empty = _wbEl('wizards-empty');
   if (empty) empty.hidden = wbState.rows.length > 0;
@@ -835,6 +835,8 @@ function _wbToggleModes() {
   const builder = _wbEl('wizards-builder');
   if (list) list.hidden = wbState.mode === 'builder';
   if (builder) builder.hidden = wbState.mode !== 'builder';
+  const actions = _wbEl('wizards-page-actions');
+  if (actions) actions.hidden = wbState.mode === 'builder';
 }
 
 /** Back to the library. Only the guard can have asked first. */
@@ -864,13 +866,12 @@ function wbRenderMeta() {
   set('wizards-name', d.name);
   set('wizards-slug', d.slug);
   set('wizards-description', d.description);
-  set('wizards-icon', d.icon);
   set('wizards-target', d.target);
   const enabled = _wbEl('wizards-enabled');
   if (enabled) enabled.checked = !!d.enabled;
   const title = _wbEl('wizards-builder-title');
   if (title) title.textContent = d.name || t('Untitled wizard');
-  for (const id of ['wizards-name', 'wizards-slug', 'wizards-description', 'wizards-icon', 'wizards-target', 'wizards-enabled']) {
+  for (const id of ['wizards-name', 'wizards-slug', 'wizards-description', 'wizards-target', 'wizards-enabled']) {
     const el = _wbEl(id);
     if (el) el.disabled = !manage;
   }
@@ -1124,7 +1125,7 @@ function wbRenderErrors() {
     return `<div class="editor-error show">${escHtml(e.message)}</div>`;
   });
   general.innerHTML = items.join('');
-  for (const id of ['name', 'slug', 'description', 'icon', 'target', 'template']) {
+  for (const id of ['name', 'slug', 'description', 'target', 'template']) {
     const el = _wbEl(`wizards-err-${id}`);
     if (!el) continue;
     const own = wbState.errors.filter((e) => e.where === 'input' && e.input === id);
@@ -1202,7 +1203,7 @@ function wbDeleteStepAct(i) {
     _wbFocus(`[data-act="wbSelectStep"][data-a1="${Math.max(0, wbState.si)}"]`);
   };
   if (!usages.length) { go(); return; }
-  confirmModal(t('Questions in "{step}" are still used by {names}. Deleting it removes those conditions; the template needs fixing by hand.', { step: steps[i].title || steps[i].id, names: _wbUsageNames(usages) }), {
+  confirmModal([t('Questions in "{step}" are still used by {names}.', { step: steps[i].title || steps[i].id, names: _wbUsageNames(usages) }), _wbUsageAdvice(usages)].join(' '), {
     title: t('Delete step'), confirmText: t('Delete'), danger: true,
   }).then((ok) => { if (ok) go(); });
 }
@@ -1237,6 +1238,15 @@ function wbAddFieldAct() {
   _wbFocus('#wizards-f-id');
 }
 
+/** What deleting does about the uses, naming only the kinds there are.
+ *  @param {any[]} usages */
+function _wbUsageAdvice(usages) {
+  const template = usages.some((u) => u.kind === 'template');
+  const condition = usages.some((u) => u.kind === 'condition');
+  return [condition ? t('Deleting it removes those conditions.') : '',
+    template ? t('You will need to change the template yourself.') : ''].filter(Boolean).join(' ');
+}
+
 /** @param {any[]} usages */
 function _wbUsageNames(usages) {
   const names = usages.map((u) => (u.kind === 'template' ? t('the template')
@@ -1269,7 +1279,7 @@ function wbDeleteField(i) {
     return;
   }
   const names = _wbUsageNames(usages);
-  confirmModal(t('"{id}" is still used by {names}. Deleting it removes those conditions; the template needs fixing by hand.', { id: field.id, names }), {
+  confirmModal([t('"{id}" is still used by {names}.', { id: field.id, names }), _wbUsageAdvice(usages)].join(' '), {
     title: t('Delete field'), confirmText: t('Delete'), danger: true,
   }).then((ok) => { if (ok) go(); });
 }

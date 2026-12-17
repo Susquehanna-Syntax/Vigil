@@ -424,6 +424,7 @@ class WizardExportImportTests(WizardApiTestBase):
     def test_export_shape(self):
         wizard = make_task_wizard(self.admin)
         resp = self.client.get(f"{BASE}{wizard.id}/export/")
+        self.assertEqual(resp["Content-Disposition"], f'attachment; filename="{wizard.slug}.yaml"')
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp["Content-Type"].startswith("application/x-yaml"))
         doc = yaml.safe_load(resp.content.decode())

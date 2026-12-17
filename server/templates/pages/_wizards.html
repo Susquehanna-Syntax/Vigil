@@ -8,7 +8,7 @@
           <div class="page-sub">{% translate "Questions that turn into tasks, automations and rules" %}</div>
         </div>
         {% if wizards_can_manage %}
-        <div class="logs-actions">
+        <div class="logs-actions" id="wizards-page-actions">
           <button type="button" class="btn btn-mint btn-sm" id="wizards-new-btn" data-act="wizardNew">{% translate "New wizard" %}</button>
         </div>
         {% endif %}
@@ -53,7 +53,7 @@
       {% if wizards_can_manage %}
       <div id="wizards-builder" hidden>
         <div class="editor-toolbar">
-          <div>
+          <div class="wb-heading">
             <button type="button" class="btn btn-outline btn-sm" data-act="wizardsBackToList">{% translate "Back to library" %}</button>
             <div class="page-title" id="wizards-builder-title"></div>
             <span class="logs-status" id="wizards-status" aria-live="polite"></span>
@@ -81,11 +81,6 @@
               <option value="app_rule">{% translate "App rule" %}</option>
             </select>
             <div class="wb-error" id="wizards-err-target"></div>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="wizards-icon">{% translate "Icon" %}</label>
-            <input class="form-control" id="wizards-icon" maxlength="64" data-input="wbMetaInput" data-a1="icon" data-a2="$el">
-            <div class="wb-error" id="wizards-err-icon"></div>
           </div>
           <div class="form-group wb-meta-wide">
             <label class="form-label" for="wizards-description">{% translate "Description" %}</label>
