@@ -40,7 +40,7 @@ from apps.automations.models import Automation
 from apps.compliance.models import ComplianceException
 from apps.dashboards.models import Dashboard
 from apps.hosts.models import (DeviceCheck, DiscoveredHost, DiscoveryScan, Host,
-                               LogTailSession, Tag, UnmanagedDevice)
+                               LogTailSession, SecurityRequirement, Tag, UnmanagedDevice)
 from apps.jackil.models import IntegrationKey
 from apps.metrics.models import MetricPoint
 from apps.playbooks.models import Playbook
@@ -113,6 +113,7 @@ FILLERS = {
     "job_id": lambda o: o["job"].id,
     "page_id": lambda o: o["page"].id,
     "window_id": lambda o: o["window"].id,
+    "requirement_id": lambda o: o["requirement"].id,
     "finding_id": lambda o: o["finding"].id,
     # A benchmark exception's id (2027.1). Per site through the host it names: a
     # withdraw that answered for another site's rule would undo a decision made
@@ -681,6 +682,8 @@ class SiteIsolationTests(TestCase):
             o["window"] = MaintenanceWindow.objects.create(
                 name=f"{tag}-window", site_id=site.pk, kind="once",
                 starts_at=timezone.now(), ends_at=timezone.now() + timedelta(hours=1))
+            o["requirement"] = SecurityRequirement.objects.create(
+                site_id=site.pk, require_av=True, max_local_admins=2)
             o["key"] = IntegrationKey.objects.create(
                 name=f"shared-{shared}-key",
                 prefix="ky",

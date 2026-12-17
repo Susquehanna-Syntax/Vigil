@@ -775,6 +775,12 @@ CELERY_BEAT_SCHEDULE = {
         "task": "alerts.check_agent_window",
         "schedule": 3600.0,  # every hour — the supported-agent window (issue #67)
     },
+    "evaluate-security-requirements": {
+        "task": "alerts.evaluate_security_requirements",
+        # Every 15 minutes: posture itself refreshes hourly, so a violation
+        # pages within a quarter-hour of appearing and a fix clears soon after.
+        "schedule": 900.0,
+    },
     "expire-stale-tasks": {
         "task": "tasks.expire_stale_tasks",
         "schedule": 600.0,  # every 10 minutes — sweep wedged DISPATCHED tasks

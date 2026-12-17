@@ -1354,3 +1354,139 @@ def prune_old_alerts() -> str:
                     deleted, days)
     return (f"Pruned {deleted} resolved alert(s) "
             f"({device_deleted} for a device) older than {days} days")
+
+
+# ── security requirements (103.2) ────────────────────────────────────────────
+
+_SECURITY_OPEN = (Alert.State.FIRING, Alert.State.ACKNOWLEDGED)
+
+#: The requirement fields that make each check demanded of a host.
+_SECURITY_REQUIRED_BY = {
+    "av": "require_av",
+    "encryption": "require_encryption",
+    "admins": "max_local_admins",
+}
+
+
+def _check_required(req, check) -> bool:
+    """Whether *req* demands *check* of a host. The two flags are booleans;
+    a local-admin cap is demanded by being set, and a cap of 0 ("none
+    allowed") is a cap — so it is tested against None, not for truthiness."""
+    value = getattr(req, _SECURITY_REQUIRED_BY[check])
+    return value is not None if check == "admins" else bool(value)
+
+
+@shared_task(name="alerts.evaluate_security_requirements")
+@scoping.system_job(reason="background job: security requirements are checked for every site's hosts")
+def evaluate_security_requirements():
+    """Raise one alert per violated security check per host; resolve on compliance."""
+    with advisory_lock("alerts.evaluate_security_requirements") as acquired:
+        if not acquired:
+            return "alerts.evaluate_security_requirements already running — skipped"
+        return _evaluate_security_requirements()
+
+
+def _evaluate_security_requirements():
+    from apps.hosts import security_posture as posture
+    from apps.hosts.models import SecurityRequirement
+
+    from .maintenance import hosts_in_maintenance
+
+    # The newest enabled row per site wins; a site with no row of its own
+    # answers to the global one (null site_id).
+    rows = {}
+    for req in SecurityRequirement.objects.filter(enabled=True):
+        rows[req.site_id] = req
+
+    open_by_host = {}
+    for alert in Alert.objects.filter(source_key__startswith="security:",
+                                      rule__isnull=True, state__in=_SECURITY_OPEN).select_related("host"):
+        parts = alert.source_key.split(":")
+        if len(parts) == 3 and parts[1] in posture.SECURITY_CHECKS:
+            open_by_host.setdefault(parts[2], {})[parts[1]] = alert
+
+    # Approved hosts only, and as everywhere else none in maintenance. An
+    # offline host's last report still counts while it is fresh.
+    hosts = (Host.objects.filter(status__in=[Host.Status.ONLINE, Host.Status.OFFLINE])
+             .filter(_not_in_maintenance()))
+    hosts = list(hosts.exclude(pk__in=hosts_in_maintenance(hosts)))
+    scoping.prime_site_ids(hosts)
+    fired = resolved = 0
+
+    for host in hosts:
+        req = rows.get(scoping.site_id_of(host), rows.get(None))
+        open_alerts = open_by_host.get(str(host.pk), {})
+        fresh = None
+        decided = False
+        for check in posture.SECURITY_CHECKS:
+            required = req is not None and _check_required(req, check)
+            alert = open_alerts.get(check)
+            if not required:
+                # Not demanded (no row, check off): the host cannot violate it.
+                if alert is not None and _resolve_security(alert):
+                    resolved += 1
+                continue
+            if not decided:
+                fresh, decided = posture.fresh_posture(host), True
+            if fresh is None:
+                continue  # not reported / stale: no evidence either way
+            if check == "av":
+                bad = posture.av_violation(fresh, req.max_signature_age_days)
+            elif check == "encryption":
+                bad = posture.encryption_violation(fresh)
+            else:
+                bad = posture.admins_violation(fresh, req.max_local_admins)
+            if bad:
+                if alert is None:
+                    _raise_security(host, check, fresh, req)
+                    fired += 1
+            elif alert is not None and _resolve_security(alert):
+                resolved += 1
+
+    return f"Security requirements: {fired} fired, {resolved} resolved"
+
+
+def _raise_security(host, check, fresh, req) -> None:
+    """Open the one alert this check has on this host, and page the channels."""
+    from apps.hosts import security_posture as posture
+
+    if check == "av":
+        reasons = []
+        products = (fresh.get("av") or {}).get("products") if isinstance(fresh.get("av"), dict) else None
+        if isinstance(products, list):
+            states = [p.get("enabled") for p in products if isinstance(p, dict)]
+            if True not in states and None not in states:
+                reasons.append("no antivirus is enabled")
+        age = posture.judged_signature_age(fresh)
+        if age is not None and age > req.max_signature_age_days:
+            reasons.append(f"signatures are {age} days old (max {req.max_signature_age_days})")
+        detail = " and ".join(reasons) or "antivirus requirement not met"
+    elif check == "encryption":
+        volumes = (fresh.get("encryption") or {}).get("volumes") or []
+        mounts = ", ".join(str(v.get("mount") or "?") for v in volumes
+                           if isinstance(v, dict) and v.get("protected") is False)
+        detail = f"unencrypted volume(s): {mounts}"
+    else:
+        detail = (f"{posture.admin_count(fresh)} local administrators "
+                  f"(max {req.max_local_admins})")
+
+    alert = Alert.objects.create(
+        host=host, rule=None, state=Alert.State.FIRING, severity="warning",
+        message=f"Security requirement ({check}) on {host.hostname}: {detail}",
+        source_key=posture.source_key(check, host.pk),
+        fix_context={"host_id": str(host.id), "hostname": host.hostname,
+                     "check": check})
+    logger.info("Security requirement alert fired: %s (%s)", host.hostname, check)
+    dispatch_alert_notification(alert, event="firing")
+
+
+def _resolve_security(alert) -> bool:
+    """Close one open security-requirement alert and send its resolution."""
+    alert.state = Alert.State.RESOLVED
+    alert.resolved_at = now()
+    alert.acknowledged_until = None
+    alert.save(update_fields=["state", "resolved_at", "acknowledged_until"])
+    logger.info("Security requirement alert resolved: %s (%s)",
+                alert.host.hostname, alert.source_key)
+    dispatch_alert_notification(alert, event="resolved")
+    return True

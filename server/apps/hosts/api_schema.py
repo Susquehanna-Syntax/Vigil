@@ -1170,3 +1170,24 @@ class HostsDockerLiveSerializer(serializers.Serializer):
     """Whether a host's Containers page can use the live socket (dx.2)."""
     live = serializers.BooleanField()
     reason = serializers.ChoiceField(choices=["", "offline", "agent_unsupported"])
+
+
+class SecurityRequirementSerializer(serializers.Serializer):
+    """One site's security requirement (103.2), as the API reads and writes it.
+
+    ``site_id`` null means global: it covers every site without a row of its
+    own. ``max_local_admins`` null means no cap. The same serializer documents
+    POST and PATCH; PATCH omits what it does not change.
+    """
+
+    id = serializers.CharField(read_only=True)
+    site_id = serializers.CharField(required=False, allow_null=True, allow_blank=True,
+                                    help_text="Omit or null for a global requirement.")
+    require_av = serializers.BooleanField(required=False)
+    max_signature_age_days = serializers.IntegerField(required=False, min_value=0,
+                                                      max_value=3650)
+    require_encryption = serializers.BooleanField(required=False)
+    max_local_admins = serializers.IntegerField(required=False, allow_null=True,
+                                                min_value=0, max_value=100000)
+    enabled = serializers.BooleanField(required=False)
+    created_at = serializers.DateTimeField(read_only=True)

@@ -304,3 +304,5 @@ declare var ngettext: ((singular: string, plural: string, count: number) => stri
 declare function loadChannels(): unknown;
 /** vigil-maintenance.js (M7): the Notifications pane's maintenance windows. */
 declare function loadMaintenance(): unknown;
+/** vigil-security-requirements.js (103.2): the Notifications pane's security requirements. */
+declare function loadSecurityRequirements(): unknown;

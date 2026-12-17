@@ -638,6 +638,14 @@
         <div id="services-list"><p class="muted">{% translate "Loading…" %}</p></div>
         <button class="btn btn-accent btn-sm" data-act="addService">{% translate "Add a service requirement" %}</button>
       </div>
+      {# Logic: static/js/vigil-security-requirements.js | API: /api/v1/hosts/security/requirements/ #}
+      <div class="section-label set-label-far">{% translate "Security requirements" %}</div>
+      <div class="totp-card">
+        <p class="totp-sub">{% translate "What every host must meet. Vigil raises an alert for each check a host fails and closes it once the host passes." %}</p>
+        <div id="security-requirements-list"><p class="muted">{% translate "Loading…" %}</p></div>
+        <button class="btn btn-accent btn-sm" data-act="addSecurityRequirement">{% translate "Add a security requirement" %}</button>
+        <a class="btn btn-outline btn-sm" href="/api/v1/hosts/security/posture.csv" download>{% translate "Export fleet posture CSV" %}</a>
+      </div>
         </div>
         <div class="settings-pane" data-pane="remote">
       <div class="section-label set-label-far">{% translate "Remote Control (RustDesk)" %}</div>
