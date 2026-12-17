@@ -18,17 +18,23 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("Install", "Rollback", "Uninstall")][string]$Phase
+    [Parameter(Mandatory)][ValidateSet("Install", "Rollback", "Uninstall")][string]$Phase,
+    # Only Product.wxs's first install passes it. A repair, which any user can
+    # start, must not take anything from the environment.
+    [switch]$FromProperties
 )
 
 $ErrorActionPreference = "Stop"
 
 # From the environment, not the command line: Windows PowerShell writes its own
 # command line to an event log that every user can read.
-$Server    = "$env:VIGIL_SERVER"
-$ServerKey = "$env:VIGIL_SERVER_KEY"
-$EnrollKey = "$env:VIGIL_ENROLL_KEY"
-$Site      = "$env:VIGIL_SITE"
+$Server = $ServerKey = $EnrollKey = $Site = ""
+if ($FromProperties) {
+    $Server    = "$env:VIGIL_SERVER"
+    $ServerKey = "$env:VIGIL_SERVER_KEY"
+    $EnrollKey = "$env:VIGIL_ENROLL_KEY"
+    $Site      = "$env:VIGIL_SITE"
+}
 Remove-Item Env:VIGIL_ENROLL_KEY -ErrorAction SilentlyContinue
 
 $InstallDir  = Join-Path $env:ProgramFiles "Vigil"
@@ -196,7 +202,8 @@ if (Test-Link $ConfigDir) {
 New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 Invoke-AclStep $ConfigDir /setowner $Admins /L
 Invoke-AclStep $ConfigDir /inheritance:r /grant "*S-1-5-18:(OI)(CI)(F)" /grant "$($Admins):(OI)(CI)(F)" /grant "*S-1-5-32-545:(RX)" /L
-$script:Quarantine = Join-Path $ConfigDir ("quarantine-" + (Get-Date -Format "yyyyMMddHHmmss"))
+# A name nobody could have planted a link under, made new now that the folder is locked.
+$script:Quarantine = Join-Path $ConfigDir ("quarantine-" + (Get-Date -Format "yyyyMMddHHmmss") + "-" + [guid]::NewGuid().ToString("N"))
 $script:Locked = $true
 Lock-Tree $ConfigDir
 New-Item -ItemType Directory -Force -Path $DataDir    | Out-Null

@@ -160,7 +160,8 @@ New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 #    /L: act on a link itself, never its target.
 Invoke-AclStep $ConfigDir /setowner $Admins /L
 Invoke-AclStep $ConfigDir /inheritance:r /grant "*S-1-5-18:(OI)(CI)(F)" /grant "$($Admins):(OI)(CI)(F)" /grant "*S-1-5-32-545:(RX)" /L
-$Quarantine = Join-Path $ConfigDir ("quarantine-" + (Get-Date -Format "yyyyMMddHHmmss"))
+# A name nobody could have planted a link under, made new now that the folder is locked.
+$Quarantine = Join-Path $ConfigDir ("quarantine-" + (Get-Date -Format "yyyyMMddHHmmss") + "-" + [guid]::NewGuid().ToString("N"))
 # 2. Everything already inside: owned by Administrators, inheriting the lock,
 #    links removed. An owner can always rewrite an ACL, and icacls /grant only
 #    adds, so anything a user pre-created would otherwise stay theirs. agent.yml,

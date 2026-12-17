@@ -317,8 +317,16 @@ class WindowsMsiSourceTests(SimpleTestCase):
         self.assertNotIn("VIGIL_", install.split("powershell.exe", 1)[1])
         for name in ("SERVER", "SERVER_KEY", "ENROLL_KEY", "SITE"):
             self.assertIn(f"VIGIL_{name} &gt;&lt; QuoteMark", wxs)
+            # %CMDCMDLINE% expands to text with quotation marks in it.
+            self.assertIn(f"VIGIL_{name} &gt;&lt; &quot;%&quot;", wxs)
+        self.assertIn("-FromProperties", install)
         repair = wxs.split('Id="SetVigilRepair"', 1)[1].split("/>", 1)[0]
         self.assertNotIn("VIGIL_", repair)
+        self.assertNotIn("-FromProperties", repair)
+        script = self._read("agent/packaging/wix/vigilinstall.ps1").decode()
+        self.assertEqual(script.count('"$env:VIGIL_'), 4)
+        guarded = script.split("if ($FromProperties) {", 1)[1].split("}", 1)[0]
+        self.assertEqual(guarded.count('"$env:VIGIL_'), 4)
 
     def test_both_installers_set_aside_a_config_someone_else_could_write(self):
         for rel in ("agent/packaging/wix/vigilinstall.ps1", "server/templates/agent_install.ps1"):
@@ -326,6 +334,7 @@ class WindowsMsiSourceTests(SimpleTestCase):
             self.assertIn("$decides = ($child.FullName -eq $ConfigPath)", src, rel)
             self.assertIn("($decides -and (Test-Untrusted $child.FullName $KeepFrom))", src, rel)
             # Judged before the walk takes ownership, which would hide it.
+            self.assertRegex(src, r'Quarantine = .*\[guid\]::NewGuid\(\)')
             walk = src.split("function Lock-Tree", 1)[1]
             self.assertLess(walk.index("$decides -and"), walk.index("/setowner"), rel)
 
