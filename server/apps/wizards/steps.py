@@ -163,12 +163,13 @@ def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
 
 
 #: How many times a varying part may repeat, the longest text an answer is
-#: matched against, how often anything may repeat in all, and the most ways of
-#: splitting such a text a pattern may have to try.
+#: matched against, how often anything may repeat in all, how long a pattern may
+#: be, and the most single comparisons a match may come to.
 _REGEX_COMBINATIONS = 16
 _REGEX_TEXT = 255
 _REGEX_REPEATS = 1000
-_REGEX_COST = 50_000_000
+_REGEX_LENGTH = 500
+_REGEX_WORK = 200_000_000
 
 
 def _regex_can_hang(pattern: str) -> bool:
@@ -182,40 +183,51 @@ def _regex_can_hang(pattern: str) -> bool:
     simple = (sre.LITERAL, sre.NOT_LITERAL, sre.ANY, sre.IN, sre.AT)
     never = float("inf")
 
-    def ways(nodes, outer):
-        """An upper bound on the ways *nodes* can match, repeated *outer* times."""
-        cost = 1
+    def worst(nodes, outer):
+        """Upper bounds for *nodes* inside *outer* repeats: the ways they can
+        match, and the comparisons one way takes."""
+        ways, steps = 1, 0
         for op, arg in nodes:
             if op in simple:
-                continue
-            if op in (sre.MAX_REPEAT, sre.MIN_REPEAT):
+                steps += 1
+            elif op in (sre.MAX_REPEAT, sre.MIN_REPEAT):
                 low, high, body = arg
-                if low * outer > _REGEX_REPEATS:
-                    return never
                 high = never if high == sre.MAXREPEAT else high
+                if low * outer > _REGEX_REPEATS or (high > 1 and body.getwidth()[0] == 0):
+                    return never, never
                 if low != high:
                     if outer > 1 and outer * high > _REGEX_COMBINATIONS:
-                        return never
-                    cost *= (min(high, _REGEX_TEXT) - min(low, _REGEX_TEXT) + 1) ** outer
-                cost *= ways(body, outer * max(high, 1))
+                        return never, never
+                    ways *= (min(high, _REGEX_TEXT) - min(low, _REGEX_TEXT) + 1) ** outer
+                more, each = worst(body, outer * max(high, 1))
+                ways *= more
+                # Beyond its minimum, every further round is a way of its own.
+                steps += each * max(low, 1)
             elif op is sre.BRANCH:
                 if outer <= _REGEX_COMBINATIONS:
-                    cost *= len(arg[1]) ** outer
+                    ways *= len(arg[1]) ** outer
                 elif _branches_overlap(arg[1]):
-                    return never
+                    return never, never
                 for branch in arg[1]:
-                    cost *= ways(branch, outer)
+                    more, each = worst(branch, outer)
+                    ways *= more
+                    steps += each
             elif op is sre.SUBPATTERN and not arg[1] and not arg[2]:
-                cost *= ways(arg[3], outer)
+                more, each = worst(arg[3], outer)
+                ways *= more
+                steps += each
             else:
-                return never
-        return cost
+                return never, never
+        return ways, steps
 
+    if len(pattern) > _REGEX_LENGTH:
+        return True
     tree = _parser.parse(pattern)
     if tree.state.flags & ~re.UNICODE:
         return True
     anchored = len(tree) and tree[0] in ((sre.AT, sre.AT_BEGINNING), (sre.AT, sre.AT_BEGINNING_STRING))
-    return ways(tree, 1) * (1 if anchored else _REGEX_TEXT) > _REGEX_COST
+    ways, steps = worst(tree, 1)
+    return ways * max(steps, 1) * (1 if anchored else _REGEX_TEXT) > _REGEX_WORK
 
 
 def _branches_overlap(branches) -> bool:
