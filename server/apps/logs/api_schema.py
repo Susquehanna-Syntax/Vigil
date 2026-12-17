@@ -153,6 +153,12 @@ __all__ = [
 ]
 
 
+class LogAnalystSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    model = serializers.CharField()
+
+
 class LogsAnalyseBodySerializer(serializers.Serializer):
     ids = serializers.ListField(
         child=serializers.UUIDField(), required=False,
@@ -169,20 +175,22 @@ class LogsAnalyseBodySerializer(serializers.Serializer):
 
 
 class LogsAnalyseErrorSerializer(serializers.Serializer):
-    provider = serializers.DictField()
+    provider = LogAnalystSerializer()
     error = serializers.CharField()
     elapsed_ms = serializers.IntegerField(required=False)
 
 
 class LogAnalysisRunSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="The saved LogAnalysis row.")
-    provider = serializers.DictField()
+    provider = LogAnalystSerializer()
     analysis = serializers.DictField(
         help_text="summary, findings, and the alert_rule/task_yaml drafts that "
                   "survived validation (null when absent or rejected).")
     rejected = serializers.DictField(
         help_text="{'task', 'rule'}: the validators' reason each dropped draft "
                   "failed, or null. A draft is never saved anywhere.")
+    lines = serializers.DictField(
+        help_text="Each cited line's hostname and time, by line id.")
     dropped_lines = serializers.IntegerField(
         help_text="Oldest lines trimmed from the prompt to fit the size cap.")
     elapsed_ms = serializers.IntegerField()
@@ -197,4 +205,6 @@ class LogAnalysesRowSerializer(serializers.Serializer):
 
 
 class LogAnalysesListSerializer(serializers.Serializer):
+    providers = LogAnalystSerializer(
+        many=True, help_text="Who the caller may ask; empty without the operator role.")
     analyses = LogAnalysesRowSerializer(many=True)

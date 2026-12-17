@@ -6,6 +6,7 @@ import logging
 import time
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
+from types import SimpleNamespace
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
@@ -24,7 +25,7 @@ from rest_framework.response import Response
 from apps.accounts.permissions import IsOperator, can
 from apps.aisuggest.models import AiProvider
 from apps.aisuggest.providers import ProviderError
-from apps.aisuggest.views import _no_providers, _provider_dict
+from apps.aisuggest.views import _no_providers
 from apps.hosts.authentication import authenticate_agent
 from apps.hosts.models import Host
 from vigil import scoping
@@ -604,6 +605,25 @@ def retention(request):
 # --- AI analysis --------------------------------------------------------------
 
 
+#: The search's own filters, and all an analysis keeps of the body.
+_ANALYSE_FILTERS = ("host", "site", "tag", "source", "stream", "severity",
+                    "since", "until", "q")
+#: How many of their earlier analyses the caller gets back.
+MAX_ANALYSES = 50
+
+
+def _analysts(user):
+    """The providers *user* may put lines to, by name only: where a provider
+    lives and how it is set up is for whoever manages the AI settings."""
+    if not IsOperator().has_permission(SimpleNamespace(user=user), None):
+        return []
+    return [_analyst(p) for p in AiProvider.objects.filter(enabled=True) if p.configured]
+
+
+def _analyst(provider):
+    return {"id": provider.id, "name": provider.name, "model": provider.model}
+
+
 def _analyse_selection(request):
     """``(entries oldest first, question, error, scope)`` for an analyse body.
 
@@ -611,7 +631,7 @@ def _analyse_selection(request):
     *scope* is what the LogAnalysis row will record — never a copy of the
     lines, which age out of the store while the analysis lives on."""
     data = request.data
-    question = str(data.get("question") or "")[:ai.MAX_QUESTION]
+    question = clean_text(str(data.get("question") or "")[:ai.MAX_QUESTION]).strip()
 
     ids = data.get("ids")
     if ids is not None:
@@ -645,10 +665,17 @@ def _analyse_selection(request):
             return None, question, _detail(
                 "'filter' must be an object of search filters.",
                 status.HTTP_400_BAD_REQUEST), {}
+        unknown = sorted(str(key) for key in filt if key not in _ANALYSE_FILTERS)
+        if unknown:
+            # Ignored, a misspelt filter would send far more lines than meant.
+            return None, question, _detail(
+                f"Unknown filter {unknown[0][:40]!r}.", status.HTTP_400_BAD_REQUEST), {}
         params = QueryDict("", mutable=True)
-        for key, value in filt.items():
+        for key in _ANALYSE_FILTERS:
+            value = filt.get(key)
             for item in (value if isinstance(value, list) else [value]):
-                params.appendlist(key, "" if item is None else str(item))
+                if item not in (None, ""):
+                    params.appendlist(key, str(item)[:500].encode(errors="replace").decode())
         qs, err = _filtered_entries(request.user, params)
         if err is not None:
             return None, question, err, {}
@@ -659,7 +686,7 @@ def _analyse_selection(request):
         if not rows:
             return None, question, _detail("no lines match those filters",
                                            status.HTTP_400_BAD_REQUEST), {}
-        return rows, question, None, _analyse_scope({"filter": dict(filt)}, question)
+        return rows, question, None, _analyse_scope({"filter": dict(params.lists())}, question)
 
     return None, question, _detail("ids or filter required",
                                    status.HTTP_400_BAD_REQUEST), {}
@@ -690,6 +717,8 @@ def analyse(request):
         return gate
     if not IsOperator().has_permission(request, analyse):
         return _detail(IsOperator.message, status.HTTP_403_FORBIDDEN)
+    if not isinstance(request.data, dict):
+        return _detail("The body must be an object.", status.HTTP_400_BAD_REQUEST)
     if not AiProvider.objects.filter(enabled=True).exists():
         return _no_providers()
     provider_id = request.data.get("provider_id")
@@ -700,7 +729,7 @@ def analyse(request):
         return err
     try:
         provider = AiProvider.objects.get(pk=int(provider_id), enabled=True)
-    except (AiProvider.DoesNotExist, TypeError, ValueError):
+    except (AiProvider.DoesNotExist, TypeError, ValueError, OverflowError):
         return _detail("provider not found or disabled", status.HTTP_404_NOT_FOUND)
     if not provider.configured:
         return _detail(f"{provider.name} is missing a model/URL",
@@ -709,7 +738,7 @@ def analyse(request):
 
     def failed(exc):
         logger.warning("log analysis via %s failed: %s", provider.name, exc)
-        return Response({"provider": _provider_dict(provider), "error": str(exc),
+        return Response({"provider": _analyst(provider), "error": str(exc),
                          "elapsed_ms": int((time.monotonic() - started) * 1000)},
                         status.HTTP_502_BAD_GATEWAY)
 
@@ -719,13 +748,14 @@ def analyse(request):
         return failed(exc)
     row = LogAnalysis.objects.create(
         user=request.user, provider=provider, provider_name=provider.name,
-        scope=scope, result={"analysis": out["analysis"],
-                             "rejected": out["rejected"]})
+        scope=scope, result={key: out[key] for key in
+                             ("analysis", "rejected", "lines", "dropped_lines", "elapsed_ms")})
     return Response({
         "id": str(row.id),
-        "provider": _provider_dict(provider),
+        "provider": _analyst(provider),
         "analysis": out["analysis"],
         "rejected": out["rejected"],
+        "lines": out["lines"],
         "dropped_lines": out["dropped_lines"],
         "elapsed_ms": out["elapsed_ms"],
     })
@@ -737,7 +767,7 @@ def analyse(request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def analyses(request):
-    """The caller's own analyses, newest first.
+    """The caller's own newest analyses, and the AI providers they may ask.
 
     Private to the asker on purpose: an analysis is a second reading of
     data the asker may see, and a site-confined operator's summary can name
@@ -745,8 +775,8 @@ def analyses(request):
     gate = _gate(request, "view")
     if gate is not None:
         return gate
-    return Response({"analyses": [
+    return Response({"providers": _analysts(request.user), "analyses": [
         {"id": str(row.id), "created_at": row.created_at,
          "provider": row.provider_name, "scope": row.scope,
          "result": row.result}
-        for row in LogAnalysis.objects.filter(user=request.user)]})
+        for row in LogAnalysis.objects.filter(user=request.user)[:MAX_ANALYSES]]})

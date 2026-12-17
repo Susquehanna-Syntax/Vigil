@@ -313,7 +313,6 @@ class LogRetention(models.Model):
         return f"keep logs for {self.days} days"
 
 
-
 class LogAnalysis(models.Model):
     """One AI analysis someone asked for (logs.5), kept as it was shown.
 
@@ -335,8 +334,8 @@ class LogAnalysis(models.Model):
     #: What was analysed: ``{"ids": [...]}`` or ``{"filter": {...}}``, plus
     #: the optional ``question``. Never a copy of the lines themselves.
     scope = models.JSONField(default=dict)
-    #: ``{"analysis": {...}, "rejected": {"task": ..., "rule": ...}}`` exactly
-    #: as the endpoint returned it.
+    #: What the endpoint returned: the analysis, the drafts it refused, and the
+    #: host and time of each cited line.
     result = models.JSONField(default=dict)
 
     class Meta:

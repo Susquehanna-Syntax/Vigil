@@ -189,12 +189,6 @@ function _logsRuleBody(form) {
   return body;
 }
 
-/** Whether any AI provider can answer; the Analyse button is hidden otherwise.
- *  @param {Array<{id?: number, name?: string, enabled?: boolean, configured?: boolean}>} providers */
-function _logsAiAvailable(providers) {
-  return Array.isArray(providers) && providers.some((p) => p.enabled && p.configured);
-}
-
 /* ── Page state ──────────────────────────────────────────────────────── */
 
 const logsState = {
@@ -211,9 +205,11 @@ const logsState = {
   query: /** @type {Record<string, any>} */ ({}),
   queryAt: 0,
   aiOn: false,
-  providers: /** @type {Array<{id: number, name: string, model?: string,
-    enabled?: boolean, configured?: boolean}>} */ ([]),
-  // provider id -> the latest analysis run shown in the panel.
+  providers: /** @type {Array<{id: number, name: string, model?: string}>} */ ([]),
+  analyses: /** @type {any[]} */ ([]),
+  // The lines the open panel asks about, its columns, and their answers by key.
+  analysisScope: /** @type {{ids: string[]} | {filter: Record<string, any>} | null} */ (null),
+  analysisCols: /** @type {Array<{key: string, name: string}>} */ ([]),
   analysis: /** @type {Record<string, any>} */ ({}),
   analysisSeq: 0,
   filtersLoaded: false,
@@ -266,6 +262,8 @@ function _logsRenderSelection() {
   if (label) label.textContent = tn('{n} line selected', '{n} lines selected', count, { n: count });
   const analyse = document.getElementById('logs-analyse-btn');
   if (analyse) analyse.hidden = !logsState.aiOn || count === 0;
+  const results = document.getElementById('logs-analyse-results');
+  if (results) results.hidden = !logsState.aiOn || logsState.rows.length === 0;
 }
 
 /** @param {{entries: any[], next: string|null}} page */
@@ -408,162 +406,275 @@ function clearLogsSelection() {
   _logsMarkPicked();
 }
 
-function analyseLogsSelection() {
-  logsAnalyseLines([...logsState.selected]);
+/** The search on screen as an analysis filter: the same names the search URL
+ *  carries, with the time range as the instants it meant.
+ *  @param {Record<string, any>} state @param {number} nowMs @returns {Record<string, any>} */
+function _logsAnalyseFilter(state, nowMs) {
+  /** @type {Record<string, any>} */
+  const filter = {};
+  for (const [key, value] of new URLSearchParams(_logsQuery(state, nowMs))) {
+    if (key === 'source') filter.source = [...(filter.source || []), value];
+    else filter[key] = value;
+  }
+  return filter;
 }
 
 /** The analyse request body for one provider. The question travels only when
  *  there is one, so the prompt stays a clean log read by default.
- *  @param {string[]} ids @param {number} providerId @param {string} [question] */
-function _logsAnalyseBody(ids, providerId, question) {
-  const body = { ids: ids, provider_id: providerId };
+ *  @param {{ids: string[]} | {filter: Record<string, any>}} scope
+ *  @param {number} providerId @param {string} [question] @returns {Record<string, any>} */
+function _logsAnalyseBody(scope, providerId, question) {
+  /** @type {Record<string, any>} */
+  const body = { ...scope, provider_id: providerId };
   const asked = String(question == null ? '' : question).trim().slice(0, 1000);
   if (asked) body.question = asked;
   return body;
 }
 
-/** One finding, escaped: the model's prose is as untrusted as the log text
- *  it was written about. Cited lines stay clickable, straight to the row.
- *  @param {Array<{title?: string, severity?: string, evidence?: string[], explanation?: string}>|null} findings */
-function _logsFindingsHtml(findings) {
-  if (!Array.isArray(findings) || findings.length === 0) return '';
-  return findings.map((f) => {
-    const severity = String((f && f.severity) || 'info').replace(/[^a-zA-Z0-9_-]/g, '');
-    const refs = ((f && f.evidence) || []).map((id) => {
-      const entry = logsState.byId.get(id);
-      const label = entry ? _logsTime(entry.ts) : String(id).slice(0, 8);
-      return `<button type="button" class="logs-finding-ref mono" `
-        + `data-act="openLogLine" data-a1="${escAttr(id)}">${escHtml(label)}</button>`;
-    }).join('');
-    return `<div class="logs-finding logs-sev-${escAttr(severity)}">`
-      + `<div class="logs-finding-title">${escHtml((f && f.title) || '')}</div>`
-      + (refs ? `<div class="logs-finding-refs">${refs}</div>` : '')
-      + `<div class="logs-finding-text">${escHtml((f && f.explanation) || '')}</div>`
-      + `</div>`;
-  }).join('');
+/** A finding's severity in words and its chip colour.
+ *  @param {string} severity @returns {{label: string, cls: string}} */
+function _logsFindingChip(severity) {
+  if (severity === 'critical') return { label: t('critical'), cls: 'chip-rose' };
+  if (severity === 'error') return { label: t('error'), cls: 'chip-rose' };
+  if (severity === 'warning') return { label: t('warning'), cls: 'chip-lemon' };
+  return { label: t('info'), cls: '' };
 }
 
-/** Which editors this analysis's drafts can open, in the order they show.
- *  @param {{task_yaml?: string, alert_rule?: object}|null} drafts */
-function _logsDraftEditors(drafts) {
-  if (!drafts) return [];
-  const out = [];
-  if (drafts.task_yaml) out.push({ action: 'logsOpenTaskDraft', label: t('Remediation task draft') });
-  if (drafts.alert_rule) out.push({ action: 'logsOpenRuleDraft', label: t('Alert rule draft') });
-  return out;
+/** How many of a finding's lines get a link before the rest are counted. */
+const LOGS_CITED_SHOWN = 12;
+
+/** The findings, escaped: the model's prose is as untrusted as the log text
+ *  it was written about. Cited lines are links to the line itself.
+ *  @param {Array<{title?: string, severity?: string, evidence?: string[], explanation?: string}>|null|undefined} findings
+ *  @param {Record<string, {hostname: string|null, ts: string}>} [lines] */
+function _logsFindingsHtml(findings, lines) {
+  if (!Array.isArray(findings)) return '';
+  return findings.map((f) => {
+    const chip = _logsFindingChip(f.severity || '');
+    const cited = f.evidence || [];
+    const refs = cited.slice(0, LOGS_CITED_SHOWN).map((id) => {
+      const entry = (lines || {})[id];
+      const label = entry ? `${_logsHostLabel(entry)} · ${_logsTime(entry.ts)}` : t('Line {id}', { id: String(id).slice(0, 8) });
+      return `<button type="button" class="logs-finding-ref" `
+        + `data-act="openCitedLine" data-a1="${escAttr(id)}">${escHtml(label)}</button>`;
+    }).join('');
+    const more = cited.length - LOGS_CITED_SHOWN;
+    return '<div class="logs-finding">'
+      + `<div class="logs-finding-title"><span class="chip ${chip.cls}">${escHtml(chip.label)}</span> ${escHtml(f.title || '')}</div>`
+      + `<div class="logs-finding-text">${escHtml(f.explanation || '')}</div>`
+      + (refs ? `<div class="logs-finding-refs">${refs}${more > 0
+        ? `<span class="logs-meta">${escHtml(tn('and {n} more line', 'and {n} more lines', more, { n: more }))}</span>` : ''}</div>` : '')
+      + '</div>';
+  }).join('');
 }
 
 /** The buttons that hand a draft to its real editor. `key` is the run in
  *  `logsState.analysis` the draft came back on.
- *  @param {string} key @param {{task_yaml?: string, alert_rule?: object}|null} drafts */
+ *  @param {string} key @param {{task_yaml?: string|null, alert_rule?: object|null}|null|undefined} drafts */
 function _logsDraftButtonsHtml(key, drafts) {
-  return _logsDraftEditors(drafts).map((e) =>
-    `<button type="button" class="btn btn-outline btn-xs" `
-    + `data-act="${escAttr(e.action)}" data-a1="${escAttr(key)}">${escHtml(e.label)}</button>`,
-  ).join('');
+  const button = (act, label) => `<button type="button" class="btn btn-outline btn-sm" `
+    + `data-act="${act}" data-a1="${escAttr(key)}">${escHtml(label)}</button>`;
+  return (drafts && drafts.task_yaml ? button('logsOpenTaskDraft', t('Open draft task')) : '')
+    + (drafts && drafts.alert_rule ? button('logsOpenRuleDraft', t('Open draft alert rule')) : '');
 }
 
-function _logsAnalysisColHtml(p) {
-  return `<div class="logs-analysis-col is-loading" id="logs-analysis-col-${p.id}">`
-    + `<div class="logs-analysis-name">${escHtml(p.name)}</div>`
-    + `<div class="logs-analysis-body logs-analysis-thinking">${escHtml(t('Reading the lines…'))}</div>`
-    + `</div>`;
-}
-
-/** One provider's answer. Model prose and draft errors all arrive escaped;
- *  the drafts themselves never render inline — they only open editors.
- *  @param {object} p @param {{analysis?: object, rejected?: object, error?: string,
- *    dropped_lines?: number, elapsed_ms?: number}} run */
-function _logsAnalysisBodyHtml(p, run) {
-  if (run.error) {
-    return `<div class="logs-analysis-error">${escHtml(run.error)}</div>`;
-  }
+/** One provider's answer. Model prose and draft errors arrive as text; the
+ *  drafts never render here, they only open editors.
+ *  @param {string} key @param {any} run */
+function _logsAnalysisBodyHtml(key, run) {
+  if (run.error) return `<div class="logs-analysis-error">${escHtml(run.error)}</div>`;
   const analysis = run.analysis || {};
   const rejected = run.rejected || {};
-  const draftNotices = [rejected.task, rejected.rule].filter(Boolean).map(
-    (why) => `<div class="logs-draft-rejected">${escHtml(why)}</div>`,
-  ).join('');
+  const buttons = _logsDraftButtonsHtml(key, analysis);
+  const note = (text) => `<div class="logs-meta">${escHtml(text)}</div>`;
   return `<p class="logs-analysis-summary">${escHtml(analysis.summary || '')}</p>`
-    + _logsFindingsHtml(analysis.findings)
+    + _logsFindingsHtml(analysis.findings, run.lines)
+    + (buttons ? `<div class="logs-analysis-drafts">${buttons}</div>`
+      + note(t('Drafts open in their editor. Nothing is saved or run until you do it.')) : '')
+    + (rejected.task ? note(t('The suggested task was left out: {why}', { why: rejected.task })) : '')
+    + (rejected.rule ? note(t('The suggested alert rule was left out: {why}', { why: rejected.rule })) : '')
     + (run.dropped_lines
-      ? `<div class="logs-analysis-note">${escHtml(tn('{n} oldest line was dropped to fit the prompt.',
-        '{n} oldest lines were dropped to fit the prompt.', run.dropped_lines,
-        { n: run.dropped_lines }))}</div>`
-      : '')
-    + (_logsDraftEditors(analysis).length || draftNotices
-      ? `<div class="logs-analysis-drafts">${_logsDraftButtonsHtml(String(p.id), analysis)}${draftNotices}</div>`
+      ? note(tn('{n} older line did not fit and was not read.',
+        '{n} older lines did not fit and were not read.', run.dropped_lines, { n: run.dropped_lines }))
       : '');
 }
 
-function _logsRenderAnalysisCol(p) {
-  const col = document.getElementById(`logs-analysis-col-${p.id}`);
-  if (!col) return;
-  const run = logsState.analysis[String(p.id)];
-  col.classList.remove('is-loading');
-  const body = col.querySelector('.logs-analysis-body');
-  if (body) {
-    body.classList.remove('logs-analysis-thinking');
-    body.innerHTML = _logsAnalysisBodyHtml(p, run);
-  }
-  const time = col.querySelector('.logs-analysis-time');
-  if (time) time.textContent = run && run.elapsed_ms != null
-    ? (run.elapsed_ms / 1000).toFixed(1) + 's' : '';
+/** @param {string} key @param {string} name @param {any} run */
+function _logsAnalysisColHtml(key, name, run) {
+  const took = run && run.elapsed_ms != null
+    ? t('{n} s', { n: (run.elapsed_ms / 1000).toFixed(1) }) : '';
+  return '<div class="logs-analysis-col">'
+    + `<div class="logs-analysis-name"><span>${escHtml(name)}</span><span class="logs-meta">${escHtml(took)}</span></div>`
+    + (run ? _logsAnalysisBodyHtml(key, run) : loadingHtml(t('Reading the lines…')))
+    + '</div>';
 }
 
-/** One POST per enabled provider, all in flight at once — AI suggest's fan-out
- *  shape, so the slowest local model only costs its own column.
- *  @param {string[]} ids */
-function logsAnalyseLines(ids) {
-  const panel = document.getElementById('logs-analysis');
+function _logsRenderAnalysis() {
   const cols = document.getElementById('logs-analysis-cols');
-  const providers = logsState.providers;
-  if (!panel || !cols || !providers.length) return;
+  if (!cols) return;
+  cols.innerHTML = logsState.analysisCols
+    .map((c) => _logsAnalysisColHtml(c.key, c.name, logsState.analysis[c.key])).join('');
+}
+
+/** Open the panel on some lines. Nothing is sent until its button is pressed:
+ *  which model reads the lines, and the question, are chosen first.
+ *  @param {{ids: string[]} | {filter: Record<string, any>}} scope @param {string} about */
+function _logsOpenAnalysis(scope, about) {
+  const panel = document.getElementById('logs-analysis');
+  if (!panel || !logsState.providers.length) return;
+  logsState.analysisSeq++;
+  logsState.analysisScope = scope;
+  logsState.analysis = {};
+  logsState.analysisCols = [];
+  _logsRenderAnalysis();
+  _logsAnalysisBusy(false);
+  document.getElementById('logs-analysis-about').textContent = about;
+  const past = /** @type {HTMLSelectElement|null} */ (document.getElementById('logs-analysis-past'));
+  if (past) past.value = '';
+  panel.hidden = false;
+  panel.scrollIntoView({ block: 'nearest' });
+  document.getElementById('logs-analysis-question').focus();
+}
+
+function analyseLogsSelection() {
+  const ids = [...logsState.selected];
+  _logsOpenAnalysis({ ids }, tn('{n} selected line', '{n} selected lines', ids.length, { n: ids.length }));
+}
+
+function analyseLogsResults() {
+  _logsOpenAnalysis({ filter: _logsAnalyseFilter(logsState.query, logsState.queryAt) },
+    t('The newest lines of the search on screen, at most 2,000'));
+}
+
+function _logsAnalysisBusy(busy) {
+  const run = /** @type {HTMLButtonElement|null} */ (document.getElementById('logs-analysis-run'));
+  if (run) run.disabled = busy;
+}
+
+/** One request per chosen provider, all in flight at once, so a slow local
+ *  model only holds up its own column. An answer to an earlier question is
+ *  dropped, not drawn over the current one.
+ *  @param {Event} [ev] @returns {Promise<void>} */
+async function runLogsAnalysis(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const scope = logsState.analysisScope;
+  if (!scope) { showToast(t('Select some lines first.'), 'info'); return; }
+  const val = (id) => /** @type {HTMLInputElement} */ (document.getElementById(id)).value;
+  const picked = val('logs-analysis-provider');
+  const asked = logsState.providers.filter((p) => !picked || String(p.id) === picked);
+  const question = val('logs-analysis-question');
   const seq = ++logsState.analysisSeq;
   logsState.analysis = {};
-  const asked = /** @type {HTMLInputElement|null} */ (
-    panel.querySelector('#logs-analysis-question'));
-  const question = (asked && asked.value) || '';
-  cols.style.gridTemplateColumns = `repeat(${providers.length}, minmax(0, 1fr))`;
-  cols.innerHTML = providers.map(_logsAnalysisColHtml).join('');
-  panel.hidden = false;
-  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  for (const p of providers) {
-    apiJson('/api/v1/logs/analyse/', {
-      method: 'POST', body: JSON.stringify(_logsAnalyseBody(ids, p.id, question)),
-    })
-      .then((data) => {
-        logsState.analysis[String(p.id)] = {
-          analysis: data.analysis, rejected: data.rejected,
-          dropped_lines: data.dropped_lines, elapsed_ms: data.elapsed_ms,
-        };
-      })
-      .catch((e) => { logsState.analysis[String(p.id)] = { error: e.message }; })
-      .finally(() => { if (seq === logsState.analysisSeq) _logsRenderAnalysisCol(p); });
-  }
+  logsState.analysisCols = asked.map((p) => ({ key: String(p.id), name: p.name }));
+  _logsAnalysisBusy(true);
+  _logsRenderAnalysis();
+  await Promise.all(asked.map(async (p) => {
+    let run;
+    try {
+      run = await apiJson('/api/v1/logs/analyse/', {
+        method: 'POST', body: JSON.stringify(_logsAnalyseBody(scope, p.id, question)),
+      });
+    } catch (e) {
+      run = { error: e.message };
+    }
+    if (seq !== logsState.analysisSeq) return;
+    logsState.analysis[String(p.id)] = run;
+    _logsRenderAnalysis();
+  }));
+  if (seq === logsState.analysisSeq) _logsAnalysisBusy(false);
+  loadLogsAnalyses();
 }
 
 function closeLogsAnalysis() {
   logsState.analysisSeq++;
-  logsState.analysis = {};
+  logsState.analysisScope = null;
   const panel = document.getElementById('logs-analysis');
   if (panel) panel.hidden = true;
+}
+
+/** An earlier analysis in the list of them: when, who answered, and what was
+ *  asked or else how the answer began.
+ *  @param {any} row @returns {string} */
+function _logsPastLabel(row) {
+  const about = (row.scope && row.scope.question)
+    || (row.result && row.result.analysis && row.result.analysis.summary) || '';
+  return `${_logsTime(row.created_at)} · ${row.provider} · ${String(about).slice(0, 60)}`;
+}
+
+/** Who may be asked, and what the caller asked before. Without an answer the
+ *  analyse buttons stay hidden; the lines themselves do not depend on it.
+ *  @returns {Promise<void>} */
+async function loadLogsAnalyses() {
+  let data;
+  try {
+    data = await apiJson('/api/v1/logs/analyses/');
+  } catch (e) {
+    return; // state-ok: the analyse buttons stay as they were
+  }
+  logsState.providers = data.providers || [];
+  logsState.analyses = data.analyses || [];
+  logsState.aiOn = logsState.providers.length > 0;
+  const pick = /** @type {HTMLSelectElement|null} */ (document.getElementById('logs-analysis-provider'));
+  if (pick) {
+    const before = pick.value;
+    pick.innerHTML = (logsState.providers.length > 1
+      ? `<option value="">${escHtml(t('Every model, side by side'))}</option>` : '')
+      + logsState.providers.map((p) => `<option value="${escAttr(p.id)}">${escHtml(p.name)}</option>`).join('');
+    if (logsState.providers.some((p) => String(p.id) === before)) pick.value = before;
+  }
+  const past = /** @type {HTMLSelectElement|null} */ (document.getElementById('logs-analysis-past'));
+  if (past) {
+    past.hidden = logsState.analyses.length === 0;
+    past.innerHTML = `<option value="">${escHtml(t('Earlier analyses'))}</option>`
+      + logsState.analyses.map((r) => `<option value="${escAttr(r.id)}">${escHtml(_logsPastLabel(r))}</option>`).join('');
+  }
+  _logsRenderSelection();
+}
+
+/** @param {string} id */
+function openPastAnalysis(id) {
+  const row = logsState.analyses.find((r) => r.id === id);
+  if (!row) return;
+  logsState.analysisSeq++;
+  _logsAnalysisBusy(false);
+  logsState.analysis = { [row.id]: row.result };
+  logsState.analysisCols = [{ key: row.id, name: `${row.provider} · ${_logsTime(row.created_at)}` }];
+  const asked = /** @type {HTMLInputElement} */ (document.getElementById('logs-analysis-question'));
+  asked.value = (row.scope && row.scope.question) || '';
+  _logsRenderAnalysis();
+}
+
+/** A line a finding cites. It may be past the page on screen, or gone: an
+ *  analysis outlives the lines it read.
+ *  @param {string} id @returns {Promise<void>} */
+async function openCitedLine(id) {
+  if (!logsState.byId.has(id)) {
+    try {
+      const page = await apiJson(_logsContextUrl(id));
+      const entry = page.entries.find((e) => e.id === id);
+      if (entry) logsState.byId.set(id, entry);
+    } catch (e) {
+      showToast(e.status === 404 ? t('That line is no longer kept.') : e.message, 'info');
+      return;
+    }
+  }
+  openLogLine(id);
 }
 
 /** @param {string} key */
 function logsOpenTaskDraft(key) {
   const run = logsState.analysis[key];
   const yaml = run && run.analysis && run.analysis.task_yaml;
-  if (!yaml) return;
-  if (typeof openTaskModal === 'function') openTaskModal({ yaml: yaml });
-  else if (typeof openDefinitionEditor === 'function') openDefinitionEditor(null, yaml);
+  if (yaml) openTaskModal({ yaml });
 }
 
-/** @param {string} key */
+/** The server sends a draft without an id, and none is passed on: the editor
+ *  must make a new rule, never open one that exists.
+ *  @param {string} key */
 function logsOpenRuleDraft(key) {
   const run = logsState.analysis[key];
   const rule = run && run.analysis && run.analysis.alert_rule;
-  if (!rule) return;
-  openRuleForm(rule);
+  if (rule) openRuleForm({ ...rule, id: undefined });
 }
 
 /* ── Side panel and context ──────────────────────────────────────────── */
@@ -665,16 +776,7 @@ async function _logsFillFilters() {
     tagList.innerHTML = [...tags].sort().map((tag) => `<option value="${escAttr(tag)}"></option>`).join('');
   }
   await _logsFillSites();
-  try {
-    const rows = await apiJson('/api/v1/ai/providers/');
-    logsState.providers = Array.isArray(rows)
-      ? rows.filter((p) => p.enabled && p.configured) : [];
-  } catch (e) {
-    // state-ok: without the provider list the Analyse control just stays
-    // hidden; the logs themselves are already drawn above.
-  }
-  logsState.aiOn = _logsAiAvailable(logsState.providers);
-  _logsRenderSelection();
+  await loadLogsAnalyses();
   // The rules may have been drawn before the host names were known.
   renderLogRules();
 }
