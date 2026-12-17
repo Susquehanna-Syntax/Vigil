@@ -66,34 +66,41 @@ $WriteMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x
 # True when someone other than SYSTEM, Administrators or TrustedInstaller owns
 # the file or may change it: the agent would refuse to run it, so the installer
 # must not adopt it either.
-function Test-Untrusted([string]$Path) {
+function Test-Untrusted([string]$Path, [string[]]$Allow = $Trusted) {
     $sid = [System.Security.Principal.SecurityIdentifier]
     $acl = Get-Acl -LiteralPath $Path
-    if ($Trusted -notcontains $acl.GetOwner($sid).Value) { return $true }
+    if ($Allow -notcontains $acl.GetOwner($sid).Value) { return $true }
     foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
         if ($rule.AccessControlType -ne 'Allow') { continue }
         if ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
-        if (($Trusted -notcontains $rule.IdentityReference.Value) -and ([int64]$rule.FileSystemRights -band $WriteMask)) { return $true }
+        if (($Allow -notcontains $rule.IdentityReference.Value) -and ([int64]$rule.FileSystemRights -band $WriteMask)) { return $true }
     }
     return $false
 }
 
+# agent.yml and data\ say which server the agent obeys. A file there is kept when
+# it comes from an administrator or the agent's own service account. Anyone
+# else's is set aside, and the install starts from a fresh config.
+$KeepFrom = @($Trusted)
+if ("$(& sc.exe showsid $ServiceName)" -match 'S-1-5-80-[0-9-]+') { $KeepFrom += $Matches[0] }
+try { $KeepFrom += @(Get-LocalGroupMember -SID "S-1-5-32-544" | ForEach-Object { $_.SID.Value }) } catch { }
+
 # Move an untrusted file to the quarantine folder, keeping its path relative to
-# the scripts folder so two files with one name cannot overwrite each other. If
+# the config folder so two files with one name cannot overwrite each other. If
 # it cannot be moved it is deleted; only if that fails too does the install stop.
 function Move-ToQuarantine([string]$Path) {
-    $rel = $Path.Substring($ScriptsDir.Length).TrimStart('\')
+    $rel = $Path.Substring($ConfigDir.Length).TrimStart('\')
     $dest = Join-Path $Quarantine $rel
     try {
         New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
         Move-Item -LiteralPath $Path -Destination $dest -ErrorAction Stop
-        Write-Host "Quarantined a script a non-administrator could change: $Path"
+        Write-Host "Quarantined a file a non-administrator could change: $Path"
     } catch {
         try {
             Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
-            Write-Host "Deleted a script a non-administrator could change (it could not be moved): $Path"
+            Write-Host "Deleted a file a non-administrator could change (it could not be moved): $Path"
         } catch {
-            throw "A script under $ScriptsDir is not an administrator's and can be neither moved nor deleted: $Path"
+            throw "A file under $ConfigDir is not an administrator's and can be neither moved nor deleted: $Path"
         }
     }
 }
@@ -126,7 +133,10 @@ function Lock-Tree([string]$Root) {
                 continue
             }
             $inScripts = $child.FullName.StartsWith($ScriptsDir + '\', [System.StringComparison]::OrdinalIgnoreCase)
-            if (-not $child.PSIsContainer -and $inScripts -and (Test-Untrusted $child.FullName)) {
+            $decides = ($child.FullName -eq $ConfigPath) -or
+                $child.FullName.StartsWith($DataDir + '\', [System.StringComparison]::OrdinalIgnoreCase)
+            if (-not $child.PSIsContainer -and (($inScripts -and (Test-Untrusted $child.FullName)) -or
+                    ($decides -and (Test-Untrusted $child.FullName $KeepFrom)))) {
                 Move-ToQuarantine $child.FullName
                 continue
             }

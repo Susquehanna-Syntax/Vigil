@@ -4,7 +4,7 @@
   Unsigned on purpose (product decision).
 
     msiexec /i vigil-agent-windows-msi.msi VIGIL_SERVER=https://vigil.example.com ^
-      VIGIL_ENROLL_KEY=<key> [VIGIL_SITE=<site>] /qn
+      VIGIL_SERVER_KEY=<public key> VIGIL_ENROLL_KEY=<key> [VIGIL_SITE=<site>] /qn
 
   The MSI never contains a secret: the key arrives as a property and is kept
   out of the install log.
@@ -35,7 +35,10 @@
 
     <Property Id="VIGIL_SERVER" Secure="yes" />
     <Property Id="VIGIL_ENROLL_KEY" Secure="yes" Hidden="yes" />
+    <Property Id="VIGIL_SERVER_KEY" Secure="yes" />
     <Property Id="VIGIL_SITE" Secure="yes" />
+    <!-- Private, so nobody can set it: what the properties must not contain. -->
+    <Property Id="QuoteMark" Value="&quot;" />
     <Property Id="VigilInstall" Hidden="yes" />
     <Property Id="ARPNOMODIFY" Value="1" />
 
@@ -69,10 +72,12 @@
 
     <!-- Deferred, as SYSTEM. WixSilentExec does not write the command line (and
          so the key) to the log; the script keeps its own log. The properties go
-         to a first install only: a standard user can start a repair of a
-         per-machine product, and must not choose the server or key with it. -->
+         through the environment, because PowerShell logs its own command line
+         where every user can read it; BadProperty makes sure none of them can
+         end its quotes. And only a first install gets them: a standard user can
+         start a repair, and must not choose the server or key with it. -->
     <SetProperty Id="VigilInstall" Before="VigilInstall" Sequence="execute"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#VigilInstallPs1]&quot; -Phase Install -Server &quot;[VIGIL_SERVER]&quot; -EnrollKey &quot;[VIGIL_ENROLL_KEY]&quot; -Site &quot;[VIGIL_SITE]&quot;"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /d /s /c &quot;set &quot;VIGIL_SERVER=[VIGIL_SERVER]&quot;&amp;set &quot;VIGIL_SERVER_KEY=[VIGIL_SERVER_KEY]&quot;&amp;set &quot;VIGIL_ENROLL_KEY=[VIGIL_ENROLL_KEY]&quot;&amp;set &quot;VIGIL_SITE=[VIGIL_SITE]&quot;&amp;&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#VigilInstallPs1]&quot; -Phase Install&quot;"
                  Condition="NOT Installed" />
     <CustomAction Id="SetVigilRepair" Property="VigilInstall"
                   Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#VigilInstallPs1]&quot; -Phase Install" />
@@ -96,7 +101,11 @@
     <CustomAction Id="NeedServer"
                   Error="VIGIL_SERVER is required. Install with: msiexec /i vigil-agent-windows-msi.msi VIGIL_SERVER=https://vigil.example.com VIGIL_ENROLL_KEY=&lt;key&gt; /qn" />
 
+    <CustomAction Id="BadProperty" Error="The VIGIL_ properties must not contain quotation marks." />
+
     <InstallExecuteSequence>
+      <Custom Action="BadProperty" Before="NeedServer"
+              Condition="VIGIL_SERVER &gt;&lt; QuoteMark OR VIGIL_SERVER_KEY &gt;&lt; QuoteMark OR VIGIL_ENROLL_KEY &gt;&lt; QuoteMark OR VIGIL_SITE &gt;&lt; QuoteMark" />
       <Custom Action="NeedServer" Before="CostInitialize"
               Condition="NOT Installed AND NOT VIGIL_SERVER AND NOT VIGILCONFIG AND NOT WIX_UPGRADE_DETECTED" />
       <Custom Action="VigilRollback" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />

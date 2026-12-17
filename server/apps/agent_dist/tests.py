@@ -312,8 +312,29 @@ class WindowsMsiSourceTests(SimpleTestCase):
         self.assertIn('<Property Id="VIGIL_ENROLL_KEY" Secure="yes" Hidden="yes" />', wxs)
         self.assertIn('<Property Id="VigilInstall" Hidden="yes" />', wxs)
         self.assertNotIn("WixQuietExec", wxs)
+        # Windows PowerShell logs its own command line where users can read it.
+        install = wxs.split('SetProperty Id="VigilInstall"', 1)[1].split("/>", 1)[0]
+        self.assertNotIn("VIGIL_", install.split("powershell.exe", 1)[1])
+        for name in ("SERVER", "SERVER_KEY", "ENROLL_KEY", "SITE"):
+            self.assertIn(f"VIGIL_{name} &gt;&lt; QuoteMark", wxs)
         repair = wxs.split('Id="SetVigilRepair"', 1)[1].split("/>", 1)[0]
         self.assertNotIn("VIGIL_", repair)
+
+    def test_both_installers_set_aside_a_config_someone_else_could_write(self):
+        for rel in ("agent/packaging/wix/vigilinstall.ps1", "server/templates/agent_install.ps1"):
+            src = self._read(rel).decode()
+            self.assertIn("$decides = ($child.FullName -eq $ConfigPath)", src, rel)
+            self.assertIn("($decides -and (Test-Untrusted $child.FullName $KeepFrom))", src, rel)
+            # Judged before the walk takes ownership, which would hide it.
+            walk = src.split("function Lock-Tree", 1)[1]
+            self.assertLess(walk.index("$decides -and"), walk.index("/setowner"), rel)
+
+    def test_settings_gives_the_command_with_the_server_key(self):
+        from vigil.signing import get_public_key_b64
+
+        page = self._read("server/vigil/urls.py").decode()
+        self.assertIn('"agent_public_key": get_public_key_b64()', page)
+        self.assertRegex(get_public_key_b64(), r"^[A-Za-z0-9+/]{43}=$")
 
     def test_a_failed_upgrade_puts_the_old_agent_back(self):
         self.assertIn('MajorUpgrade Schedule="afterInstallInitialize"',

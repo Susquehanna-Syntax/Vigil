@@ -259,6 +259,11 @@ function copyInstallCmdPs1() {
                                        ok ? 'success' : 'error'));
 }
 
+function copyInstallCmdMsi() {
+  copyText(/** @type {HTMLElement} */ (document.getElementById('install-cmd-msi')).textContent || '')
+    .then((ok) => showToast(ok ? t('Copied') : t('Copy failed'), ok ? 'success' : 'error'));
+}
+
 async function uploadAgentBinary() {
   const platform = /** @type {HTMLSelectElement} */ (document.getElementById('upload-platform')).value;
   const version = (/** @type {HTMLInputElement} */ (document.getElementById('upload-version')).value || '').trim();

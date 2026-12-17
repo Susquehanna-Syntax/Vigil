@@ -18,12 +18,16 @@ a site enrollment key.
 | Property | Meaning |
 |---|---|
 | `VIGIL_SERVER` | Your server, such as `https://vigil.example.com`. Required on a machine without an agent |
+| `VIGIL_SERVER_KEY` | Your server's public key, so the agent obeys only this server. Always set it. Without it the agent trusts the first server that answers |
 | `VIGIL_ENROLL_KEY` | An enrollment key from Settings → Enrollment Keys |
 | `VIGIL_SITE` | Optional. Adds the tag `site:<name>` to the host |
 
 ```
-msiexec /i vigil-agent-windows-msi.msi VIGIL_SERVER=https://vigil.example.com VIGIL_ENROLL_KEY=<key> VIGIL_SITE=berlin /qn
+msiexec /i vigil-agent-windows-msi.msi /qn VIGIL_SERVER=https://vigil.example.com VIGIL_SERVER_KEY=<public key> VIGIL_ENROLL_KEY=<key> VIGIL_SITE=berlin
 ```
+
+Settings → Distribution shows this command with your address and public key filled
+in.
 
 ## The enrollment key
 
@@ -52,7 +56,7 @@ $want = '27.1.0'   # the version of the MSI on the share, see "Upgrades and remo
 $have = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* |
     Where-Object DisplayName -eq 'Vigil Agent' | Select-Object -First 1
 if (-not $have -or [version]$have.DisplayVersion -lt [version]$want) {
-    Start-Process msiexec.exe -Wait -ArgumentList '/i "\\dc01\deploy$\vigil-agent-windows-msi.msi" VIGIL_SERVER=https://vigil.example.com VIGIL_ENROLL_KEY=<key> /qn'
+    Start-Process msiexec.exe -Wait -ArgumentList '/i "\\dc01\deploy$\vigil-agent-windows-msi.msi" VIGIL_SERVER=https://vigil.example.com VIGIL_SERVER_KEY=<public key> VIGIL_ENROLL_KEY=<key> /qn'
 }
 ```
 
@@ -102,7 +106,10 @@ or not a user is logged on". The product code and version are read from the file
 
 - The MSI always sets monitor mode, so a shared key never hands out the right to
   run tasks. `docs/AGENT-PRIVILEGES.md` explains how to switch a machine.
-- The agent remembers the server key it sees first. Use an `https://` address.
+- With `VIGIL_SERVER_KEY` the agent accepts only your server. After a planned
+  change of the server's key, roll the MSI out again with the new one.
+- A config that someone other than an administrator could have written is set
+  aside in `C:\ProgramData\Vigil\quarantine-…`, and the install starts fresh.
 
 ## Building it
 

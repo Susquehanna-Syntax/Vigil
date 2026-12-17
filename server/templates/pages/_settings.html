@@ -731,6 +731,11 @@
             <label class="deploy-input-label">{% translate "Windows (PowerShell, run as Administrator)" %}</label>
             <div class="code-block mono copyable-code" id="install-cmd-ps1" data-act="copyInstallCmdPs1" title='{% translate "Click to copy" %}'></div>
           </div>
+          <div>
+            <label class="deploy-input-label">{% translate "Windows MSI, for Group Policy, Intune or SCCM" %}</label>
+            <div class="code-block mono copyable-code" id="install-cmd-msi" data-server-key="{{ agent_public_key }}" data-act="copyInstallCmdMsi" title='{% translate "Click to copy" %}'></div>
+            <div class="totp-sub">{% translate "Replace the last part with a key from Enrollment Keys." %}</div>
+          </div>
         </div>
         <div id="agent-versions" class="agent-versions"></div>
         <div id="fleet-versions" class="fleet-versions"></div>
@@ -776,6 +781,9 @@
           `curl -fsSL ${vigilEnrollOrigin}/agent/install.sh | sudo bash`;
         document.getElementById('install-cmd-ps1').textContent =
           `irm ${vigilEnrollOrigin}/agent/install.ps1 | iex`;
+        const msiCmd = document.getElementById('install-cmd-msi');
+        msiCmd.textContent = 'msiexec /i vigil-agent-windows-msi.msi /qn'
+          + ` VIGIL_SERVER=${vigilEnrollOrigin} VIGIL_SERVER_KEY=${msiCmd.dataset.serverKey} VIGIL_ENROLL_KEY=<key>`;
         // vigil-settings.js loads after this inline block — defer the call.
         document.addEventListener('DOMContentLoaded', () => { loadAgentInfo(); loadFleetVersions(); });
       </script>

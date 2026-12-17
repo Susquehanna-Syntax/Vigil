@@ -104,6 +104,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
 **Machines**
 - **A Windows MSI** (issue #99) for Group Policy, Intune and SCCM, with the server address and an enrollment key as
   properties. It is under Settings → Distribution and is not signed. See `docs/mass-deployment.md`.
+- The Windows installers start with a fresh `agent.yml` when the one they find was not written by an administrator.
 - Approving or rejecting a machine, or editing its tags, at the moment it checks in no longer gets undone by that
   check-in.
 
