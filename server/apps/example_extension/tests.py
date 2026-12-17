@@ -15,12 +15,18 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from vigil import editions, hooks
 
 
-class HooksTests(TestCase):
+class _EmptyBus:
+    """Start with nobody listening, and give the real listeners back after:
+    the other tests in this process rely on them."""
+
     def setUp(self):
+        super().setUp()
+        listeners = {event: list(handlers) for event, handlers in hooks._subscribers.items()}
+        self.addCleanup(lambda: (hooks.clear(), hooks._subscribers.update(listeners)))
         hooks.clear()
 
-    def tearDown(self):
-        hooks.clear()
+
+class HooksTests(_EmptyBus, TestCase):
 
     def test_subscribe_and_emit_delivers_payload(self):
         received = []
@@ -71,15 +77,14 @@ class EditionsTests(TestCase):
         self.assertEqual(editions.active_edition(), editions.FREE)
 
 
-class RegistrationTests(TestCase):
+class RegistrationTests(_EmptyBus, TestCase):
     def setUp(self):
-        hooks.clear()
+        super().setUp()
         editions.clear()
         from apps.example_extension import registration
         registration.approvals_seen.clear()
 
     def tearDown(self):
-        hooks.clear()
         editions.clear()
 
     def test_register_extension_wires_feature_and_hook(self):
