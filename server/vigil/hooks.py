@@ -57,6 +57,16 @@ KNOWN_EVENTS = frozenset({
     "stack_env_revealed",   # payload: stack, user
     "stack_deployed",       # payload: stack, user, task
     "stack_revisions_pruned",  # payload: stack, user, numbers
+    # The managed edge proxy and its routes (dom.1). Audit subscribes.
+    "edge_enabled",         # payload: host, stack, user, task
+    "stack_domain_added",   # payload: stack, domain, user, task
+    "stack_domain_removed",  # payload: stack, domain, user
+    # DNS-01 credentials and route basic auth (dom.2). Audit subscribes; the
+    # payloads name rows, never secrets — a revealed token is not audited by
+    # value on purpose.
+    "dns_credential_added",    # payload: credential, user
+    "dns_credential_revealed",  # payload: credential, user
+    "stack_domain_auth_added",  # payload: stack, domain, username, user, task
     # Reprovisioning (docs/reprovisioning.md §4.5). Audit subscribes to these
     # rather than reprovision importing apps_business.audits — reprovision is
     # Free, audits is Business, and the bus is the seam for exactly that.
@@ -76,6 +86,12 @@ KNOWN_EVENTS = frozenset({
     # digest matched, at the result's time. Business config backup keeps it;
     # on Free nothing listens and the text is dropped.
     "device_config_fetched",  # payload: check, time, output, sha256
+    # Recovery-key escrow (esc.1b). The reveal event names who unsealed a
+    # key and when — the plaintext itself never touches the bus.
+    "recovery_key_revealed",   # payload: host, user, key_id, volume
+    "recovery_keys_rotated",   # payload: host, user, task
+    # A scheduled AI log review (logs.6) raised an alert.
+    "log_review_finding",      # payload: alert, review
 })
 
 _subscribers: dict[str, list[Callable]] = defaultdict(list)

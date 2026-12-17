@@ -11,6 +11,7 @@ from vigil import scoping
 
 from .api_schema import (
     HostsDockerHostSummarySerializer,
+    HostsDockerLiveSerializer,
     HostsDockerSnapshotSerializer,
     HostsErrorSerializer,
 )
@@ -79,6 +80,27 @@ def host_docker(request, host_id):
                   if usage else None),
         "images": images, "volumes": volumes, "networks": networks,
     })
+
+
+def docker_live_state(host) -> dict:
+    """Whether the Containers page should try the live socket for *host* (dx.2),
+    and if not, the one reason why. The task path keeps working either way."""
+    if host.status != host.Status.ONLINE:
+        return {"live": False, "reason": "offline"}
+    if "docker_live" not in (host.agent_features or []):
+        return {"live": False, "reason": "agent_unsupported"}
+    return {"live": True, "reason": ""}
+
+
+@extend_schema(responses={200: HostsDockerLiveSerializer, 404: HostsErrorSerializer})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def host_docker_live(request, host_id):
+    """`{"live": bool, "reason": "" | "offline" | "agent_unsupported"}`."""
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    return Response(docker_live_state(host))
 
 
 @extend_schema(responses={200: HostsDockerHostSummarySerializer(many=True)})

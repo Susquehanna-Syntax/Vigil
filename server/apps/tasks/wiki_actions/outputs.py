@@ -20,6 +20,16 @@ OUTPUT_NOTES: dict[str, dict[str, str]] = {
         "old_image_id": "Image id the container ran before the update.",
         "new_image_id": "Image id the container runs now.",
     },
+    "container_update": {
+        "updated": "True when the container was recreated on a new image.",
+        "healthy": "True when the container passed its healthcheck within the wait.",
+        "rolled_back": "True when a failed healthcheck put the old image back.",
+        "via": "How it got there: recreate, none (already current), or pull.",
+        "old_image_id": "Image id the container ran before.",
+        "new_image_id": "Image id the container runs now.",
+        "old_image_digest": "Digest of the image before; empty when the pull failed to resolve one.",
+        "new_image_digest": "Digest of the image now; what a rollback would return to.",
+    },
     "check_docker_updates": {
         "checked": "How many Docker Hub-tagged containers were checked.",
         "outdated": "How many of them have a newer image available.",
@@ -54,6 +64,9 @@ OUTPUT_NOTES: dict[str, dict[str, str]] = {
     "stack_deploy": {"project": "The stack deployed.", "revision": "The revision deployed (0 when not given)."},
     "container_rollback": {"rolled_back": "True once the container runs the earlier image.", "image": "The image it was put back on."},
     "stack_read": {"project": "The stack read.", "would_recreate": "How many of its services a deploy of this file would recreate (0 = adopting changes nothing)."},
+    "edge_apply": {"loaded": "True once Caddy runs the new config.",
+                   "certificate_names": "Comma-joined hostnames Caddy holds a certificate for, after the load.",
+                   "dns_entries": "How many variables the DNS env file now holds (0 without DNS-01 routes)."},
     "stack_remove": {"project": "The stack taken down.", "files_deleted": "True when its folder was deleted too."},
     "docker_disk_usage": {"images_size": "Bytes all image layers take.", "volumes_size": "Bytes all volumes take.",
                           "reclaimable": "Bytes unused images, volumes and build cache could free.",
@@ -99,6 +112,11 @@ OUTPUT_NOTES: dict[str, dict[str, str]] = {
     "copy_file": {"src": "The source path.", "dest": "The destination path."},
     "move_file": {"src": "The source path.", "dest": "The destination path."},
     "set_permissions": {"path": "The path whose mode or owner was set."},
+    "fetch_file": {
+        "path": "The destination the file was written to.",
+        "bytes": "The number of bytes downloaded.",
+        "sha256": "The digest of the bytes as written — identical to the signed one, or the step failed.",
+    },
     "install_package": {
         "package": "The package name as given.",
         "manager": "The package manager used (apt-get, dnf, winget, …).",

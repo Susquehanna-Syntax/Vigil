@@ -1,0 +1,153 @@
+{% load i18n %}{# Wizards page section #}
+{# Logic: static/js/vigil-wizard-builder.js, vigil-wizard-runner.js (#wizards-runner) | Styles: css/vigil/20-wizards.css .wb-* | Data: client-side fetch /api/v1/wizards/ (list, detail, import, try, export) #}
+    <section id="page-wizards" class="page" data-manage="{% if wizards_can_manage %}true{% else %}false{% endif %}">
+
+      <div class="page-header">
+        <div>
+          <div class="page-title">{% translate "Wizards" %}<span>.</span></div>
+          <div class="page-sub">{% translate "Questions that turn into tasks, automations and rules" %}</div>
+        </div>
+        {% if wizards_can_manage %}
+        <div class="logs-actions" id="wizards-page-actions">
+          <button type="button" class="btn btn-mint btn-sm" id="wizards-new-btn" data-act="wizardNew">{% translate "New wizard" %}</button>
+        </div>
+        {% endif %}
+      </div>
+
+      {% if wizards_can_view %}
+      <div id="wizards-list-view">
+        <div class="tab-bar" data-tab-group="wizards" role="tablist">
+          <div class="tab t-sky active" data-tab="wizards-library" role="tab">{% translate "Library" %}</div>
+        </div>
+
+        <div class="tab-content active" id="wizards-library">
+          {% if wizards_can_manage %}
+          <details class="wb-import">
+            <summary>{% translate "Import a wizard" %}</summary>
+            <label class="form-label" for="wizards-import-file">{% translate "Choose a YAML file" %}</label>
+            <input class="form-control" type="file" id="wizards-import-file" accept=".yaml,.yml,text/yaml" data-change="wizardImportFile" data-a1="$el">
+            <label class="form-label" for="wizards-import-text">{% translate "Or paste the YAML" %}</label>
+            <textarea class="editor-textarea wb-import-text" id="wizards-import-text" rows="8" spellcheck="false"></textarea>
+            <button type="button" class="btn btn-sky btn-sm" id="wizards-import-btn" data-act="wizardImportSubmit">{% translate "Import" %}</button>
+          </details>
+          {% endif %}
+          <div class="wr-filter" id="wizards-filter" hidden>
+            <span id="wizards-filter-text"></span>
+            <button type="button" class="btn btn-outline btn-sm" data-act="wizardsFor">{% translate "Show all" %}</button>
+          </div>
+          <div class="table-wrap">
+            <table class="hunt-table wb-table">
+              <thead>
+                <tr>
+                  <th scope="col">{% translate "Name" %}</th>
+                  <th scope="col">{% translate "Makes" %}</th>
+                  <th scope="col">{% translate "Actions" %}</th>
+                </tr>
+              </thead>
+              <tbody id="wizards-rows"></tbody>
+            </table>
+          </div>
+          <div class="empty-state" id="wizards-empty" hidden>
+            <div class="empty-state-title">{% translate "No wizards yet" %}</div>
+            <div class="empty-state-desc">{% translate "Built-in wizards ship with the install. Your own appear here once saved." %}</div>
+          </div>
+        </div>
+      </div>
+
+      {% if wizards_can_run %}
+      <div id="wizards-runner" class="wr" hidden>
+        <div class="wb-heading">
+          <button type="button" class="btn btn-outline btn-sm" data-act="wizardsBackToList">{% translate "Back to library" %}</button>
+          <h2 class="wr-title" id="wizards-run-title" tabindex="-1"></h2>
+        </div>
+        <p class="wr-intro" id="wizards-run-intro"></p>
+        <div class="uw-stepper" id="wizards-run-steps" role="tablist" aria-label="{% translate 'Steps of this wizard' %}"></div>
+        <div class="wr-card">
+          <div id="wizards-run-body"></div>
+          <div class="wb-error-general" id="wizards-run-errors" aria-live="assertive"></div>
+          <div class="wr-nav" id="wizards-run-nav"></div>
+        </div>
+      </div>
+      {% endif %}
+
+      {% if wizards_can_manage %}
+      <div id="wizards-builder" hidden>
+        <div class="editor-toolbar">
+          <div class="wb-heading">
+            <button type="button" class="btn btn-outline btn-sm" data-act="wizardsBackToList">{% translate "Back to library" %}</button>
+            <div class="page-title" id="wizards-builder-title"></div>
+            <span class="logs-status" id="wizards-status" aria-live="polite"></span>
+          </div>
+          <button type="button" class="btn btn-mint" id="wizards-save-btn" data-act="wizardSave">{% translate "Save" %}</button>
+        </div>
+
+        <div class="wb-meta">
+          <div class="form-group">
+            <label class="form-label" for="wizards-name">{% translate "Name" %}</label>
+            <input class="form-control" id="wizards-name" maxlength="120" data-input="wbMetaInput" data-a1="name" data-a2="$el">
+            <div class="wb-error" id="wizards-err-name"></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="wizards-slug">{% translate "Slug" %}</label>
+            <input class="form-control mono" id="wizards-slug" maxlength="120" data-input="wbMetaInput" data-a1="slug" data-a2="$el">
+            <div class="wb-error" id="wizards-err-slug"></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="wizards-target">{% translate "Makes" %}</label>
+            <select class="form-control" id="wizards-target" data-change="wbTargetChange" data-a1="$el">
+              <option value="task">{% translate "Task definition" %}</option>
+              <option value="automation">{% translate "Automation" %}</option>
+              <option value="update_policy">{% translate "Update policy" %}</option>
+              <option value="app_rule">{% translate "App rule" %}</option>
+            </select>
+            <div class="wb-error" id="wizards-err-target"></div>
+          </div>
+          <div class="form-group wb-meta-wide">
+            <label class="form-label" for="wizards-description">{% translate "Description" %}</label>
+            <input class="form-control" id="wizards-description" maxlength="2000" data-input="wbMetaInput" data-a1="description" data-a2="$el">
+            <div class="wb-error" id="wizards-err-description"></div>
+          </div>
+          <label class="wb-check"><input type="checkbox" id="wizards-enabled" data-change="wbMetaInput" data-a1="enabled" data-a2="$el"> {% translate "Enabled" %}</label>
+        </div>
+        <div class="wb-error-general" id="wizards-errors" aria-live="assertive"></div>
+        <div class="wb-error" id="wizards-err-template"></div>
+
+        <div class="wb-grid">
+          <section class="wb-col" aria-labelledby="wizards-steps-title">
+            <h3 class="wb-col-title" id="wizards-steps-title">{% translate "Steps" %}</h3>
+            <ol class="wb-list" id="wizards-steps"></ol>
+            <button type="button" class="btn btn-sm btn-mint" id="wizards-add-step" data-act="wbAddStepAct">{% translate "Add step" %}</button>
+          </section>
+
+          <section class="wb-col wb-middle" aria-label="{% translate "Fields of the selected step" %}">
+            <div id="wizards-fields"></div>
+            <div id="wizards-field-editor"></div>
+          </section>
+
+          <aside class="wb-col" aria-label="{% translate "Template and trial" %}">
+            <div class="tab-bar" role="tablist">
+              <button type="button" class="tab t-sky active" id="wizards-tab-template" role="tab" aria-selected="true" data-act="wbTab" data-a1="template">{% translate "Template" %}</button>
+              <button type="button" class="tab t-lav" id="wizards-tab-try" role="tab" aria-selected="false" data-act="wbTab" data-a1="try">{% translate "Try it" %}</button>
+            </div>
+            <div id="wizards-panel-template">
+              <label class="form-label" for="wizards-template">{% translate "YAML template" %}</label>
+              <textarea class="editor-textarea wb-template" id="wizards-template" spellcheck="false" autocomplete="off" data-input="wbTemplateInput" data-a1="$el"></textarea>
+              <div class="wb-placeholders-title">{% translate "Insert an answer" %}</div>
+              <div class="wb-placeholders" id="wizards-placeholders"></div>
+            </div>
+            <div id="wizards-panel-try" hidden>
+              <p class="logs-meta">{% translate "Give sample answers, then run the preview. Nothing is saved." %}</p>
+              <div id="wizards-try-fields"></div>
+              <button type="button" class="btn btn-sky btn-sm" id="wizards-try-run" data-act="wbTryRun">{% translate "Run preview" %}</button>
+              <div id="wizards-try-result" aria-live="polite"></div>
+            </div>
+          </aside>
+        </div>
+      </div>
+      {% endif %}
+      {% else %}
+      <div class="empty-state">
+        <div class="empty-state-desc">{% translate "Your role may not view wizards." %}</div>
+      </div>
+      {% endif %}
+    </section>

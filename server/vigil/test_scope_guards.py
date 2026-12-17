@@ -355,7 +355,12 @@ class PlaybookAutomationWriteRuleTests(TestCase):
                                     status=Host.Status.ONLINE, mode="managed")
             HostSiteAssignment.objects.create(host=h, site=site)
             hosts.append(h)
-        with mock.patch.object(engine, "_build_for", return_value=("task", ({"steps": []}, "low", None), "low")):
+        # A task automation's `built` is (params, risk, expires_at, schedule
+        # kwargs), so the stub carries that fifth element.
+        sched = {"schedule": {}, "max_retries": 0, "retry_delay_seconds": 0}
+        with mock.patch.object(engine, "_build_for",
+                               return_value=("task", ({"steps": []}, "low", None, sched),
+                                             "low")):
             self.client.force_login(self.gwen)
             resp = self.client.post(f"/api/v1/automations/{self.global_auto.pk}/run/")
         self.assertEqual(resp.json()["dispatched"], 1, resp.content)

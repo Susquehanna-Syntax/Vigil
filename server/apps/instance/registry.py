@@ -96,6 +96,16 @@ GROUPS: tuple[tuple[str, str, str], ...] = (
         "how long any sign-in lasts at most. Background auto-refresh does not "
         "count as activity — only using the page does."
     )),
+    ("files", "File transfers", (
+        "Staging uploads to push to hosts (issue #98). Staged blobs live "
+        "under MEDIA_ROOT, so size the volume that mounts it."
+    )),
+    ("remote", "Remote control (RustDesk)", (
+        "Attended remote control of the logged-in user's screen through a "
+        "self-hosted RustDesk ID and relay server, started with "
+        "--profile rustdesk. Off until you turn it on; with it off, agents "
+        "are told nothing about RustDesk."
+    )),
 )
 
 KEYS: tuple[Key, ...] = (
@@ -194,6 +204,23 @@ KEYS: tuple[Key, ...] = (
         "5 to 720. Vigil warns two minutes before."),
     Key("VIGIL_SESSION_MAX_HOURS", "sessions", INT, "Longest sign-in (hours)",
         "1 to 168. Everyone signs in again at least this often, however active."),
+
+    # ── File transfers ───────────────────────────────────────────────────
+    Key("VIGIL_FILE_TRANSFER_MAX_BYTES", "files", INT, "Largest staged file (bytes)",
+        "An upload over this is refused outright. The default is 2 GiB; the "
+        "agent caps a single transfer at 2 GiB whatever is set here.",
+        "2147483648"),
+
+    # ── Remote control (RustDesk) ────────────────────────────────────────
+    Key("RUSTDESK_ENABLED", "remote", BOOL, "Offer RustDesk remote control",
+        "Off until you turn it on, even once the relay container runs."),
+    Key("RUSTDESK_RELAY_HOST", "remote", STR, "Relay host the agents dial",
+        "The public hostname or address of the rustdesk-server service, "
+        "reachable from every agent.", "rustdesk.example.com"),
+    Key("RUSTDESK_RELAY_KEY", "remote", SECRET, "Relay public key",
+        "The id_ed25519 public key hbbs prints on first start. Public "
+        "material, but stored like a secret so it stays out of API "
+        "responses and logs."),
 )
 
 BY_NAME: dict[str, Key] = {k.name: k for k in KEYS}

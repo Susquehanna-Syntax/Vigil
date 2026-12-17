@@ -1,0 +1,263 @@
+/* Logs page: the filter bar, the results table, the line panel and the rules
+   form. Colours and radii come from tokens.css so both themes follow. */
+
+.logs-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.logs-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px 14px;
+  align-items: end;
+  background: var(--s1);
+  border-radius: var(--r-lg);
+  padding: 16px;
+  margin-bottom: 14px;
+}
+.logs-filters .form-group { margin-bottom: 0; min-width: 0; }
+.logs-filters .logs-text { grid-column: span 2; }
+.logs-custom { display: grid; gap: 6px; }
+.logs-filter-buttons { display: flex; gap: 8px; grid-column: 1 / -1; justify-content: flex-end; }
+
+.logs-selection {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 8px;
+}
+
+.logs-status { font-size: 12px; color: var(--text-3); min-height: 16px; margin-bottom: 6px; }
+
+.logs-table-wrap { max-height: 70vh; overflow: auto; }
+.logs-table { width: 100%; }
+.logs-table td { vertical-align: top; }
+.logs-table .logs-col-pick { width: 1%; }
+.logs-row { cursor: pointer; }
+.logs-row.is-selected { background: rgba(var(--rgb-sky), var(--tint-a)); }
+.logs-message {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 72ch;
+}
+.logs-open {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 11px;
+  color: var(--text-3);
+  text-align: left;
+  cursor: pointer;
+}
+.logs-row:hover .logs-open, .logs-open:focus-visible { color: var(--text-1); text-decoration: underline; }
+.logs-meta { font-size: 11px; color: var(--text-3); }
+.logs-sentinel { height: 1px; }
+.logs-more { margin: 10px auto 0; display: block; }
+
+.logs-rules-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+.logs-rules-table td { vertical-align: middle; }
+.logs-retention {
+  display: grid;
+  gap: 10px;
+  max-width: 420px;
+  margin-top: 20px;
+  background: var(--s1);
+  border-radius: var(--r-lg);
+  padding: 16px;
+}
+.logs-retention .form-group { margin-bottom: 0; }
+.logs-retention .btn { justify-self: start; }
+.logs-readonly-note { font-size: 12px; color: var(--text-2); margin: 0; }
+
+.logs-field-error { font-size: 12px; color: var(--rose-ink); margin-top: 4px; }
+.logs-field-error:empty { display: none; }
+.logs-form-error { margin: 8px 0; }
+
+.logs-sources { border: 0; padding: 0; margin: 0 0 14px; display: grid; gap: 6px; }
+.logs-sources legend { padding: 0; margin-bottom: 6px; }
+.logs-sources label { font-size: 13px; color: var(--text-1); display: flex; gap: 6px; align-items: center; }
+
+.logs-detail { width: min(520px, 100vw); }
+.logs-detail-body { display: grid; gap: 14px; }
+.logs-detail-body dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: 12px; }
+.logs-detail-body dt { color: var(--text-3); }
+.logs-detail-body dd { margin: 0; overflow-wrap: anywhere; color: var(--text-1); }
+.logs-detail-message {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--s2);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  margin: 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+.logs-context-list { display: grid; gap: 4px; }
+.logs-context-line {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 8px;
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: var(--r-sm);
+  background: var(--s2);
+}
+.logs-context-line.is-anchor { outline: 1px solid var(--text-3); }
+.logs-context-line .logs-message { font-size: 12px; }
+
+@media (max-width: 600px) {
+  .logs-filters { grid-template-columns: 1fr; padding: 12px; }
+  .logs-filters .logs-text { grid-column: auto; }
+  .logs-filter-buttons { justify-content: stretch; }
+  .logs-filter-buttons .btn { flex: 1 1 0; }
+  /* The results keep time, severity and message at 390px: the host and source
+     columns move into the side panel rather than making the page scroll sideways. */
+  .logs-col-host, .logs-col-source { display: none; }
+  .logs-rules-table .logs-col-scope, .logs-rules-table .logs-col-sources { display: none; }
+  .logs-rules-head { flex-direction: column; }
+  .logs-detail { width: 100vw; padding: 24px 18px; }
+}
+
+/* Live: the newest line at the bottom, in a box that scrolls on its own. */
+.logs-live-status { margin-bottom: 8px; min-height: 18px; font-size: 12px; color: var(--text-2); }
+.logs-live-status.is-live::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--mint);
+}
+.logs-live-status.is-error { color: var(--rose-ink); }
+.logs-live-out {
+  height: 60vh;
+  min-height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  background: var(--s1);
+}
+.logs-live-line {
+  display: grid;
+  grid-template-columns: 88px minmax(90px, 170px) 74px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  padding: 2px 0;
+  font-size: 12px;
+}
+.logs-live-time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.logs-live-stream { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.logs-live-text {
+  font-family: var(--font-mono, monospace);
+  color: var(--text-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .logs-live-line { grid-template-columns: 88px minmax(0, 1fr); }
+  .logs-live-stream { display: none; }
+  .logs-live-text { grid-column: 1 / -1; min-width: 0; }
+}
+
+/* Reviews: each past run opens in place. */
+.logs-review-runs { display: grid; gap: 8px; margin-top: 10px; }
+.logs-review-run { border-radius: var(--r-lg); background: var(--s1); }
+.logs-review-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  width: 100%;
+  padding: 12px 16px;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.logs-review-run-name { font-weight: 600; }
+.logs-review-run .logs-analysis-col { padding: 12px 16px 14px; }
+.logs-review-error { max-width: 280px; overflow-wrap: anywhere; }
+#logs-review-runs-title { margin-top: 26px; }
+
+@media (max-width: 600px) {
+  #logs-reviews-table :is(th, td) { padding-inline: 4px; }
+  #logs-reviews-table .btn { padding-inline: 8px; white-space: nowrap; }
+}
+
+/* AI analysis: what to ask and of which model, then one column per answer. */
+.logs-analysis {
+  background: var(--s1);
+  border-radius: var(--r-lg);
+  padding: 16px;
+  margin-bottom: 14px;
+}
+.logs-analysis-head { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.logs-analysis-head > div { flex: 1 1 200px; min-width: 0; }
+.logs-analysis-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-1); }
+.logs-analysis-past { width: auto; max-width: min(320px, 100%); }
+.logs-analysis-ask { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.logs-analysis-question { flex: 1 1 260px; width: auto; min-width: 0; }
+.logs-analysis-provider { flex: 0 1 220px; width: auto; min-width: 0; max-width: 100%; }
+.logs-analysis-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 12px;
+}
+.logs-analysis-cols:not(:empty) { margin-top: 14px; }
+.logs-analysis-col { background: var(--s2); border-radius: var(--r-md); padding: 14px; min-width: 0; }
+.logs-analysis-name {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.logs-analysis-summary {
+  margin: 8px 0 12px;
+  max-width: 72ch;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.logs-analysis-error { margin-top: 8px; font-size: 12px; color: var(--rose-ink); overflow-wrap: anywhere; }
+.logs-finding { padding: 10px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.logs-finding-title { font-size: 13px; font-weight: 600; color: var(--text-1); }
+.logs-finding-text {
+  margin-top: 4px;
+  max-width: 72ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+.logs-finding-refs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.logs-finding-ref {
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--s3);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.logs-finding-ref:hover { color: var(--text-1); }
+.logs-analysis-drafts { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 6px; }

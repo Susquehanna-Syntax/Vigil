@@ -184,6 +184,7 @@ async function refreshAlerts() {
   } catch (e) {
     showLoadFailure(document.getElementById('alerts-list-firing'), t('alerts'), e, () => refreshAlerts());
   }
+  loadRules();
 }
 
 /* ── Device alerts (S9 04b) ─────────────────────────────────────────────
@@ -259,6 +260,182 @@ async function acknowledgeDeviceAlert(alertId) {
   } catch (e) {
     showToast(t('Failed: {message}', { message: e.message }), 'error');
   }
+}
+
+/* ── Alert rules (issue #96) ─────────────────────────────────────────────
+   The thresholds that raise alerts, and which hosts each one applies to. A
+   rule with no scope reaches every host — the behaviour before scope existed;
+   tagging a rule or pinning it to a site narrows it. A rule editing away a
+   host's alert resolves it on the next check. Only an admin may save; the
+   server says so, and the error comes back as a toast. */
+/** A rule row from /api/v1/alerts/rules/. */
+/** @typedef {{id: string, name: string, category: string, metric: string, operator: string,
+ *  threshold: number, severity: string, duration_seconds?: number, enabled?: boolean,
+ *  is_default?: boolean, target_tags?: string[], target_site_id?: string|null,
+ *  target_hosts?: string[]}} AlertRule */
+/** @type {Record<string, AlertRule>} */
+const _rulesById = {};
+
+const _RULE_OPERATORS = ['gt', 'lt', 'gte', 'lte', 'eq'];
+const _RULE_SEVERITIES = ['info', 'warning', 'critical'];
+
+/* Which hosts a rule reaches, in words — the same reading the evaluator uses. */
+/** @param {AlertRule} rule @returns {string} */
+function _ruleCovers(rule) {
+  const tags = rule.target_tags || [];
+  const hosts = (rule.target_hosts || []).length;
+  if (!tags.length && !hosts && !rule.target_site_id) return t('Every host');
+  const parts = [];
+  if (rule.target_site_id) parts.push(t('one site'));
+  if (hosts) parts.push(tn('{n} host', '{n} hosts', hosts));
+  if (tags.length) parts.push(t('tags: {tags}', { tags: tags.join(', ') }));
+  return parts.join(', ');
+}
+
+/** @param {AlertRule} rule @returns {string} */
+function _ruleRowHtml(rule) {
+  const id = escAttr(rule.id);
+  const when = rule.duration_seconds
+    ? t('after {n}s', { n: rule.duration_seconds }) : t('immediately');
+  return '<div class="relay-row">'
+    + '<div class="relay-main">'
+      + `<div class="relay-name">${escHtml(rule.name)}`
+      + `<span class="relay-badge">${escHtml(rule.severity)}</span></div>`
+      + `<div class="relay-meta">${escHtml(`${rule.metric} ${rule.operator} ${rule.threshold} — ${when}`)}</div>`
+      + `<div class="relay-meta">${escHtml(_ruleCovers(rule))}</div>`
+    + '</div>'
+    + `<div class="relay-status-cell">`
+      + `<span class="relay-status ${rule.enabled === false ? 'off' : 'ok'}">${escHtml(rule.enabled === false ? t('Off') : t('On'))}</span>`
+      + `<div class="relay-actions"><button class="btn btn-sm btn-outline" data-act="editAlertRule" data-a1="${id}">${escHtml(t('Edit'))}</button></div>`
+    + '</div>'
+  + '</div>';
+}
+
+async function loadRules() {
+  const list = document.getElementById('rules-list');
+  if (!list) return;
+  /** @type {AlertRule[]} */
+  let rows;
+  try {
+    rows = await apiJson('/api/v1/alerts/rules/');
+  } catch (e) {
+    list.innerHTML = `<p class="muted">${escHtml(t('Could not load rules: {error}', { error: e.message }))}</p>`;
+    return;
+  }
+  for (const key of Object.keys(_rulesById)) delete _rulesById[key];
+  rows.forEach((r) => { _rulesById[r.id] = r; });
+  list.innerHTML = rows.length ? rows.map(_ruleRowHtml).join('')
+    : `<p class="muted">${escHtml(t('No alert rules.'))}</p>`;
+}
+
+const _RULE_OPERATOR_OPTIONS = _RULE_OPERATORS
+  .map((op) => `<option value="${op}">${escHtml(op)}</option>`).join('');
+const _RULE_SEVERITY_OPTIONS = _RULE_SEVERITIES
+  .map((s) => `<option value="${s}">${escHtml(s)}</option>`).join('');
+
+/** @param {AlertRule|null=} rule @returns {Promise<void>} */
+async function openRuleForm(rule) {
+  const editing = Boolean(rule && rule.id);
+  // A draft rule from a log analysis (logs.5) has no id but still seeds the
+  // fields; saving it stays a new-rule POST, exactly like any blank form.
+  const seeded = Boolean(rule);
+  const m = mountModal('alert-rule-form', { wide: true });
+  m.setBody(`
+    <div class="modal-title"><span id="arf-title"></span>
+      <button class="modal-close" id="arf-x" aria-label="${escAttr(t('Close'))}">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="form-group"><label class="form-label" for="arf-name">${escHtml(t('Name'))}</label>
+      <input type="text" class="form-control" id="arf-name" maxlength="255" autocomplete="off"
+             value="${seeded ? escAttr(rule.name) : ''}"></div>
+    <div class="form-group"><label class="form-label" for="arf-metric">${escHtml(t('Metric'))}</label>
+      <input type="text" class="form-control" id="arf-metric" maxlength="100" autocomplete="off"
+             value="${seeded ? escAttr(rule.metric) : ''}"></div>
+    <div class="form-group"><label class="form-label" for="arf-category">${escHtml(t('Category'))}</label>
+      <input type="text" class="form-control" id="arf-category" maxlength="50" autocomplete="off"
+             value="${seeded ? escAttr(rule.category) : ''}"></div>
+    <div class="form-group"><label class="form-label" for="arf-threshold">${escHtml(t('Threshold'))}</label>
+      <div class="auto-cond-row">
+        <select class="form-control" id="arf-operator">${_RULE_OPERATOR_OPTIONS}</select>
+        <input type="number" class="form-control auto-cond-value" id="arf-threshold" step="any"
+               value="${seeded ? escAttr(rule.threshold) : ''}">
+      </div></div>
+    <div class="form-group"><label class="form-label" for="arf-severity">${escHtml(t('Severity'))}</label>
+      <select class="form-control" id="arf-severity">${_RULE_SEVERITY_OPTIONS}</select></div>
+    <div class="form-group"><label class="form-label" for="arf-duration">${escHtml(t('Sustained for (seconds)'))}</label>
+      <input type="number" class="form-control" id="arf-duration" min="0" step="1"
+             value="${seeded ? escAttr(rule.duration_seconds || 0) : 0}"></div>
+    <div class="form-group"><span class="form-label">${escHtml(t('Applies to'))}</span>
+      <div class="mwf-tag-row"><input type="text" class="form-control" id="arf-tags" autocomplete="off"
+             placeholder="${escAttr(t('db, edge'))}" value="${seeded ? escAttr((rule.target_tags || []).join(', ')) : ''}"></div>
+      <div class="arf-site-field" hidden><label class="form-label" for="arf-site">${escHtml(t('Site'))}</label>
+        <select class="form-control" id="arf-site"></select></div>
+      <div class="totp-sub">${escHtml(t('Leave both empty to apply to every host.'))}</div></div>
+    <label class="setting-check"><input type="checkbox" id="arf-enabled" checked> ${escHtml(t('Enabled'))}</label>
+    <div class="confirm-actions">
+      <button class="btn btn-outline btn-sm" id="arf-cancel">${escHtml(t('Cancel'))}</button>
+      <button class="btn btn-mint btn-sm" id="arf-save">${escHtml(t('Save'))}</button>
+    </div>`);
+  const $ = (/** @type {string} */ sel) => /** @type {any} */ (m.modal.querySelector(sel));
+  $('#arf-title').textContent = editing ? t('Edit {name}', { name: rule.name }) : t('New alert rule');
+  if (seeded) {
+    if (rule.operator) $('#arf-operator').value = rule.operator;
+    if (rule.severity) $('#arf-severity').value = rule.severity;
+    $('#arf-enabled').checked = rule.enabled !== false;
+  }
+  sitePickFill($('#arf-site'), m.modal.querySelector('.arf-site-field'),
+    editing ? rule.target_site_id : null, { editing });
+  if (typeof attachTagPicker === 'function') {
+    attachTagPicker('arf-tags', { title: t('Hosts this rule applies to are tagged') });
+  }
+
+  const close = () => m.close();
+  $('#arf-x').onclick = close;
+  $('#arf-cancel').onclick = close;
+  $('#arf-save').onclick = async () => {
+    const name = $('#arf-name').value.trim();
+    const metric = $('#arf-metric').value.trim();
+    const category = $('#arf-category').value.trim();
+    if (!name) { showToast(t('Give the rule a name'), 'error'); return; }
+    if (!metric) { showToast(t('Say which metric the rule watches'), 'error'); return; }
+    if (!category) { showToast(t('Give the rule a category'), 'error'); return; }
+    const thresholdRaw = $('#arf-threshold').value;
+    if (thresholdRaw === '' || isNaN(Number(thresholdRaw))) {
+      showToast(t('Set a threshold'), 'error'); return;
+    }
+    /** @type {Record<string, any>} */
+    const body = {
+      name, metric, category,
+      operator: $('#arf-operator').value,
+      threshold: Number(thresholdRaw),
+      severity: $('#arf-severity').value,
+      duration_seconds: Number($('#arf-duration').value) || 0,
+      enabled: $('#arf-enabled').checked,
+      target_tags: $('#arf-tags').value.split(',').map((s) => s.trim()).filter(Boolean),
+    };
+    const site = sitePickValue($('#arf-site'), m.modal.querySelector('.arf-site-field'));
+    if (site !== undefined) body.target_site_id = site;
+    try {
+      await apiJson(editing ? `/api/v1/alerts/rules/${rule.id}/` : '/api/v1/alerts/rules/', {
+        method: editing ? 'PATCH' : 'POST', body: JSON.stringify(body),
+      });
+      close();
+      showToast(t('Rule saved'), 'success');
+      loadRules();
+    } catch (e) {
+      showToast(e.body && e.body.error ? e.body.error : e.message, 'error');
+    }
+  };
+  requestAnimationFrame(() => { m.open(); $('#arf-name').focus(); });
+}
+
+function addAlertRule() { openRuleForm(null); }
+
+/** @param {string} id @returns {void} */
+function editAlertRule(id) {
+  const rule = _rulesById[id];
+  if (rule) openRuleForm(rule);
 }
 
 /* ── Selection + bulk actions ────────────────────────────────────────── */

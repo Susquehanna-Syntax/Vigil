@@ -1,3 +1,5 @@
+from apps.hosts.hostnames import safe_hostname
+
 from .base import Renderer, enrolment_script, merged_packages, password_hash
 
 
@@ -24,11 +26,11 @@ class RhelRenderer(Renderer):
             network = (
                 f"network --bootproto=static --ip={address} "
                 f"--netmask={_netmask(prefix)} --gateway={p.gateway} "
-                f"--nameserver={p.dns} --hostname={job.host.hostname}\n"
+                f"--nameserver={p.dns} --hostname={safe_hostname(job.host)}\n"
             )
         else:
             network = (f"network --bootproto=dhcp "
-                       f"--hostname={job.host.hostname}\n")
+                       f"--hostname={safe_hostname(job.host)}\n")
 
         body = (
             "text\n"
@@ -59,7 +61,7 @@ class RhelRenderer(Renderer):
 
     def kernel_cmdline(self, job, base_url: str, answer_token: str) -> str:
         return (f"inst.ks={base_url}/reprovision/answer/{answer_token} "
-                f"inst.repo={base_url}/reprovision/tree/{job.image.id}/")
+                f"inst.repo={base_url}/reprovision/tree/{answer_token}/")
 
 
 def _netmask(prefix: str) -> str:

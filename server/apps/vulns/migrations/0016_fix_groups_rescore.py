@@ -31,15 +31,16 @@ def _forward(apps, _schema_editor):
     excepted = set(VulnException.objects.filter(expires_on__gte=today)
                    .values_list("finding_id", flat=True))
     for summary in Summary.objects.all():
-        rows = [reduce_group(g) for g in group(
-            Finding.objects.filter(host_id=summary.host_id, state="open"))]
         counts = {s: 0 for s in ("critical", "high", "medium", "low", "info")}
         deduction = 0.0
         overdue = due_soon = 0
-        for f in rows:
+        # A group's excepted verdict is its members' — all of them — and frozen
+        # models have no is_excepted property to ask, so the ids carry it in.
+        for g in group(Finding.objects.filter(host_id=summary.host_id, state="open")):
+            f = reduce_group(g, excepted_ids=excepted)
             counts[f.severity] = counts.get(f.severity, 0) + 1
             days = (f.due_date - today).days if f.due_date else None
-            is_excepted = f.id in excepted
+            is_excepted = f.excepted_group
             deduction += deduction_for(f.severity, days_remaining=days, is_excepted=is_excepted)
             if not is_excepted and days is not None:
                 if days < 0:

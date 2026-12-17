@@ -140,7 +140,9 @@ class AnthropicProvider:
             f"{self.base_url}/v1/messages",
             {
                 "model": self.model,
-                "max_tokens": 2048,
+                # Room for a whole task or log analysis: an answer cut off
+                # half way cannot be read at all.
+                "max_tokens": 4096,
                 "system": system,
                 "messages": [{"role": "user", "content": user}],
             },

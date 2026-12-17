@@ -115,3 +115,22 @@ class InstallShProfileTests(SimpleTestCase):
         result, _ = self._run(env={"VIGIL_CONFIG_TOKEN": "a/../../x"})
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.log.exists())
+
+    def test_enroll_key_lands_in_the_config_next_to_the_agent_token(self):
+        result, text = self._run(env={"VIGIL_ENROLL_KEY": "ek_" + "C" * 40})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(text, r'(?m)^enroll_key: "ek_C{40}"$')
+        self.assertIn("agent_token:", text)
+
+    def test_a_reinstall_keeps_one_enroll_key_line(self):
+        _first, text = self._run(env={"VIGIL_ENROLL_KEY": "ek_" + "C" * 40})
+        result, text = self._run(existing=text, env={"VIGIL_ENROLL_KEY": "ek_" + "D" * 40})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(text.count("enroll_key:"), 1)
+        self.assertRegex(text, r'(?m)^enroll_key: "ek_D{40}"$')
+
+    def test_an_enroll_key_with_a_semicolon_is_refused(self):
+        result, text = self._run(env={"VIGIL_ENROLL_KEY": "ek_" + "C" * 40 + "; rm -rf /"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("VIGIL_ENROLL_KEY", result.stderr)
+        self.assertNotIn("rm -rf", text)

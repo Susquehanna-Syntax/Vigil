@@ -6,6 +6,8 @@ import logging
 from celery import shared_task
 from vigil import scoping
 
+from apps.instance.config import server_zone
+
 logger = logging.getLogger("vigil.automations")
 
 
@@ -47,6 +49,7 @@ def sync_periodic_task(automation) -> None:
         day_of_month=automation.cron_dom or "*",
         month_of_year=automation.cron_month or "*",
         day_of_week=automation.cron_dow or "*",
+        timezone=server_zone(),
     )
     name = f"automation:{automation.id}"
     pt, _ = PeriodicTask.objects.update_or_create(

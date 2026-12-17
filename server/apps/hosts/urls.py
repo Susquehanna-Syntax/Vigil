@@ -30,6 +30,7 @@ urlpatterns = [
     # Before any <uuid:host_id>/ path: "topology/" must not be swallowed by
     # the host-detail route, whose converter would reject it with a 404.
     path("topology/", topology.topology, name="host-topology"),
+    path("bulk-approve/", views.host_bulk_approve, name="host-bulk-approve"),
     path("<uuid:host_id>/firewall/", views.host_firewall, name="host-firewall"),
     path("<uuid:host_id>/firewall/refresh/", views.host_firewall_refresh,
          name="host-firewall-refresh"),
@@ -40,10 +41,21 @@ urlpatterns = [
     path("<uuid:host_id>/reject/", views.host_reject, name="host-reject"),
     path("<uuid:host_id>/poll/", views.host_poll, name="host-poll"),
     path("<uuid:host_id>/update-agent/", views.host_update_agent, name="host-update-agent"),
+    path("<uuid:host_id>/wake/", views.host_wake, name="host-wake"),
+    # Lost-device lock and wipe (lock.1b): the lock is one admin plus 2FA;
+    # the wipe is a request plus a second admin's approval within 24 hours.
+    path("<uuid:host_id>/lock/", views.host_lock, name="host-lock"),
+    path("<uuid:host_id>/unlock/", views.host_unlock, name="host-unlock"),
+    path("<uuid:host_id>/wipe/request/", views.host_wipe_request, name="host-wipe-request"),
+    path("<uuid:host_id>/wipe/approve/<int:approval_id>/", views.host_wipe_approve,
+         name="host-wipe-approve"),
     path("<uuid:host_id>/rdp/", views.host_rdp, name="host-rdp"),
     path("<uuid:host_id>/tags/", views.host_tags, name="host-tags"),
     path("<uuid:host_id>/depends-on/", views.host_depends_on, name="host-depends-on"),
+    path("<uuid:host_id>/pin/", views.host_pin, name="host-pin"),
+    path("<uuid:host_id>/lifecycle/", views.host_lifecycle, name="host-lifecycle"),
     path("<uuid:host_id>/docker/", docker_views.host_docker, name="host-docker"),
+    path("<uuid:host_id>/docker/live/", docker_views.host_docker_live, name="host-docker-live"),
     path("docker-summary/", docker_views.host_docker_summary, name="host-docker-summary"),
     path("<uuid:host_id>/inventory/", views.inventory_detail, name="inventory-detail"),
     path("<uuid:host_id>/containers/", views.host_containers, name="host-containers"),

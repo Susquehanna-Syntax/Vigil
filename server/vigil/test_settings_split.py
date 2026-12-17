@@ -47,6 +47,7 @@ PROBES = {
     "directory": (("get", "/api/v1/hosts/ad/", None), None),
     "scanners": (None, ("post", "/api/v1/instance-settings/", {"values": {"NESSUS_URL": "https://n.example"}})),
     "jackil": (("get", "/api/v1/jackil/integration-keys/", None), None),
+    "remote": (None, ("post", "/api/v1/instance-settings/", {"values": {"RUSTDESK_ENABLED": True}})),
 }
 
 
@@ -121,7 +122,7 @@ class SettingsSplitTests(TestCase):
         self.client.force_login(self.dana)
         groups = self.client.get("/api/v1/instance-settings/").json()["groups"]
         self.assertEqual(sorted(g["id"] for g in groups),
-                         ["backups", "locale", "retention", "sessions"])
+                         ["backups", "files", "locale", "retention", "sessions"])
         self.assertTrue(all(g["read_only"] for g in groups))
         body = json.dumps(groups)
         for name in ("EMAIL_HOST_PASSWORD", "NESSUS_SECRET_KEY", "GREENBONE_PASSWORD", "JACKIL_API_KEY"):
@@ -179,6 +180,8 @@ class SettingsRoutesAreClassifiedTests(TestCase):
         "api/v1/reprovision/images/pull/": "images",
         "api/v1/reprovision/images/upload/": "images",
         "api/v1/reprovision/images/<uuid:image_id>/": "images",
+        "api/v1/instance/upgrade/": "images",
+        "api/v1/instance/upgrade/fix/": "images",
         "api/v1/civil/settings/": "identity",
         "api/v1/branding/": "branding",
     }

@@ -3,6 +3,114 @@
 What changed in each Vigil release, newest first. Versions are `year.minor.patch`: a minor release can be any size, a
 patch release fixes things. Business-only items say so; everything else is in every edition.
 
+## 2027.1.0
+
+**Breaking: the server runs as non-root**
+- The server image now runs every app container as the unprivileged `vigil` user (uid 1000), not root. Gunicorn and
+  every request it served used to run as UID 0, so a code-execution bug in the web app was an immediate root shell in a
+  container that also mounts the shared images volume. Nothing else changes about how Vigil behaves.
+- **Compose installs need no manual step**, but they do need one extra container on the upgrade: `docker compose up -d`
+  runs a one-shot `volume-init` service first, as root, which hands the media, images, backups, staticfiles and secrets
+  volumes to uid 1000 and then exits. It runs on every start but only touches files not already owned by uid 1000. The app
+  services wait for it, so `docker compose up -d` stays the whole upgrade.
+  - The recursive chown is what costs time: on an install with a large images volume expect the upgrade's first
+    `docker compose up -d` to sit at `volume-init` for a while before Django starts. It is one-time work, and later starts only
+    walk the tree.
+- **Installs that don't use compose** fix each volume themselves, once, before starting 2027.1.0:
+
+  ```bash
+  docker run --rm -u 0 --entrypoint sh \
+      -v vigil_media:/app/media \
+      -v vigil_images:/var/lib/vigil/images \
+      -v vigil_backups:/var/lib/vigil/backups \
+      -v vigil_staticfiles:/app/staticfiles \
+      -v vigil_secrets:/app/secrets \
+      susquehannasyntax/vigil:2027.1.0 \
+      -c 'chown -R 1000:1000 /app/media /var/lib/vigil/images /var/lib/vigil/backups /app/staticfiles /app/secrets && chmod 711 /app/secrets'
+  ```
+
+  Use the volume names your install actually has, and its own image. The secrets directory's mode (711: vigil writes
+  into it and reads what is already there, without listing it) is re-applied by `volume-init` too.
+- **`VIGIL_RUN_AS_ROOT` is gone.** It was the escape hatch that kept a root-owned volume working, and there is no root
+  branch left for it to select. If it is set in your `.env`, delete the line: the variable is now simply unknown to the
+  server, so it does nothing, and a container started as uid 0 fails at once with a message telling you to run
+  `volume-init` (or to drop the `user:` override that put it there). A root-owned volume cannot be repaired from inside
+  a non-root container — that is what the one-shot service above is for.
+- **Every long-running service has a memory and CPU limit** (issue #69). The defaults are deliberately generous so an
+  ordinary install never meets them, and each one is a variable in `.env`, so you can raise or lower any of them
+  without editing `docker-compose.yml`:
+
+  | Service | Memory | CPUs | Override |
+  |---|---|---|---|
+  | web (gunicorn) | 2 GB | 2 | `VIGIL_WEB_MEM` / `VIGIL_WEB_CPUS` |
+  | celery-worker | 2 GB | 2 | `VIGIL_WORKER_MEM` / `VIGIL_WORKER_CPUS` |
+  | celery-beat | 256 MB | 0.5 | `VIGIL_BEAT_MEM` / `VIGIL_BEAT_CPUS` |
+  | db (TimescaleDB) | 2 GB | 2 | `VIGIL_DB_MEM` / `VIGIL_DB_CPUS` |
+  | link (relay link) | 256 MB | 1 | `VIGIL_LINK_MEM` / `VIGIL_LINK_CPUS` |
+  | redis | 256 MB | 1 | `VIGIL_REDIS_MEM` / `VIGIL_REDIS_CPUS` |
+  | guacd (Web RDP) | 512 MB | 1 | `VIGIL_GUACD_MEM` / `VIGIL_GUACD_CPUS` |
+
+  A container is OOM-killed at its memory limit rather than slowed, and the app inside it sees a plain restart — so on a
+  host with less RAM than the table asks for, lower the limits rather than reading a crash as a bug. `db` sizes
+  TimescaleDB's own caches to the memory it is given. The one-shot services (`volume-init`, `secrets`) are left unlimited on purpose: an OOM there would fail the
+  upgrade itself.
+
+**Breaking: file tasks stay out of folders other users can change**
+- `write_file`, `create_directory`, `delete_path`, `copy_file`, `move_file` and `set_permissions` refuse a path inside
+  a folder someone other than root can write (home folders, `/tmp`, group-writable shares) and a path through a symbolic
+  link, unless root made that link, like `/etc` on macOS. If tasks on a host really manage files there, set
+  `file_actions_allow_user_dirs: true` in that host's `agent.yml`.
+- `allow_reprovision` counts only as an unquoted `true`. A quoted `"false"` used to turn it on (#89). A host that has
+  `"true"` in quotes must drop the quotes to keep rebuilds working.
+- An agent refuses a task dated more than ten minutes ahead of its own clock, so keep hosts on time sync.
+
+**Logs**
+- A Logs page under Security searches the log lines of every host in one place: the systemd journal, files in
+  `/var/log`, the Windows event log and container output. Rules decide what each host ships, and a retention setting
+  how long it is kept. Passwords and keys are blanked out before a line is stored.
+- The **Live** tab follows one host's log as it is written. Nothing it shows is stored. Operators and administrators can
+  use it; viewers see shipped lines only.
+- A connected AI model can explain selected lines or a whole search, and draft a task or an alert rule. Nothing runs or
+  is saved until you do it.
+- **Reviews** have an AI model read the new lines on a schedule and raise an alert when it finds a problem. Automations
+  can react to one. For administrators of the whole install.
+- Shipping and live logs need agent 2027.1. `log_ship: false` in a host's `agent.yml` switches both off.
+
+**Wizards**
+- A Wizards page under Endpoint Management asks a few questions and fills in a task, an automation or a policy for you
+  to check before it is created. Administrators can build their own in the dashboard; ready-made ones are included.
+
+**Containers**
+- Container pages update live from Docker on hosts with agent 2027.1 (`allow_live_docker`, on by default).
+
+**Schedules and alerts**
+- Automations, playbooks and policies keep a task's schedule window and retries (#112).
+- An overnight window belongs to the day it opens: Friday 23:00 to 03:00 covers early Saturday, not early Friday. An end
+  like 17:30 now means 17:30 (#113). Compliance scans follow the same rule.
+- A rollout finishes a wave when some hosts report "not applicable" (#110).
+- An acknowledged alert closes when the metric recovers (#114).
+- Check-ins a relay held while offline add their readings on reconnect and no longer use up waiting tasks (#86).
+
+**Machines**
+- Approving or rejecting a machine, or editing its tags, at the moment it checks in no longer gets undone by that
+  check-in.
+
+**Stack editor**
+- The `.env` variables sit under the compose file, at full width, and **Import .env file** fills them in from a file. A
+  name already listed gets the file's value, the rest stay as they are, and nothing is stored until you save.
+
+**Agent footprint** (issue #72)
+- The Linux installer points the agent service's `TMPDIR` at a `0700` directory under the agent data dir, so the
+  one-file build unpacks its bundle there instead of `/tmp` — which some hosts mount noexec, and which endpoint
+  security tools watch. The installer creates the directory; **existing installs get the new `TMPDIR` only when
+  reinstalled or updated by the installer**, because the agent never rewrites its own unit file. An agent running
+  from an unpack folder it cannot write or execute logs one warning at start-up. Windows and macOS are unchanged.
+
+**Upgrades**
+- Fresh installs run 16 squashed migrations in place of 154 for tasks, hosts, playbooks, vulnerabilities, automations
+  and alerts. Existing installs upgrade as before. The replaced migration files stay in 2027.1 and are removed in
+  2027.2, so upgrade to 2027.1 before 2027.2.
+
 ## 2026.16.0
 
 **Jackil integration** (every edition)

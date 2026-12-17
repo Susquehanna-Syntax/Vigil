@@ -1,0 +1,44 @@
+# Clear workstation temp files (Windows and macOS)
+#
+# What this does: deletes files in the host's temp directory that are older
+# than an age you choose, on Windows and macOS hosts only.
+#
+# When to use it: on a laptop or desktop whose disk keeps filling up with
+# installers, extracted archives and crash dumps nobody went back for.
+#
+# What to change: the age in days.
+#
+# The agent knows where the temp directory is on each platform it supports,
+# so there is no path to write and no shell to get wrong. Files still in use,
+# and anything newer than the age, are left alone and reported as skipped.
+#
+# The when: guard makes the step run only on Windows and macOS; on a Linux
+# host it reports skipped and the run carries on. Use the plain "Clear /tmp"
+# template when the fleet is Linux too.
+#
+# Age is the whole safety of this task. Start at 7 days, look at the skipped
+# count, and only lower it once you have seen what the recent files are.
+
+name: Clear temp files (Windows and macOS)
+description: |
+  Delete files in the system temp directory (the agent's own: C:\Windows\Temp
+  on Windows, root's temp folder on macOS) that are older than the chosen
+  age, and report how many went and how many were left because they are
+  newer or still in use. The everyday fix for a laptop whose disk keeps
+  filling up with installers, extracted archives and crash dumps nobody went
+  back for. The step is guarded by a when: so it runs only on Windows and
+  macOS hosts; on anything else it reports skipped.
+risk: low
+
+inputs:
+  - id: days
+    label: Older than (days)
+    type: number
+    default: 7
+
+actions:
+  - id: clean
+    type: clear_temp_files
+    when: agent.os == "windows" or agent.os == "darwin"
+    params:
+      older_than_days: "${{ inputs.days }}"

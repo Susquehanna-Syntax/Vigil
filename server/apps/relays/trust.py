@@ -18,6 +18,7 @@ from django.conf import settings
 LINK_HEADER = "HTTP_X_VIGIL_LINK"
 RELAY_HEADER = "HTTP_X_VIGIL_RELAY"
 AGENT_IP_HEADER = "HTTP_X_VIGIL_AGENT_IP"
+REPLAYED_HEADER = "HTTP_X_VIGIL_REPLAYED"
 
 #: Every path an agent calls, exactly (the relay's forward allowlist is the same
 #: list plus the health check, which the relay answers itself).

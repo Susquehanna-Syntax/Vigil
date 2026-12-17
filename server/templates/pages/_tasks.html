@@ -7,10 +7,13 @@
           <div class="page-title">{% translate "Tasks" %}<span>.</span></div>
           <div class="page-sub">{% translate "Author multistep tasks and deploy them across your fleet" %}</div>
         </div>
+        <div class="wr-header">
+        {% if wizards_can_run %}<button class="btn btn-outline" type="button" data-act="wizardsFor" data-a1="task">{% translate "From a wizard" %}</button>{% endif %}
         <button class="btn btn-sky" data-act="openDefinitionEditor">
           <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           {% translate "New Task" %}
         </button>
+        </div>
       </div>
 
       <div class="tab-bar" data-tab-group="tasks">

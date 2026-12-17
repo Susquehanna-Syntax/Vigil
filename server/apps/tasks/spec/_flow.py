@@ -12,13 +12,15 @@ def _validate_schedule(raw: Any) -> dict[str, Any] | None:
           window:
             start_hour:   8   # 0..23 inclusive
             start_minute: 30  # 0..59, default 0
-            end_hour:    17   # 0..23 inclusive
-            end_minute:   0   # 0..59, default 0
+            end_hour:    17   # 0..23; inclusive (see below)
+            end_minute:   0   # 0..59, default 0; 0 means through :59
             days: [mon, tue, wed, thu, fri]   # optional, defaults to all 7
 
     Returns a canonical ``{"window": {...}}`` dict or ``None`` if no schedule
-    block is provided. ``end_hour``/``end_minute`` is inclusive — a window of
-    08:00..17:00 means a task may dispatch any time from 08:00 through 17:59.
+    block is provided. The end boundary is inclusive: with ``end_minute: 0``
+    the end hour runs through :59 (a window of 08:00..17:00 means a task may
+    dispatch any time from 08:00 through 17:59), and with a non-zero
+    ``end_minute`` the window ends exactly at that hour and minute.
     """
     if raw is None:
         return None
@@ -203,7 +205,14 @@ def schedule_window_active(
     convention (0 = Monday). ``hour`` is 0..23, ``minute`` is 0..59.
 
     A task with no schedule (``None``) is always active. The end boundary is
-    inclusive at the hour level: a 08:00–17:00 window includes 17:59:59.
+    inclusive: with ``end_minute: 0`` the end hour runs through :59, so a
+    08:00–17:00 window includes 17:59; with a non-zero ``end_minute`` the
+    window ends exactly at that hour and minute.
+
+    A window whose start is after its end wraps past midnight. Its
+    after-midnight half belongs to the day it *opened*, so there the weekday
+    is checked against the previous day: a Friday-only 23:00–02:59 window is
+    active on Saturday morning but not on Friday morning.
     """
     if not schedule:
         return True
@@ -212,16 +221,19 @@ def schedule_window_active(
         return True
 
     days = window.get("days") or list(_ALL_DAYS)
-    if weekday not in days:
-        return False
-
     start = int(window.get("start_hour", 0)) * 60 + int(window.get("start_minute", 0))
-    end   = int(window.get("end_hour", 23))  * 60 + int(window.get("end_minute", 0))
+    end_minute = int(window.get("end_minute", 0))
+    end = int(window.get("end_hour", 23)) * 60 + (end_minute if end_minute else 59)
     now_m = hour * 60 + minute
     if start <= end:
-        return start <= now_m <= end + 59  # end hour is inclusive through :59
-    # Wrap-around window (e.g. 22:00..06:00 — overnight maintenance)
-    return now_m >= start or now_m <= end + 59
+        return weekday in days and start <= now_m <= end
+    # Wraps midnight: the evening part is today's window, the early-morning
+    # part is the window that opened yesterday.
+    if now_m >= start:
+        return weekday in days
+    if now_m <= end:
+        return (weekday - 1) % 7 in days
+    return False
 
 
 def _max_risk(a: str, b: str) -> str:

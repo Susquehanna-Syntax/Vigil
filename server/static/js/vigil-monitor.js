@@ -508,7 +508,7 @@ function renderProcTable(tableId, points, metricName) {
     const barW = Math.min(p.value, 100);
     return `<tr>
       <td class="proc-name">${escHtml(name)}</td>
-      <td class="proc-pid">${pid}</td>
+      <td class="proc-pid">${escHtml(pid)}</td>
       <td class="proc-val" data-css="color:${accentColor};">
         <div class="proc-val-row">
           <div class="proc-bar-track">
@@ -550,7 +550,7 @@ function renderDiskBars(diskData) {
   container.innerHTML = sorted.map(([mount, pct]) => {
     const color = pct > 90 ? 'var(--rose)' : pct > 75 ? 'var(--lemon)' : 'var(--mint)';
     return `<div class="disk-row">
-      <div class="disk-mount" title="${mount}">${mount}</div>
+      <div class="disk-mount" title="${escAttr(mount)}">${escHtml(mount)}</div>
       <div class="disk-bar-track"><div class="disk-bar-fill" data-css="width:${pct}%;background:${color};"></div></div>
       <div class="disk-pct" data-css="color:${color};">${Math.round(pct)}%</div>
     </div>`;

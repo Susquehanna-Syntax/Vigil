@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import DockerContainer, Host, HostInventory, UnmanagedDevice
+from .models import DockerContainer, Host, HostInventory, HostLifecycle, UnmanagedDevice
 
 
 class HostSerializer(serializers.ModelSerializer):
@@ -12,12 +12,27 @@ class HostSerializer(serializers.ModelSerializer):
     #: True when the agent is provably behind the version this server ships —
     #: the same test the hourly "Agent outdated" alert makes.
     agent_outdated = serializers.SerializerMethodField()
+    #: True when the *requesting user* pinned this host (apps.hosts.models
+    #: HostPin). The view supplies the pinned ids for the page through the
+    #: serializer context, so a list pays one query, not one per row; absent
+    #: context (agent-facing payloads, unit callers) means not pinned.
+    pinned = serializers.SerializerMethodField()
+    #: False when the reported agent sits below the window this server release
+    #: declares (`VIGIL_AGENT_MIN_SUPPORTED`, issue #67). A host that never
+    #: reported a version is False too; the UI tells those two apart by
+    #: whether `agent_version` is present, and says "version unknown" rather
+    #: than "Update required" for it.
+    agent_supported = serializers.SerializerMethodField()
+    #: True when this host's agent can follow a log live (logs.3).
+    live_logs = serializers.SerializerMethodField()
 
     class Meta:
         model = Host
         fields = [
             "windows_updates",
             "windows_updates_at",
+            "security_posture",
+            "security_posture_at",
             "container_engines",
             "id",
             "hostname",
@@ -33,12 +48,21 @@ class HostSerializer(serializers.ModelSerializer):
             "agent_runs_as_root",
             "agent_update",
             "agent_outdated",
+            "agent_supported",
+            "live_logs",
+            # This host's Ed25519 key identity (issue #66). Read-only, and the
+            # public key itself is deliberately not exposed: an admin decides
+            # whether a machine is signed by the key they enrolled from its id
+            # and the date it arrived — 66.7's drawer does not need the bytes.
+            "agent_key_id",
+            "agent_key_registered_at",
             "reboot_required",
             "last_checkin",
             "created_at",
             "depends_on",
             "site",
             "site_name",
+            "pinned",
         ]
         read_only_fields = fields
 
@@ -49,6 +73,22 @@ class HostSerializer(serializers.ModelSerializer):
 
         expected = getattr(settings, "VIGIL_AGENT_VERSION", "") or ""
         return bool(expected and obj.agent_version and _is_older(obj.agent_version, expected))
+
+    def get_live_logs(self, obj) -> bool:
+        return "log_tail" in (obj.agent_features or [])
+
+    def get_pinned(self, obj) -> bool:
+        ids = self.context.get("pinned_host_ids")
+        return obj.id in ids if ids is not None else False
+
+    def get_agent_supported(self, obj) -> bool:
+        """The window's verdict for this host; unknown counts as unsupported."""
+        from django.conf import settings
+
+        from .versions import agent_supported
+
+        minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or ""
+        return agent_supported(obj.agent_version or "", minimum)
 
     def _site(self, obj):
         return (self.context.get("host_sites") or {}).get(obj.id)
@@ -106,12 +146,54 @@ class HostInventorySerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class HostLifecycleSerializer(serializers.ModelSerializer):
+    """The asset record of an agent host.
+
+    ``serial`` is the inventory's service tag, read through for display: the
+    lifecycle keeps no copy of it, so the card cannot disagree with what the
+    agent reported."""
+
+    serial = serializers.SerializerMethodField()
+    state_label = serializers.CharField(source="get_state_display", read_only=True)
+
+    class Meta:
+        model = HostLifecycle
+        fields = [
+            "host",
+            "serial",
+            "purchase_date",
+            "warranty_end",
+            "warranty_provider",
+            "assigned_user",
+            "state",
+            "state_label",
+            "notes",
+            "warranty_checked_at",
+            "warranty_status",
+            "updated_at",
+        ]
+        # What the vendor lookup (later) and the inventory own is not this
+        # endpoint's to write.
+        read_only_fields = ["host", "warranty_checked_at", "warranty_status", "updated_at"]
+
+    def get_serial(self, obj) -> str:
+        # Through the host's own one-to-one rather than HostInventory.objects:
+        # a host with no inventory row has no serial, and reading it this way
+        # does not start a query in the inventory module's scope.
+        inv = getattr(obj.host, "inventory", None)
+        return inv.service_tag if inv is not None else ""
+
+
 class DockerContainerSerializer(serializers.ModelSerializer):
     host_hostname = serializers.CharField(source="host.hostname", read_only=True)
     outdated = serializers.SerializerMethodField()
 
     rolled_back = serializers.SerializerMethodField()
     previous_image = serializers.SerializerMethodField()
+    update_policy = serializers.SerializerMethodField()
+
+    def get_update_policy(self, obj):
+        return self.context.get("policies", {}).get(obj.name)
 
     def get_rolled_back(self, obj) -> str:
         return self.context.get("rolled_back", {}).get((obj.host_id, obj.name), "")
@@ -151,6 +233,7 @@ class DockerContainerSerializer(serializers.ModelSerializer):
             "host",
             "host_hostname",
             "outdated",
+            "update_policy",
         ]
         read_only_fields = fields
 

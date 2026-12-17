@@ -33,6 +33,11 @@ logger = logging.getLogger(__name__)
 MAX_API = "1.47"
 DEFAULT_TIMEOUT = 30
 
+#: How much of an error body is read back into an EngineError message. The
+#: engine's own faults are short; a large body behind an unexpected status is
+#: not something to hand to a log line.
+_MAX_ERROR = 512
+
 _ROOTFUL = ("/var/run/docker.sock", "/run/podman/podman.sock")
 #: The monitor-mode proxy's socket (engine_proxy.PROXY_SOCKET): read-only.
 _READ_ONLY = "/run/vigil/engine-ro.sock"
@@ -153,6 +158,48 @@ class EngineClient:
     def get(self, path: str, **kw):
         return self.request("GET", path, **kw)
 
+    def stream(self, method: str, path: str, *, query: dict | None = None,
+               headers: dict | None = None, versioned: bool = True,
+               timeout: float | None = None):
+        """A request whose body is streamed rather than read whole — the
+        engine's follow endpoints (``/events``, ``/logs?follow``, a streaming
+        ``/stats``), which answer once and then keep writing.
+
+        Yields the response object; it and its socket stay open while the
+        caller reads, and are closed when the caller stops: abandoning the loop
+        is how a cancelled stream tells the engine to forget it. No timeout
+        applies to the *body* of a streamed reply — ``timeout`` bounds setup,
+        and a stream that goes quiet is the caller's business, not ours."""
+        if versioned:
+            path = f"/v{self.api_version()}{path}"
+        if query:
+            path = f"{path}?{urlencode({k: v for k, v in query.items() if v is not None})}"
+        conn = _UnixConnection(self.socket_path, timeout or self.timeout)
+        try:
+            conn.request(method, path, headers={"Host": "localhost", **(headers or {})})
+            resp = conn.getresponse()
+        except OSError as exc:
+            conn.close()
+            raise EngineError(f"engine socket {self.socket_path}: {exc}") from exc
+        if resp.status < 200 or resp.status >= 300:
+            message = ""
+            try:
+                message = resp.read(_MAX_ERROR).decode("utf-8", "replace").strip()
+            except OSError as read_exc:
+                logger.debug("streaming %s error body unreadable: %s", path, read_exc)
+            conn.close()
+            raise EngineError(f"{method} {path.split('?')[0]}: {resp.status} {message}"[:500],
+                              resp.status)
+        try:
+            yield resp
+        finally:
+            # The engine keeps an upgraded log/event stream alive on the socket,
+            # so closing it is the only unsubscribe there is.
+            try:
+                conn.close()
+            except OSError as exc:
+                logger.debug("closing streamed %s: %s", path.split("?")[0], exc)
+
     def post(self, path: str, **kw):
         return self.request("POST", path, **kw)
 
@@ -200,19 +247,25 @@ class EngineClient:
                 **({"uid": self.uid} if self.uid is not None else {})}
 
 
-def clients(env=None, root: str = "/") -> list[EngineClient]:
-    """A client for every socket that answers /_ping."""
+def clients(env=None, root: str = "/", timeout: float | None = None) -> list[EngineClient]:
+    """A client for every socket that answers /_ping.
+
+    *timeout* bounds each probe rather than the engine's own request default: a
+    caller that cannot afford to wait (the check-in deciding what to advertise)
+    asks here."""
     out = []
     for sock in discover_sockets(env, root):
-        client = EngineClient(sock["path"], rootless=sock["rootless"], uid=sock["uid"])
+        client = EngineClient(sock["path"], rootless=sock["rootless"], uid=sock["uid"],
+                              timeout=timeout)
         if client.ping():
             out.append(client)
     return out
 
 
-def default_client(env=None, root: str = "/") -> EngineClient | None:
+def default_client(env=None, root: str = "/",
+                   timeout: float | None = None) -> EngineClient | None:
     """The first answering engine — rootful before rootless."""
-    found = clients(env, root)
+    found = clients(env, root, timeout)
     return found[0] if found else None
 
 

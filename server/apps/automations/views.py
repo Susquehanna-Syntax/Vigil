@@ -34,6 +34,7 @@ EVENT_LABELS = {
     "host_rejected": "A host is rejected",
     "task_completed": "A task completes",
     "insight_created": "An insight is created",
+    "log_review_finding": "An AI log review finds something",
 }
 
 

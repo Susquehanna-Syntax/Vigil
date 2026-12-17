@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import Role, UserProfile
 from apps.alerts.models import Alert
-from apps.hosts.models import DockerContainer, Host
+from apps.hosts.models import DockerContainer, Host, HostLifecycle
 from apps.policies.models import UpdatePolicy
 from apps.software.models import SoftwareItem
 from apps.stacks.models import ManagedStack
@@ -125,6 +125,8 @@ class SearchCrossSiteTests(TestCase):
             DockerContainer.objects.create(host=host, container_id=site.slug, name=f"probe-{site.slug}")
             Alert.objects.create(host=host, severity="critical", message=f"probe {site.slug}", state="firing")
             UpdatePolicy.objects.create(name=f"probe {site.slug}", site_id=site.id)
+            HostLifecycle.objects.create(host=host, warranty_end=now().date() + timedelta(days=10),
+                                         state="retiring")
 
     def test_nothing_from_the_other_site(self):
         resp = _client(self.dana).get("/api/v1/search/", {"q": "probe"})
@@ -132,6 +134,89 @@ class SearchCrossSiteTests(TestCase):
         for kind in ("host", "container", "stack", "alert", "policy"):
             self.assertTrue(found.get(kind), f"{kind}: West's own row is found")
             self.assertFalse([t for t in found[kind] if "lab" in t], f"{kind} leaked Lab: {found[kind]}")
+
+    def test_a_lifecycle_filter_finds_nothing_from_the_other_site(self):
+        # warranty:/state: ride the same scoped host queryset as text search (#107);
+        # the scoping must survive the join, or one site's asset data leaks.
+        for q in ("warranty:30d", "state:retiring"):
+            resp = _client(self.dana).get("/api/v1/search/", {"q": q})
+            titles = [r["title"] for r in resp.json()["groups"][0]["results"]]
+            self.assertIn("probe-west", titles, q)
+            self.assertFalse([t for t in titles if "lab" in t], f"{q} leaked Lab: {titles}")
+
+
+class SearchLifecycleFilterTests(TestCase):
+    """`state:` and `warranty:` narrow the host group by its lifecycle record (#107).
+
+    A filter token is not text: it must read as one of ours or the query is
+    refused, because a typo that quietly matches nothing is worse than an error.
+    """
+
+    def setUp(self):
+        users = get_user_model().objects
+        self.admin = users.create_user("lcsearch", password="x")
+        UserProfile.objects.create(user=self.admin, role=Role.ADMIN)
+        self.soon = Host.objects.create(hostname="fleet-soon", agent_token="lcs1", status=Host.Status.ONLINE)
+        self.later = Host.objects.create(hostname="fleet-later", agent_token="lcs2", status=Host.Status.ONLINE)
+        self.bare = Host.objects.create(hostname="fleet-bare", agent_token="lcs3", status=Host.Status.ONLINE)
+        today = now().date()
+        HostLifecycle.objects.create(host=self.soon, warranty_end=today + timedelta(days=30))
+        HostLifecycle.objects.create(host=self.later, warranty_end=today + timedelta(days=200),
+                                     state="retired")
+
+    def _hosts(self, q):
+        resp = _client(self.admin).get("/api/v1/search/", {"q": q})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        groups = {g["kind"]: g["results"] for g in resp.json()["groups"]}
+        return sorted(r["title"] for r in groups.get("host", []))
+
+    def _error(self, q):
+        resp = _client(self.admin).get("/api/v1/search/", {"q": q})
+        self.assertEqual(resp.status_code, 400, resp.content)
+        return resp.json()["error"]
+
+    def test_warranty_days_matches_the_host_ending_soon(self):
+        self.assertEqual(self._hosts("warranty:90d"), ["fleet-soon"])
+
+    def test_warranty_days_is_an_upper_bound(self):
+        self.assertEqual(self._hosts("warranty:365d"), ["fleet-later", "fleet-soon"])
+
+    def test_a_host_with_no_lifecycle_record_is_not_matched(self):
+        self.assertEqual(self._hosts("warranty:3650d"), ["fleet-later", "fleet-soon"])
+
+    def test_an_unreadable_warranty_window_is_a_parse_error(self):
+        for q in ("warranty:90", "warranty:abc", "warranty:0d", "warranty:3651d", "warranty:d",
+                  "warranty:90w"):
+            self.assertIn("warranty:", self._error(q), q)
+
+    def test_state_matches_the_lifecycle_state(self):
+        self.assertEqual(self._hosts("state:retired"), ["fleet-later"])
+        # Deployed is what a host is until somebody says otherwise, so one
+        # nobody has recorded anything for counts too.
+        self.assertEqual(self._hosts("state:deployed"), ["fleet-bare", "fleet-soon"])
+
+    def test_filters_do_not_mind_capitals(self):
+        self.assertEqual(self._hosts("State:Retired"), ["fleet-later"])
+        self.assertEqual(self._hosts("Warranty:90D"), ["fleet-soon"])
+
+    def test_an_unknown_state_is_a_parse_error(self):
+        self.assertIn("state:", self._error("state:recycled"))
+        self.assertIn("state:", self._error("state:"))
+
+    def test_a_filter_and_text_narrow_each_other(self):
+        self.assertEqual(self._hosts("soon state:deployed"), ["fleet-soon"])
+        self.assertEqual(self._hosts("later state:deployed"), [])
+        self.assertEqual(self._hosts("state:deployed warranty:3650d"), ["fleet-soon"])
+
+    def test_a_filter_query_leaves_the_text_kinds_alone(self):
+        DockerContainer.objects.create(host=self.soon, container_id="c1", name="fleetbox")
+        resp = _client(self.admin).get("/api/v1/search/", {"q": "warranty:90d"})
+        self.assertEqual([g["kind"] for g in resp.json()["groups"]], ["host"])
+        resp = _client(self.admin).get("/api/v1/search/", {"q": "warranty:90d fleetbox"})
+        self.assertEqual([g["kind"] for g in resp.json()["groups"]], ["container"])
+
+    def test_text_only_queries_behave_as_they_did(self):
+        self.assertEqual(self._hosts("fleet"), ["fleet-bare", "fleet-later", "fleet-soon"])
 
 
 class SearchWiringTests(SimpleTestCase):

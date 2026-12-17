@@ -69,6 +69,11 @@ CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 
 MAX_ACTIVE_PER_USER = 3
 
+#: What the session-create endpoint opens. A ``docker`` session (dx.2) is made
+#: only by the docker socket, which checks permissions per operation instead.
+TERMINAL_KINDS = frozenset({RemoteSession.Kind.SHELL, RemoteSession.Kind.CONTAINER,
+                            RemoteSession.Kind.RDP})
+
 
 def _audit(user, action: str, target: str, **detail) -> None:
     """Audit a session event. Core must not hard-depend on apps_business."""
@@ -121,7 +126,7 @@ def _start(request):
     if not can(request.user, scoping.scope_of(host), "hosts", "shell"):
         return _refused(request, host, 403, "no hosts:shell capability",
                         {"error": "Not permitted"}, kind, container)
-    if kind not in RemoteSession.Kind.values:
+    if kind not in TERMINAL_KINDS:
         return _refused(request, host, 400, f"unknown kind {kind!r}",
                         {"error": "Unknown session kind"}, kind, container)
     if kind == RemoteSession.Kind.CONTAINER and not CONTAINER_NAME.match(container):
@@ -147,8 +152,10 @@ def _start(request):
         return _refused(request, host, 401, f"TOTP: {totp_error}",
                         {"error": totp_error}, kind, container)
 
+    # Live Docker and log tails are sockets a page holds, not sessions a person
+    # sits in: they have limits of their own and take none of these places.
     active = RemoteSession.objects.filter(
-        user=request.user,
+        user=request.user, kind__in=TERMINAL_KINDS,
         state__in=[RemoteSession.State.PENDING, RemoteSession.State.OPEN],
     ).count()
     if active >= MAX_ACTIVE_PER_USER:
@@ -163,7 +170,7 @@ def _start(request):
                     if s.host_id in visible else {"host": "a host you cannot see", "container": ""}),
                  "created_at": s.created_at.isoformat() if s.created_at else None}
                 for s in RemoteSession.objects.filter(
-                    user=request.user,
+                    user=request.user, kind__in=TERMINAL_KINDS,
                     state__in=[RemoteSession.State.PENDING, RemoteSession.State.OPEN],
                 ).select_related("host").order_by("created_at")]
         return _refused(request, host, 429,
