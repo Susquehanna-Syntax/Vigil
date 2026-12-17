@@ -1285,8 +1285,15 @@ def host_reject(request, host_id):
     if denied := _decision_denied(request.user, host):
         return denied
 
-    host.status = Host.Status.REJECTED
-    host.save()
+    with transaction.atomic():
+        # Locked and looked at again: it may have been approved meanwhile.
+        host = Host.objects.select_for_update(of=("self",)).filter(
+            pk=host.pk, status=Host.Status.PENDING).first()
+        if host is None:
+            return Response({"error": "Host not found or not pending"},
+                            status=status.HTTP_404_NOT_FOUND)
+        host.status = Host.Status.REJECTED
+        host.save(update_fields=["status", "updated_at"])
 
     from vigil.hooks import emit
     emit("host_rejected", host=host, rejected_by=request.user)

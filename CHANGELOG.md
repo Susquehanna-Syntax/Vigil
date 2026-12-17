@@ -72,6 +72,10 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - An acknowledged alert closes when the metric recovers (#114).
 - Check-ins a relay held while offline add their readings on reconnect and no longer use up waiting tasks (#86).
 
+**Machines**
+- Approving or rejecting a machine, or editing its tags, at the moment it checks in no longer gets undone by that
+  check-in.
+
 **Stack editor**
 - The `.env` variables sit under the compose file, at full width, and **Import .env file** fills them in from a file. A
   name already listed gets the file's value, the rest stay as they are, and nothing is stored until you save.

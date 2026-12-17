@@ -326,6 +326,11 @@ def register(request):
     )
 
 
+def _stored_values(host) -> dict:
+    """Every column of *host* as it stands on the instance, by field name."""
+    return {f.name: getattr(host, f.attname) for f in host._meta.concrete_fields}
+
+
 @scoping.system_view(reason="agent API: the caller is a host, authenticated by its agent token")
 @extend_schema(methods=["POST"], request=HostsCheckinBodySerializer,
                responses={200: HostsCheckinSerializer, 401: HostsErrorSerializer,
@@ -362,6 +367,8 @@ def checkin(request):
             return Response({"status": "pending", "tasks": []})
         _ingest_metrics(host, data)
         return Response({"status": "ok", "tasks": []})
+
+    stored = _stored_values(host)
 
     # The agent's Ed25519 key (issue #66): a first key may be enrolled here,
     # once, and only while this host's window is open. Nothing enforces a
@@ -477,35 +484,53 @@ def checkin(request):
     if data.get("reboot_required") is not None:
         host.reboot_required = bool(data["reboot_required"])
 
-    # Merge tags advertised by the agent.yml — namespaced under agent:*
-    # so a rogue agent can't impersonate operator-set tags used for
-    # deploy targeting. Server-side tags always win.
-    if "tags" in data:
-        host.tags = _normalize_tags(
-            _namespace_agent_tags(data.get("tags")), existing=host.tags
-        )
+    # Only what this check-in changed is written, over a fresh look at the two
+    # fields other people change too. The request read the host before doing all
+    # of the above: saving the whole row from that copy would undo an approval
+    # or a tag edit made in between, and bring back a row deleted meanwhile.
+    with transaction.atomic():
+        current = (Host.objects.select_for_update(of=("self",))
+                   .filter(pk=host.pk).only("status", "tags").first())
+        if current is None:
+            # Approval folded this enrolment into the machine's earlier row,
+            # which now owns the token; the next check-in lands there.
+            return Response({"status": "pending", "tasks": []})
+        if current.status == Host.Status.REJECTED:
+            return Response({"error": "Host enrollment has been rejected"},
+                            status=status.HTTP_403_FORBIDDEN)
+        host.status, host.tags = current.status, current.tags
 
-    # A previously offline host that successfully checks in is back online
-    if host.status == Host.Status.OFFLINE:
-        host.status = Host.Status.ONLINE
-        from apps.alerts.models import Alert as _Alert
-        from apps.alerts.tasks import OFFLINE_PREFIX
-        # Acknowledged counts too: someone saying "I know" does not keep the
-        # alert open after the host is back. The resolved notice is owed, not
-        # sent: a slow channel must not hold up this check-in, so the
-        # stale-host job sends it (alerts.tasks._send_owed_resolutions).
-        _Alert.objects.filter(
-            host=host,
-            rule=None,
-            state__in=[_Alert.State.FIRING, _Alert.State.ACKNOWLEDGED],
-            message__startswith=OFFLINE_PREFIX,
-        ).update(state=_Alert.State.RESOLVED, resolved_at=now(), resolve_pending=True)
+        # Merge tags advertised by the agent.yml — namespaced under agent:*
+        # so a rogue agent can't impersonate operator-set tags used for
+        # deploy targeting. Server-side tags always win.
+        if "tags" in data:
+            host.tags = _normalize_tags(
+                _namespace_agent_tags(data.get("tags")), existing=host.tags
+            )
 
-    # Auto-tag based on intrinsic facts (OS family, mode). Runs after the
-    # agent.yml merge so derived tags appear alongside operator-set ones.
-    host.tags = merge_auto_tags(host)
+        # A previously offline host that successfully checks in is back online
+        if host.status == Host.Status.OFFLINE:
+            host.status = Host.Status.ONLINE
+            from apps.alerts.models import Alert as _Alert
+            from apps.alerts.tasks import OFFLINE_PREFIX
+            # Acknowledged counts too: someone saying "I know" does not keep the
+            # alert open after the host is back. The resolved notice is owed, not
+            # sent: a slow channel must not hold up this check-in, so the
+            # stale-host job sends it (alerts.tasks._send_owed_resolutions).
+            _Alert.objects.filter(
+                host=host,
+                rule=None,
+                state__in=[_Alert.State.FIRING, _Alert.State.ACKNOWLEDGED],
+                message__startswith=OFFLINE_PREFIX,
+            ).update(state=_Alert.State.RESOLVED, resolved_at=now(), resolve_pending=True)
 
-    host.save()
+        # Auto-tag based on intrinsic facts (OS family, mode). Runs after the
+        # agent.yml merge so derived tags appear alongside operator-set ones.
+        host.tags = merge_auto_tags(host)
+
+        host.save(update_fields=sorted(
+            {name for name, value in _stored_values(host).items() if value != stored[name]}
+            | {"status", "tags", "last_checkin", "updated_at"}))
 
     # S9: results for the device checks this host polled. Stored after the save above
     # (which may have brought the host back online), so the assignment sees it as online.

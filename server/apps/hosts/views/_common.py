@@ -125,14 +125,20 @@ def _sync_host_auto_tags(host, inv: dict) -> None:
     if arch:
         derived.append(f"arch:{arch}")
 
-    user_tags = [
-        t for t in (host.tags or [])
-        if isinstance(t, str) and not t.startswith(_AUTO_TAG_PREFIXES)
-    ]
-    new_tags = sorted({*user_tags, *derived})
-    if new_tags != (host.tags or []):
-        host.tags = new_tags
-        host.save(update_fields=["tags"])
+    with transaction.atomic():
+        # The tags as they are now, not as this request first read them: an
+        # operator may have edited them meanwhile.
+        current = (Host.objects.select_for_update(of=("self",))
+                   .filter(pk=host.pk).values_list("tags", flat=True).first())
+        if current is None:
+            return
+        user_tags = [
+            t for t in current
+            if isinstance(t, str) and not t.startswith(_AUTO_TAG_PREFIXES)
+        ]
+        host.tags = sorted({*user_tags, *derived})
+        if host.tags != current:
+            host.save(update_fields=["tags"])
 
 
 # Namespace for tags the agent advertises about itself (agent.yml).

@@ -269,14 +269,16 @@ def _maybe_apply_playbook_completion_tag(task: Task) -> None:
         return
 
     try:
-        host = task.host
-        tags = list(host.tags or [])
-        if any(str(t).strip().lower() == tag.lower() for t in tags):
-            return
-        host.tags = tags + [tag]
-        # Not update_fields=["tags"]: Host.save() syncs the tag rows the
-        # matcher actually reads, and it only runs on a full save.
-        host.save()
+        with transaction.atomic():
+            # Read and written under a lock, and only the tags: a whole-row save
+            # from an older copy would undo whatever else changed meanwhile.
+            # Host.save() keeps the tag rows in step either way.
+            host = Host.objects.select_for_update(of=("self",)).get(pk=task.host_id)
+            tags = list(host.tags or [])
+            if any(str(t).strip().lower() == tag.lower() for t in tags):
+                return
+            host.tags = tags + [tag]
+            host.save(update_fields=["tags"])
     except Exception:
         logger.exception("completion tag %r failed for host %s", tag, task.host_id)
 
