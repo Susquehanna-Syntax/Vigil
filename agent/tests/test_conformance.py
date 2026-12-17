@@ -23,8 +23,7 @@ import tests._safety_net  # noqa: F401 — the guard, even when this file is run
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from nacl.signing import SigningKey, VerifyKey
-from vigil_agent import expression
-from vigil_agent.verify import verify_task_signature
+from vigil_agent import expression, verify
 
 VECTORS = Path(__file__).resolve().parents[2] / "protocol" / "conformance"
 
@@ -87,7 +86,7 @@ class SigningVectorTests(unittest.TestCase):
 
     def _verify(self, task: dict, case: dict) -> bool:
         token = self.token if case["version"] == 2 else None
-        return verify_task_signature(task, self.key, agent_token=token)
+        return verify.verify_task_signature(task, self.key, agent_token=token)
 
     def test_public_key_is_the_seed_public_key(self):
         seed_key = SigningKey(base64.b64decode(self.vectors["seed_b64"]))
@@ -157,7 +156,7 @@ class SigningVectorTests(unittest.TestCase):
         for case in [c for c in self.vectors["cases"] if c["version"] == 2]:
             with self.subTest(case["name"]):
                 task = self._task_dict(case)
-                self.assertFalse(verify_task_signature(
+                self.assertFalse(verify.verify_task_signature(
                     task, self.key, agent_token="some-other-agent's-token"))
 
     def test_a_v1_signature_checked_by_an_agent_advertising_v2_is_refused(self):
@@ -165,9 +164,9 @@ class SigningVectorTests(unittest.TestCase):
         would let a relay strip both the dispatch time and the binding."""
         for case in [c for c in self.vectors["cases"] if c["version"] == 1]:
             with self.subTest(case["name"]):
-                self.assertTrue(verify_task_signature(
+                self.assertTrue(verify.verify_task_signature(
                     self._task_dict(case), self.key, agent_token=None))
-                self.assertFalse(verify_task_signature(
+                self.assertFalse(verify.verify_task_signature(
                     self._task_dict(case), self.key, agent_token=self.token))
 
     def test_a_v2_claim_without_a_dispatch_time_is_refused(self):
@@ -185,7 +184,7 @@ class SigningVectorTests(unittest.TestCase):
                 task = self._task_dict(case)
                 task["sig_v"] = 2
                 task["dispatched_at"] = "2026-11-16T10:00:00+00:00"
-                self.assertFalse(verify_task_signature(
+                self.assertFalse(verify.verify_task_signature(
                     task, self.key, agent_token=self.token))
 
     def test_a_task_with_no_signature_is_refused(self):
@@ -194,6 +193,75 @@ class SigningVectorTests(unittest.TestCase):
                 task = self._task_dict(case)
                 task["signature"] = ""
                 self.assertFalse(self._verify(task, case))
+
+
+class PqVectorTests(unittest.TestCase):
+    """The agent's half of the `pq` section: the same pinned key and signature the
+    server checks, verified with the agent's own derivation.
+
+    Nothing here regenerates a signature — ML-DSA in `cryptography` is hedged, so
+    a fresh one over these bytes is different and equally valid. What must agree
+    byte for byte is the key that comes out of `seed_b64`, because an install has
+    no other way to get it: the derivation *is* the protocol (docs/wire-protocol.md
+    section 4)."""
+
+    #: The agent's copy of the server's rule, so a change on one side fails here.
+    PQ_INFO = b"vigil-task-mldsa65-v1"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vectors = _load("signing.json")
+        cls.pq = cls.vectors["pq"]
+        cls.case = next(c for c in cls.vectors["cases"] if c["name"] == cls.pq["case"])
+
+    def test_the_derived_key_matches_the_vector_byte_for_byte(self):
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+        from cryptography.hazmat.primitives.hashes import SHA256
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+        seed = HKDF(algorithm=SHA256(), length=32, salt=None, info=self.PQ_INFO).derive(
+            base64.b64decode(self.vectors["seed_b64"]))
+        derived = MLDSA65PrivateKey.from_seed_bytes(seed).public_key().public_bytes_raw()
+        self.assertEqual(base64.b64encode(derived).decode(), self.pq["public_key_b64"])
+
+    def test_the_stored_signature_verifies_over_the_case_canonical_bytes(self):
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
+        pub = MLDSA65PublicKey.from_public_bytes(
+            base64.b64decode(self.pq["public_key_b64"]))
+        try:
+            pub.verify(base64.b64decode(self.pq["signature_b64"]),
+                       self.case["canonical"].encode(),
+                       context=self.pq["context"].encode())
+        except InvalidSignature as exc:
+            self.fail(f"the pinned ML-DSA signature no longer verifies: {exc}")
+
+    def test_the_context_is_the_one_the_agent_checks_tasks_with(self):
+        """The agent's `PQ_CTX_TASK` and the vector's context are the same name on
+        the wire; if they disagreed the vector would pin a signature nothing asks
+        for and every PQ task would fail in the field."""
+        self.assertEqual(verify.PQ_CTX_TASK.decode(), self.pq["context"])
+
+    def test_an_ed25519_only_task_is_refused_once_the_key_is_held(self):
+        """The downgrade rule, over the vector's own bytes: the pinned signature is
+        real and the task still fails without it."""
+        fields = {**self.case["task"], "dispatched_at": self.case["dispatched_at"]}
+        task = dict(fields, sig_v=2, signature=self.case["signature_b64"])
+        key = verify.KeyRing(self.vectors["public_key_b64"])
+        pub = _pq_public_key(self.pq["public_key_b64"])
+        self.assertTrue(verify.verify_task_signature(task, key, self.case["agent_token"]))
+        self.assertFalse(verify.verify_task_signature(task, key,
+                                                      self.case["agent_token"], pub))
+        task["sig_pq"] = self.pq["signature_b64"]
+        self.assertTrue(verify.verify_task_signature(task, key, self.case["agent_token"],
+                                                     pub))
+
+
+def _pq_public_key(pq_pub_b64: str):
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
+    return MLDSA65PublicKey.from_public_bytes(base64.b64decode(pq_pub_b64))
 
 
 if __name__ == "__main__":

@@ -32,8 +32,8 @@ from drf_spectacular.generators import SchemaGenerator
 #: build documents its views (business_typed).
 TYPED: set[str] = {
     "accounts", "agent_dist", "agentprofiles", "aisuggest", "alerts",
-    "automations", "catalog", "dashboards", "hosts", "instance", "jackil",
-    "licensing", "metrics", "playbooks", "policies", "relays", "remote",
+    "automations", "catalog", "dashboards", "escrow", "filetransfer", "hosts", "instance", "jackil",
+    "licensing", "logs", "metrics", "playbooks", "policies", "relays", "remote",
     "reports", "reprovision", "software", "stacks", "statuspage", "tasks",
     "vigil", "vulns",
     # The Business apps (private Vigil_Business repository), checked whenever

@@ -61,6 +61,16 @@ machine that could not look is worse than being told nothing — and logs the
 reason once per start rather than a traceback every cycle. Ordinary metrics are
 unaffected.
 
+**Security posture degrades section by section without elevation.** The hourly
+posture probe reports antivirus state, disk encryption and local
+administrators as three independent sections. `Get-BitLockerVolume` requires
+elevation, and reading the local Administrators group membership can fail the
+same way on hardened hosts; a monitor-mode Windows host may therefore show
+Defender state while its encryption or admin section reads "not reported".
+A managed or full_control host runs as `LocalSystem` and answers all three.
+No posture probe reads a recovery key at any privilege level: the BitLocker
+query selects only `MountPoint`, `EncryptionMethod` and `ProtectionStatus`.
+
 **Reprovision cannot stage.** `ProtectSystem=strict` makes `/boot` read-only
 *even for root*, so a rebuild fails at the staging step:
 
@@ -95,6 +105,37 @@ through the `docker` group, which is root by another name.
 
 Every container action is a signed task like any other; no UI path hands
 anyone the socket.
+
+## Log shipping (2027.1 logs.2)
+
+The agent can read this host's logs and ship the lines the dashboard's rules
+select, so they land in Vigil's unified log screen. It is a read path only: the
+agent opens logs, never edits or removes them, and a background thread does the
+shipping, so a slow or unreachable server never delays a check-in. While it is
+away nothing is read: the lines wait in the logs themselves.
+
+What it may read:
+
+- **journald** through `journalctl`, as root in managed/full_control. Monitor
+  mode runs unprivileged and sees only what its own journal access already
+  allows.
+- **files under `/var/log`** that a rule names, or the system's own (`syslog`,
+  `messages`, `auth.log` and the like) when a rule asks for all of this source.
+  A symlink anywhere below `/var/log` is refused, and the file is checked again
+  once it is open, so a link planted there cannot turn log shipping into a read
+  of `/etc/shadow`. Rotated and compressed copies are not read.
+- **the Windows Event Log**: the Application and System channels. The **Security**
+  channel is held to a higher bar and is read only when this host's `agent.yml`
+  says `allow_security_log: true` — never inferred, and never widened by
+  anything the server sends.
+- **container logs** through `docker logs` — a single non-streaming read, never
+  `--follow` — so through the same engine-socket rules as Containers above.
+
+Which lines ship, at what severity, and how many a minute are the server's rules
+to decide; the agent applies those filters and the per-minute cap before a single
+line leaves the host. The whole path sits behind the `log_ship` kill switch in
+`agent.yml` (on by default): set it `false` and the agent stops advertising the
+feature and reads nothing at all.
 
 ## Switching modes
 
@@ -168,20 +209,28 @@ depends on the host's mode, in the same way everything else does:
   up; a refusal names the hash it wanted.
 - `monitor` never runs scripts, same as never running anything else.
 
-**Any edit changes the hash, and the new hash must be approved on each
-managed host before the edited script runs there.** This is deliberate, not a
-friction: the approval is per-contents, so approving a script is a decision
-about *that* script, and editing it is a new decision. Approving once does not
-buy you "allow this task's script forever."
+The hash covers the `shell:` as well as the body: the same text run by two
+shells can take two different paths, so an approval binds both. A body-only
+hash (the form approved before 2027.1, and the only form 2026.x agents check)
+still runs on a 2027.1 agent under any shell, but the agent logs a deprecation
+warning naming the shell-bound hash to approve instead. A future release will
+refuse body-only hashes. The task editor shows both hashes while mixed agent
+versions are in service.
+
+**Any edit to the script or its `shell:` changes the hash**, and the new hash
+must be approved on each managed host before the edited script runs there. This
+is deliberate, not a friction: the approval is per-contents, so approving a
+script is a decision about *that* script, and editing it is a new decision.
+Approving once does not buy you "allow this task's script forever."
 
 To approve one:
 
 ```bash
-# copy the hash shown in the task editor
+# copy the "Agents 2027.1+" hash shown in the task editor (it is shell-bound)
 sudo vigil-agent allow-script --hash sha256:<hex>
 
-# or let it hash the file for you
-sudo vigil-agent allow-script path/to/script.sh
+# or let it hash the file for you, naming the shell the task runs it with
+sudo vigil-agent allow-script --shell bash path/to/script.sh
 ```
 
 either of which writes to `agent.yml`:
@@ -191,13 +240,15 @@ allowed_script_hashes:
   - sha256:<64 hex>
 ```
 
-To compute the hash by hand, `sha256sum script.sh` (Linux/macOS) or
-`(Get-FileHash -Algorithm SHA256 .\script.ps1).Hash.ToLower()` (Windows), then
-prefix with `sha256:`. The file must use LF line endings and end with exactly
-one newline — that is how Vigil normalises the body before hashing, and it is
-the most common cause of "the hash I computed is not the one the agent
-wanted". `vigil-agent allow-script` does this for you; that is why it is the
-recommended path.
+To compute the hash by hand, prefix the normalised body with `shell:<shell>`
+and a newline, then hash that: `printf 'shell:bash\n' | cat - script.sh |
+sha256sum` (Linux/macOS), or `(Get-FileHash -Algorithm SHA256 .\script.ps1).Hash.ToLower()`
+(Windows) for the body alone. Prefix the result with `sha256:`. The file must
+use LF line endings and end with exactly one newline — that is how Vigil
+normalises the body before hashing, and it is the most common cause of "the
+hash I computed is not the one the agent wanted". `vigil-agent allow-script`
+does this for you; that is why it is the recommended path. Without `--shell` it
+approves the deprecated body-only hash.
 
 There is no setting that says "allow inline scripts". An inline script *is*
 `run_command` with the command text coming from the server instead of a file;
@@ -216,8 +267,10 @@ allow_reprovision: true
 mode: managed          # or full_control — never monitor
 ```
 
-Both are required. `reprovision_preflight` is read-only and is a normal
-allowlist entry.
+Both are required, and `allow_reprovision` must be an unquoted `true`. A quoted
+`"true"` is a string rather than a boolean, so the agent leaves reprovisioning
+off and logs a warning.
+`reprovision_preflight` is read-only and is a normal allowlist entry.
 
 ## Code signing on Windows
 

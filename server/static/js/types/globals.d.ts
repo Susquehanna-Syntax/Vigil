@@ -197,11 +197,21 @@ declare function loadJackilKeys(): Promise<void>;
  *  keys and webhooks; called behind a typeof guard). */
 declare function loadApiPane(): Promise<void>;
 
+/** Defined in server/static/js/vigil-branding.js: the shared feature gate —
+ *  true when VIGIL_CONFIG.features (the server's enabled_features()) names
+ *  the feature; false when the config is missing (issue #79). */
+declare function vigilHasFeature(name: string): boolean;
+
+/** Defined in server/static/js/vigil-branding.js: true when this install
+ *  mounts the Business route group (VIGIL_CONFIG.businessRoutes). Reads gate
+ *  on this, writes on vigilHasFeature (issue #79). */
+declare function vigilHasRoute(name: string): boolean;
+
 /** Set by the inline config script in templates/base.html. `__pendingCommunityYaml`
  *  is the YAML vigil-tasks.js hands to the community-submit dialog, so its Copy
  *  button can copy what the GitHub link opened. */
 interface Window {
-  VIGIL_CONFIG: { timezone: string, timeFormat: string, username: string };
+  VIGIL_CONFIG: { timezone: string, timeFormat: string, username: string, edition: string, features: string[], businessRoutes: string[] };
   __pendingCommunityYaml?: string;
   /** The host to preselect when the deploy modal opens. vigil-deploy.js
    *  publishes it from openDeployForHost and clears it in renderDpHostList;

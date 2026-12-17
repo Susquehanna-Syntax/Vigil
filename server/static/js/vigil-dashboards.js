@@ -22,6 +22,25 @@ const DASH = {
   pollTimer: null,
 };
 
+//: The card title for a stat tile its operator never named, from the number it
+//: counts. Four of them sit on every new dashboard and all four were titled
+//: "Stat tile" (issue #80). These are the tile body's own captions — see
+//: STAT_LABELS in apps/dashboards/widgets.py, the server-side copy that puts
+//: stat_label on the wire for a widget already saved. This is the fallback for
+//: one just added, which has never been through the server.
+const _STAT_TITLE = {
+  hosts: t('Total hosts'), online: t('Online'), offline: t('Offline'),
+  alerts_firing: t('Alerts firing'), pending: t('Pending approval'),
+};
+
+//: The stat setting's value as the server would clean it: a blank or unknown
+//: choice falls back to "hosts", so a tile is never left with no title at all.
+function _statTileTitle(kind, settings) {
+  if (kind !== 'stat_tile') return '';
+  const stat = String((settings || {}).stat || 'hosts');
+  return _STAT_TITLE[stat] || _STAT_TITLE.hosts;
+}
+
 /* ── Data ──────────────────────────────────────────────────────────────── */
 
 async function _dashLoadAll() {
@@ -70,15 +89,27 @@ function _dashToolbar() {
 // a second element with that class nested one inside the other, and only the
 // outer one is stretched to the cell — so every widget collapsed to the height
 // of its content and left dead space below it.
-function _widgetShell(widget) {
+
+//: The card title a widget is drawn with. An operator-set title wins over the
+//: widget's own name: a dashboard may hold three metric charts, and "Metric
+//: chart" three times names none of them. A stat tile with no title is named by
+//: the number it counts — four starter tiles all saying "Stat tile" name nothing
+//: either (issue #80). The title comes from the settings being drawn, so a tile
+//: whose metric was just changed is renamed at once; stat_label (the server's
+//: copy, from the settings as last saved) is only a fallback.
+function _widgetTitle(widget, settings) {
+  const chosen = settings || widget.settings || {};
   const spec = (DASH.catalog.widgets || {})[widget.kind] || {};
-  // An operator-set title wins over the widget's own name: a dashboard may hold
-  // three metric charts, and "Metric chart" three times names none of them.
-  const title = ((widget.settings || {}).title || '').trim() || spec.label || widget.kind;
+  return ((chosen.title || '').trim()
+    || _statTileTitle(widget.kind, chosen) || String(widget.stat_label || '')
+    || spec.label || widget.kind);
+}
+
+function _widgetShell(widget) {
   return `
     <div class="dash-widget" data-kind="${escAttr(widget.kind)}">
       <div class="dash-widget-head">
-        <span class="dash-widget-title">${escHtml(title)}</span>
+        <span class="dash-widget-title">${escHtml(_widgetTitle(widget))}</span>
         <span class="dash-widget-actions">
           <button class="btn btn-lav btn-xs dash-w-settings" data-id="${escAttr(widget.id)}"
                   title="${escAttr(t('Widget settings'))}">${escHtml(t('Settings'))}</button>

@@ -65,8 +65,70 @@ mode: managed
 # The read-only readiness probe (reprovision_preflight) is unaffected by
 # this flag — allowlist it if you want to check rebuild-readiness without
 # arming anything.
+#
+# Must be an unquoted true/false. A quoted "false" is a string, not a boolean:
+# the agent reads that as off and logs a warning.
 
 allow_reprovision: false
+
+
+# ── Lost-device lock and wipe (2027.1) ───────────────────────────────────────
+#
+# allow_device_lock lets Vigil put this machine in lost mode: local accounts
+# are disabled (except the managed local admin), the login screen shows the
+# operator's message, and the machine reboots. device_unlock reverses exactly
+# what the lock recorded. allow_device_wipe (Windows only) lets Vigil factory-
+# reset the machine through the MDM_RemoteWipe class.
+#
+# Neither is implied by full_control or grantable through the allowlist. Only
+# an unquoted true turns them on.
+
+allow_device_lock: false
+allow_device_wipe: false
+
+
+# ── Recovery-key escrow (2027.1) ─────────────────────────────────────────────
+#
+# Let Vigil read this machine's disk-encryption recovery keys — BitLocker
+# recovery passwords on Windows, a freshly issued FileVault key on macOS — and
+# send them to the server for storage.
+#
+# Like reprovisioning, this is NOT implied by full_control and cannot be
+# granted through the allowlist below: whoever holds the key holds the data,
+# wherever the copy travels, so the decision stays on the machine that has the
+# disk. A compromised server cannot turn a fleet's recovery keys into a backup
+# it controls.
+#
+# What each platform does when a task asks:
+#   Windows  reads the recovery passwords BitLocker already has; adds one to a
+#            protected OS volume only when the task explicitly orders it.
+#   macOS    cannot read an existing FileVault key back, so asking issues a NEW
+#            one and retires whatever the server held before. Rotate deliberately.
+#   Linux    reports which devices hold a LUKS header, and no key: a passphrase
+#            is never recoverable from a volume, only replaced by someone who
+#            already has the old one.
+#
+# The server seals a key before storing it and reveals it only to an operator
+# who passes 2FA. Nothing here writes a key to this host's log.
+
+allow_recovery_escrow: false
+
+
+# ── File actions and user-writable directories ───────────────────────────────
+#
+# write_file, create_directory, delete_path, copy_file, move_file and
+# set_permissions run as root. They refuse a path that goes through a symbolic
+# link (except one root made, such as /etc on macOS), and a path inside a directory someone other than root can write — a
+# home directory, /tmp, a group-writable share — because whoever can write that
+# directory decides where such a path ends up.
+#
+# Set true on a host whose tasks really do manage files in those places. This
+# relaxes the directory check only; symlinked paths stay refused. It is read
+# from this file alone: nothing the dashboard or the server sends can turn it
+# on, and leaving it false costs nothing on a host that keeps its files under
+# root-owned paths.
+
+# file_actions_allow_user_dirs: false
 
 
 # ── Live sessions (2026.15) ──────────────────────────────────────────────────
@@ -95,6 +157,25 @@ poller: false
 # The local RDP port. Only 127.0.0.1 is ever dialled — this host's own Remote
 # Desktop, never another machine's.
 remote_desktop_port: 3389
+
+
+# ── Log shipping (2027.1 logs.2) ──────────────────────────────────────────────
+#
+# The agent reads this host's logs and ships the lines the dashboard's log rules
+# select (journald, files under /var/log, the Windows Event Log, `docker logs`)
+# so they can be searched and analysed in Vigil. Which lines, and how many a
+# minute, are decided by those server rules; this section only arms the reading
+# here. It is read-only — the agent never edits or deletes a log.
+#
+# log_ship is the local kill switch, on by default. Set it false and the agent
+# stops advertising the feature and reads nothing at all.
+log_ship: true
+
+# Reading the Windows Security event log is held to a higher bar than the
+# application and system channels, so it stays closed until you arm it here and
+# is never inferred from anything the server asks for. Only a real `true` opens
+# it; a quoted "true" or any other value is treated as off.
+allow_security_log: false
 
 
 # ── Allowlist (managed mode only) ────────────────────────────────────────────

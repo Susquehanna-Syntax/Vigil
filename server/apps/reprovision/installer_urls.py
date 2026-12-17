@@ -11,7 +11,7 @@ from . import installer_views
 urlpatterns = [
     re_path(r"^answer/(?P<token>[\w\-]+)/?(?P<filename>[\w\-.]*)$",
             installer_views.answer_file, name="reprovision-answer"),
-    re_path(r"^tree/(?P<image_id>[0-9a-fA-F\-]+)/(?P<path>.*)$",
+    re_path(r"^tree/(?P<token>[\w\-]+)/(?P<path>.*)$",
             installer_views.install_tree, name="reprovision-tree"),
 ]
 

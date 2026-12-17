@@ -262,6 +262,8 @@ export function load(...files) {
   let active = null;
   const ctx = {
     console,
+    // vigil-modal.js watches the page for dialogs opening; nothing here opens one.
+    MutationObserver: class { observe() {} disconnect() {} },
     setTimeout, clearTimeout, setInterval, clearInterval,
     URL, URLSearchParams, TextEncoder, TextDecoder, Intl,
     KeyboardEvent: StubKeyboardEvent,

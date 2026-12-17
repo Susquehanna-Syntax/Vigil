@@ -29,6 +29,10 @@ FIELDS = (
 NEVER_ALLOWLISTABLE = frozenset({
     "run_command", "reprovision_stage", "reprovision_commit",
     "reprovision_cleanup",
+    # Host-operator consent only (agent.yml allow_recovery_escrow) — a
+    # profile that could allowlist this would read BitLocker keys off a
+    # fleet the host owner never agreed to hand them to.
+    "recovery_keys_collect",
 })
 
 _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")

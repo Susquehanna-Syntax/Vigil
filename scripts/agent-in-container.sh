@@ -14,7 +14,13 @@ work="${AGENT_E2E_WORK:?set AGENT_E2E_WORK to the --workdir given to agent-e2e.p
 exec docker run --rm --network host -v "$repo/agent:/agent:ro" -v "$work:$work" -w /agent "$image" sh -c '
   set -e
   if command -v apt-get >/dev/null; then
-    apt-get update -qq && apt-get install -y -qq python3 python3-venv >/dev/null
+    # The mirrors are sometimes mid-sync: the index names a file that is not
+    # there yet, or no longer. A fresh index a little later gets past it.
+    for try in 1 2 3 4; do
+      apt-get update -qq && apt-get install -y -qq python3 python3-venv >/dev/null && break
+      [ "$try" = 4 ] && exit 1
+      sleep 20
+    done
   elif command -v dnf >/dev/null; then
     dnf install -y -q python3.12 python3.12-pip >/dev/null && ln -sf /usr/bin/python3.12 /usr/local/bin/python3
   fi

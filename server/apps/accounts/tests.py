@@ -6,6 +6,7 @@ from django.utils.timezone import now
 from rest_framework.test import APIClient
 
 from apps.accounts.models import LoginAttempt, UserProfile
+from apps.accounts.permissions import OWNER
 from apps.accounts.totp import (
     consume_totp,
     generate_secret,
@@ -13,6 +14,10 @@ from apps.accounts.totp import (
     verify_totp,
 )
 from apps.accounts.views import MAX_FAILURES_PER_USERNAME
+from apps.alerts.models import NotificationChannel
+from apps.hosts.models import Host
+from apps.instance.models import SetupChecklist
+from vigil.testsupport import requires_business
 
 
 class TotpSecretEncryptionTests(TestCase):
@@ -367,6 +372,82 @@ class UserDeleteTests(TestCase):
         self.assertEqual(self.client.delete(self._url(self.viewer)).status_code, 400)
 
 
+class LastSuperuserDeleteTests(TestCase):
+    """DELETE /api/v1/accounts/users/<id>/ against a superuser. `role_of`
+    answers OWNER for one, so the last-administrator guard alone never fired and
+    an admin could delete the install's only superuser (docs/rbac.md §1.2 says
+    the last superuser cannot be deleted)."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = get_user_model().objects.create_user(
+            "admin", password="pw", is_staff=True
+        )
+        self.root = get_user_model().objects.create_user(
+            "root", password="pw", is_superuser=True
+        )
+
+    def _url(self, user):
+        return f"/api/v1/accounts/users/{user.pk}/"
+
+    def test_admin_cannot_delete_a_superuser(self):
+        self.client.force_authenticate(self.admin)
+        resp = self.client.delete(self._url(self.root))
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(get_user_model().objects.filter(pk=self.root.pk).exists())
+
+    def test_admin_cannot_delete_the_last_superuser_even_with_two_admins(self):
+        # Two administrators, one superuser: the count of admins is no reason to
+        # let a superuser go. This is the issue's repro — it used to answer 204
+        # and leave the install with no superuser at all.
+        get_user_model().objects.create_user("admin2", password="pw", is_staff=True)
+        self.client.force_authenticate(self.admin)
+        resp = self.client.delete(self._url(self.root))
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(
+            get_user_model().objects.filter(is_superuser=True).count(), 1)
+
+    def test_last_superuser_stays_when_only_an_admin_asks(self):
+        # Two superusers: deleting one is allowed…
+        second = get_user_model().objects.create_user(
+            "root2", password="pw", is_superuser=True
+        )
+        self.client.force_authenticate(second)
+        self.assertEqual(self.client.delete(self._url(self.root)).status_code, 204)
+        # …so the survivor is now the last one, and an admin's second delete
+        # attempt answers 403: nobody above them is left to do it.
+        self.client.force_authenticate(self.admin)
+        resp = self.client.delete(self._url(second))
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(get_user_model().objects.filter(pk=second.pk).exists())
+
+    def test_superuser_deleting_one_of_two_superusers_leaves_one(self):
+        second = get_user_model().objects.create_user(
+            "root2", password="pw", is_superuser=True
+        )
+        self.client.force_authenticate(second)
+        # `root` stays a superuser, so there is still someone to log in as.
+        self.assertEqual(self.client.delete(self._url(self.root)).status_code, 204)
+        self.assertTrue(get_user_model().objects.filter(pk=second.pk).exists())
+
+    def test_superuser_deletes_a_non_superuser(self):
+        viewer = get_user_model().objects.create_user("viewer", password="pw")
+        self.client.force_authenticate(self.root)
+        self.assertEqual(self.client.delete(self._url(viewer)).status_code, 204)
+        self.assertFalse(get_user_model().objects.filter(pk=viewer.pk).exists())
+
+    def test_last_admin_check_counts_superusers(self):
+        # The superuser is an administrator too, so removing the staff admin
+        # cannot leave the install without one — and with a second superuser to
+        # do the deleting, there is no "last administrator" at all.
+        second = get_user_model().objects.create_user(
+            "root2", password="pw", is_superuser=True
+        )
+        self.client.force_authenticate(second)
+        self.assertEqual(self.client.delete(self._url(self.admin)).status_code, 204)
+        self.assertEqual(role_of(self.root), OWNER)
+
+
 def _profile(user) -> UserProfile:
     """The user's profile row, created on first ask — as the views' own
     ``_get_or_create_profile`` does. No signal creates it."""
@@ -555,3 +636,79 @@ class ContentSecurityPolicyTests(TestCase):
         self.assertIn("camera=()", policy)
         self.assertIn("publickey-credentials-get=(self)", policy)
         self.assertEqual(resp["Cross-Origin-Resource-Policy"], "same-origin")
+
+
+class DashboardFirstRunCardTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_user("setup-admin", password="pw")
+        UserProfile.objects.create(user=self.admin, role=Role.ADMIN)
+        self.client.force_login(self.admin)
+
+    def card_shown(self):
+        """The page is huge, so return the fact rather than the body."""
+        return 'id="first-run-card"' in self.client.get("/").content.decode()
+
+    @override_settings(VIGIL_PUBLIC_URL="")
+    def test_card_present_for_admin_with_an_open_step(self):
+        self.assertTrue(self.card_shown())
+        self.assertIn("Set the public URL", self.client.get("/").content.decode())
+
+    @override_settings(VIGIL_PUBLIC_URL="")
+    def test_card_absent_when_dismissed(self):
+        checklist = SetupChecklist.load()
+        checklist.dismissed_at = now()
+        checklist.save()
+
+        self.assertFalse(self.card_shown())
+
+    @override_settings(VIGIL_PUBLIC_URL="https://monitor.example.test")
+    def test_card_absent_when_all_steps_done(self):
+        Host.objects.create(
+            hostname="first-web",
+            agent_token="dashboard-first-run-online-token",
+            status=Host.Status.ONLINE,
+        )
+        NotificationChannel.objects.create(
+            name="ops webhook",
+            kind="webhook",
+            config={"url": "https://hooks.example.test/vigil"},
+        )
+        checklist = SetupChecklist.load()
+        checklist.reviewed_default_rules_at = now()
+        checklist.save()
+
+        self.assertFalse(self.card_shown())
+
+    @override_settings(VIGIL_PUBLIC_URL="")
+    def test_card_absent_for_a_non_admin(self):
+        viewer = get_user_model().objects.create_user("setup-viewer", password="pw")
+        UserProfile.objects.create(user=viewer, role=Role.VIEWER)
+        Host.objects.create(
+            hostname="elsewhere",
+            agent_token="dashboard-first-run-viewer-token",
+            status=Host.Status.ONLINE,
+        )
+
+        self.client.force_login(viewer)
+        self.assertFalse(self.card_shown())
+
+    @requires_business
+    @override_settings(VIGIL_PUBLIC_URL="")
+    def test_card_absent_for_an_admin_of_one_site(self):
+        from apps_business.sites.models import HostSiteAssignment, Site, UserSiteRole
+
+        west = Site.objects.create(name="West", slug="west")
+        HostSiteAssignment.objects.create(
+            host=Host.objects.create(
+                hostname="west-1",
+                agent_token="dashboard-first-run-west-token",
+                status=Host.Status.ONLINE,
+            ),
+            site=west,
+        )
+        site_admin = get_user_model().objects.create_user("west-admin", password="pw")
+        UserProfile.objects.create(user=site_admin, role=Role.VIEWER)
+        UserSiteRole.objects.create(user=site_admin, site=west, role=Role.ADMIN)
+
+        self.client.force_login(site_admin)
+        self.assertFalse(self.card_shown())

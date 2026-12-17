@@ -37,6 +37,18 @@ CAPABILITIES = {
     # verb here: uploading an ISO chooses what runs as root on every rebuilt
     # machine, so it stays admin-only, like agent_dist.upload_agent.
     "reprovision": frozenset({"view", "rebuild"}),
+    # CIS benchmark exceptions (2027.1). The Policies module owns them because
+    # an exception is a policy statement — "this rule does not apply here" —
+    # and not a finding anyone may dismiss. Delegable so a compliance lead can
+    # grant exceptions for their own site without being made an install admin.
+    "policies": frozenset({"view", "edit"}),
+    # Log entries are read by whoever watches the machines, but ship rules
+    # steer what every agent sends and retention how long the store lives —
+    # both volume and disclosure decisions, so management stays admin.
+    "logs": frozenset({"view", "manage"}),
+    # Wizards fill in the other editors: manage writes the wizard, run answers
+    # one, and never more than the target editor would let that user make.
+    "wizards": frozenset({"view", "manage", "run"}),
 }
 
 #: What an OPERATOR could do before per-site capabilities existed: deploy and
@@ -51,6 +63,16 @@ LEGACY_OPERATOR = frozenset({
     ("automations", "view"), ("automations", "toggle"),
     ("alerts", "view"), ("alerts", "ack"), ("alerts", "silence"),
     ("statuspages", "view"),
+    # Deliberately no ("policies", …): before the matrix existed, an operator
+    # could not edit a policy at all (those endpoints are IsAdmin), so granting
+    # benchmark exceptions to every existing operator would be a widening.
+    # Same reasoning as ("reprovision", …) above.
+    # Reading logs is watching; deciding what ships and how long it lives
+    # (logs:manage) is not, so it is not inherited here.
+    ("logs", "view"),
+    # Running one still asks the target editor's own permission, so for an
+    # operator this means task wizards.
+    ("wizards", "view"), ("wizards", "run"),
     # Deliberately no ("reprovision", …): rebuild is destructive and must be
     # granted explicitly per site, never inherited by operators who predate
     # the feature. Same reasoning for ("hosts", "update_agent") and
@@ -193,6 +215,9 @@ SETTINGS_ACCESS = {
     "display": "greyed",
     "retention": "greyed",
     "relays": "greyed",
+    # RustDesk relay settings: the group holds a SECRET, so a site admin may
+    # not even read it — the same rule that hides SMTP and scanner keys.
+    "remote": "hidden",
     "distribution": "greyed",
     "images": "greyed",
     "license": "greyed",
@@ -219,6 +244,26 @@ def settings_access(user, page) -> str:
     if role_of(user) not in (Role.ADMIN, OWNER) or scoping.is_instance_admin(user):
         return "full"
     return SETTINGS_ACCESS[page]
+
+
+#: What an account below administrator can use on each settings page: its own
+#: profile and second factor, and the Branding and License cards every signed-in
+#: account may read. Every other page's endpoints refuse it (IsAdmin).
+_BELOW_ADMIN_ACCESS = {"account": "full", "branding": "greyed", "license": "greyed"}
+
+
+def settings_visibility(user, page) -> str:
+    """What the settings UI is told about *page* for *user*.
+
+    settings_access stays the enforcement answer and says "full" to everyone
+    who is not a site admin, leaving the endpoints' own role checks to refuse
+    them. That is the wrong thing to show a viewer or an operator, so below
+    administrator this answers what those endpoints actually allow."""
+    if role_of(user) in (Role.ADMIN, OWNER):
+        return settings_access(user, page)
+    if page not in SETTINGS_ACCESS:
+        raise KeyError(f"unknown settings page {page!r}")
+    return _BELOW_ADMIN_ACCESS.get(page, "hidden")
 
 
 def SettingsPage(page):

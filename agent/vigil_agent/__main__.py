@@ -9,6 +9,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import threading
@@ -23,6 +24,7 @@ from . import (
     failover,
     netmap,
     outbox,
+    procenv,
     sessions,
     software,
     update_guard,
@@ -31,7 +33,9 @@ from . import (
 )
 from .config import load_config
 from .executor import execute_action
-from .nonce_store import NonceStore
+from .logship import Shipper
+from .logship.state import CursorStore
+from .nonce_store import MAX_FUTURE_SECONDS, NonceStore
 from .poller import Poller
 from .runtime import TaskRuntime
 from .verify import KeyMismatchError
@@ -58,108 +62,191 @@ def request_shutdown() -> None:
     _shutdown = True
 
 
-def _process_tasks(tasks: list[dict], config, nonce_store: NonceStore, verify_key) -> None:
-    """Process tasks received from the server."""
+#: A check-in task the agent cannot read is refused rather than failed: `failed`
+#: counts against a rollout's failure budget and reads to an operator as work that
+#: went wrong, and this task was never run. The server marks tasks DISPATCHED as
+#: it sends them, so one left unread in a reply would sit unseen until the expiry
+#: sweep — which is why the entries after it must not be skipped with it.
+MALFORMED_TASK = "Task is malformed: %s"
+
+
+def _task_id(entry) -> str | None:
+    """The id to log or report an entry by, whether or not it is a task."""
+    return entry.get("id") if isinstance(entry, dict) else None
+
+
+def _field_problem(task: dict, field: str) -> str | None:
+    """Why ``task[field]`` cannot be used as text, or None when it can."""
+    value = task.get(field)
+    if value is None:
+        return f"no {field}"
+    if not isinstance(value, str) or not value:
+        return f"{field} is not text"
+    return None
+
+
+def _malformed_reason(task) -> str | None:
+    """Why this check-in entry cannot even be reported against, or None. `id` is
+    what a result is keyed by; the nonce is checked later, after the mode and
+    key gates, so those still give their own clearer refusal."""
+    if not isinstance(task, dict):
+        return "the entry is not a task object"
+    return _field_problem(task, "id")
+
+
+def _reject_unreadable(config, task, reason: str) -> None:
+    """Tell the server that a check-in task will not run. The result endpoint keys
+    by task id, so an entry without one has nothing to settle — only the expiry
+    sweep will close that row."""
+    task_id = _task_id(task)
+    if not isinstance(task_id, str) or not task_id:
+        logger.warning("Nothing to report a malformed task against: %s", reason)
+        return
+    _report_rejected(config, {"id": task_id}, MALFORMED_TASK % reason)
+
+
+def _process_tasks(tasks, config, nonce_store: NonceStore, verify_key,
+                   pq_key=None) -> None:
+    """Process tasks received from the server.
+
+    Each entry stands on its own, reported against whatever it carries; one the
+    agent cannot read must not cost the entries after it their only chance to
+    run."""
+    for task in tasks:
+        reason = _malformed_reason(task)
+        if reason is not None:
+            logger.warning("Check-in task %s is malformed: %s", _task_id(task), reason)
+            _reject_unreadable(config, task, reason)
+            continue
+        try:
+            _process_task(task, config, nonce_store, verify_key, pq_key)
+        except Exception as exc:
+            # Nothing the entry holds should get this far — params of a shape an
+            # action cannot take, say. It ends this entry, not the batch.
+            logger.exception("Could not process task %s", _task_id(task))
+            _reject_unreadable(config, task, str(exc))
+
+
+def _process_task(task: dict, config, nonce_store: NonceStore, verify_key,
+                  pq_key=None) -> None:
+    """Process one readable task: its id is there to report against, and its
+    nonce is there for the replay check."""
     if config.mode == "monitor":
         # Reject explicitly rather than silently dropping — otherwise tasks sit
         # in DISPATCHED forever on the server and the operator has no idea why.
-        for task in tasks:
-            logger.info(
-                "Monitor mode — rejecting task %s (%s)",
-                task.get("id"), task.get("action"),
-            )
-            _report_rejected(
-                config, task,
-                "Agent is in monitor mode — task execution disabled in agent config",
-            )
+        logger.info(
+            "Monitor mode — rejecting task %s (%s)",
+            task.get("id"), task.get("action"),
+        )
+        _report_rejected(
+            config, task,
+            "Agent is in monitor mode — task execution disabled in agent config",
+        )
         return
 
     if _privilege_mismatch(config):
         # Better one clear rejection now than the task dying on Errno 30
         # halfway through a write (QA-08).
-        for task in tasks:
-            _report_rejected(config, task, PRIVILEGE_MISMATCH.format(mode=config.mode))
+        _report_rejected(config, task, PRIVILEGE_MISMATCH.format(mode=config.mode))
         return
 
     if verify_key is None:
-        if tasks:
-            logger.warning(
-                "No pinned public key — cannot verify task signatures. "
-                "Rejecting %d task(s).",
-                len(tasks),
-            )
-            for task in tasks:
-                _report_rejected(config, task, "No public key available for signature verification")
+        logger.warning(
+            "No pinned public key — cannot verify task signature. Rejecting task %s",
+            task.get("id"),
+        )
+        _report_rejected(config, task, "No public key available for signature verification")
         return
 
-    for task in tasks:
-        task_id = task.get("id", "unknown")
-        action = task.get("action", "")
-        nonce = task.get("nonce", "")
+    # The nonce is what the replay check needs, and it cannot be left to the
+    # signature check, which fills in a missing one and accepts a null.
+    problem = _field_problem(task, "nonce")
+    if problem is not None:
+        logger.warning("Check-in task %s is malformed: %s", task["id"], problem)
+        _reject_unreadable(config, task, problem)
+        return
 
-        # Replay protection
-        if nonce_store.seen(nonce):
-            logger.warning("Task %s has replayed nonce — rejecting", task_id)
-            _report_rejected(config, task, "Replayed nonce")
-            continue
+    task_id = task["id"]
+    action = task.get("action", "")
+    nonce = task["nonce"]
+    # An action with no inputs arrives with params null (`Task.params` is a
+    # nullable JSONField), and runs with none.
+    params = task.get("params") or {}
 
-        # Signature first (SEC-4): the dispatch time the TTL is measured from is
-        # inside the v2 signature, so it is only worth reading once verified.
-        if not verify.verify_task_signature(task, verify_key, config.agent_token):
-            logger.warning("Task %s failed signature verification — rejecting", task_id)
-            _report_rejected(config, task, "Invalid signature")
-            continue
+    # Replay protection comes first: the nonce is inside the signed payload, so a
+    # task whose nonce has never been seen must not run on that signature alone.
+    if nonce_store.seen(nonce):
+        logger.warning("Task %s has replayed nonce — rejecting", task_id)
+        _report_rejected(config, task, "Replayed nonce")
+        return
 
-        # TTL — bounded against when the SERVER dispatched the task, not when it
-        # was created: a task can wait days for a schedule window. The time is
-        # signed, so it cannot be restarted by whoever relays the task, and a
-        # missing or unreadable one is refused rather than skipped.
-        ttl = task.get("ttl_seconds", 300)
-        try:
-            ref = datetime.fromisoformat(task["dispatched_at"])
-            if ref.tzinfo is None:
-                ref = ref.replace(tzinfo=timezone.utc)
-        except (KeyError, ValueError, TypeError):
-            logger.warning("Task %s has no valid dispatch time — rejecting", task_id)
-            _report_rejected(config, task, "Task has no valid dispatch time")
-            nonce_store.record(nonce, ttl)
-            continue
-        if datetime.now(timezone.utc) > ref + timedelta(seconds=ttl):
-            logger.warning("Task %s has expired (TTL %ds) — rejecting", task_id, ttl)
-            _report_rejected(config, task, f"Task expired (TTL {ttl}s)")
-            nonce_store.record(nonce, ttl)
-            continue
+    # Signature (SEC-4): the dispatch time the TTL is measured from is inside the
+    # v2 signature, so it is only worth reading once verified.
+    if not verify.verify_task_signature(task, verify_key, config.agent_token, pq_key):
+        logger.warning("Task %s failed signature verification — rejecting", task_id)
+        _report_rejected(config, task, "Invalid signature")
+        return
 
-        # Execution — the agent validates each action against its own local
-        # config.  The server sends the script; we decide what's allowed.
+    # TTL — bounded against when the SERVER dispatched the task, not when it was
+    # created: a task can wait days for a schedule window. The time is signed, so
+    # it cannot be restarted by whoever relays the task, and a missing or
+    # unreadable one is refused rather than skipped.
+    ttl = task.get("ttl_seconds", 300)
+    try:
+        ref = datetime.fromisoformat(task["dispatched_at"])
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+    except (KeyError, ValueError, TypeError):
+        logger.warning("Task %s has no valid dispatch time — rejecting", task_id)
+        _report_rejected(config, task, "Task has no valid dispatch time")
         nonce_store.record(nonce, ttl)
-        params = task.get("params", {})
+        return
+    sent = ref.timestamp()
 
-        if isinstance(params.get("steps"), list):
-            # ── Multi-step script ───────────────────────────────────────
-            # The full script was sent as a single signed payload.  The
-            # TaskRuntime calls execute_action() per step, which checks
-            # the local allowlist each time.  Same safety net as the
-            # single-action path below — an unexpected exception must
-            # report `failed` rather than leave the task DISPATCHED on
-            # the server forever.
-            try:
-                _execute_script_task(task_id, params, config, task)
-            except Exception as exc:
-                logger.exception("Script task %s crashed", task_id)
-                _report_failed(config, task, f"Agent error: {exc}")
-        else:
-            # ── Single-action task (legacy / quick-action) ──────────────
-            try:
-                output = execute_action(action, params, config)
-                logger.info("Task %s (%s) completed", task_id, action)
-                _report_completed(config, task, output)
-            except ValueError as exc:
-                logger.warning("Task %s (%s) rejected: %s", task_id, action, exc)
-                _report_rejected(config, task, str(exc))
-            except Exception as exc:
-                logger.error("Task %s (%s) failed: %s", task_id, action, exc)
-                _report_failed(config, task, str(exc))
+    # A dispatch time well past this host's clock is refused; small skew between
+    # hosts is normal. The nonce is kept for as long as the signed dispatch time
+    # could keep the task unexpired.
+    if ref > datetime.now(timezone.utc) + timedelta(seconds=MAX_FUTURE_SECONDS):
+        logger.warning("Task %s dispatch time is ahead of this host's clock — rejecting", task_id)
+        _report_rejected(config, task, "Task dispatch time is ahead of this host's clock")
+        nonce_store.record(nonce, ttl, sent)
+        return
+
+    if datetime.now(timezone.utc) > ref + timedelta(seconds=ttl):
+        logger.warning("Task %s has expired (TTL %ds) — rejecting", task_id, ttl)
+        _report_rejected(config, task, f"Task expired (TTL {ttl}s)")
+        nonce_store.record(nonce, ttl, sent)
+        return
+
+    # Execution — the agent validates each action against its own local
+    # config.  The server sends the script; we decide what's allowed.
+    nonce_store.record(nonce, ttl, sent)
+
+    if isinstance(params.get("steps"), list):
+        # ── Multi-step script ───────────────────────────────────────────
+        # The full script was sent as a single signed payload.  The
+        # TaskRuntime calls execute_action() per step, which checks
+        # the local allowlist each time.  Same safety net as the
+        # single-action path below — an unexpected exception must
+        # report `failed` rather than leave the task DISPATCHED on
+        # the server forever.
+        try:
+            _execute_script_task(task_id, params, config, task)
+        except Exception as exc:
+            logger.exception("Script task %s crashed", task_id)
+            _report_failed(config, task, f"Agent error: {exc}")
+    else:
+        # ── Single-action task (legacy / quick-action) ──────────────────
+        try:
+            output = execute_action(action, params, config)
+            logger.info("Task %s (%s) completed", task_id, action)
+            _report_completed(config, task, output)
+        except ValueError as exc:
+            logger.warning("Task %s (%s) rejected: %s", task_id, action, exc)
+            _report_rejected(config, task, str(exc))
+        except Exception as exc:
+            logger.error("Task %s (%s) failed: %s", task_id, action, exc)
+            _report_failed(config, task, str(exc))
 
 
 def _branch_guards(flow) -> dict[str, tuple[str, str]]:
@@ -659,6 +746,29 @@ def _warn_on_privilege_mismatch(config) -> None:
 _cli_config_path: Path | None = None
 
 
+def _warn_on_bootloader_dir() -> None:
+    """Warn when the one-file build unpacked to a folder it cannot run from.
+
+    The bootloader imports the bundled libraries from its unpack folder, and
+    a noexec TMPDIR (issue #72) makes that fail in ways that never name the
+    folder. The installer now sets TMPDIR under the agent data dir, so the
+    warning points there; re-running it is the fix.
+
+    A warning, not an error: metrics still collect and check-ins still post,
+    and an agent that refuses to start over this stops monitoring a host that
+    is mostly working.
+    """
+    problem = procenv.bundle_dir_problem()
+    if not problem:
+        return
+    logger.warning(
+        "The agent unpacked to %s, which is %s. Its bundled code and any "
+        "task that shells out may fail from there. Re-running the installer "
+        "points TMPDIR at a directory under the agent data dir: "
+        "curl -fsSL <server>/agent/install.sh | sudo bash.",
+        procenv.bundle_dir(), problem)
+
+
 def main() -> None:
     global _cli_config_path
 
@@ -748,11 +858,45 @@ def main() -> None:
     run_agent()
 
 
+# Service watch (#101): names the server pushes down in the check-in response.
+# Each reaches the service manager as one argument, never through a shell, so
+# the spaces, "$" and parentheses Windows service names use are safe; anything
+# outside this set is dropped on the floor. A leading dash is out: systemctl
+# reads "-Hsome.host" as "ask that machine instead". Matches SERVICE_NAME_RE in
+# the server's apps/services/models.py.
+_SERVICE_NAME_RE = re.compile(
+    r"[A-Za-z0-9_.@](?:[A-Za-z0-9_.@$() -]{0,118}[A-Za-z0-9_.@$()-])?")
+# The local watch list holds process names; one like "Google Chrome" is not a
+# service, so these keep to the narrower set.
+_LOCAL_SERVICE_NAME_RE = re.compile(r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,119}")
+_MAX_SERVICE_WATCH = 200
+
+
+def _service_watch_names(server_names, config) -> list[str]:
+    """The server's pushed service names, validated, unioned with the local
+    watch list — for this loop's collection only. Nothing is written back to
+    ``config`` or ``agent.yml``. A malformed list (not a list, or over-long) is
+    ignored wholesale; a malformed entry is dropped on its own."""
+    names: list[str] = []
+    if isinstance(server_names, list) and len(server_names) <= _MAX_SERVICE_WATCH:
+        for entry in server_names:
+            if (isinstance(entry, str) and _SERVICE_NAME_RE.fullmatch(entry)
+                    and entry not in names):
+                names.append(entry)
+    for entry in (getattr(config, "process_watch", None) or []):
+        # A process name that cannot be a service name has no state to report.
+        if (isinstance(entry, str) and _LOCAL_SERVICE_NAME_RE.fullmatch(entry)
+                and entry not in names):
+            names.append(entry)
+    return names
+
+
 def run_agent() -> None:
     """The check-in loop. Called directly by main(), or on a worker thread by
     the Windows service host."""
     config = load_config(_cli_config_path)
     _warn_on_privilege_mismatch(config)
+    _warn_on_bootloader_dir()
     logger.info(
         "Vigil agent starting — server=%s mode=%s interval=%ds",
         config.server_url,
@@ -798,6 +942,14 @@ def run_agent() -> None:
     # ignores every scan this agent is not configured or unable to verify.
     scanner = discovery.Scanner(config)
 
+    # Log shipping (logs.2). The read-side thread only moves once the server's
+    # check-in hands it rules, so the thread is harmless while config.log_ship
+    # is on and nothing ships; the kill switch off means no thread at all.
+    shipper = Shipper(config, store=CursorStore(
+        Path(config.data_dir) / "logship" / "cursors.json"))
+    if config.log_ship:
+        shipper.start(lambda: _shutdown)
+
     # ── Main checkin loop ────────────────────────────────────────────────
     # Hardware inventory shifts at human timescales — refresh once per hour
     # rather than on every checkin to avoid wasting cycles on dmidecode.
@@ -820,24 +972,43 @@ def run_agent() -> None:
     docker_refresh_after = 0.0    # monotonic deadline; 0 → check now
     software_refresh_after = 0.0  # monotonic deadline; 0 → collect now
     network_refresh_after = 0.0   # monotonic deadline; 0 → collect now
+    posture_refresh_after = 0.0   # monotonic deadline; 0 → probe now
     server_software_digest: str | None = None  # the digest the server holds
+    server_service_watch = None  # last check-in's pushed service names (#101)
     last_software_sent = 0.0      # monotonic; underpins the resend-every-24h rule
     last_inventory: dict | None = None
     _cached_docker_metrics: list[dict] = []
     docker_payload_pending = False  # fresh results awaiting a successful checkin
     while not _shutdown:
         try:
-            metrics = collector.collect_all(config)
+            metrics = collector.collect_all(
+                config,
+                service_names=_service_watch_names(server_service_watch, config),
+            )
             inventory_payload = None
             if time.monotonic() >= inventory_refresh_after:
                 try:
-                    last_inventory = collector.collect_inventory()
+                    last_inventory = collector.collect_inventory(config.data_dir)
                 except Exception:
                     logger.exception("Inventory collection failed")
                     last_inventory = None
                 # Always send on the first refresh; otherwise hourly.
                 inventory_refresh_after = time.monotonic() + 3600
                 inventory_payload = last_inventory
+            # Security posture (103.1): AV, disk encryption and local admins
+            # move on patch-tuesday timescales — an hourly probe is plenty,
+            # and like the inventory the fresh snapshot rides exactly one
+            # check-in. The collector never raises, but a broken probe module
+            # must not end the loop either.
+            security_posture_payload = None
+            if time.monotonic() >= posture_refresh_after:
+                try:
+                    posture = collector.collect_security_posture()
+                except Exception:
+                    logger.exception("Security posture collection failed")
+                    posture = None
+                posture_refresh_after = time.monotonic() + 3600
+                security_posture_payload = posture or None
             if collector.consume_docker_recheck():
                 docker_refresh_after = 0.0
             if time.monotonic() >= docker_refresh_after:
@@ -910,7 +1081,8 @@ def run_agent() -> None:
                            update_list=update_list, engines=engines,
                            network=network_payload, agent_update=update_report,
                            check_results=check_results,
-                           scan_result=scan_result: client.checkin(
+                           scan_result=scan_result,
+                           posture=security_posture_payload: client.checkin(
                         config, metrics,
                         inventory=inventory,
                         docker_containers=containers,
@@ -924,6 +1096,7 @@ def run_agent() -> None:
                         agent_update=agent_update,
                         check_results=check_results,
                         scan_result=scan_result,
+                        security_posture=posture,
                     ),
                 )
             except Exception:
@@ -942,6 +1115,9 @@ def run_agent() -> None:
             probation.checkin_succeeded(reported=update_report is not None)
             docker_payload_pending = False
             server_software_digest = response.get("software_digest")
+            # Names for next loop's service points; validated when used, never
+            # persisted, so a host that drops the list stops reporting them.
+            server_service_watch = response.get("service_watch")
             if software_payload is not None:
                 last_software_sent = time.monotonic()
 
@@ -967,10 +1143,24 @@ def run_agent() -> None:
                                          config.server_public_key):
                     verify_key = verify.get_pinned_key(config.data_dir, config.server_public_key)
 
+            # The server's post-quantum key, introduced by the Ed25519 key above.
+            # Learned before anything else is checked: once pinned, every task,
+            # every signed list and every session ticket needs an ML-DSA
+            # signature too.
+            if response.get("public_key_pq") and verify_key is not None:
+                verify.learn_pq_key(config.data_dir, response["public_key_pq"],
+                                    config.server_public_key)
+
+            # One lookup for the whole pass: what each learner and each task
+            # below verifies with. pq.3 moved it up here so the three lists get
+            # the same key the tasks do.
+            pq_key = verify.get_pq_key(config.data_dir, config.server_public_key)
+
             # Fallback addresses, accepted only if signed for this agent
-            endpoints.learn(response, verify_key)
-            poller.learn(response, verify_key)
-            scanner.learn(response, verify_key)
+            endpoints.learn(response, verify_key, pq_key)
+            poller.learn(response, verify_key, pq_key)
+            scanner.learn(response, verify_key, pq_key)
+            shipper.learn(response, verify_key, pq_key)
 
             # Results that could not be delivered earlier go first: the server
             # answered this check-in, so it is likely to take them now.
@@ -979,8 +1169,16 @@ def run_agent() -> None:
 
             # Process tasks
             tasks = response.get("tasks", [])
+            if tasks and pq_key is verify.PQ_UNUSABLE:
+                logger.critical(
+                    "The server's post-quantum key is pinned but cannot be used (this "
+                    "agent's cryptography cannot check ML-DSA, or a key rotation lacked "
+                    "its post-quantum half). Rejecting all tasks. To go back to Ed25519 "
+                    "alone on purpose, delete %s",
+                    config.data_dir / verify.PQ_PIN_FILENAME,
+                )
             if tasks:
-                _process_tasks(tasks, config, nonce_store, verify_key)
+                _process_tasks(tasks, config, nonce_store, verify_key, pq_key)
 
             status = response.get("status", "unknown")
             logger.debug("Checkin complete — status=%s tasks=%d", status, len(tasks))

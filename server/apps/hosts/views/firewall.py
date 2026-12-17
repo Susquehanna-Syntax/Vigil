@@ -48,9 +48,18 @@ def host_firewall(request, host_id):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def host_firewall_refresh(request, host_id):
-    """Queue a read of this host's firewall. Not 2FA-gated: it changes nothing."""
+    """Queue a read of this host's firewall. Not 2FA-gated: it changes nothing.
+
+    It does queue a task though, so the caller needs what every other
+    task-creating endpoint needs — ``tasks:run`` on this host's site, which
+    apps.tasks.authz checks after hiding a host outside the caller's sites.
+    """
+    from apps.tasks.authz import run_denied
+
     host, denied = scoping.host_or_404(request, host_id)
     if denied:
+        return denied
+    if denied := run_denied(request.user, [host]):
         return denied
 
     if host.mode == Host.Mode.MONITOR:

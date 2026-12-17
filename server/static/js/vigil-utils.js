@@ -240,6 +240,36 @@ function isOlderVersion(reported, expected) {
   return false;
 }
 
+// The supported-agent window's one card/drawer state (issue #67, phase 67.2).
+// Both inputs come from HostSerializer: `agent_supported` is this server
+// release's window (`VIGIL_AGENT_MIN_SUPPORTED`, the agent two minor releases
+// back), `agent_outdated` is plain drift against the build it ships. A host
+// reports one of three things, and never both at once — two pills on the same
+// card would disagree about the same agent:
+//   unsupported + known version → "Update required"  (below the window)
+//   unsupported + no version    → "version unknown"  (nothing to compare)
+//   supported but behind        → "Agent update"     (drift, as before)
+// `supported` arriving undefined — from an older API response or a card
+// rendered before this state existed — is not a verdict, so it flags nobody;
+// that case stays unknown rather than becoming a warning we cannot justify.
+// Inside the window and current gives null: the card shows no pill. Below the
+// window an agent keeps working — this flags it for the operator, it is not a
+// gate; the task gates name their own required versions.
+function agentSupportState(supported, version, outdated) {
+  if (supported === false) {
+    return version
+      ? { text: t('Update required'), chip: 'chip-peach',
+          title: t('Agent v{v} is below this server\'s supported window', { v: version }) }
+      : { text: t('version unknown'), chip: 'chip-muted',
+          title: t('This host has never reported its agent version') };
+  }
+  if (outdated) {
+    return { text: t('Agent update'), chip: 'chip-peach',
+             title: t('Agent v{v} is behind this server', { v: version || '' }) };
+  }
+  return null;
+}
+
 function escHtml(str) {
   const d = document.createElement('div');
   d.textContent = str;
@@ -733,23 +763,24 @@ function yamlToHtml(src) {
   }).join('\n');
 }
 
-/* ── Theme (Dark / Paper / River / Ink, or System) ──────────────────────
+/* ── Theme (Dark / Light / Paper / River / Ink, or System) ──────────────
  *
- * The four themes of the SQSY design language. Paper is stored as "light",
- * so a browser that chose light before M12 lands on Paper. Two controls drive
- * the same preference: the sidebar icon, which steps through the four, and
- * the Appearance card in Settings, which also offers "System" — Dark or Paper
+ * The five themes of the SQSY design language. Paper is stored as "light",
+ * so a browser that chose light before M12 lands on Paper; Light is stored as
+ * "classic" and is the conventional white-on-grey option. Two controls drive
+ * the same preference: the sidebar icon, which steps through the five, and
+ * the Appearance card in Settings, which also offers "System" — Dark or Light
  * with the OS. "System" is stored as the word, not as the colour it resolved
  * to, so the page keeps tracking the OS afterwards.
  *
  * The identical resolution runs inline in base.html before first paint; a
  * mismatch between the two shows up as a flash of the wrong theme. */
-const THEMES = ['dark', 'light', 'river', 'ink'];
-const THEME_LABELS = { dark: t('Dark'), light: t('Paper'), river: t('River'), ink: t('Ink') };
+const THEMES = ['dark', 'classic', 'light', 'river', 'ink'];
+const THEME_LABELS = { dark: t('Dark'), classic: t('Light'), light: t('Paper'), river: t('River'), ink: t('Ink') };
 const _MQ_DARK = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
 function _systemTheme() {
-  return _MQ_DARK && _MQ_DARK.matches ? 'dark' : 'light';
+  return _MQ_DARK && _MQ_DARK.matches ? 'dark' : 'classic';
 }
 function _storedTheme() {
   try {
@@ -761,11 +792,16 @@ function _storedTheme() {
 function _applyThemeIcon(theme) {
   const sun = document.getElementById('theme-icon-sun');
   const moon = document.getElementById('theme-icon-moon');
-  if (sun) sun.style.display = theme === 'light' ? 'block' : 'none';
-  if (moon) moon.style.display = theme === 'light' ? 'none' : 'block';
+  /* Sun for the two light themes, moon for the three dark ones. */
+  if (sun) sun.style.display = (theme === 'light' || theme === 'classic') ? 'block' : 'none';
+  if (moon) moon.style.display = (theme === 'light' || theme === 'classic') ? 'none' : 'block';
   const toggle = document.getElementById('theme-toggle');
   // _sidebarLabels() shows the tip up to its colon, so the label reads "Theme".
-  if (toggle) toggle.dataset.tip = t('Theme: {name}', { name: THEME_LABELS[theme] || THEME_LABELS.dark });
+  if (toggle) {
+    const name = t('Theme: {name}', { name: THEME_LABELS[theme] || THEME_LABELS.dark });
+    toggle.dataset.tip = name;
+    toggle.setAttribute('aria-label', name);   // the icon has no text of its own
+  }
 }
 function _applyThemeButtons(pref) {
   ['system', ...THEMES].forEach((m) => {

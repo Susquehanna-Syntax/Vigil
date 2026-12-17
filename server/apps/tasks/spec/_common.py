@@ -42,7 +42,7 @@ from ..registry import (  # noqa: F401
     LEGACY_ACTION_ALIASES,
     action_outputs,
 )
-from ..scripthash import script_hash
+from ..scripthash import legacy_hash, script_hash
 
 
 class SpecError(ValueError):
@@ -203,4 +203,4 @@ _MAX_BOOST_PROBES = 5
 
 
 # Every name here, private ones included, for the other modules' star imports.
-__all__ = ["ACTION_REGISTRY", "Any", "DEFAULT_STAYS_OPEN", "ExprError", "LEGACY_ACTION_ALIASES", "MAX_ACTION_INPUTS", "MAX_ACTION_INPUT_LEN", "STEP_STATUSES", "SpecError", "_ALL_DAYS", "_ANY_INPUT_REF", "_APP_ENSURE_STATES", "_APP_ID_RE", "_APP_SOURCES_WITHOUT_VERSION", "_APP_SOURCE_CHOICES", "_APP_VERSION_RE", "_COMPOSE_FILE_RE", "_CUSTOM_ARGS_RE", "_CUSTOM_KINDS", "_CUSTOM_SHA256_RE", "_CUSTOM_URL_MAX_LEN", "_CUSTOM_URL_SCHEME", "_CVE_PATTERN", "_DAY_ALIASES", "_DETECTION_SEVERITIES", "_INPUT_ID_PATTERN", "_INPUT_REF", "_INPUT_TYPES", "_ISO_DATE_PATTERN", "_LEGACY_INPUT_REF", "_MAX_BOOST_PROBES", "_MAX_BRANCH_DEPTH", "_MAX_BRANCH_LEAVES", "_MAX_RELEVANT_DEPTH", "_MAX_RELEVANT_PROBES", "_MAX_STEP_TIMEOUT", "_REGISTRY_KEY_RE", "_RELEVANT_OPS", "_RISK_ORDER", "_SCRIPT_MAX_LEN", "_SCRIPT_SHELLS", "_STACK_DIR_RE", "_STAYS_OPEN_MAX", "_STAYS_OPEN_MIN", "_STAYS_OPEN_PATTERN", "_STEPS_MARKER", "_STEP_REF", "_UUID_RE", "_VALID_PLATFORMS", "_VALID_RISK", "_as_str", "action_outputs", "annotations", "ast", "datetime", "expression_parse", "re", "referenced_inputs", "referenced_steps", "script_hash", "timedelta", "urllib", "yaml"]
+__all__ = ["ACTION_REGISTRY", "Any", "DEFAULT_STAYS_OPEN", "ExprError", "LEGACY_ACTION_ALIASES", "MAX_ACTION_INPUTS", "MAX_ACTION_INPUT_LEN", "STEP_STATUSES", "SpecError", "_ALL_DAYS", "_ANY_INPUT_REF", "_APP_ENSURE_STATES", "_APP_ID_RE", "_APP_SOURCES_WITHOUT_VERSION", "_APP_SOURCE_CHOICES", "_APP_VERSION_RE", "_COMPOSE_FILE_RE", "_CUSTOM_ARGS_RE", "_CUSTOM_KINDS", "_CUSTOM_SHA256_RE", "_CUSTOM_URL_MAX_LEN", "_CUSTOM_URL_SCHEME", "_CVE_PATTERN", "_DAY_ALIASES", "_DETECTION_SEVERITIES", "_INPUT_ID_PATTERN", "_INPUT_REF", "_INPUT_TYPES", "_ISO_DATE_PATTERN", "_LEGACY_INPUT_REF", "_MAX_BOOST_PROBES", "_MAX_BRANCH_DEPTH", "_MAX_BRANCH_LEAVES", "_MAX_RELEVANT_DEPTH", "_MAX_RELEVANT_PROBES", "_MAX_STEP_TIMEOUT", "_REGISTRY_KEY_RE", "_RELEVANT_OPS", "_RISK_ORDER", "_SCRIPT_MAX_LEN", "_SCRIPT_SHELLS", "_STACK_DIR_RE", "_STAYS_OPEN_MAX", "_STAYS_OPEN_MIN", "_STAYS_OPEN_PATTERN", "_STEPS_MARKER", "_STEP_REF", "_UUID_RE", "_VALID_PLATFORMS", "_VALID_RISK", "_as_str", "action_outputs", "annotations", "ast", "datetime", "expression_parse", "re", "referenced_inputs", "referenced_steps", "legacy_hash", "script_hash", "timedelta", "urllib", "yaml"]

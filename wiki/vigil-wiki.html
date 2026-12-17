@@ -12,8 +12,8 @@
     try {
       var t = localStorage.getItem('vigil-theme') || 'dark';
       if (t === 'system') {
-        t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-      } else if (t !== 'light' && t !== 'river' && t !== 'ink') {
+        t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'classic';
+      } else if (t !== 'classic' && t !== 'light' && t !== 'river' && t !== 'ink') {
         t = 'dark';
       }
       document.documentElement.setAttribute('data-theme', t);
@@ -37,7 +37,7 @@
     --glass: rgba(28, 28, 33, 0.82);
     color-scheme: dark;
   }
-  /* The app's four themes (SQSY design language), chosen in Vigil's Settings
+  /* The app's five themes (SQSY design language), chosen in Vigil's Settings
      and shared through the same browser storage. */
   :root[data-theme="light"] {
     --bg: #ede8bb; --s1: #f7f3d6; --s2: #e4dfae; --s3: #d9d3a0; --s4: #ccc592;
@@ -46,6 +46,18 @@
     --sky-ink: #3a86bd; --lemon-ink: #8f7d14; --coral-ink: #c2564a;
     --glass: rgba(237, 232, 187, 0.8);
     color-scheme: light;
+  }
+  /* Light (stored as "classic"): white cards on a cool off-white ground. */
+  :root[data-theme="classic"] {
+    --bg: #f4f5f7; --s1: #ffffff; --s2: #eceef2; --s3: #e2e5ea; --s4: #d3d8df;
+    --border: #dadee4; --text-1: #1b1d22; --text-2: #4a505c; --text-3: #5f6673;
+    --rose-ink: #8c4059; --lavender-ink: #5f4c99; --mint-ink: #1b6448;
+    --peach-ink: #7d4e27; --sky-ink: #285c82; --lemon-ink: #66590e; --coral-ink: #924038;
+    --tint-a: 0.30; --tint-a-line: 0.60; --tint-a-hover: 0.42;
+    --glass: rgba(244, 245, 247, 0.82); --glass-edge: rgba(17, 24, 39, 0.08);
+    --on-accent: #1b1d22; --wash: rgba(17, 24, 39, 0.05); --scrim: rgba(17, 24, 39, 0.36);
+    --grid-line: rgba(17, 24, 39, 0.07);
+    --rgb-grey: 95,102,115; --st-skipped: #868c96; color-scheme: light;
   }
   :root[data-theme="river"] {
     --bg: #141c2b; --s1: #1b2537; --s2: #222d41; --s3: #2b374d; --s4: #354259;
@@ -631,7 +643,7 @@
       <p class="prose">To restore, into this install or a new one: copy the archive out, stop what writes, and run the restore in a one-off container that can write the secrets volume.</p>
       <div class="code-block"><pre><span class="hl-cmd">docker compose cp celery-worker:/var/lib/vigil/backups/<span class="hl-string">&lt;archive&gt;</span> ./backup.tar.gz</span>
 <span class="hl-cmd">docker compose stop web celery-worker celery-beat link</span>
-<span class="hl-cmd">docker compose run --rm --no-deps --entrypoint "" \
+<span class="hl-cmd">docker compose run --rm --no-deps --user root --entrypoint "" \
   -e VIGIL_SECRETS_DIR=/restore-secrets -v <span class="hl-string">&lt;project&gt;</span>_secrets:/restore-secrets \
   -v "$PWD/backup.tar.gz:/tmp/backup.tar.gz:ro" \
   web python manage.py restore_backup /tmp/backup.tar.gz</span>
@@ -2163,7 +2175,8 @@ actions:
       <p class="prose">Without a wave ladder, every drifted host gets the task at once and it expires when the window closes, so nothing starts late. With one, the run is a normal staged rollout restricted to the drifted hosts, and the task carries the window as its <code>schedule</code>, so later waves still land inside a window.</p>
 
       <h3>The Patching tab</h3>
-      <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
+      <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. macOS hosts get the same window step and run a full Homebrew upgrade — formulae and casks (security-only is Linux-only). The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
+      <p class="prose">A pending Linux package says which version would install but not whether it is a security update, so with <em>Security updates only</em> Vigil does not list those packages as drift; switch the policy to <em>All updates</em> to have them counted. The step still installs the security updates the host's own manager reports.</p>
       <p class="prose">A restart follows the policy: <em>in the window</em> when an update asks for one, <em>ask the user</em> (they can postpone a few times), or <em>never</em>. A restart is high risk, so the policy must be allowed to restart unattended — a checkbox that asks for your TOTP code, as automations do. Until then, a run refuses and says why.</p>
 
       <h3>Approve each change</h3>
@@ -2213,14 +2226,14 @@ actions:
     classifications: Critical Updates,Security Updates
 - id: linux_updates
   type: run_package_updates
-  when: agent.os == "linux"
+  when: agent.os in ("linux", "macos", "darwin")
   params:
     security_only: true</pre>
       </div>
       <p class="prose"><code>app_ensure</code> takes <code>app</code> and <code>state</code>, plus optional <code>source</code> and (pinned only) <code>version</code>, and reports <code>changed</code>, <code>action</code> (none, install, upgrade, pin or uninstall), <code>version_before</code> and <code>version_after</code>. It is a normal action: use it in your own tasks too. A rule that names a source runs only where that package manager exists (winget, Chocolatey and Scoop on Windows; dpkg where apt is; rpm where dnf, yum or zypper is; Flatpak and Snap on Linux), so one policy can keep the same app current on every platform.</p>
 
       <h3 id="by-update">By update</h3>
-      <p class="prose"><strong>Apps → By update</strong> turns pending updates inside out: one row per Windows KB or Linux package, with its severity, how many hosts miss it and how long the oldest has. Windows agents send their pending list after each update scan; Linux hosts count every outdated package from their own manager. Select updates and <em>Approve</em> (skip every policy's deferral) or <em>Decline</em> (keep it off every host — it joins every policy's exclude list). Decisions are fleet-wide and can be cleared.</p>
+      <p class="prose"><strong>Apps → By update</strong> turns pending updates inside out: one row per Windows KB or Linux package, with its severity, how many hosts miss it and how long the oldest has. Windows agents send their pending list after each update scan; Linux hosts count every outdated package from their own manager, and macOS hosts every outdated Homebrew formula and cask. Select updates and <em>Approve</em> (skip every policy's deferral) or <em>Decline</em> (keep it off every host — it joins every policy's exclude list). Decisions are fleet-wide and can be cleared.</p>
 
       <h3 id="compliance">Compliance</h3>
       <p class="prose">The Policies page opens with the share of hosts that have no update pending past its SLA. The SLA is the <a href="#vulns">remediation policy</a>'s day tiers by severity; Linux packages, which carry none, are held to the medium tier; a declined update is not counted. These numbers are Free (<code>GET /api/v1/policies/compliance/</code>).</p>
@@ -2229,7 +2242,7 @@ actions:
       <h3>Limits</h3>
       <ul class="prose">
         <li>Updates with no KB (some Defender definition updates) cannot be named in a KB list, so with a deferral they wait until it is turned off.</li>
-        <li>Linux update severity is not known, so Linux drift counts any outdated package even when the policy installs security updates only.</li>
+        <li>A Linux update carries no security marker, so with <em>Security updates only</em> Vigil cannot tell which pending Linux packages the run would install, and lists none of them as drift; switch the policy to <em>All updates</em> to have outdated Linux packages counted.</li>
         <li>Approved changes in approve mode go out all at once with the window's expiry, not wave by wave.</li>
       </ul>
     </section>
@@ -2662,7 +2675,7 @@ actions:
       <p class="prose">There's no floor. A host with 15 badly overdue criticals lands at <code>-500</code> and the sad-face badge on the Vulnerabilities tab keeps escalating: smile → flat → frown → distraught → crying → X-eyes. The same CVE flagged by two scanners only counts once, and dedup keeps the <em>soonest</em> due date so a second scanner cannot launder an overdue finding onto a later one. The fleet headline averages every host's score; the worst-offender link drops you straight onto the broken host.</p>
 
       <h3 id="vuln-fix-groups" style="margin-top:36px;">Fix groups: the score counts fixes, not CVEs</h3>
-      <p class="prose">Findings group by the one action that resolves them: the package and the version that fixes it (<code>openssl@3.0.13-0ubuntu3.1</code>), the file as well for a jar or language package, a missing KB, or — for a network plugin with no package — the scanner's own finding. A host's score and its severity counts take <strong>one row per group</strong>, at the group's worst severity and its earliest due date. "App Y has vulnerability X with CVEs 1–100" is one critical, not a hundred; groups that share a CVE merge, so one CVE reported by two scanners still counts once. This applies to every source: Vigil's own matcher, Trivy, Nessus and Greenbone.</p>
+      <p class="prose">Findings group by the one action that resolves them: the package and the version that fixes it (<code>openssl@3.0.13-0ubuntu3.1</code>), the file as well for a jar or language package, a missing KB, or — for a network plugin with no package — the scanner's own finding. A host's score and its severity counts take <strong>one row per group</strong>, at the group's worst severity and its earliest due date. "App Y has vulnerability X with CVEs 1–100" is one critical, not a hundred; groups that share a CVE merge, so one CVE reported by two scanners still counts once. This applies to every source: Vigil's own matcher, Trivy, Nessus and Greenbone. A group is <strong>excepted</strong> only when <em>every</em> finding in it is: an exception on one CVE of a fix does not stand in for the ones you have not accepted.</p>
 
       <h3 id="vuln-matcher">Vigil's own matcher</h3>
       <p class="prose">Vigil does not need a scanner to find vulnerable packages. It keeps a local copy of <strong>OSV.dev</strong> advisories, the <strong>CISA KEV</strong> catalogue and <strong>FIRST EPSS</strong> scores, and compares each Linux host's Apps inventory with the advisories for its release (Ubuntu, Debian, Alpine, Rocky, AlmaLinux), using dpkg's and rpm's own version rules. It re-matches after every inventory and after each data load, and closes a finding when the package moves past the fix. On Windows a missing security or critical update <em>is</em> the finding, rated by Windows Update. For third-party Windows apps, v1 treats an app winget or Chocolatey reports as outdated as a medium finding — a proxy, and the finding says so.</p>
@@ -2907,7 +2920,7 @@ docker compose exec web python manage.py import_vuln_data /data/vuln-bundle.zip<
       <p class="section-desc">The <strong>Firewall</strong> tab (sidebar, between Vulnerabilities and Monitor) reads and edits a host's <code>ufw</code>, <code>firewalld</code>, or Windows Firewall state through the same signed-task pipeline as every other action. Nothing here talks to the host directly.</p>
 
       <h3>Fetch-on-demand, not polled</h3>
-      <p class="prose">Firewall state is not part of the regular checkin. Selecting a host in the tab dispatches a <code>list_firewall_rules</code> task; the snapshot arrives with that host's <em>next</em> check-in, not instantly. <strong>The first view of any host is an empty "Nothing read yet" state. That is normal, not an error.</strong> Press <strong>Refresh</strong> (or wait for the checkin interval) and the tab fills in once the read lands. Edits don't trigger an automatic re-read either, so refresh again after applying a change to confirm it took.</p>
+      <p class="prose">Firewall state is not part of the regular checkin. Selecting a host in the tab dispatches a <code>list_firewall_rules</code> task; the snapshot arrives with that host's <em>next</em> check-in, not instantly. <strong>The first view of any host is an empty "Nothing read yet" state. That is normal, not an error.</strong> Press <strong>Refresh</strong> (or wait for the checkin interval) and the tab fills in once the read lands. Edits don't trigger an automatic re-read either, so refresh again after applying a change to confirm it took. Refresh queues a task, so it needs <code>tasks:run</code> on that host and answers 403 without it; reading a snapshot the server already holds stays open to anyone who can see the host.</p>
 
       <h3>Three refusals</h3>
       <p class="prose"><code>server/apps/hosts/firewall_guard.py</code> refuses three shapes of change before the 2FA prompt even appears:</p>
@@ -3781,6 +3794,30 @@ vigil login --url https://vigil.example.com</pre></div>
       <span class="hl-key">container_name</span>: <span class="hl-string">nextcloud</span>
       <span class="hl-key">image</span>: <span class="hl-string">nginx:1.27-alpine</span></pre></div>
 </div></details>
+<details class="action" id="action-edge_apply" data-group="container" data-risk="high" data-keywords="edge_apply config services network socket dns_ticket edge"><summary><code class="action-name">edge_apply</code><span class="risk risk-high">high</span><span class="action-label">Load the host&#x27;s edge proxy config (managed Caddy)</span><span class="action-required">config</span></summary><div class="action-body">
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>config</code></td><td><span class="param-req">required</span></td><td>The whole route set as a JSON string — the Caddy config the server renders from the host&#x27;s domains. Vigil sets it; it replaces whatever the edge was serving.</td></tr><tr><td><code>services</code></td><td><span class="param-opt">optional</span></td><td>JSON string listing the stack services the routes point at, each with its compose project and working_dir. The agent attaches them to the vigil-edge network before loading.</td></tr><tr><td><code>network</code></td><td><span class="param-opt">optional</span></td><td>The Docker network the edge and its backends share. vigil-edge unless you know why to change it.</td></tr><tr><td><code>socket</code></td><td><span class="param-opt">optional</span></td><td>The Caddy admin socket, a unix:// path on the host. /var/lib/vigil-edge/admin.sock; the agent refuses anything but a unix socket.</td></tr><tr><td><code>dns_ticket</code></td><td><span class="param-opt">optional</span></td><td>One-time ticket the agent redeems over its own connection for the DNS-01 provider tokens, then writes them to a 0600 env file the edge container reads. The tokens never sit in the task. Only agents advertising edge_dns accept it.</td></tr><tr><td><code>edge</code></td><td><span class="param-opt">optional</span></td><td>JSON string naming the edge stack&#x27;s working_dir and compose_file, so the agent can re-create the container after the env file changes. vigil-edge&#x27;s own values; leave empty on agents without edge_dns.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>loaded</code></td><td>bool</td><td>True once Caddy runs the new config.</td></tr><tr><td><code>certificate_names</code></td><td>str</td><td>Comma-joined hostnames Caddy holds a certificate for, after the load.</td></tr><tr><td><code>dns_entries</code></td><td>int</td><td>How many variables the DNS env file now holds (0 without DNS-01 routes).</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Load the host&#x27;s edge proxy config (managed Caddy)</span>
+<span class="hl-key">description</span>: <span class="hl-string">Load the host&#x27;s edge proxy config (managed Caddy) on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">edge-apply</span>
+    <span class="hl-key">type</span>: <span class="hl-string">edge_apply</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">config</span>: <span class="hl-string">&quot;{\&quot;admin\&quot;: {\&quot;listen\&quot;: \&quot;unix//var/lib/vigil-edge/admin.sock\&quot;}, \&quot;apps\&quot;: {\&quot;http\&quot;: {\&quot;servers\&quot;: {\&quot;vigil-https\&quot;: {\&quot;listen\&quot;: [\&quot;:443\&quot;], \&quot;routes\&quot;: [{\&quot;match\&quot;: [{\&quot;host\&quot;: [\&quot;api.example.com\&quot;]}], \&quot;handle\&quot;: [{\&quot;handler\&quot;: \&quot;reverse_proxy\&quot;, \&quot;upstreams\&quot;: [{\&quot;dial\&quot;: \&quot;media-jellyfin:8096\&quot;}]}]}}]}}}}&quot;</span></pre></div>
+</div></details>
+<details class="action" id="action-container_update" data-group="container" data-risk="standard" data-keywords="container_update container_name health_wait_seconds"><summary><code class="action-name">container_update</code><span class="risk risk-std">standard</span><span class="action-label">Update a container, roll back if the new build is unhealthy</span><span class="action-required">container_name</span></summary><div class="action-body">
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>container_name</code></td><td><span class="param-req">required</span></td><td>Container name as Docker reports it, not the image.</td></tr><tr><td><code>health_wait_seconds</code></td><td><span class="param-opt">optional</span></td><td></td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>updated</code></td><td>bool</td><td>True when the container was recreated on a new image.</td></tr><tr><td><code>healthy</code></td><td>bool</td><td>True when the container passed its healthcheck within the wait.</td></tr><tr><td><code>rolled_back</code></td><td>bool</td><td>True when a failed healthcheck put the old image back.</td></tr><tr><td><code>via</code></td><td>str</td><td>How it got there: recreate, none (already current), or pull.</td></tr><tr><td><code>old_image_id</code></td><td>str</td><td>Image id the container ran before.</td></tr><tr><td><code>new_image_id</code></td><td>str</td><td>Image id the container runs now.</td></tr><tr><td><code>old_image_digest</code></td><td>str</td><td>Digest of the image before; empty when the pull failed to resolve one.</td></tr><tr><td><code>new_image_digest</code></td><td>str</td><td>Digest of the image now; what a rollback would return to.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Update a container, roll back if the new build is unhealthy</span>
+<span class="hl-key">description</span>: <span class="hl-string">Update a container, roll back if the new build is unhealthy on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">standard</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">container-update</span>
+    <span class="hl-key">type</span>: <span class="hl-string">container_update</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">container_name</span>: <span class="hl-string">nextcloud</span></pre></div>
+</div></details>
 <details class="action" id="action-docker_disk_usage" data-group="container" data-risk="low" data-keywords="docker_disk_usage"><summary><code class="action-name">docker_disk_usage</code><span class="risk risk-low">low</span><span class="action-label">Measure container storage (images, volumes, build cache)</span><span class="action-required">none</span></summary><div class="action-body">
 <p class="action-noparams">This action takes no params.</p>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>images_size</code></td><td>int</td><td>Bytes all image layers take.</td></tr><tr><td><code>volumes_size</code></td><td>int</td><td>Bytes all volumes take.</td></tr><tr><td><code>reclaimable</code></td><td>int</td><td>Bytes unused images, volumes and build cache could free.</td></tr><tr><td><code>summary</code></td><td>str</td><td>A one-line summary.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
@@ -3937,6 +3974,22 @@ vigil login --url https://vigil.example.com</pre></div>
     <span class="hl-key">type</span>: <span class="hl-string">set_permissions</span>
     <span class="hl-key">params</span>:
       <span class="hl-key">path</span>: <span class="hl-string">/etc/nginx/conf.d/vigil.conf</span></pre></div>
+</div></details>
+<details class="action" id="action-fetch_file" data-group="files" data-risk="high" data-keywords="fetch_file ticket_id sha256 size dest chunk_bytes mode owner group"><summary><code class="action-name">fetch_file</code><span class="risk risk-high">high</span><span class="action-label">Fetch staged file</span><span class="action-required">ticket_id, sha256, size, dest</span></summary><div class="action-body">
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>ticket_id</code></td><td><span class="param-req">required</span></td><td>The one-time ticket a push left for this host. Only that host&#x27;s agent can redeem it, and only before it expires.</td></tr><tr><td><code>sha256</code></td><td><span class="param-req">required</span></td><td>The staged file&#x27;s SHA-256 (64 hex). Nothing is written to the destination unless the downloaded bytes hash to it.</td></tr><tr><td><code>size</code></td><td><span class="param-req">required</span></td><td>Exact byte size of the staged file — above 0 and at most 2 GiB.</td></tr><tr><td><code>dest</code></td><td><span class="param-req">required</span></td><td>Absolute destination path.</td></tr><tr><td><code>chunk_bytes</code></td><td><span class="param-opt">optional</span></td><td>Bytes per download request (default and maximum 8 MiB; a smaller value only splits the transfer further).</td></tr><tr><td><code>mode</code></td><td><span class="param-opt">optional</span></td><td>Octal permissions, quoted so YAML keeps the leading zero.</td></tr><tr><td><code>owner</code></td><td><span class="param-opt">optional</span></td><td>Owning user.</td></tr><tr><td><code>group</code></td><td><span class="param-opt">optional</span></td><td>Existing group name.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>path</code></td><td>str</td><td>The destination the file was written to.</td></tr><tr><td><code>bytes</code></td><td>int</td><td>The number of bytes downloaded.</td></tr><tr><td><code>sha256</code></td><td>str</td><td>The digest of the bytes as written — identical to the signed one, or the step failed.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Push note.bin</span>
+<span class="hl-key">description</span>: <span class="hl-string">&quot;What Vigil queues when you push a staged file to a host.&quot;</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">fetch-file</span>
+    <span class="hl-key">type</span>: <span class="hl-string">fetch_file</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">ticket_id</span>: <span class="hl-string">6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d</span>
+      <span class="hl-key">sha256</span>: <span class="hl-string">6f3c1e0d9a2b47c8e5d1f0a3b9c7e2d4a8f6b1c3e5d7a9f2b4c6e8d0a1f3b5c7</span>
+      <span class="hl-key">size</span>: <span class="hl-string">2048576</span>
+      <span class="hl-key">dest</span>: <span class="hl-string">/srv/note.bin</span>
+      <span class="hl-key">mode</span>: <span class="hl-string">&quot;0644&quot;</span></pre></div>
 </div></details>
 </div>
 <div class="action-group" data-group="packages">

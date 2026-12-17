@@ -67,6 +67,23 @@ class ForwardHeadersTests(unittest.TestCase):
         self.assertNotIn("x-vigil-something-new", {k.lower() for k in out})
         self.assertIn("accept", {k.lower() for k in out})
 
+    def test_a_replayed_frame_is_attested_as_one(self):
+        out = forward_headers({"Content-Type": "application/json"}, "r1", "", replayed=True)
+        low = {k.lower(): v for k, v in out.items()}
+        self.assertEqual(low["x-vigil-replayed"], "1")
+
+    def test_an_agent_cannot_claim_its_own_checkin_was_replayed(self):
+        # Skipping dispatch is worth forging, so the name is dropped with every
+        # other X-Vigil-* before our own attestation is written.
+        out = forward_headers({"X-Vigil-Replayed": "1"}, "r1", "")
+        self.assertNotIn("x-vigil-replayed", {k.lower() for k in out})
+
+    def test_a_frame_that_is_not_marked_sends_no_replay_header(self):
+        # Compatibility both ways: an old relay sends no "replayed" key at all,
+        # and anything that is not a real boolean true is not a replay either.
+        self.assertNotIn("x-vigil-replayed",
+                         {k.lower() for k in forward_headers({}, "r1", "")})
+
     def test_forward_headers_drops_the_agents_own_copies(self):
         # A smuggled Content-Length would fight the one aiohttp computes for the
         # upstream request; the agent's Content-Type is the agent's business.
@@ -431,6 +448,82 @@ class OversizedReplyTests(PicklableAsyncioTestCase):
                                "query": "", "headers": {}, "body": "", "ip": "1.2.3.4"})
         self.assertEqual(sent[0]["status"], 502)
         self.assertIn(b"too large", __import__("base64").b64decode(sent[0]["body"]))
+
+
+class ReplayFlagTests(PicklableAsyncioTestCase):
+    """``replayed`` is the frame key that decides whether a check-in is treated
+    as live, so the link reads it strictly: only ``True`` stamps the header. The
+    relay writes exactly that (``relay/tests/test_app.py``), and nothing else —
+    not ``"yes"``, not a missing key — may quietly turn a live check-in into one
+    whose tasks are never handed out."""
+
+    def _uplink(self):
+        from apps.relays.link import Target, Uplink
+        sent = []
+        up = Uplink(Target(id="r1", url="https://relay", key="k", key_sha256="x"),
+                    upstream="http://web:8000", status=lambda *a, **k: None)
+
+        class Resp:
+            status = 204
+            headers: dict = {}
+
+            async def read(self):
+                return b""
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class Session:
+            def request(self, method, url, *, headers, **kw):
+                # _forward awaits the call once and reads nothing else from it,
+                # so the headers it was handed are the whole of what we check.
+                sent.append(headers)
+                return _Responded(Resp())
+
+        up.session = Session()
+
+        async def capture(frame):
+            pass
+        up._send = capture
+        return up, sent
+
+    async def test_a_replayed_frame_is_stamped_on_the_upstream_request(self):
+        up, sent = self._uplink()
+        await up._forward({"id": "1", "method": "POST", "path": "/api/v1/checkin",
+                           "query": "", "headers": {}, "body": "", "ip": "1.2.3.4",
+                           "replayed": True})
+        self.assertEqual(sent[0].get("X-Vigil-Replayed"), "1")
+
+    async def test_a_string_that_is_not_true_sends_no_header(self):
+        up, sent = self._uplink()
+        await up._forward({"id": "1", "method": "POST", "path": "/api/v1/checkin",
+                           "query": "", "headers": {}, "body": "", "ip": "1.2.3.4",
+                           "replayed": "yes"})
+        self.assertNotIn("X-Vigil-Replayed", sent[0])
+
+    async def test_a_frame_without_the_key_sends_no_header(self):
+        up, sent = self._uplink()
+        await up._forward({"id": "1", "method": "POST", "path": "/api/v1/checkin",
+                           "query": "", "headers": {}, "body": "", "ip": "1.2.3.4"})
+        self.assertNotIn("X-Vigil-Replayed", sent[0])
+
+
+class _Responded:
+    """The one-awaitable shape ``_forward`` uses, already resolved to ``resp``."""
+
+    def __init__(self, resp):
+        self._resp = resp
+
+    def __await__(self):
+        return _one(self._resp)
+
+
+def _one(resp):
+    yield from ()
+    return resp
 
 
 class LinkOnlyCarriesAgentPathsTests(TestCase):

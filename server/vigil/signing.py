@@ -1,6 +1,6 @@
 import base64
-import hashlib
 import binascii
+import hashlib
 import json
 import logging
 
@@ -86,10 +86,14 @@ def public_b64(key: SigningKey) -> str:
 
 
 def reset_cache() -> None:
-    """Forget the parsed seeds and the key history (tests; after a switch)."""
+    """Forget the parsed seeds and the key history (tests; after a switch), and
+    with them the ML-DSA keys derived from those seeds."""
     global _configured, _epoch_cache
     _configured = None
     _epoch_cache = None
+    from vigil import pqsign
+
+    pqsign.reset_cache()
 
 
 def _epochs() -> list:
@@ -148,7 +152,7 @@ def next_signing_key() -> SigningKey | None:
     """The key on offer to agents: VIGIL_SIGNING_KEY_NEXT_SEED's, unless it
     is the active key or ever was. Offering a retired key would hand agents
     back the very key a rotation is meant to be rid of."""
-    current, nxt = configured_keys()
+    _current, nxt = configured_keys()
     if nxt is None:
         return None
     pub = public_b64(nxt)
@@ -162,16 +166,40 @@ def rotation_payload(next_pub: str) -> bytes:
     return json.dumps({"type": ROTATION_TYPE, "v": 1, "next": next_pub}, sort_keys=True).encode()
 
 
-def rotation_statement() -> dict | None:
+def rotation_pq_payload(next_pub: str, next_pq_pub: str) -> bytes:
+    """The bytes the current PQ key signs to introduce the next one (pq.1): the
+    same ``type`` as the Ed25519 statement, and the new PQ key carried along so
+    the two always move together."""
+    return json.dumps({"type": ROTATION_TYPE, "v": 1, "next": next_pub, "next_pq": next_pq_pub},
+                      sort_keys=True).encode()
+
+
+def rotation_statement(include_pq: bool = False) -> dict | None:
     """{"next", "sig"} for the check-in response while a next key is on
     offer: the active key's signature introducing it. An agent takes the next
-    key only when this verifies with the key it already trusts."""
+    key only when this verifies with the key it already trusts.
+
+    The statement also carries the next key's derived PQ public key, vouched for
+    by the *current* PQ key — one rotation moves both halves, and neither is ever
+    offered on its own. Only an agent that advertised ``signed_pq`` is sent them
+    (``include_pq``): the PQ half is about 7 KB, and nobody else reads it."""
+    from vigil import pqsign
+
     nxt = next_signing_key()
     if nxt is None:
         return None
     pub = public_b64(nxt)
-    sig = get_signing_key().sign(rotation_payload(pub)).signature
-    return {"next": pub, "sig": base64.b64encode(sig).decode()}
+    active = get_signing_key()
+    sig = active.sign(rotation_payload(pub)).signature
+    statement = {"next": pub, "sig": base64.b64encode(sig).decode()}
+    # A server that cannot make ML-DSA keys offers no PQ half at all, and so
+    # never a bare next_pq without the signature vouching for it.
+    if include_pq and pqsign.pq_supported():
+        next_pq = pqsign.pq_public_b64(nxt)
+        statement["next_pq"] = next_pq
+        statement["next_pq_sig"] = pqsign.sign_pq(rotation_pq_payload(pub, next_pq),
+                                                  pqsign.CTX_ROTATION)
+    return statement
 
 
 def switch_to_next(note: str = "", delay_seconds: int = SWITCH_DELAY_SECONDS):
@@ -224,12 +252,11 @@ def agent_fingerprint(agent_token: str) -> str:
     return hashlib.sha256(agent_token.encode()).hexdigest()
 
 
-def sign_task_v2(task, dispatched_at: str, agent_fingerprint_hex: str) -> str:
-    """Signature over the v1 fields plus when the task was sent and to which
-    agent (SEC-4). v1 left the dispatch time unsigned, so the TTL could be
-    restarted by whoever relayed the task, and it named the target host
-    without the agent ever checking it was the target."""
-    payload = json.dumps(
+def task_v2_payload(task, dispatched_at: str, agent_fingerprint_hex: str) -> bytes:
+    """The v2 canonical bytes — exactly what `sign_task_v2` signs and what the
+    agent rebuilds to verify (docs/wire-protocol.md section 4). Split out so the
+    hybrid PQ signature covers the same bytes rather than a second encoding."""
+    return json.dumps(
         {
             "id": str(task.id),
             "host_id": str(task.host_id),
@@ -245,4 +272,21 @@ def sign_task_v2(task, dispatched_at: str, agent_fingerprint_hex: str) -> str:
         },
         sort_keys=True,
     ).encode()
+
+
+def sign_task_v2(task, dispatched_at: str, agent_fingerprint_hex: str) -> str:
+    """Signature over the v1 fields plus when the task was sent and to which
+    agent (SEC-4). v1 left the dispatch time unsigned, so the TTL could be
+    restarted by whoever relayed the task, and it named the target host
+    without the agent ever checking it was the target."""
+    payload = task_v2_payload(task, dispatched_at, agent_fingerprint_hex)
     return base64.b64encode(get_signing_key().sign(payload).signature).decode()
+
+
+def sign_task_pq(task, dispatched_at: str, agent_fingerprint_hex: str) -> str | None:
+    """ML-DSA-65 over the same v2 bytes (pq.1). A second signature for an agent
+    that advertises ``signed_pq``; the Ed25519 one is still required too."""
+    from vigil import pqsign
+
+    return pqsign.sign_pq(task_v2_payload(task, dispatched_at, agent_fingerprint_hex),
+                          pqsign.CTX_TASK)

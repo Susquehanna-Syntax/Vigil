@@ -1,0 +1,271 @@
+{% load i18n %}{# Logs page section #}
+{# Logic: static/js/vigil-logs.js | Styles: css/vigil/18-logs.css .logs-* | Data: client-side fetch /api/v1/logs/, /api/v1/logs/<id>/context/, /api/v1/logs/export/, /api/v1/logs/rules/, /api/v1/logs/retention/ #}
+    <section id="page-logs" class="page">
+
+      <div class="page-header">
+        <div>
+          <div class="page-title">{% translate "Logs" %}<span>.</span></div>
+          <div class="page-sub">{% translate "Shipped log lines from every host you can see, searched in one place" %}</div>
+        </div>
+        <div class="logs-actions">
+          <button type="button" class="btn btn-outline btn-sm" id="logs-export-btn" data-act="exportLogs">{% translate "Export NDJSON" %}</button>
+        </div>
+      </div>
+
+      <div class="tab-bar logs-tabs" data-tab-group="logs" role="tablist">
+        <div class="tab t-sky active" data-tab="logs-search" role="tab">{% translate "Search" %}</div>
+        <div class="tab t-lav" data-tab="logs-live" role="tab" aria-disabled="true" disabled
+             title="{% translate "Live tail arrives with agent 2027.1" %}">{% translate "Live" %}</div>
+        {% if logs_can_manage %}
+        <div class="tab t-peach" data-tab="logs-rules" role="tab">{% translate "Rules" %}</div>
+        {% endif %}
+      </div>
+
+      {# Search: filters, text search, the results table with infinite scroll. #}
+      <div class="tab-content active" id="logs-search">
+        <form class="logs-filters" id="logs-filters" data-submit="submitLogsFilters" data-a1="$event" autocomplete="off">
+          <div class="form-group">
+            <label class="form-label" for="logs-range">{% translate "Time" %}</label>
+            <select class="form-control" id="logs-range" data-change="changeLogsRange" data-a1="$el">
+              <option value="15m">{% translate "Last 15 minutes" %}</option>
+              <option value="1h" selected>{% translate "Last hour" %}</option>
+              <option value="24h">{% translate "Last 24 hours" %}</option>
+              <option value="7d">{% translate "Last 7 days" %}</option>
+              <option value="custom">{% translate "Custom range" %}</option>
+            </select>
+          </div>
+          <div class="form-group logs-custom" id="logs-custom" hidden>
+            <label class="form-label" for="logs-since">{% translate "From" %}</label>
+            <input class="form-control" type="datetime-local" id="logs-since">
+            <label class="form-label" for="logs-until">{% translate "To" %}</label>
+            <input class="form-control" type="datetime-local" id="logs-until">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-host">{% translate "Host" %}</label>
+            <select class="form-control" id="logs-host"><option value="">{% translate "Any host" %}</option></select>
+          </div>
+          <div class="form-group" id="logs-site-group" hidden>
+            <label class="form-label" for="logs-site">{% translate "Site" %}</label>
+            <select class="form-control" id="logs-site"><option value="">{% translate "Any site" %}</option></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-tag">{% translate "Tag" %}</label>
+            <input class="form-control" type="text" id="logs-tag" list="logs-tag-list" maxlength="200" placeholder="{% translate "Any tag" %}">
+            <datalist id="logs-tag-list"></datalist>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-source">{% translate "Source" %}</label>
+            <select class="form-control" id="logs-source">
+              <option value="">{% translate "Any source" %}</option>
+              <option value="journald">{% translate "journald" %}</option>
+              <option value="syslog">{% translate "syslog" %}</option>
+              <option value="eventlog">{% translate "Windows event log" %}</option>
+              <option value="container">{% translate "Container stdout" %}</option>
+              <option value="file">{% translate "File tail" %}</option>
+              <option value="vigil">{% translate "Vigil itself" %}</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-stream">{% translate "Stream" %}</label>
+            <input class="form-control" type="text" id="logs-stream" maxlength="200" placeholder="{% translate "Unit or file" %}">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-severity">{% translate "Severity" %}</label>
+            <select class="form-control" id="logs-severity">
+              <option value="">{% translate "Any severity" %}</option>
+              <option value="3">{% translate "Error and worse" %}</option>
+              <option value="4">{% translate "Warning and worse" %}</option>
+              <option value="6">{% translate "Info and worse" %}</option>
+              <option value="7">{% translate "Everything, debug included" %}</option>
+            </select>
+          </div>
+          <div class="form-group logs-text">
+            <label class="form-label" for="logs-q">{% translate "Text" %}</label>
+            <input class="form-control" type="search" id="logs-q" maxlength="500" placeholder="{% translate "Search the message or stream…" %}">
+          </div>
+          <div class="logs-filter-buttons">
+            <button type="submit" class="btn btn-sky btn-sm" id="logs-search-btn">{% translate "Search" %}</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-act="resetLogsFilters">{% translate "Clear" %}</button>
+          </div>
+        </form>
+
+        <div class="logs-selection" id="logs-selection" hidden>
+          <span id="logs-selection-count"></span>
+          <button type="button" class="btn btn-outline btn-xs" data-act="clearLogsSelection">{% translate "Clear selection" %}</button>
+          <button type="button" class="btn btn-lav btn-sm" id="logs-analyse-btn" data-act="analyseLogsSelection" hidden>{% translate "Analyse with AI" %}</button>
+        </div>
+
+        <div class="logs-status" id="logs-status" role="status" aria-live="polite"></div>
+
+        <div class="table-wrap logs-table-wrap">
+          <table class="hunt-table logs-table">
+            <thead>
+              <tr>
+                <th class="logs-col-pick"><span class="sr-only">{% translate "Selected" %}</span></th>
+                <th>{% translate "Time" %}</th>
+                <th>{% translate "Host" %}</th>
+                <th>{% translate "Source" %}</th>
+                <th>{% translate "Severity" %}</th>
+                <th>{% translate "Message" %}</th>
+              </tr>
+            </thead>
+            <tbody id="logs-rows"></tbody>
+          </table>
+          <div class="logs-sentinel" id="logs-sentinel" aria-hidden="true"></div>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm logs-more" id="logs-more" data-act="loadMoreLogs" hidden>{% translate "Load more" %}</button>
+
+        <div class="empty-state" id="logs-empty" hidden>
+          <div class="empty-state-icon">
+            <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </div>
+          <div class="empty-state-title">{% translate "No lines match" %}</div>
+          <p class="empty-state-desc">{% translate "Widen the time range or clear a filter. Hosts ship lines under their ship rules." %}</p>
+        </div>
+      </div>
+
+      {# Live: the tail arrives with agent 2027.1; this tab is a placeholder until then. #}
+      <div class="tab-content" id="logs-live">
+        <div class="empty-state">
+          <div class="empty-state-title">{% translate "Live tail arrives with agent 2027.1" %}</div>
+        </div>
+      </div>
+
+      {% if logs_can_manage %}
+      {# Rules: shipping rules and the retention setting. Only whoever may manage logs sees this tab. #}
+      <div class="tab-content" id="logs-rules">
+        <div class="logs-rules-head">
+          <p class="apps-intro">{% translate "Rules decide what each host ships. Retention decides how long the kept lines live." %}</p>
+          <button type="button" class="btn btn-sky btn-sm" data-act="openLogRule" data-a1="">{% translate "New rule" %}</button>
+        </div>
+        <div class="table-wrap">
+          <table class="hunt-table logs-rules-table">
+            <thead>
+              <tr>
+                <th>{% translate "Name" %}</th>
+                <th>{% translate "Applies to" %}</th>
+                <th>{% translate "Sources" %}</th>
+                <th>{% translate "Minimum severity" %}</th>
+                <th>{% translate "State" %}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="logs-rule-rows"></tbody>
+          </table>
+        </div>
+        <div class="empty-state" id="logs-rules-empty" hidden>
+          <div class="empty-state-title">{% translate "No rules yet" %}</div>
+          <p class="empty-state-desc">{% translate "Until a rule covers a host, that host ships nothing." %}</p>
+        </div>
+
+        <form class="logs-retention" id="logs-retention-form" data-submit="saveLogRetention" data-a1="$event">
+          <div class="form-group">
+            <label class="form-label" for="logs-retention-days">{% translate "Keep log lines for (days)" %}</label>
+            <input class="form-control" type="number" id="logs-retention-days" min="1" max="365" value="14"{% if not logs_can_set_retention %} readonly{% endif %}>
+          </div>
+          <div class="logs-field-error" id="logs-retention-error" role="alert"></div>
+          {% if logs_can_set_retention %}
+          <button type="submit" class="btn btn-sky btn-sm" id="logs-retention-save">{% translate "Save retention" %}</button>
+          {% else %}
+          <p class="logs-readonly-note">{% translate "Only an administrator of the whole install can change this." %}</p>
+          {% endif %}
+        </form>
+      </div>
+
+      <div class="modal-overlay" id="logs-rule-overlay"></div>
+      <div class="modal" id="logs-rule-modal" role="dialog" aria-modal="true" aria-labelledby="logs-rule-title">
+        <div class="modal-title"><span id="logs-rule-title">{% translate "New shipping rule" %}</span></div>
+        <form id="logs-rule-form" data-submit="saveLogRule" data-a1="$event" novalidate>
+          <input type="hidden" id="logs-rule-id" value="">
+          <div class="form-group">
+            <label class="form-label" for="logs-rule-name">{% translate "Name" %}</label>
+            <input class="form-control" type="text" id="logs-rule-name" maxlength="120" required>
+            <div class="logs-field-error" data-field-error="name"></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-rule-enabled">{% translate "On" %}</label>
+            <input type="checkbox" id="logs-rule-enabled" checked>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-rule-scope">{% translate "Applies to" %}</label>
+            <select class="form-control" id="logs-rule-scope" data-change="changeLogRuleScope" data-a1="$el">
+              <option value="all">{% translate "Every host" %}</option>
+              <option value="site" id="logs-rule-scope-site">{% translate "One site" %}</option>
+              <option value="tags">{% translate "Hosts with a tag" %}</option>
+              <option value="host">{% translate "One host" %}</option>
+            </select>
+            <div class="logs-field-error" data-field-error="scope"></div>
+          </div>
+          <div class="form-group" id="logs-rule-site-group" hidden>
+            <label class="form-label" for="logs-rule-site">{% translate "Site" %}</label>
+            <select class="form-control" id="logs-rule-site"></select>
+            <div class="logs-field-error" data-field-error="site_id"></div>
+          </div>
+          <div class="form-group" id="logs-rule-tags-group" hidden>
+            <label class="form-label" for="logs-rule-tags">{% translate "Tags, comma separated" %}</label>
+            <input class="form-control" type="text" id="logs-rule-tags">
+            <div class="logs-field-error" data-field-error="target_tags"></div>
+          </div>
+          <div class="form-group" id="logs-rule-host-group" hidden>
+            <label class="form-label" for="logs-rule-host">{% translate "Host" %}</label>
+            <select class="form-control" id="logs-rule-host"></select>
+            <div class="logs-field-error" data-field-error="target_host"></div>
+          </div>
+          <fieldset class="form-group logs-sources">
+            <legend class="form-label">{% translate "Sources to ship (none ticked means all)" %}</legend>
+            <label><input type="checkbox" name="logs-rule-source" value="journald"> {% translate "journald" %}</label>
+            <label><input type="checkbox" name="logs-rule-source" value="syslog"> {% translate "syslog" %}</label>
+            <label><input type="checkbox" name="logs-rule-source" value="eventlog"> {% translate "Windows event log" %}</label>
+            <label><input type="checkbox" name="logs-rule-source" value="container"> {% translate "Container stdout" %}</label>
+            <label><input type="checkbox" name="logs-rule-source" value="file"> {% translate "File tail" %}</label>
+            <div class="logs-field-error" data-field-error="sources"></div>
+          </fieldset>
+          <div class="form-group">
+            <label class="form-label" for="logs-rule-streams">{% translate "Streams, one glob per line (empty means all)" %}</label>
+            <textarea class="form-control" id="logs-rule-streams" rows="2"></textarea>
+            <div class="logs-field-error" data-field-error="streams"></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-rule-min">{% translate "Least severe to ship" %}</label>
+            <select class="form-control" id="logs-rule-min">
+              <option value="0">{% translate "Emergency only" %}</option>
+              <option value="1">{% translate "Alert and worse" %}</option>
+              <option value="2">{% translate "Critical and worse" %}</option>
+              <option value="3">{% translate "Error and worse" %}</option>
+              <option value="4">{% translate "Warning and worse" %}</option>
+              <option value="5">{% translate "Notice and worse" %}</option>
+              <option value="6">{% translate "Info and worse" %}</option>
+              <option value="7">{% translate "Everything, debug included" %}</option>
+            </select>
+            <div class="logs-field-error" data-field-error="min_severity"></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-rule-exclude">{% translate "Drop lines matching, one regex per line" %}</label>
+            <textarea class="form-control" id="logs-rule-exclude" rows="3"></textarea>
+            <div class="logs-meta">{% translate "Each is tried on the first 512 characters of a line." %}</div>
+            <div class="logs-field-error" data-field-error="exclude_patterns"></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="logs-rule-rate">{% translate "Lines per minute, at most" %}</label>
+            <input class="form-control" type="number" id="logs-rule-rate" min="1" max="100000" value="600">
+            <div class="logs-field-error" data-field-error="max_lines_per_minute"></div>
+          </div>
+          <div class="logs-field-error logs-form-error" id="logs-rule-error" role="alert"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-outline btn-sm" data-act="closeLogRule">{% translate "Cancel" %}</button>
+            <button type="submit" class="btn btn-sky btn-sm" id="logs-rule-save">{% translate "Save rule" %}</button>
+          </div>
+        </form>
+      </div>
+      {% endif %}
+
+    </section>
+
+{# Entry side panel: opened from a row. Its scrim is the sibling whose id swaps -panel for -overlay. #}
+<div class="detail-overlay" id="logs-detail-overlay" data-act="closeLogDetail"></div>
+<aside class="detail-panel logs-detail" id="logs-detail-panel" aria-label="{% translate "Log line" %}">
+  <button type="button" class="detail-close" data-act="closeLogDetail" aria-label="{% translate "Close" %}">
+    <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+  </button>
+  <div class="logs-detail-body" id="logs-detail-body"></div>
+</aside>

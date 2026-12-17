@@ -104,7 +104,7 @@ class EditorTemplateFileTests(SimpleTestCase):
                 seen.append(entry["group"])
         self.assertEqual(seen, ["Learn the task language", "Software",
                                 "Services and system", "Containers",
-                                "Security scanning"])
+                                "Security scanning", "Helpdesk"])
 
 
 class EditorTemplateApiTests(TestCase):
