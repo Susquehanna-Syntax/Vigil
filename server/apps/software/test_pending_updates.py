@@ -137,6 +137,10 @@ class MacOSPendingTests(TestCase):
         self.assertTrue(big.reboot_required)
         self.assertFalse(rows["Security Update 2024-004"].reboot_required)
 
+    def test_one_host_cannot_report_without_end(self):
+        update_macos_pending(self.host, [_macos_row(f"U{i}") for i in range(600)])
+        self.assertEqual(len(self._rows()), 500)
+
     def test_a_rescan_replaces_rows_and_keeps_first_seen(self):
         update_macos_pending(self.host, [_macos_row("A", version="1.0"),
                                          _macos_row("B", version="2.0")])

@@ -15,6 +15,8 @@ from .models import PendingUpdate, SoftwareItem
 LINUX_PRIMARY_SOURCES = ("dpkg", "rpm", "apk", "pacman", "pkg", "brew")
 
 MAX_WINDOWS_UPDATES = 500
+#: The most Apple updates one host may report.
+MAX_MACOS_UPDATES = 500
 
 
 def _replace(host, kind: str, rows: dict[str, dict], stamp) -> None:
@@ -98,7 +100,7 @@ def update_macos_pending(host, rows) -> bool:
         return False
     stamp = timezone.now()
     pending: dict[str, dict] = {}
-    for item in rows:
+    for item in rows[:MAX_MACOS_UPDATES]:
         if not isinstance(item, dict):
             continue
         key = str(item.get("label") or "").strip()[:300]
