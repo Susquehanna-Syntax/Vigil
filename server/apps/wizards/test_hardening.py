@@ -156,7 +156,10 @@ class HostileDocumentTests(Base):
         for pattern in (r"(?=(a+)+$)", r"(ab|ab)+$", r"(a|[ab][ab])+$", r"(a{0,30}){30}$",
                         r"(a|ab){30}$", r".*.*.*.*.*x",
                         r"^.{0,255}.{0,255}.{0,255}.{0,255}x$", r".*.*.*x",
-                        r"^(.{0,200}b){4}$"):
+                        r"^(.{0,200}b){4}$",
+                        r"(?i)(ab|AB)+$", r"(?i:(ab|AB)+)$", r"^(?:(?=a)){4000000000}",
+                        r"^(?:(?:^){1000}){1000}$", r"^((a{100}){100}){100}$",
+                        r"(?=a)b", r"(a)\1", r"(a)?(?(1)b|c)", r"(?>a+)b"):
             with self.subTest(pattern=pattern), self.assertRaises(StepsError):
                 validate_steps(steps(field(regex=pattern)))
 

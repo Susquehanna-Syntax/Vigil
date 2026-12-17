@@ -162,52 +162,58 @@ def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
     return field_id
 
 
-#: How many times a varying part may repeat before a pattern counts as able to
-#: hang, the longest text an answer is matched against, and the most ways of
+#: How many times a varying part may repeat, the longest text an answer is
+#: matched against, how often anything may repeat in all, and the most ways of
 #: splitting such a text a pattern may have to try.
 _REGEX_COMBINATIONS = 16
 _REGEX_TEXT = 255
+_REGEX_REPEATS = 1000
 _REGEX_COST = 50_000_000
 
 
 def _regex_can_hang(pattern: str) -> bool:
-    """Can *pattern* backtrack practically forever on one unlucky answer? Python
-    has no match timeout, so such a pattern is refused when the wizard is saved.
-    Errs towards refusing."""
+    """Could *pattern* take practically forever on one unlucky answer? Python has
+    no match timeout, so only the parts of the language whose worst case can be
+    worked out are accepted: text, character sets, anchors, groups, alternatives
+    and repeats. Flags, look-arounds, back-references and the rest are refused."""
     from re import _constants as sre
     from re import _parser
+
+    simple = (sre.LITERAL, sre.NOT_LITERAL, sre.ANY, sre.IN, sre.AT)
+    never = float("inf")
 
     def ways(nodes, outer):
         """An upper bound on the ways *nodes* can match, repeated *outer* times."""
         cost = 1
         for op, arg in nodes:
-            if op in (sre.MAX_REPEAT, sre.MIN_REPEAT, sre.POSSESSIVE_REPEAT):
+            if op in simple:
+                continue
+            if op in (sre.MAX_REPEAT, sre.MIN_REPEAT):
                 low, high, body = arg
-                high = float("inf") if high == sre.MAXREPEAT else high
+                if low * outer > _REGEX_REPEATS:
+                    return never
+                high = never if high == sre.MAXREPEAT else high
                 if low != high:
                     if outer > 1 and outer * high > _REGEX_COMBINATIONS:
-                        return float("inf")
+                        return never
                     cost *= (min(high, _REGEX_TEXT) - min(low, _REGEX_TEXT) + 1) ** outer
                 cost *= ways(body, outer * max(high, 1))
             elif op is sre.BRANCH:
                 if outer <= _REGEX_COMBINATIONS:
                     cost *= len(arg[1]) ** outer
                 elif _branches_overlap(arg[1]):
-                    return float("inf")
+                    return never
                 for branch in arg[1]:
                     cost *= ways(branch, outer)
-            elif op is sre.SUBPATTERN:
+            elif op is sre.SUBPATTERN and not arg[1] and not arg[2]:
                 cost *= ways(arg[3], outer)
-            elif op in (sre.ASSERT, sre.ASSERT_NOT):
-                cost *= ways(arg[1], outer)
-            elif op is sre.ATOMIC_GROUP:
-                cost *= ways(arg, outer)
-            elif op is sre.GROUPREF_EXISTS:
-                for branch in arg[1:]:
-                    cost *= ways(branch or (), outer)
+            else:
+                return never
         return cost
 
     tree = _parser.parse(pattern)
+    if tree.state.flags & ~re.UNICODE:
+        return True
     anchored = len(tree) and tree[0] in ((sre.AT, sre.AT_BEGINNING), (sre.AT, sre.AT_BEGINNING_STRING))
     return ways(tree, 1) * (1 if anchored else _REGEX_TEXT) > _REGEX_COST
 
@@ -241,7 +247,8 @@ def _validate_text(field: dict, path: str) -> None:
         except re.error:
             _fail(f"{path}.regex", "must compile as a regular expression")
         if _regex_can_hang(regex):
-            _fail(f"{path}.regex", "could take forever on some answers; avoid a repeat inside a repeat")
+            _fail(f"{path}.regex", "may use only text, sets, groups, alternatives and repeats, "
+                                    "and no open-ended repeat inside another")
 
 
 def _validate_number(field: dict, field_type: str, path: str) -> None:
