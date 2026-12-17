@@ -1,10 +1,12 @@
 """What a wizard must refuse: more authority than its runner has, documents
 built to hang the server, and values the database cannot hold."""
+import re
 import time
 from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils.timezone import now
 
 from apps.accounts.models import Role, UserProfile
 from apps.automations.models import Automation
@@ -93,6 +95,20 @@ class AuthorityTests(Base):
         self.assertEqual(self.client.get(BASE).status_code, 200)
         self.assertEqual(self.save().status_code, 403)
 
+    def test_a_two_factor_code_stays_used_when_the_create_fails_after_it(self):
+        from apps.accounts.totp import generate_secret, generate_totp
+        secret = generate_secret()
+        UserProfile.objects.create(user=self.admin, role=Role.ADMIN, totp_secret=secret,
+                                   totp_confirmed_at=now())
+        wizard = self.wizard("update_policy", POLICY + "allow_high_risk: true\n")
+        body = {"answers": {"x": "p"}, "totp": generate_totp(secret)}
+        url = f"{BASE}{wizard.pk}/create/"
+        with mock.patch("apps.policies.views.apply_fields", side_effect=TypeError):
+            self.assertEqual(self.client.post(url, body, content_type="application/json").status_code, 400)
+        again = self.client.post(url, body, content_type="application/json")
+        self.assertEqual(again.status_code, 401, again.content)
+        self.assertIn("already used", again.json()["detail"])
+
     def test_running_needs_the_run_verb_too(self):
         wizard = self.wizard("task", TASK)
         from apps.accounts.permissions import can
@@ -138,7 +154,14 @@ class HostileDocumentTests(Base):
 
     def test_patterns_that_can_hang_are_refused(self):
         for pattern in (r"(?=(a+)+$)", r"(ab|ab)+$", r"(a|[ab][ab])+$", r"(a{0,30}){30}$",
-                        r"(a|ab){30}$", r".*.*.*.*.*x"):
+                        r"(a|ab){30}$", r".*.*.*.*.*x",
+                        r"^.{0,255}.{0,255}.{0,255}.{0,255}x$", r".*.*.*x",
+                        r"^(.{0,200}b){4}$",
+                        r"(?i)(ab|AB)+$", r"(?i:(ab|AB)+)$", r"^(?:(?=a)){4000000000}",
+                        r"^(?:(?:^){1000}){1000}$", r"^((a{100}){100}){100}$",
+                        r"^.*.*.*" + r"(?:^){1000}" * 30 + "x$", r"^.*.*.*a{200}b{200}x$",
+                        "^" + "(a|bc)" * 60, "a" * 501, r"^(a?){5}$", r"^(^){9}$",
+                        r"(?=a)b", r"(a)\1", r"(a)?(?(1)b|c)", r"(?>a+)b"):
             with self.subTest(pattern=pattern), self.assertRaises(StepsError):
                 validate_steps(steps(field(regex=pattern)))
 
@@ -147,6 +170,10 @@ class HostileDocumentTests(Base):
                         r"^[a-z_][a-z0-9_-]{0,31}$", r"^\S+@\S+\.\S+$", r"^(foo|bar)+$"):
             with self.subTest(pattern=pattern):
                 validate_steps(steps(field(regex=pattern)))
+                began = time.monotonic()
+                for text in ("a" * 255, "1." * 127, "a@" * 127, "foo" * 84 + "!"):
+                    re.search(pattern, text)
+                self.assertLess(time.monotonic() - began, 5)
 
     def test_an_answer_checked_against_a_pattern_is_short(self):
         with self.assertRaises(RenderError):

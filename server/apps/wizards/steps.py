@@ -162,52 +162,72 @@ def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
     return field_id
 
 
-#: How many ways a repeated group may be split before a pattern counts as able
-#: to hang, and how many open-ended repeats it may hold side by side.
+#: How many times a varying part may repeat, the longest text an answer is
+#: matched against, how often anything may repeat in all, how long a pattern may
+#: be, and the most single comparisons a match may come to.
 _REGEX_COMBINATIONS = 16
-_REGEX_OPEN_REPEATS = 4
+_REGEX_TEXT = 255
+_REGEX_REPEATS = 1000
+_REGEX_LENGTH = 500
+_REGEX_WORK = 200_000_000
 
 
 def _regex_can_hang(pattern: str) -> bool:
-    """Can *pattern* backtrack practically forever on one unlucky answer? Python
-    has no match timeout, so such a pattern is refused when the wizard is saved.
-    Errs towards refusing."""
+    """Could *pattern* take practically forever on one unlucky answer? Python has
+    no match timeout, so only the parts of the language whose worst case can be
+    worked out are accepted: text, character sets, anchors, groups, alternatives
+    and repeats. Flags, look-arounds, back-references and the rest are refused."""
     from re import _constants as sre
     from re import _parser
 
-    open_repeats = 0
+    simple = (sre.LITERAL, sre.NOT_LITERAL, sre.ANY, sre.IN, sre.AT)
+    never = float("inf")
 
-    def walk(nodes, outer):
-        nonlocal open_repeats
+    def worst(nodes, outer):
+        """Upper bounds for *nodes* inside *outer* repeats: the ways they can
+        match, and the comparisons one way takes."""
+        ways, steps = 1, 0
         for op, arg in nodes:
-            if op in (sre.MAX_REPEAT, sre.MIN_REPEAT, sre.POSSESSIVE_REPEAT):
+            if op in simple:
+                steps += 1
+            elif op in (sre.MAX_REPEAT, sre.MIN_REPEAT):
                 low, high, body = arg
-                high = float("inf") if high == sre.MAXREPEAT else high
-                open_repeats += high == float("inf")
-                if outer > 1 and low != high and outer * high > _REGEX_COMBINATIONS:
-                    return True
-                if walk(body, outer * max(high, 1)):
-                    return True
+                high = never if high == sre.MAXREPEAT else high
+                if low * outer > _REGEX_REPEATS or (high > 1 and body.getwidth()[0] == 0):
+                    return never, never
+                if low != high:
+                    if outer > 1 and outer * high > _REGEX_COMBINATIONS:
+                        return never, never
+                    ways *= (min(high, _REGEX_TEXT) - min(low, _REGEX_TEXT) + 1) ** outer
+                more, each = worst(body, outer * max(high, 1))
+                ways *= more
+                # Beyond its minimum, every further round is a way of its own.
+                steps += each * max(low, 1)
             elif op is sre.BRANCH:
-                if outer > _REGEX_COMBINATIONS and _branches_overlap(arg[1]):
-                    return True
-                if any(walk(branch, outer) for branch in arg[1]):
-                    return True
-            elif op is sre.SUBPATTERN:
-                if walk(arg[3], outer):
-                    return True
-            elif op in (sre.ASSERT, sre.ASSERT_NOT):
-                if walk(arg[1], outer):
-                    return True
-            elif op is sre.ATOMIC_GROUP:
-                if walk(arg, outer):
-                    return True
-            elif op is sre.GROUPREF_EXISTS:
-                if any(walk(branch, outer) for branch in arg[1:] if branch):
-                    return True
-        return False
+                if outer <= _REGEX_COMBINATIONS:
+                    ways *= len(arg[1]) ** outer
+                elif _branches_overlap(arg[1]):
+                    return never, never
+                for branch in arg[1]:
+                    more, each = worst(branch, outer)
+                    ways *= more
+                    steps += each
+            elif op is sre.SUBPATTERN and not arg[1] and not arg[2]:
+                more, each = worst(arg[3], outer)
+                ways *= more
+                steps += each
+            else:
+                return never, never
+        return ways, steps
 
-    return walk(_parser.parse(pattern), 1) or open_repeats > _REGEX_OPEN_REPEATS
+    if len(pattern) > _REGEX_LENGTH:
+        return True
+    tree = _parser.parse(pattern)
+    if tree.state.flags & ~re.UNICODE:
+        return True
+    anchored = len(tree) and tree[0] in ((sre.AT, sre.AT_BEGINNING), (sre.AT, sre.AT_BEGINNING_STRING))
+    ways, steps = worst(tree, 1)
+    return ways * max(steps, 1) * (1 if anchored else _REGEX_TEXT) > _REGEX_WORK
 
 
 def _branches_overlap(branches) -> bool:
@@ -239,7 +259,8 @@ def _validate_text(field: dict, path: str) -> None:
         except re.error:
             _fail(f"{path}.regex", "must compile as a regular expression")
         if _regex_can_hang(regex):
-            _fail(f"{path}.regex", "could take forever on some answers; avoid a repeat inside a repeat")
+            _fail(f"{path}.regex", "may use only text, sets, groups, alternatives and repeats, "
+                                    "and no open-ended repeat inside another")
 
 
 def _validate_number(field: dict, field_type: str, path: str) -> None:

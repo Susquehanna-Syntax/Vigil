@@ -349,9 +349,10 @@ def _make_automation(request, rendered):
     if gate := automation_views._high_risk_gate(request, automation,
                                                 rendered.get("allow_high_risk")):
         return gate
-    automation.save()
-    scoping.place(automation, site_id)
-    sync_periodic_task(automation)
+    with transaction.atomic():
+        automation.save()
+        scoping.place(automation, site_id)
+        sync_periodic_task(automation)
     return ("automation", str(automation.pk), automation_views._row(automation))
 
 
@@ -593,19 +594,18 @@ def wizard_create(request, pk: int):
     run_fields = {"wizard": wizard, "wizard_version": wizard.version,
                   "user": request.user, "answers": asked}
     try:
-        with transaction.atomic():
-            made = _TARGET_CREATORS[wizard.target](request, rendered)
-            if not isinstance(made, Response):
-                created_type, created_id, created = made
-                run = WizardRun.objects.create(
-                    **run_fields, status=WizardRun.Status.CREATED,
-                    created_type=created_type, created_id=created_id)
+        # No transaction around this: rolling back would also forget that a
+        # two-factor code was used, and it could be used again.
+        made = _TARGET_CREATORS[wizard.target](request, rendered)
     except _WRONG_TYPE:
         logger.info("wizard create: the editor could not read the object", exc_info=True)
         made = Response({"errors": [_WRONG_TYPE_MESSAGE]}, status=status.HTTP_400_BAD_REQUEST)
     if isinstance(made, Response):
         WizardRun.objects.create(**run_fields, status=WizardRun.Status.FAILED)
         return made
+    created_type, created_id, created = made
+    run = WizardRun.objects.create(**run_fields, status=WizardRun.Status.CREATED,
+                                   created_type=created_type, created_id=created_id)
     return Response({"run": _run_row(run), "created": created}, status=status.HTTP_201_CREATED)
 
 
