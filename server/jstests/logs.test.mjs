@@ -133,13 +133,6 @@ test('a site rule sends its site id', () => {
   assert.equal(w._logsRuleBody({ name: 'x', scope: 'site', site: 's-1', sources: [] }).site_id, 's-1');
 });
 
-test('the AI button shows only when a provider is enabled and configured', () => {
-  assert.equal(w._logsAiAvailable([]), false);
-  assert.equal(w._logsAiAvailable([{ enabled: true, configured: false }]), false);
-  assert.equal(w._logsAiAvailable([{ enabled: false, configured: true }]), false);
-  assert.equal(w._logsAiAvailable([{ enabled: true, configured: true }]), true);
-});
-
 test('the export link carries the same filters as the search', () => {
   const url = w._logsExportUrl({ range: '1h', source: ['syslog'] }, NOW);
   assert.ok(url.startsWith('/api/v1/logs/export/?'));

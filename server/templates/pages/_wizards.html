@@ -1,5 +1,5 @@
 {% load i18n %}{# Wizards page section #}
-{# Logic: static/js/vigil-wizard-builder.js | Styles: css/vigil/20-wizards.css .wb-* | Data: client-side fetch /api/v1/wizards/ (list, detail, import, try, export) #}
+{# Logic: static/js/vigil-wizard-builder.js, vigil-wizard-runner.js (#wizards-runner) | Styles: css/vigil/20-wizards.css .wb-* | Data: client-side fetch /api/v1/wizards/ (list, detail, import, try, export) #}
     <section id="page-wizards" class="page" data-manage="{% if wizards_can_manage %}true{% else %}false{% endif %}">
 
       <div class="page-header">
@@ -31,6 +31,10 @@
             <button type="button" class="btn btn-sky btn-sm" id="wizards-import-btn" data-act="wizardImportSubmit">{% translate "Import" %}</button>
           </details>
           {% endif %}
+          <div class="wr-filter" id="wizards-filter" hidden>
+            <span id="wizards-filter-text"></span>
+            <button type="button" class="btn btn-outline btn-sm" data-act="wizardsFor">{% translate "Show all" %}</button>
+          </div>
           <div class="table-wrap">
             <table class="hunt-table wb-table">
               <thead>
@@ -49,6 +53,22 @@
           </div>
         </div>
       </div>
+
+      {% if wizards_can_run %}
+      <div id="wizards-runner" class="wr" hidden>
+        <div class="wb-heading">
+          <button type="button" class="btn btn-outline btn-sm" data-act="wizardsBackToList">{% translate "Back to library" %}</button>
+          <h2 class="wr-title" id="wizards-run-title" tabindex="-1"></h2>
+        </div>
+        <p class="wr-intro" id="wizards-run-intro"></p>
+        <div class="uw-stepper" id="wizards-run-steps" role="tablist" aria-label="{% translate 'Steps of this wizard' %}"></div>
+        <div class="wr-card">
+          <div id="wizards-run-body"></div>
+          <div class="wb-error-general" id="wizards-run-errors" aria-live="assertive"></div>
+          <div class="wr-nav" id="wizards-run-nav"></div>
+        </div>
+      </div>
+      {% endif %}
 
       {% if wizards_can_manage %}
       <div id="wizards-builder" hidden>

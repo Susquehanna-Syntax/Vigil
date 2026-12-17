@@ -138,6 +138,9 @@ FILLERS = {
 }
 
 #: Routes deliberately not probed, each with a one-line reason.
+WIZARDS = ("one library for the whole install; a wizard holds no site's data, and the "
+           "target editor decides where its runner may create")
+
 ALLOWLIST = {
     "api/v1/health/": "unauthenticated liveness probe; carries no rows",
     "api/v1/playbooks/library/<str:template_id>/use/": "a bundled template, identical for every site",
@@ -146,6 +149,12 @@ ALLOWLIST = {
     # site. Who may change them is the settings split (S1 04h).
     "api/v1/jackil/integration-keys/<int:pk>/devices/": "instance-wide; an integration key belongs to no site",
     "api/v1/jackil/integration-keys/<int:pk>/revoke/": "instance-wide; an integration key belongs to no site",
+    # Every id an answer names is looked up in the runner's own sites
+    # (apps.wizards.render), which its own tests cover.
+    "api/v1/wizards/<int:pk>/": WIZARDS,
+    "api/v1/wizards/<int:pk>/export/": WIZARDS,
+    "api/v1/wizards/<int:pk>/preview/": WIZARDS,
+    "api/v1/wizards/<int:pk>/create/": WIZARDS,
     "api/v1/about/": "build and edition metadata, identical for every site",
     "setup/": "first-run bootstrap, before any site exists",
     "login/": "public sign-in page",

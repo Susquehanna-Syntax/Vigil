@@ -1,9 +1,10 @@
-"""The log store: entries, ship rules, and the retention window."""
+"""The log store: entries, ship rules, the retention window, and saved analyses."""
 import json
 import math
 import re
 import uuid
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
@@ -294,3 +295,34 @@ class LogRetention(models.Model):
     def __str__(self):
         return f"keep logs for {self.days} days"
 
+
+class LogAnalysis(models.Model):
+    """One AI analysis someone asked for (logs.5), kept as it was shown.
+
+    The row belongs to the asker alone — the scope records what was fed in
+    and the result records what came back, so "what did it say about those
+    lines?" is answerable after the lines themselves are pruned. Drafts
+    inside ``result`` are text only: creating them was never this row's job.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="log_analyses")
+    created_at = models.DateTimeField(auto_now_add=True)
+    #: Nullable so deleting a provider never eats someone's history.
+    provider = models.ForeignKey("aisuggest.AiProvider", null=True, blank=True,
+                                 on_delete=models.SET_NULL,
+                                 related_name="log_analyses")
+    provider_name = models.CharField(max_length=100)
+    #: What was analysed: ``{"ids": [...]}`` or ``{"filter": {...}}``, plus
+    #: the optional ``question``. Never a copy of the lines themselves.
+    scope = models.JSONField(default=dict)
+    #: What the endpoint returned: the analysis, the drafts it refused, and the
+    #: host and time of each cited line.
+    result = models.JSONField(default=dict)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"log analysis by {self.user} on {self.created_at:%Y-%m-%d %H:%M}"

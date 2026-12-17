@@ -63,8 +63,9 @@ MAX_LENGTH = {"name": 120, "slug": 120, "icon": 64, "description": 2000}
 MAX_IMPORT = 512 * 1024
 
 
-def _row(wizard: Wizard) -> dict:
+def _row(wizard: Wizard, user) -> dict:
     return {
+        "can_run": _run_denied(user, wizard) is None,
         "id": wizard.pk,
         "name": wizard.name,
         "slug": wizard.slug,
@@ -285,6 +286,11 @@ def _target_errors(target: str, rendered) -> list[str]:
         return [_WRONG_TYPE_MESSAGE]
 
 
+def _preview(target: str, rendered) -> Response:
+    return Response({"object": rendered, "errors": _target_errors(target, rendered),
+                     "yaml": yaml.safe_dump(rendered, sort_keys=False, allow_unicode=True)})
+
+
 def _editor_errors(target: str, rendered) -> list[str]:
     if not isinstance(rendered, dict):
         return ["template: the rendered payload must be a mapping"]
@@ -432,7 +438,7 @@ def wizard_index(request):
     if request.method == "GET":
         if denied := _view_denied(request.user):
             return denied
-        return Response({"results": [_row(wizard) for wizard
+        return Response({"results": [_row(wizard, request.user) for wizard
                                      in Wizard.objects.select_related("created_by")]})
     if denied := _manage_denied(request.user):
         return denied
@@ -443,7 +449,7 @@ def wizard_index(request):
     fields, errors, slug_error = _validate_wizard_body(body, None)
     if refusal := _refusal(errors, slug_error):
         return refusal
-    return Response(_row(_write_wizard(fields, None, request.user)),
+    return Response(_row(_write_wizard(fields, None, request.user), request.user),
                     status=status.HTTP_201_CREATED)
 
 
@@ -472,7 +478,7 @@ def wizard_import(request):
     fields, errors, slug_error = _validate_wizard_body(document, None)
     if refusal := _refusal(errors, slug_error):
         return refusal
-    return Response(_row(_write_wizard(fields, None, request.user)),
+    return Response(_row(_write_wizard(fields, None, request.user), request.user),
                     status=status.HTTP_201_CREATED)
 
 
@@ -492,7 +498,7 @@ def wizard_detail(request, pk: int):
     if request.method == "GET":
         if denied := _view_denied(request.user):
             return denied
-        return Response(_row(get_object_or_404(Wizard, pk=pk)))
+        return Response(_row(get_object_or_404(Wizard, pk=pk), request.user))
     if denied := _manage_denied(request.user):
         return denied
     wizard = get_object_or_404(Wizard, pk=pk)
@@ -509,7 +515,7 @@ def wizard_detail(request, pk: int):
     fields, errors, slug_error = _validate_wizard_body(body, wizard)
     if refusal := _refusal(errors, slug_error):
         return refusal
-    return Response(_row(_write_wizard(fields, wizard, request.user)))
+    return Response(_row(_write_wizard(fields, wizard, request.user), request.user))
 
 
 @extend_schema(request=WizardPreviewRequestSerializer,
@@ -532,7 +538,7 @@ def wizard_preview(request, pk: int):
         rendered = render_template(wizard.template, wizard.steps or [], answers, request.user)
     except RenderError as exc:
         return Response({"errors": exc.errors}, status=status.HTTP_400_BAD_REQUEST)
-    return Response({"object": rendered, "errors": _target_errors(wizard.target, rendered)})
+    return _preview(wizard.target, rendered)
 
 
 @extend_schema(request=WizardTryRequestSerializer,
@@ -566,7 +572,7 @@ def wizard_try(request):
         rendered = render_template(fields["template"], fields["steps"], answers, request.user)
     except RenderError as exc:
         return Response({"errors": exc.errors}, status=status.HTTP_400_BAD_REQUEST)
-    return Response({"object": rendered, "errors": _target_errors(fields["target"], rendered)})
+    return _preview(fields["target"], rendered)
 
 
 @extend_schema(request=WizardCreateRequestSerializer,
@@ -601,6 +607,8 @@ def wizard_create(request, pk: int):
         logger.info("wizard create: the editor could not read the object", exc_info=True)
         made = Response({"errors": [_WRONG_TYPE_MESSAGE]}, status=status.HTTP_400_BAD_REQUEST)
     if isinstance(made, Response):
+        if made.status_code == status.HTTP_401_UNAUTHORIZED:
+            return made  # the editor asks for a code; nothing has failed yet
         WizardRun.objects.create(**run_fields, status=WizardRun.Status.FAILED)
         return made
     created_type, created_id, created = made

@@ -128,3 +128,66 @@
   .logs-rules-head { flex-direction: column; }
   .logs-detail { width: 100vw; padding: 24px 18px; }
 }
+
+/* AI analysis: what to ask and of which model, then one column per answer. */
+.logs-analysis {
+  background: var(--s1);
+  border-radius: var(--r-lg);
+  padding: 16px;
+  margin-bottom: 14px;
+}
+.logs-analysis-head { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.logs-analysis-head > div { flex: 1 1 200px; min-width: 0; }
+.logs-analysis-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-1); }
+.logs-analysis-past { width: auto; max-width: min(320px, 100%); }
+.logs-analysis-ask { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.logs-analysis-question { flex: 1 1 260px; width: auto; min-width: 0; }
+.logs-analysis-provider { flex: 0 1 220px; width: auto; min-width: 0; max-width: 100%; }
+.logs-analysis-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 12px;
+}
+.logs-analysis-cols:not(:empty) { margin-top: 14px; }
+.logs-analysis-col { background: var(--s2); border-radius: var(--r-md); padding: 14px; min-width: 0; }
+.logs-analysis-name {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.logs-analysis-summary {
+  margin: 8px 0 12px;
+  max-width: 72ch;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.logs-analysis-error { margin-top: 8px; font-size: 12px; color: var(--rose-ink); overflow-wrap: anywhere; }
+.logs-finding { padding: 10px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.logs-finding-title { font-size: 13px; font-weight: 600; color: var(--text-1); }
+.logs-finding-text {
+  margin-top: 4px;
+  max-width: 72ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+.logs-finding-refs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.logs-finding-ref {
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--s3);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.logs-finding-ref:hover { color: var(--text-1); }
+.logs-analysis-drafts { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 6px; }

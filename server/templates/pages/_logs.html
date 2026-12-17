@@ -8,6 +8,7 @@
           <div class="page-sub">{% translate "Shipped log lines from every host you can see, searched in one place" %}</div>
         </div>
         <div class="logs-actions">
+          <button type="button" class="btn btn-lav btn-sm" id="logs-analyse-results" data-act="analyseLogsResults" hidden>{% translate "Analyse with AI" %}</button>
           <button type="button" class="btn btn-outline btn-sm" id="logs-export-btn" data-act="exportLogs">{% translate "Export NDJSON" %}</button>
         </div>
       </div>
@@ -92,10 +93,29 @@
         <div class="logs-selection" id="logs-selection" hidden>
           <span id="logs-selection-count"></span>
           <button type="button" class="btn btn-outline btn-xs" data-act="clearLogsSelection">{% translate "Clear selection" %}</button>
-          <button type="button" class="btn btn-lav btn-sm" id="logs-analyse-btn" data-act="analyseLogsSelection" hidden>{% translate "Analyse with AI" %}</button>
+          <button type="button" class="btn btn-lav btn-sm" id="logs-analyse-btn" data-act="analyseLogsSelection" hidden>{% translate "Analyse these lines" %}</button>
         </div>
 
         <div class="logs-status" id="logs-status" role="status" aria-live="polite"></div>
+
+        <section class="logs-analysis" id="logs-analysis" aria-labelledby="logs-analysis-title" hidden>
+          <div class="logs-analysis-head">
+            <div>
+              <h3 class="logs-analysis-title" id="logs-analysis-title">{% translate "AI analysis" %}</h3>
+              <div class="logs-meta" id="logs-analysis-about"></div>
+            </div>
+            <select class="form-control logs-analysis-past" id="logs-analysis-past" data-change="openPastAnalysis" data-a1="$value"
+                    aria-label="{% translate "Earlier analyses" %}" hidden></select>
+            <button type="button" class="btn btn-ghost btn-sm" data-act="closeLogsAnalysis">{% translate "Close" %}</button>
+          </div>
+          <form class="logs-analysis-ask" data-submit="runLogsAnalysis" data-a1="$event" autocomplete="off">
+            <input type="text" class="form-control logs-analysis-question" id="logs-analysis-question" maxlength="1000"
+                   aria-label="{% translate "Question" %}" placeholder="{% translate "Ask something about these lines (optional)" %}">
+            <select class="form-control logs-analysis-provider" id="logs-analysis-provider" aria-label="{% translate "AI model" %}"></select>
+            <button type="submit" class="btn btn-lav btn-sm" id="logs-analysis-run">{% translate "Analyse" %}</button>
+          </form>
+          <div class="logs-analysis-cols" id="logs-analysis-cols" aria-live="polite"></div>
+        </section>
 
         <div class="table-wrap logs-table-wrap">
           <table class="hunt-table logs-table">
