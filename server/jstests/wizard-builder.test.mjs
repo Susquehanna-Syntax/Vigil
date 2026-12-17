@@ -336,3 +336,35 @@ test('a field id typed by a person is escaped where the references list shows it
   const html = w.wbConditionHtml('step', { field: 'x', not_empty: true }, ['"><b>x</b>'], '');
   assert.equal(html.includes('<b>'), false);
 });
+
+test('removing a step also drops the conditions that read its fields', () => {
+  const r = w.wbRemoveStep(steps3(), 1);
+  assert.equal(r.steps.length, 2);
+  assert.equal('show_if' in r.steps[1].fields[0], false);
+  assert.equal(w.wbOrderProblems(r.steps).length, 0);
+});
+
+test("a task's own field: key is neither a use of an answer nor renamed", () => {
+  const own = 'params:\n  field: svc\n';
+  assert.equal(w.wbTemplateUses(own, 'svc'), false);
+  assert.equal(w.wbRenameInTemplate(own, 'svc', 'unit'), own);
+  for (const form of ['$if: {field: svc, equals: a}', '$if: {equals: a, field: "svc"}',
+    '$if:\n  field: svc\n  equals: a', '$if:\n  equals: a\n  field: svc']) {
+    assert.equal(w.wbTemplateUses(form, 'svc'), true, form);
+    assert.equal(w.wbRenameInTemplate(form, 'svc', 'unit'), form.replace('svc', 'unit'));
+  }
+});
+
+test('"is not answered" keeps its meaning through the editor', () => {
+  const c = { field: 'svc', not_empty: false };
+  assert.equal(w.wbConditionOp(c), 'empty');
+  assert.deepEqual(plain(w.wbConditionFor('empty', 'svc', '', 'text')), c);
+  assert.equal(w.wbConditionOp({ field: 'svc', not_empty: true }), 'not_empty');
+});
+
+test('a typed schedule becomes the five cron fields', () => {
+  const steps = [{ id: 's', title: 'S', fields: [{ id: 'at', type: 'schedule' }] }];
+  assert.deepEqual(plain(w.wbSampleAnswers(steps, { at: '0 3 * * 1' })),
+    { at: { minute: '0', hour: '3', day: '*', month: '*', weekday: '1' } });
+  assert.deepEqual(plain(w.wbSampleAnswers(steps, { at: 'soon' })), { at: 'soon' });
+});

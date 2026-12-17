@@ -21,9 +21,13 @@ const WB_TARGETS = ['task', 'automation', 'update_policy', 'app_rule'];
 /** The attributes a picker's placeholder may read, as the renderer allows. */
 const WB_PICKER_ATTRS = { host: ['id', 'name', 'hostname'], site: ['id', 'name'],
   credential: ['id', 'name'], tag: ['name'] };
+const WB_CRON = ['minute', 'hour', 'day', 'month', 'weekday'];
 const WB_LIMITS = { steps: 20, fields: 30 };
 const WB_ID_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const WB_SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/** The field a template's $if names, in its one-line and its indented form.
+ *  Elsewhere `field:` is the task's own word and is left alone. */
+const WB_IF_FIELD = /(\$if:(?:[^\S\n]*\{[^}\n]*?|[^\S\n]*\n(?:[^\S\n]*(?:equals|in|not_empty):[^\n]*\n)?[^\S\n]*)field:[^\S\n]*['"]?)([a-z][a-z0-9_]*)/g;
 const WB_INPUTS = ['name', 'slug', 'description', 'icon', 'target', 'enabled', 'template'];
 const WB_STEP_PATH = /^steps\[(\d+)\](?:\.fields\[(\d+)\])?(?:\.([a-z_]+))?/;
 
@@ -36,7 +40,7 @@ function _wbStarters() {
     task: {
       steps: [{ id: 'service', title: t('Service'), fields: [
         { id: 'service_name', type: 'text', label: t('Service name'), max_length: 100 }] }],
-      template: "name: Restart a service\nrisk: low\nactions:\n  - id: restart\n    type: check_service\n"
+      template: "name: Check a service\nrisk: low\nactions:\n  - id: check\n    type: check_service\n"
         + "    params:\n      service_name: '{{ answers.service_name }}'\n",
     },
     automation: {
@@ -255,14 +259,16 @@ function wbRemoveField(steps, si, fi) {
   return { steps: wbDropConditionsOn(removed, id), problem: null };
 }
 
-/** A step removed, unless it is the only one a wizard has.
+/** A step removed with the conditions that read its fields, unless it is the
+ *  only one a wizard has.
  *  @param {any[]} steps @param {number} si */
 function wbRemoveStep(steps, si) {
   if (steps.length <= 1) {
     return { steps, problem: t('A wizard needs at least one step.') };
   }
-  const removed = steps.filter((_, i) => i !== si);
-  return { steps: removed, problem: null };
+  const gone = steps[si];
+  const left = steps.filter((_, i) => i !== si);
+  return { steps: gone.fields.reduce((kept, field) => wbDropConditionsOn(kept, field.id), left), problem: null };
 }
 
 /** A field's properties changed. An undefined value takes the property away.
@@ -311,11 +317,28 @@ function _wbCoerce(type, value) {
   return value;
 }
 
+/** Which of the editor's choices a condition is. @param {any} condition */
+function wbConditionOp(condition) {
+  if (!condition) return '';
+  if ('equals' in condition) return 'equals';
+  if ('in' in condition) return 'in';
+  return condition.not_empty === false ? 'empty' : 'not_empty';
+}
+
+/** The values a question can only take one of, as [value, label]; empty when
+ *  it is typed freely. @param {any} field @returns {Array<[string, string]>} */
+function wbFixedValues(field) {
+  if (field && field.type === 'bool') return [['true', t('Yes')], ['false', t('No')]];
+  if (field && field.type === 'choice') return (field.options || []).map((o) => [o, o]);
+  return [];
+}
+
 /** The condition a show_if editor builds from its three controls.
- *  @param {string} op 'equals' | 'in' | 'not_empty' @param {string} fieldId
+ *  @param {string} op 'equals' | 'in' | 'not_empty' | 'empty' @param {string} fieldId
  *  @param {string} raw what was typed @param {string} fieldType */
 function wbConditionFor(op, fieldId, raw, fieldType) {
   if (op === 'not_empty') return { field: fieldId, not_empty: true };
+  if (op === 'empty') return { field: fieldId, not_empty: false };
   if (op === 'in') {
     const values = String(raw).split(',').map((s) => s.trim()).filter(Boolean);
     return { field: fieldId, in: values.map((v) => _wbCoerce(fieldType, v)) };
@@ -370,7 +393,7 @@ function wbRenameField(steps, oldId, newId) {
 function wbTemplateRefs(template) {
   const ids = new Set();
   for (const m of String(template).matchAll(/\banswers\.([a-z][a-z0-9_]*)/g)) ids.add(m[1]);
-  for (const m of String(template).matchAll(/\bfield:\s*['"]?([a-z][a-z0-9_]*)/g)) ids.add(m[1]);
+  for (const m of String(template).matchAll(WB_IF_FIELD)) ids.add(m[2]);
   return ids;
 }
 
@@ -385,7 +408,7 @@ function wbRenameInTemplate(template, oldId, newId) {
   const old = String(oldId).replace(/[^a-z0-9_]/g, '');
   return String(template)
     .replace(new RegExp(`\\banswers\\.${old}(?![a-z0-9_])`, 'g'), `answers.${newId}`)
-    .replace(new RegExp(`(\\bfield:\\s*['"]?)${old}(?![a-z0-9_])`, 'g'), `$1${newId}`);
+    .replace(WB_IF_FIELD, (whole, before, id) => (id === old ? before + newId : whole));
 }
 
 /** Everything that reads a field: conditions by place, and the template.
@@ -534,6 +557,10 @@ function wbSampleAnswers(steps, values) {
       out[id] = Number.isFinite(n) ? n : text;
     } else if (type === 'multi_choice' || type === 'hosts') {
       out[id] = text.split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (type === 'schedule') {
+      const parts = text.split(/\s+/);
+      out[id] = parts.length === WB_CRON.length
+        ? Object.fromEntries(WB_CRON.map((key, i) => [key, parts[i]])) : text;
     } else out[id] = text;
   }
   return out;
@@ -552,11 +579,11 @@ function wbOptionsText(options) {
 /* ── Page state ──────────────────────────────────────────────────────── */
 
 /** @type {{rows: any[], mode: string, draft: any, savedId: number|null, saved: string,
- *   dirty: boolean, si: number, fi: number, tab: string, errors: any[], fieldError: string,
+ *   dirty: boolean, si: number, fi: number, tab: string, errors: any[],
  *   tryResult: any, bypass: boolean, loaded: boolean}} */
 const wbState = {
   rows: [], mode: 'list', draft: null, savedId: null, saved: '', dirty: false,
-  si: 0, fi: 0, tab: 'template', errors: [], fieldError: '', tryResult: null,
+  si: 0, fi: 0, tab: 'template', errors: [], tryResult: null,
   bypass: false, loaded: false,
 };
 
@@ -570,6 +597,14 @@ function _wbEl(id) {
 function _wbCanManage() {
   const page = _wbEl('page-wizards');
   return !!(page && page.dataset.manage === 'true');
+}
+
+/** After steps or fields move, a message would point at the wrong one: the
+ *  places the server named are gone, so the messages go until the next save. */
+function _wbForgetErrors() {
+  if (!wbState.errors.length) return;
+  wbState.errors = [];
+  wbRenderErrors();
 }
 
 function wbMarkDirty() {
@@ -602,6 +637,14 @@ async function _wbConfirmLeave() {
   });
 }
 
+/** Closes the builder, dropping what is on it. */
+function _wbClose() {
+  wbState.mode = 'list';
+  wbState.draft = null;
+  wbState.dirty = false;
+  _wbToggleModes();
+}
+
 /** Runs `action` once the builder's changes are settled one way or the other. */
 async function _wbGuarded(action) {
   if (await _wbConfirmLeave()) {
@@ -628,7 +671,7 @@ document.addEventListener('click', (ev) => {
   ev.stopImmediatePropagation();
   _wbConfirmLeave().then((ok) => {
     if (!ok) return;
-    wbState.dirty = false;
+    _wbClose();
     wbState.bypass = true;
     try { el.click(); } finally { wbState.bypass = false; }
   });
@@ -688,7 +731,7 @@ async function wizardsLoad() {
   }
 }
 
-/** Stub until the runner phase: the button is there, the screen is not. */
+/** The runner fills this in; until then the button says so. @param {number} id */
 function wizardRun(id) {
   showToast(t('Running a wizard is not available yet.'), 'info');
 }
@@ -734,7 +777,7 @@ function wizardDuplicate(id) {
 async function wizardDelete(id) {
   const row = _wbRow(id);
   if (!row || row.builtin) return;
-  const ok = await confirmModal(t('Delete the wizard "{name}"? Runs it has already made keep their record.', { name: row.name }), {
+  const ok = await confirmModal(t('Delete the wizard "{name}"? What it has already made stays.', { name: row.name }), {
     title: t('Delete wizard'), confirmText: t('Delete'), danger: true,
   });
   if (!ok) return;
@@ -752,7 +795,7 @@ async function wizardImportSubmit() {
   const text = _wbEl('wizards-import-text').value;
   try {
     const made = await apiJson('/api/v1/wizards/import/', { method: 'POST', body: JSON.stringify({ yaml: text }) });
-    showToast(t('Imported. Review it, then save.'), 'success');
+    showToast(t('Imported and saved. Review it before anyone runs it.'), 'success');
     _wbEl('wizards-import-text').value = '';
     await wizardsLoad();
     _wbGuarded(() => _wbOpen(wbDraftFromRow(made), made.id));
@@ -780,7 +823,6 @@ function _wbOpen(draft, savedId) {
   wbState.si = 0;
   wbState.fi = 0;
   wbState.errors = [];
-  wbState.fieldError = '';
   wbState.tryResult = null;
   wbState.tab = 'template';
   _wbToggleModes();
@@ -798,9 +840,7 @@ function _wbToggleModes() {
 /** Back to the library. Only the guard can have asked first. */
 function wizardsBackToList() {
   _wbGuarded(() => {
-    wbState.mode = 'list';
-    wbState.draft = null;
-    _wbToggleModes();
+    _wbClose();
     wizardsLoad();
   });
 }
@@ -902,6 +942,13 @@ function wbTypeLabel(type) {
   return names[type] || type;
 }
 
+/** Options for [value, label] pairs. A value that is none of them is kept as a
+ *  choice, so opening a form never changes it. */
+function _wbValueOptionsHtml(pairs, selected) {
+  const all = pairs.some(([v]) => v === selected) ? pairs : [[selected, selected || t('Choose…')], ...pairs];
+  return all.map(([v, label]) => `<option value="${escAttr(v)}"${v === selected ? ' selected' : ''}>${escHtml(label)}</option>`).join('');
+}
+
 /** The editor for the selected step and field. Built from the data, so every
  *  value is escaped; the inputs call back by name, never by inline script.
  *  @param {boolean} manage */
@@ -926,8 +973,8 @@ function wbEditorHtml(manage) {
   const errs = _wbFieldErrors(wbState.si, wbState.fi);
   const err = (key) => errs.filter((e) => e.key === key || (!e.key && key === '_')).map((e) => `<div class="wb-error">${escHtml(e.message)}</div>`).join('');
   const label = (id, text) => `<label class="form-label" for="${id}">${escHtml(text)}</label>`;
-  const num = (key, text) => `<div class="form-group">${label(`wizards-f-${key}`, text)}<input class="form-control" id="wizards-f-${key}" type="number" value="${escAttr(field[key] ?? '')}" data-change="wbFieldProp" data-a1="${key}" data-a2="$el"${dis}>${err(key)}</div>`;
-  const text = (key, text2) => `<div class="form-group">${label(`wizards-f-${key}`, text2)}<input class="form-control" id="wizards-f-${key}" type="text" value="${escAttr(field[key] ?? '')}" data-change="wbFieldProp" data-a1="${key}" data-a2="$el"${dis}>${err(key)}</div>`;
+  const num = (key, text) => `<div class="form-group">${label(`wizards-f-${key}`, text)}<input class="form-control" id="wizards-f-${key}" type="number" value="${escAttr(field[key] ?? '')}" data-input="wbFieldProp" data-a1="${key}" data-a2="$el"${dis}>${err(key)}</div>`;
+  const text = (key, text2) => `<div class="form-group">${label(`wizards-f-${key}`, text2)}<input class="form-control" id="wizards-f-${key}" type="text" value="${escAttr(field[key] ?? '')}" data-input="wbFieldProp" data-a1="${key}" data-a2="$el"${dis}>${err(key)}</div>`;
   let typeOptions = '';
   if (field.type === 'text') {
     typeOptions = num('min_length', t('Minimum length')) + num('max_length', t('Maximum length'))
@@ -936,18 +983,20 @@ function wbEditorHtml(manage) {
     typeOptions = num('min', t('Minimum')) + num('max', t('Maximum'));
   } else if (field.type === 'choice' || field.type === 'multi_choice') {
     typeOptions = `<div class="form-group">${label('wizards-f-options', t('Options, one per line'))}`
-      + `<textarea class="form-control" id="wizards-f-options" rows="4" data-change="wbFieldOptions" data-a1="$el"${dis}>${escHtml(wbOptionsText(field.options))}</textarea>${err('options')}</div>`;
+      + `<textarea class="form-control" id="wizards-f-options" rows="4" data-input="wbFieldOptions" data-a1="$el"${dis}>${escHtml(wbOptionsText(field.options))}</textarea>${err('options')}</div>`;
   }
   // A default is typed as the field's answer: text for text and choice, a
   // number for number and duration. Other types have none the form can write.
   const defaultRow = field.type === 'text' || field.type === 'choice' ? text('default', t('Default answer'))
-    : field.type === 'number' || field.type === 'duration' ? num('default', t('Default answer')) : '';
+    : field.type === 'number' || field.type === 'duration' ? num('default', t('Default answer'))
+    : field.type === 'bool' ? `<div class="form-group">${label('wizards-f-default', t('Default answer'))}<select class="form-control" id="wizards-f-default" data-change="wbFieldProp" data-a1="default" data-a2="$el"${dis}>`
+      + _wbValueOptionsHtml([['', t('None')], ...wbFixedValues(field)], String(field.default ?? '')) + `</select>${err('default')}</div>` : '';
   const typeSelect = `<div class="form-group">${label('wizards-f-type', t('Type'))}<select class="form-control" id="wizards-f-type" data-change="wbFieldType" data-a1="$el"${dis}>`
     + WB_TYPES.map((ty) => `<option value="${ty}"${ty === field.type ? ' selected' : ''}>${escHtml(wbTypeLabel(ty))}</option>`).join('')
     + `</select></div>`;
   const idRow = `<div class="form-group">${label('wizards-f-id', t('Id (used in placeholders)'))}`
     + `<input class="form-control mono" id="wizards-f-id" maxlength="40" value="${escAttr(field.id)}" data-change="wbFieldId" data-a1="$el"${dis}>`
-    + (wbState.fieldError ? `<div class="wb-error">${escHtml(wbState.fieldError)}</div>` : '') + err('id') + `</div>`;
+    + `<div class="wb-error" id="wizards-f-id-problem" role="alert"></div>${err('id')}</div>`;
   const labelRow = `<div class="form-group">${label('wizards-f-label', t('Label'))}<input class="form-control" id="wizards-f-label" maxlength="200" value="${escAttr(field.label || '')}" data-input="wbFieldInput" data-a1="label" data-a2="$el"${dis}>${err('label')}</div>`;
   const helpRow = `<div class="form-group">${label('wizards-f-help', t('Help'))}<input class="form-control" id="wizards-f-help" maxlength="2000" value="${escAttr(field.help || '')}" data-input="wbFieldInput" data-a1="help" data-a2="$el"${dis}>${err('help')}</div>`;
   const requiredRow = `<label class="wb-check"><input type="checkbox" id="wizards-f-required" data-change="wbFieldRequired" data-a1="$el"${field.required === false ? '' : ' checked'}${dis}> ${escHtml(t('Required'))}</label>`;
@@ -961,21 +1010,26 @@ function wbEditorHtml(manage) {
 /** A show_if editor: operator, earlier field, and the value it compares with.
  *  @param {'step'|'field'} where @param {any} condition @param {string[]} candidates @param {string} dis */
 function wbConditionHtml(where, condition, candidates, dis) {
-  const op = condition ? (('equals' in condition) ? 'equals' : ('in' in condition) ? 'in' : 'not_empty') : '';
+  const op = wbConditionOp(condition);
   const ref = condition ? condition.field : '';
   const value = condition ? (condition.equals ?? (condition.in ? condition.in.join(', ') : '')) : '';
-  const ops = [['', t('Always shown')], ['equals', t('Equals')], ['in', t('One of')], ['not_empty', t('Is answered')]];
+  const ops = [['', t('Always shown')], ['equals', t('Equals')], ['in', t('One of')], ['not_empty', t('Is answered')], ['empty', t('Is not answered')]];
   const refs = candidates.length
-    ? `<select class="form-control" id="wizards-${where}-cond-ref" data-change="wbCondRef" data-a1="${where}" data-a2="$el"${dis}>`
-      + `<option value="">${escHtml(t('Choose an earlier question'))}</option>${_wbFieldOptionsHtml(ref, candidates)}</select>`
+    ? `<select class="form-control" id="wizards-${where}-cond-ref" aria-label="${escAttr(t('Question'))}" data-change="wbCondRef" data-a1="${where}" data-a2="$el"${dis}>`
+      + `${_wbFieldOptionsHtml(ref, candidates)}</select>`
     : `<p class="logs-meta">${escHtml(t('Nothing is asked before this, so it cannot depend on an answer.'))}</p>`;
   const showValue = op === 'equals' || op === 'in';
+  const fixed = op === 'equals' ? wbFixedValues(_wbFieldById(ref)) : [];
+  const valueId = `wizards-${where}-cond-value`;
+  const valueHtml = fixed.length
+    ? `<select class="form-control" id="${valueId}" aria-label="${escAttr(t('Value'))}" data-change="wbCondValue" data-a1="${where}" data-a2="$el"${dis}>${_wbValueOptionsHtml(fixed, String(value))}</select>`
+    : `<input class="form-control" id="${valueId}" aria-label="${escAttr(t('Value'))}" value="${escAttr(value)}" placeholder="${escAttr(op === 'in' ? t('a, b, c') : t('value'))}" data-input="wbCondValue" data-a1="${where}" data-a2="$el"${dis}>`;
   return `<div class="wb-condition"><div class="form-label">${escHtml(t('Show when'))}</div>`
-    + `<select class="form-control" id="wizards-${where}-cond-op" data-change="wbCondOp" data-a1="${where}" data-a2="$el"${dis}>`
+    + `<select class="form-control" id="wizards-${where}-cond-op" aria-label="${escAttr(t('Show when'))}" data-change="wbCondOp" data-a1="${where}" data-a2="$el"${dis}>`
     + ops.map(([v, label]) => `<option value="${v}"${v === op ? ' selected' : ''}>${escHtml(label)}</option>`).join('')
     + `</select>`
     + (op ? refs : '')
-    + (showValue ? `<input class="form-control" id="wizards-${where}-cond-value" value="${escAttr(value)}" placeholder="${escAttr(op === 'in' ? t('a, b, c') : t('value'))}" data-input="wbCondValue" data-a1="${where}" data-a2="$el"${dis}>` : '')
+    + (showValue ? valueHtml : '')
     + `</div>`;
 }
 
@@ -1003,10 +1057,29 @@ function wbRenderTryFields() {
   document.querySelectorAll('[data-wb-try]').forEach((el) => {
     typed[/** @type {HTMLElement} */ (el).dataset.wbTry || ''] = /** @type {HTMLInputElement} */ (el).value;
   });
-  box.innerHTML = wbState.draft.steps.flatMap((step) => step.fields.map((field) =>
-    `<div class="form-group"><label class="form-label" for="wizards-try-${escAttr(field.id)}">${escHtml(field.label || field.id)}</label>`
-    + `<input class="form-control" id="wizards-try-${escAttr(field.id)}" data-wb-try="${escAttr(field.id)}" value="${escAttr(typed[field.id] || '')}">`
-    + `<div class="logs-meta">${escHtml(wbTypeLabel(field.type))}</div></div>`)).join('');
+  box.innerHTML = wbState.draft.steps.flatMap((step) => step.fields.map((field) => {
+    const id = `wizards-try-${escAttr(field.id)}`;
+    const value = typed[field.id] ?? (field.default === undefined || typeof field.default === 'object' ? '' : String(field.default));
+    const fixed = wbFixedValues(field);
+    const control = fixed.length
+      ? `<select class="form-control" id="${id}" data-wb-try="${escAttr(field.id)}">${_wbValueOptionsHtml([['', t('Choose…')], ...fixed], value)}</select>`
+      : `<input class="form-control" id="${id}" data-wb-try="${escAttr(field.id)}" value="${escAttr(value)}">`;
+    return `<div class="form-group"><label class="form-label" for="${id}">${escHtml(field.label || field.id)}</label>${control}`
+      + `<div class="logs-meta">${escHtml(_wbTryHint(field.type))}</div></div>`;
+  })).join('');
+}
+
+/** How to type a sample answer for a type that has no plain form. */
+function _wbTryHint(type) {
+  switch (type) {
+    case 'host': case 'site': case 'credential': return t('{type}: its id', { type: wbTypeLabel(type) });
+    case 'hosts': return t('Hosts: ids, separated by commas');
+    case 'multi_choice': return t('Multiple choice: separated by commas');
+    case 'tag': return t('Tag: its name');
+    case 'duration': return t('Duration: seconds');
+    case 'schedule': return t('Schedule: minute hour day month weekday, such as 0 3 * * 1');
+    default: return wbTypeLabel(type);
+  }
 }
 
 function wbRenderPlaceholders() {
@@ -1083,7 +1156,6 @@ function _wbFocus(selector) {
 function wbSelectStep(i) {
   wbState.si = i;
   wbState.fi = 0;
-  wbState.fieldError = '';
   wbRenderSteps();
   wbRenderFields();
   _wbFocus(`[data-act="wbSelectStep"][data-a1="${i}"]`);
@@ -1092,7 +1164,6 @@ function wbSelectStep(i) {
 /** @param {number} i */
 function wbSelectField(i) {
   wbState.fi = i;
-  wbState.fieldError = '';
   wbRenderFields();
   _wbFocus(`[data-act="wbSelectField"][data-a1="${i}"]`);
 }
@@ -1108,6 +1179,7 @@ function wbAddStepAct() {
   wbRenderSteps();
   wbRenderFields();
   wbRenderPlaceholders();
+  wbRenderTryFields();
   _wbFocus('#wizards-step-title');
 }
 
@@ -1117,20 +1189,20 @@ function wbDeleteStepAct(i) {
   const steps = wbState.draft.steps;
   const r = wbRemoveStep(steps, i);
   if (r.problem) { showToast(r.problem, 'error'); return; }
-  const removedId = steps[i].id;
-  const removedFields = steps[i].fields.map((f) => f.id);
-  const usages = [];
-  for (const id of removedFields) usages.push(...wbUsages(steps, wbState.draft.template, id));
+  // A condition inside the step itself goes with it and is nobody's concern.
+  const usages = steps[i].fields.flatMap((f) => wbUsages(steps, wbState.draft.template, f.id))
+    .filter((u) => u.stepIndex !== i);
   const go = () => {
     wbState.draft.steps = r.steps;
     wbState.si = wbSelectionAfterRemove(steps.length, i);
     wbState.fi = 0;
+    wbState.errors = [];
     wbMarkDirty();
     wbRenderBuilder();
     _wbFocus(`[data-act="wbSelectStep"][data-a1="${Math.max(0, wbState.si)}"]`);
   };
   if (!usages.length) { go(); return; }
-  confirmModal(t('Delete the step "{step}"? {n} question(s) it holds are used by a condition or the template and will need fixing.', { step: removedId, n: usages.length }), {
+  confirmModal(t('Questions in "{step}" are still used by {names}. Deleting it removes those conditions; the template needs fixing by hand.', { step: steps[i].title || steps[i].id, names: _wbUsageNames(usages) }), {
     title: t('Delete step'), confirmText: t('Delete'), danger: true,
   }).then((ok) => { if (ok) go(); });
 }
@@ -1142,6 +1214,8 @@ function wbMoveStepBy(i, delta) {
   if (r.problem) { showToast(r.problem, 'error'); return; }
   wbState.draft.steps = r.steps;
   wbState.si = i + delta;
+  wbState.fi = 0;
+  _wbForgetErrors();
   wbMarkDirty();
   wbRenderSteps();
   wbRenderFields();
@@ -1159,7 +1233,15 @@ function wbAddFieldAct() {
   wbRenderSteps();
   wbRenderFields();
   wbRenderPlaceholders();
+  wbRenderTryFields();
   _wbFocus('#wizards-f-id');
+}
+
+/** @param {any[]} usages */
+function _wbUsageNames(usages) {
+  const names = usages.map((u) => (u.kind === 'template' ? t('the template')
+    : t('a condition on {label}', { label: u.label })));
+  return [...new Set(names)].join(', ');
 }
 
 /** @param {number} i */
@@ -1175,6 +1257,7 @@ function wbDeleteField(i) {
     if (r.problem) { showToast(r.problem, 'error'); return; }
     wbState.draft.steps = r.steps;
     wbState.fi = wbSelectionAfterRemove(step.fields.length, i);
+    wbState.errors = [];
     wbMarkDirty();
     wbRenderBuilder();
     _wbFocus(`[data-act="wbSelectField"][data-a1="${Math.max(0, wbState.fi)}"]`);
@@ -1185,8 +1268,7 @@ function wbDeleteField(i) {
     go();
     return;
   }
-  const names = usages.map((u) => (u.kind === 'template' ? t('the template')
-    : t('a condition on {label}', { label: u.label }))).join(', ');
+  const names = _wbUsageNames(usages);
   confirmModal(t('"{id}" is still used by {names}. Deleting it removes those conditions; the template needs fixing by hand.', { id: field.id, names }), {
     title: t('Delete field'), confirmText: t('Delete'), danger: true,
   }).then((ok) => { if (ok) go(); });
@@ -1199,6 +1281,7 @@ function wbMoveFieldBy(i, delta) {
   if (r.problem) { showToast(r.problem, 'error'); return; }
   wbState.draft.steps = r.steps;
   wbState.fi = i + delta;
+  _wbForgetErrors();
   wbMarkDirty();
   wbRenderSteps();
   wbRenderFields();
@@ -1223,15 +1306,11 @@ function wbFieldInput(key, el) {
   if (!wbState.draft) return;
   const value = String(el.value);
   wbState.draft.steps = wbUpdateField(wbState.draft.steps, wbState.si, wbState.fi, { [key]: value === '' ? undefined : value });
-  if (key === 'label') {
-    const field = _wbCurrentField();
-    const row = document.querySelector(`[data-wb-drag="field"][data-index="${wbState.fi}"] .logs-meta`);
-    if (row) row.textContent = wbTypeLabel(field.type);
-  }
   wbMarkDirty();
 }
 
-/** A number or text property changed; committed on change, not on each key.
+/** A number or text property, typed live. Nothing is redrawn: a redraw would
+ *  take the input, and the keyboard's place, away.
  *  @param {string} key @param {any} el */
 function wbFieldProp(key, el) {
   if (!wbState.draft) return;
@@ -1240,9 +1319,10 @@ function wbFieldProp(key, el) {
   if (raw === '') value = undefined;
   else if (['min', 'max', 'min_length', 'max_length'].includes(key)
     || (key === 'default' && ['number', 'duration'].includes(_wbCurrentField().type))) value = Number(raw);
+  else if (key === 'default' && _wbCurrentField().type === 'bool') value = raw === 'true';
   else value = raw;
   wbState.draft.steps = wbUpdateField(wbState.draft.steps, wbState.si, wbState.fi, { [key]: value });
-  wbRefreshAfterFieldEdit();
+  wbMarkDirty();
 }
 
 /** @param {any} el */
@@ -1250,7 +1330,7 @@ function wbFieldOptions(el) {
   if (!wbState.draft) return;
   const options = wbParseOptions(el.value);
   wbState.draft.steps = wbUpdateField(wbState.draft.steps, wbState.si, wbState.fi, { options: options.length ? options : undefined });
-  wbRefreshAfterFieldEdit();
+  wbMarkDirty();
 }
 
 /** @param {any} el */
@@ -1261,14 +1341,17 @@ function wbFieldType(el) {
   const next = wbChangeFieldType(field, el.value);
   wbState.draft.steps = wbState.draft.steps.map((s, i) => (i === wbState.si
     ? { ...s, fields: s.fields.map((f, j) => (j === wbState.fi ? next : f)) } : s));
-  wbRefreshAfterFieldEdit();
+  wbMarkDirty();
+  wbRenderFields();
+  wbRenderPlaceholders();
+  _wbFocus('#wizards-f-type');
 }
 
 /** @param {any} el */
 function wbFieldRequired(el) {
   if (!wbState.draft) return;
   wbState.draft.steps = wbUpdateField(wbState.draft.steps, wbState.si, wbState.fi, { required: !!el.checked });
-  wbRefreshAfterFieldEdit();
+  wbMarkDirty();
 }
 
 /** An id is committed on change: a half-typed id would rename conditions and
@@ -1281,24 +1364,18 @@ function wbFieldId(el) {
   const oldId = field.id;
   const newId = String(el.value).trim();
   const r = wbRenameField(wbState.draft.steps, oldId, newId);
+  const problem = _wbEl('wizards-f-id-problem');
+  if (problem) problem.textContent = r.error || '';
   if (r.error) {
-    wbState.fieldError = r.error;
     el.value = oldId;
-    wbRenderFields();
     return;
   }
-  wbState.fieldError = '';
   wbState.draft.steps = r.steps;
   if (newId !== oldId) wbState.draft.template = wbRenameInTemplate(wbState.draft.template, oldId, newId);
-  wbRefreshAfterFieldEdit();
-  wbRenderTabs();
-}
-
-function wbRefreshAfterFieldEdit() {
+  const shown = document.querySelector(`[data-wb-drag="field"][data-index="${wbState.fi}"] code`);
+  if (shown) shown.textContent = newId;
   wbMarkDirty();
-  wbRenderFields();
-  wbRenderPlaceholders();
-  wbRenderTryFields();
+  wbRenderTabs();
 }
 
 /** A condition's operator changed: the value and reference controls follow. */
@@ -1321,17 +1398,25 @@ function wbCondOp(where, el) {
     : wbFieldIdsBefore(wbState.draft.steps, wbState.si, wbState.fi);
   const op = String(el.value);
   if (!op) { _wbSetCond(where, null); } else {
-    const ref = cands[0] || '';
-    const type = _wbFieldTypeOf(ref);
-    _wbSetCond(where, ref ? wbConditionFor(op, ref, '', type) : null);
+    // The nearest question before this one is the likeliest to decide it.
+    const current = _wbCondition(where);
+    const ref = (current && current.field) || cands[cands.length - 1] || '';
+    const first = wbFixedValues(_wbFieldById(ref))[0];
+    _wbSetCond(where, ref ? wbConditionFor(op, ref, first ? first[0] : '', _wbFieldTypeOf(ref)) : null);
+    if (!ref) showToast(t('Nothing is asked before this, so it cannot depend on an answer.'), 'info');
   }
-  wbRefreshAfterCondition();
+  wbRefreshAfterCondition(el.id);
+}
+
+/** @param {string} id @returns {any} */
+function _wbFieldById(id) {
+  for (const step of (wbState.draft ? wbState.draft.steps : [])) for (const f of step.fields) if (f.id === id) return f;
+  return null;
 }
 
 /** @param {string} id */
 function _wbFieldTypeOf(id) {
-  for (const step of wbState.draft.steps) for (const f of step.fields) if (f.id === id) return f.type;
-  return '';
+  return (_wbFieldById(id) || {}).type || '';
 }
 
 /** @param {'step'|'field'} where @param {any} el */
@@ -1339,10 +1424,12 @@ function wbCondRef(where, el) {
   if (!wbState.draft) return;
   const current = _wbCondition(where);
   if (!current) return;
-  const op = 'equals' in current ? 'equals' : 'in' in current ? 'in' : 'not_empty';
-  const raw = op === 'in' ? current.in.join(', ') : (current.equals ?? '');
-  _wbSetCond(where, wbConditionFor(op, String(el.value), String(raw), _wbFieldTypeOf(String(el.value))));
-  wbRefreshAfterCondition();
+  const op = wbConditionOp(current);
+  const ref = String(el.value) || current.field;
+  // What another question was compared with says nothing about this one.
+  const first = wbFixedValues(_wbFieldById(ref))[0];
+  _wbSetCond(where, wbConditionFor(op, ref, first ? first[0] : '', _wbFieldTypeOf(ref)));
+  wbRefreshAfterCondition(el.id);
 }
 
 /** @param {'step'|'field'} where @param {any} el */
@@ -1355,16 +1442,25 @@ function wbCondValue(where, el) {
   wbMarkDirty();
 }
 
-function wbRefreshAfterCondition() {
+/** @param {string} focusId the control that was used; the redraw replaced it */
+function wbRefreshAfterCondition(focusId) {
   wbMarkDirty();
   wbRenderFields();
+  _wbFocus('#' + focusId);
 }
 
 /** Meta inputs (name, slug, description, icon, enabled). @param {string} key @param {any} el */
 function wbMetaInput(key, el) {
   if (!wbState.draft) return;
+  const before = wbState.draft.name;
   wbState.draft[key] = key === 'enabled' ? !!el.checked : String(el.value);
   if (key === 'name') {
+    const taken = wbState.rows.map((row) => row.slug);
+    if (wbState.savedId === null && wbState.draft.slug === wbFreeSlug(wbSlugify(before), taken)) {
+      wbState.draft.slug = wbFreeSlug(wbSlugify(wbState.draft.name), taken);
+      const slug = _wbEl('wizards-slug');
+      if (slug) slug.value = wbState.draft.slug;
+    }
     const title = _wbEl('wizards-builder-title');
     if (title) title.textContent = String(el.value) || t('Untitled wizard');
   }
@@ -1374,9 +1470,18 @@ function wbMetaInput(key, el) {
 /** @param {any} el */
 function wbTargetChange(el) {
   if (!wbState.draft) return;
-  wbState.draft.target = String(el.value);
+  const d = wbState.draft;
+  const untouched = JSON.stringify({ steps: d.steps, template: d.template }) === JSON.stringify(wbStarter(d.target));
+  d.target = String(el.value);
+  if (untouched) {
+    // Still the starter: give the one for what it makes now.
+    Object.assign(d, wbStarter(d.target));
+    wbState.si = 0;
+    wbState.fi = 0;
+    wbState.errors = [];
+    wbRenderBuilder();
+  }
   wbMarkDirty();
-  wbRenderPlaceholders();
 }
 
 /** The template: typed live, no redraw of the editor itself. @param {any} el */
@@ -1406,6 +1511,7 @@ function wbInsertPlaceholder(i) {
 /** @param {string} name */
 function wbTab(name) {
   wbState.tab = name;
+  if (name === 'try') wbRenderTryFields();
   wbRenderTabs();
   _wbFocus(`#wizards-tab-${name}`);
 }
@@ -1519,7 +1625,8 @@ if (typeof navigateTo === 'function') {
   window.navigateTo = function (page) {
     _wbNavigateTo(page);
     if (page === 'wizards') {
-      if (wbState.mode !== 'builder') wizardsLoad();
+      if (wbState.mode === 'builder' && !wbState.dirty) _wbClose();
+      if (wbState.mode !== 'builder' && _wbEl('wizards-rows')) wizardsLoad();
     }
   };
 }
