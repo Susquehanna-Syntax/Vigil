@@ -119,6 +119,7 @@ INSTALLED_APPS = [
     "apps.agentprofiles",
     "apps.compliance",
     "apps.filetransfer",
+    "apps.logs",
 ]
 
 # Business features: the vigil-business package (commercial license, its own
@@ -728,6 +729,10 @@ CELERY_BEAT_SCHEDULE = {
     "prune-old-uptime-samples": {
         "task": "statuspage.prune_old_uptime_samples",
         "schedule": 86400.0,  # once daily
+    },
+    "prune-old-log-entries": {
+        "task": "logs.prune_old_log_entries",
+        "schedule": 86400.0,  # once daily, after the log store's retention
     },
     "sync-vulns": {
         "task": "vulns.sync_vulns",

@@ -165,6 +165,7 @@ ALLOWLIST = {
     "api/v1/agent/file-ticket/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-adopt/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/registry-auth/": "agent-token auth",
+    "api/v1/agent/logs/": "agent-token auth",
     "api/v1/agent/wake": "agent-token auth",
     "api/v1/reprovision/enroll": "installer by one-time token",
     "reprovision/^answer/(?P<token>[\\w\\-]+)/?(?P<filename>[\\w\\-.]*)$": "installer by one-time token",
@@ -303,6 +304,9 @@ ROUTE_FILLERS = {
         "domain_id": lambda o: o["edge_domain"].id},
     "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/auth/<str:username>/": {
         "domain_id": lambda o: o["edge_domain"].id, "username": "ops"},
+    # Ship rules are not in the fixture; a definite-absent id keeps the walk
+    # honest (404 vs 404 for a site-scoped detail that never existed here).
+    "api/v1/logs/rules/<uuid:rule_id>/": {"rule_id": uuid.UUID(int=0)},
     "api/v1/jackil/integration/<str:kind>/<str:id>/": {"kind": "host", "id": lambda o: o["host"].id},
     "api/v1/jackil/integration/devices/<str:id>/": {"id": lambda o: o["device"].id},
     "api/v1/jackil/integration/devices/<uuid:id>/": {"id": lambda o: o["device"].id},

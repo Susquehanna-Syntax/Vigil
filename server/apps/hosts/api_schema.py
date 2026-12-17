@@ -482,6 +482,18 @@ class HostsCheckinSerializer(serializers.Serializer):
                   "only for a poller.")
     software_digest = serializers.CharField(allow_blank=True)
     agent_support = HostsAgentSupportSerializer(required=False)
+    # apps.logs (logs.1): present only when the agent advertised "log_ship".
+    # One entry per rule for this host (a line ships when any one admits it),
+    # and its own last cursors.
+    log_ship = serializers.DictField(
+        required=False,
+        help_text="{"
+                  '"rules": [{"sources": [...], "streams": [...], '
+                  '"min_severity": 0-7, "exclude_patterns": [...]}], '
+                  '"max_lines_per_minute": n}')
+    log_cursors = serializers.DictField(
+        child=serializers.CharField(), required=False,
+        help_text="Per-source resume cursors the server last stored.")
 
 
 class HostsCheckinBodySerializer(serializers.Serializer):

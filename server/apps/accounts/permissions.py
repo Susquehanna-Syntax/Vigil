@@ -42,6 +42,10 @@ CAPABILITIES = {
     # and not a finding anyone may dismiss. Delegable so a compliance lead can
     # grant exceptions for their own site without being made an install admin.
     "policies": frozenset({"view", "edit"}),
+    # Log entries are read by whoever watches the machines, but ship rules
+    # steer what every agent sends and retention how long the store lives —
+    # both volume and disclosure decisions, so management stays admin.
+    "logs": frozenset({"view", "manage"}),
 }
 
 #: What an OPERATOR could do before per-site capabilities existed: deploy and
@@ -60,6 +64,9 @@ LEGACY_OPERATOR = frozenset({
     # could not edit a policy at all (those endpoints are IsAdmin), so granting
     # benchmark exceptions to every existing operator would be a widening.
     # Same reasoning as ("reprovision", …) above.
+    # Reading logs is watching; deciding what ships and how long it lives
+    # (logs:manage) is not, so it is not inherited here.
+    ("logs", "view"),
     # Deliberately no ("reprovision", …): rebuild is destructive and must be
     # granted explicitly per site, never inherited by operators who predate
     # the feature. Same reasoning for ("hosts", "update_agent") and

@@ -29,6 +29,7 @@ from apps.instance.config import setting
 from apps.playbooks.urls import legacy_urlpatterns as _legacy_playbook_urls
 from apps.remote.views import agent_wake
 from apps.reprovision.installer_views import enroll as reprovision_enroll
+from apps.logs.views import agent_logs
 from apps.stacks.git_views import agent_stack_source
 from apps.stacks.registries import agent_registry_auth
 from apps.stacks.views import agent_stack_adopt, agent_stack_env
@@ -205,6 +206,7 @@ urlpatterns = [
     path("api/v1/agent/stack-adopt/<uuid:ticket_id>/", agent_stack_adopt, name="agent-stack-adopt"),
     path("api/v1/agent/registry-auth/", agent_registry_auth, name="agent-registry-auth"),
     path("api/v1/agent/file-ticket/<uuid:ticket_id>/", agent_file_ticket, name="agent-file-ticket"),
+    path("api/v1/agent/logs/", agent_logs, name="agent-logs"),
     path("api/v1/agent/wake", agent_wake, name="agent-wake"),
     path("api/v1/hosts/", include("apps.hosts.urls")),
     path("api/v1/metrics/", include("apps.metrics.urls")),
@@ -222,6 +224,7 @@ urlpatterns = [
     path("api/v1/license/", include("apps.licensing.urls")),
     path("api/v1/playbooks/", include("apps.playbooks.urls")),
     path("api/v1/software/", include("apps.software.urls")),
+    path("api/v1/logs/", include("apps.logs.urls")),
     path("api/v1/policies/", include("apps.policies.urls")),
     path("api/v1/compliance/", include("apps.compliance.urls")),
     path("api/v1/services/", include("apps.services.urls")),

@@ -123,6 +123,15 @@ class Host(models.Model):
     #: task needs — a pre-`relevant:` agent would ignore the block and run
     #: the fix on every host.
     agent_features = models.JSONField(default=list, blank=True)
+    #: Where the agent's log tails stopped, per source, as last reported at
+    #: log ingest (apps.logs): {"journald": "s=…:i=…", "syslog": "/var/log/x+n"}.
+    #: Server stores it verbatim and hands it back at check-in time, so a
+    #: restart resumes instead of re-reading.
+    log_cursors = models.JSONField(default=dict, blank=True)
+    #: The ship window the server last metered for this host (apps.logs):
+    #: {"minute": "YYYYMMDDTHHMM", "sent": n, "dropped": m}. Null until
+    #: the agent's first delivery.
+    log_ship_state = models.JSONField(null=True, blank=True)
     # The agent's mode allowlist as it last reported it (M7): None until an
     # agent new enough to report it checks in — unknown, which is not "refuses".
     agent_allowlist = models.JSONField(null=True, blank=True)

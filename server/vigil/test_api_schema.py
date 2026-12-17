@@ -33,7 +33,7 @@ from drf_spectacular.generators import SchemaGenerator
 TYPED: set[str] = {
     "accounts", "agent_dist", "agentprofiles", "aisuggest", "alerts",
     "automations", "catalog", "dashboards", "escrow", "filetransfer", "hosts", "instance", "jackil",
-    "licensing", "metrics", "playbooks", "policies", "relays", "remote",
+    "licensing", "logs", "metrics", "playbooks", "policies", "relays", "remote",
     "reports", "reprovision", "software", "stacks", "statuspage", "tasks",
     "vigil", "vulns",
     # The Business apps (private Vigil_Business repository), checked whenever

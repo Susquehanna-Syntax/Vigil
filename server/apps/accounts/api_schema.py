@@ -166,6 +166,7 @@ class AccountsCapabilitiesSerializer(serializers.Serializer):
     playbooks = serializers.ListField(child=serializers.CharField(), required=False)
     automations = serializers.ListField(child=serializers.CharField(), required=False)
     alerts = serializers.ListField(child=serializers.CharField(), required=False)
+    logs = serializers.ListField(child=serializers.CharField(), required=False)
     statuspages = serializers.ListField(child=serializers.CharField(), required=False)
     reprovision = serializers.ListField(child=serializers.CharField(), required=False)
     policies = serializers.ListField(child=serializers.CharField(), required=False)
