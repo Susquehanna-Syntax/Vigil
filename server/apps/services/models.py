@@ -53,6 +53,11 @@ class ServiceRequirement(models.Model):
     #: evaluator also reads points back over at least this window.
     grace_seconds = models.PositiveIntegerField(default=120,
                                                 validators=[MinValueValidator(60)])
+    #: Opt-in (#101 phase 2): once the alert has fired, the evaluator restarts
+    #: the service for it — capped per host per hour, never behind an approval,
+    #: and every restart lands in the audit log. Off by default, so nothing
+    #: that was only ever watched starts acting on its own.
+    auto_restart = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -66,8 +71,10 @@ class ServiceRequirement(models.Model):
 class ServiceWatchState(models.Model):
     """Where one (requirement, host) currently stands.
 
-    ``down_since`` is the only field phase 1 reads; ``last_restart_at`` and
-    ``restart_count`` are reserved for phase 2's restarts. One row per pair.
+    One row per pair. ``down_since`` drives the page; the restart fields are
+    phase 2's rate limit: ``window_started_at`` anchors the rolling hour and
+    ``restart_count`` counts the restarts inside it, so the cap is per hour
+    rather than per episode. A recovery clears only ``down_since``.
     """
 
     requirement = models.ForeignKey(ServiceRequirement, on_delete=models.CASCADE,
@@ -80,6 +87,8 @@ class ServiceWatchState(models.Model):
     down_since = models.DateTimeField(null=True, blank=True)
     last_restart_at = models.DateTimeField(null=True, blank=True)
     restart_count = models.PositiveIntegerField(default=0)
+    #: When the current cap window opened, at its first restart.
+    window_started_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [

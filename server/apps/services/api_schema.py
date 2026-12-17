@@ -25,6 +25,7 @@ class ServiceRequirementSerializer(serializers.Serializer):
     enabled = serializers.BooleanField()
     severity = serializers.CharField()
     grace_seconds = serializers.IntegerField()
+    auto_restart = serializers.BooleanField()
     hosts = ServiceRequirementHostSerializer(many=True,
                                              help_text="Hosts this requirement's tags and site "
                                                        "cover, and whether each agent supports "
@@ -45,6 +46,7 @@ class ServiceRequirementWriteSerializer(serializers.Serializer):
     enabled = serializers.BooleanField(required=False)
     severity = serializers.ChoiceField(choices=["warning", "critical"], required=False)
     grace_seconds = serializers.IntegerField(min_value=60, required=False)
+    auto_restart = serializers.BooleanField(required=False)
 
 
 class ServiceRequirementErrorSerializer(serializers.Serializer):

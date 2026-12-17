@@ -497,6 +497,104 @@ def _open_service_alert(req, host):
     ).first()
 
 
+def _service_alert_message(req, host):
+    return f"Service {req.name} is not running on {host.hostname}"
+
+
+#: Auto-restart (#101 phase 2). At most this many restarts per (requirement,
+#: host) inside a rolling hour, and at least this long between two: one per
+#: twenty minutes is what keeps it to three in any hour, wherever it starts. A
+#: recovery resets neither, or a service that keeps crashing would be restarted
+#: every few minutes.
+RESTART_CAP = 3
+RESTART_WINDOW = timedelta(hours=1)
+RESTART_COOLDOWN = timedelta(minutes=20)
+RESTART_LIMIT_MESSAGE = "restart limit reached; not restarting again this hour"
+
+#: A service name may be 120 characters on its own, and both strings derived
+#: from it for display carry a 120-character limit of their own — the spec
+#: name the parser checks and ``Task.step_label`` the history row stores.
+#: Clipping those is what keeps a long unit name restartable at all; the step
+#: param is never clipped, because that is what chooses the unit to restart.
+_RESTART_LABEL_LIMIT = 120
+
+
+def _auto_restart_task(req, host, current_time):
+    """The signed one-step restart task, built the way logtail builds its
+    tasks. ``requested_by=None``: no operator asked for this restart, and the
+    audit entry is what names the requirement that did. It lapses when the next
+    try is due: a host that was away must not restart a healthy service later."""
+    import secrets
+
+    import yaml
+
+    from apps.tasks.dispatch import task_params
+    from apps.tasks.models import Task
+    from apps.tasks.spec import parse_and_validate
+
+    spec = parse_and_validate(yaml.safe_dump({
+        "name": f"Auto-restart: {req.name}"[:_RESTART_LABEL_LIMIT],
+        "risk": "standard",
+        "actions": [{"id": "restart", "type": "restart_service",
+                     "params": {"service_name": req.name}}]}))
+    params, risk, _ = task_params(spec)
+    return Task.objects.create(
+        host=host, requested_by=None,
+        step_label=f"auto-restart: {req.name}"[:_RESTART_LABEL_LIMIT],
+        action="_script", params=params, risk_level=risk, state=Task.State.PENDING,
+        expires_at=current_time + RESTART_COOLDOWN, nonce=secrets.token_hex(32))
+
+
+def _audit_restart(req, host, task, attempt: int) -> None:
+    """Audit one auto-restart. Core must not hard-depend on apps_business."""
+    try:
+        from apps_business.audits.models import record
+    except ImportError:
+        return
+    record("service.auto_restart", target=f"{req.name}@{host.hostname}",
+           requirement_id=str(req.id), host_id=str(host.id),
+           task_id=str(task.id), attempt=attempt)
+
+
+def _maybe_auto_restart(req, host, state, alert, current_time) -> bool:
+    """One capped, audited restart attempt for a pair paged past its grace.
+
+    A monitor-mode agent refuses tasks, so it never receives one. Past the
+    cap the alert stays open and says so; when a new window opens with a
+    restart in it, the stale limit line comes back off.
+    """
+    if host.mode == Host.Mode.MONITOR:
+        return False
+    if (state.window_started_at is None
+            or current_time - state.window_started_at >= RESTART_WINDOW):
+        state.window_started_at, state.restart_count = current_time, 0
+    limit = f"{_service_alert_message(req, host)}: {RESTART_LIMIT_MESSAGE}"
+    if state.restart_count >= RESTART_CAP:
+        if alert.message != limit:
+            alert.message = limit
+            alert.save(update_fields=["message"])
+        return False
+    if (state.last_restart_at is not None
+            and current_time - state.last_restart_at < RESTART_COOLDOWN):
+        return False
+    try:
+        task = _auto_restart_task(req, host, current_time)
+    except Exception:  # a bad spec must not kill the whole evaluator pass
+        logger.exception("auto-restart of %s on %s could not be built",
+                         req.name, host.hostname)
+        return False
+    state.restart_count += 1
+    state.last_restart_at = current_time
+    state.save(update_fields=["window_started_at", "restart_count", "last_restart_at"])
+    _audit_restart(req, host, task, state.restart_count)
+    if alert.message == limit:
+        alert.message = _service_alert_message(req, host)
+        alert.save(update_fields=["message"])
+    logger.info("Auto-restart %d for %s on %s (task %s)",
+                state.restart_count, req.name, host.hostname, task.id)
+    return True
+
+
 @shared_task(name="alerts.evaluate_service_requirements")
 @scoping.system_job(reason="background job: service requirements are evaluated for every site's hosts")
 def evaluate_service_requirements():
@@ -519,6 +617,7 @@ def _evaluate_service_requirements():
 
     current_time = now()
     fired = 0
+    restarts = 0
     resolved = _close_unwatched_service_alerts(current_time)
     judged = []  # state rows of the pairs this pass could look at
 
@@ -560,20 +659,25 @@ def _evaluate_service_requirements():
                 # First seen down: record it, but hold the page until the grace
                 # period has passed. Already-open means already paged — do not
                 # page again while the same episode lasts.
-                if down_for >= req.grace_seconds and _open_service_alert(req, host) is None:
-                    alert = Alert.objects.create(
-                        host=host,
-                        rule=None,
-                        state=Alert.State.FIRING,
-                        severity=req.severity,
-                        metric_value=latest.value,
-                        message=f"Service {req.name} is not running on {host.hostname}",
-                        source_key=_service_alert_source_key(req.id, host.id),
-                    )
-                    fired += 1
-                    logger.info("Service alert fired: %s on %s (down %.0fs)",
-                                req.name, host.hostname, down_for)
-                    dispatch_alert_notification(alert, event="firing")
+                if down_for >= req.grace_seconds:
+                    alert = _open_service_alert(req, host)
+                    if alert is None:
+                        alert = Alert.objects.create(
+                            host=host,
+                            rule=None,
+                            state=Alert.State.FIRING,
+                            severity=req.severity,
+                            metric_value=latest.value,
+                            message=_service_alert_message(req, host),
+                            source_key=_service_alert_source_key(req.id, host.id),
+                        )
+                        fired += 1
+                        logger.info("Service alert fired: %s on %s (down %.0fs)",
+                                    req.name, host.hostname, down_for)
+                        dispatch_alert_notification(alert, event="firing")
+                    if req.auto_restart and _maybe_auto_restart(
+                            req, host, state, alert, current_time):
+                        restarts += 1
             else:
                 # Running again: clear the down clock and close any open alert.
                 if state.down_since is not None:
@@ -594,7 +698,8 @@ def _evaluate_service_requirements():
         down_since__isnull=False, down_since__lt=current_time,
     ).exclude(pk__in=judged).update(down_since=None)
 
-    return f"Evaluated service requirements: {fired} fired, {resolved} resolved"
+    return (f"Evaluated service requirements: {fired} fired, {resolved} resolved, "
+            f"{restarts} auto-restarted")
 
 
 @shared_task(name="alerts.evaluate_device_alerts")

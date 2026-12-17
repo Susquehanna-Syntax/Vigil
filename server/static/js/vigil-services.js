@@ -65,6 +65,9 @@ function _svcRowHtml(req) {
       + `<span class="relay-badge">${escHtml(_svcSeverity(req.severity))}</span></div>`
       + `<div class="relay-meta">${escHtml(_svcCovers(req))}</div>`
       + `<div class="relay-meta">${escHtml(t('Alerts once it reads as down for {grace}', { grace: _svcGrace(req.grace_seconds) }))}</div>`
+      + (req.auto_restart
+        ? `<div class="relay-meta">${escHtml(t('Auto-restarts at most 3 times per hour; every restart is audited'))}</div>`
+        : '')
       + _svcHostChips(req)
     + '</div>'
     + `<div class="relay-status-cell">${_svcStatusHtml(req)}`
@@ -131,6 +134,8 @@ function openServiceForm(req) {
       <input type="number" class="form-control" id="svf-grace" min="60" step="1" value="120">
       <div class="totp-sub">${escHtml(t('How long the service may read as down before the alert fires.'))}</div></div>
     <div class="form-group"><label class="setting-check"><input type="checkbox" id="svf-enabled" checked> ${escHtml(t('Enabled'))}</label></div>
+    <div class="form-group"><label class="setting-check"><input type="checkbox" id="svf-auto-restart"> ${escHtml(t('Auto-restart'))}</label>
+      <div class="totp-sub">${escHtml(t('Restart the service on its own once the alert fires. No approval is asked for; at most 3 restarts per hour per host, and every restart is written to the audit trail.'))}</div></div>
     <div class="form-group" id="svf-site-field" hidden><label class="form-label" for="svf-site">${escHtml(t('Site'))}</label>
       <select class="form-control" id="svf-site"></select>
       <div class="totp-sub">${escHtml(t("A site's requirement watches only that site's hosts."))}</div></div>
@@ -145,6 +150,7 @@ function openServiceForm(req) {
   $('#svf-severity').value = editing && req.severity === 'warning' ? 'warning' : 'critical';
   $('#svf-grace').value = editing ? (req.grace_seconds || 120) : 120;
   $('#svf-enabled').checked = editing ? Boolean(req.enabled) : true;
+  $('#svf-auto-restart').checked = editing ? Boolean(req.auto_restart) : false;
   sitePickFill($('#svf-site'), $('#svf-site-field'), editing ? req.site_id : null, { editing });
   if (typeof attachTagPicker === 'function') {
     attachTagPicker('svf-tags', { title: t('Hosts watched by this requirement are tagged'), includeReserved: true });
@@ -162,6 +168,7 @@ function openServiceForm(req) {
       severity: $('#svf-severity').value,
       grace_seconds: Number($('#svf-grace').value),
       enabled: $('#svf-enabled').checked,
+      auto_restart: $('#svf-auto-restart').checked,
     };
     const site = sitePickValue($('#svf-site'), $('#svf-site-field'));
     if (site !== undefined) body.site_id = site;

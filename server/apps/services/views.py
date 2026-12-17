@@ -24,7 +24,8 @@ from .api_schema import (
 from .models import ServiceRequirement
 from .requirements import requirement_hosts
 
-_EDITABLE = ("name", "target_tags", "enabled", "severity", "grace_seconds")
+_EDITABLE = ("name", "target_tags", "enabled", "severity", "grace_seconds",
+             "auto_restart")
 
 
 def _hosts_row(req) -> list[dict]:
@@ -44,6 +45,7 @@ def _row(req) -> dict:
         "enabled": req.enabled,
         "severity": req.severity,
         "grace_seconds": req.grace_seconds,
+        "auto_restart": req.auto_restart,
         "hosts": _hosts_row(req),
         "created_at": req.created_at.isoformat() if req.created_at else None,
         "updated_at": req.updated_at.isoformat() if req.updated_at else None,
@@ -77,7 +79,8 @@ def _write(request, req, data) -> Response | None:
     req.save()
     if renamed:
         # The clock was running for the service it used to name.
-        req.states.update(down_since=None)
+        req.states.update(down_since=None, restart_count=0, last_restart_at=None,
+                          window_started_at=None)
     return None
 
 
