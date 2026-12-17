@@ -72,6 +72,10 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - An acknowledged alert closes when the metric recovers (#114).
 - Check-ins a relay held while offline add their readings on reconnect and no longer use up waiting tasks (#86).
 
+**Stack editor**
+- The `.env` variables sit under the compose file, at full width, and **Import .env file** fills them in from a file. A
+  name already listed gets the file's value, the rest stay as they are, and nothing is stored until you save.
+
 **Agent footprint** (issue #72)
 - The Linux installer points the agent service's `TMPDIR` at a `0700` directory under the agent data dir, so the
   one-file build unpacks its bundle there instead of `/tmp` — which some hosts mount noexec, and which endpoint

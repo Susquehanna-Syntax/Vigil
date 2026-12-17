@@ -87,18 +87,20 @@
 
           <div class="sted-check" id="sted-check"></div>
           <div class="editor-error" id="stack-error"></div>
-        </div>
 
-        <aside class="sted-side">
           <div class="sted-card">
             <div class="sted-card-title">{% translate ".env" %} <span class="sted-card-sub">{% translate "(values stay hidden; leave one blank to keep it)" %}</span></div>
             <div id="stack-env" class="stack-env"></div>
             <div class="stack-env-actions">
               <button class="btn btn-outline btn-xs" type="button" data-stack-env-add>{% translate "+ Add variable" %}</button>
+              <button class="btn btn-outline btn-xs" type="button" data-stack-env-import>{% translate "Import .env file" %}</button>
+              <input type="file" id="stack-env-file" aria-label="{% translate "Import .env file" %}" hidden>
               <button class="btn btn-ghost btn-xs" type="button" data-stack-env-reveal>{% translate "Show values" %}</button>
             </div>
           </div>
+        </div>
 
+        <aside class="sted-side">
           <div class="sted-card" id="stack-revisions-field" hidden>
             <div class="sted-card-title sted-card-title-row">{% translate "Revisions" %}
               <button class="btn btn-ghost btn-xs" type="button" data-stack-rev-prune>{% translate "Prune…" %}</button></div>

@@ -518,6 +518,8 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 #stack-name.is-invalid { border-color: var(--rose); box-shadow: 0 0 0 3px rgba(var(--rgb-rose), 0.14); }
 
 .sted-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
+/* A new stack has no revisions yet: the editor takes the whole width. */
+.sted-grid:has(> .sted-side > #stack-revisions-field[hidden]) { grid-template-columns: minmax(0, 1fr); }
 .sted-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .sted-label { font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
   color: var(--text-3); }
@@ -555,7 +557,7 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 .sted-card { background: var(--s1); border-radius: var(--r-lg); padding: 16px; }
 .sted-card-title { font-size: 12px; font-weight: 600; color: var(--text-1); margin-bottom: 10px; }
 .sted-card-sub { font-weight: 400; color: var(--text-3); }
-.sted-side .stack-env { gap: 8px; }
+.sted-main .stack-env { gap: 8px; }
 
 @media (max-width: 980px) {
   .sted-grid { grid-template-columns: minmax(0, 1fr); }

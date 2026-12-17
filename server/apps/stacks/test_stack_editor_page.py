@@ -18,6 +18,13 @@ class StackEditorPageTests(SimpleTestCase):
             self.assertIn(marker, page)
         self.assertIn("pages/_stack_editor.html", _text("templates/dashboard.html"))
 
+    def test_env_sits_under_the_compose_file_with_an_import(self):
+        page = _text("templates/pages/_stack_editor.html")
+        order = [page.index(m) for m in ('id="stack-compose"', 'id="sted-check"', 'id="stack-env"',
+                                         "data-stack-env-import", "</aside>")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn('id="stack-env"', page[page.index('<aside class="sted-side">'):])
+
     def test_no_modal_left(self):
         js = _text("static/js/vigil-stacks.js")
         self.assertNotIn("stack-modal", js)
