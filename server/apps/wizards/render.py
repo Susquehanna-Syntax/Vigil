@@ -1,4 +1,4 @@
-"""The wizard answer/template engine (wiz.1).
+"""The wizard answer/template engine.
 
 Takes already-validated steps (apps.wizards.steps is the contract for those;
 this module never re-validates the definition itself) plus raw answers and
@@ -7,6 +7,8 @@ produces either a resolved answer set or a rendered template payload.
 The template is parsed as YAML first and substituted into the parsed tree,
 so answers can never inject YAML structure.
 """
+import copy
+import math
 import re
 import uuid
 
@@ -15,8 +17,14 @@ import yaml
 from apps.hosts.models import Host, Tag
 from apps.stacks.models import GitCredential
 
-_INVALID = object()
 _DROP = object()
+
+MAX_TEMPLATE = 64 * 1024
+MAX_HOSTS = 500
+MAX_TEXT = 4000
+#: Text matched against a wizard's own pattern: short enough that even a slow
+#: pattern ends.
+MAX_PATTERN_TEXT = 255
 
 #: Picker types and the attributes ``{{ answers.<id>.<attr> }}`` may read.
 _PICKER_ATTRS = {
@@ -55,7 +63,7 @@ def _field_map(steps):
 
 
 def _condition_active(condition, answers):
-    """``show_if`` against RAW answers."""
+    """``show_if`` and ``$if`` against the raw answers of the questions asked."""
     if not isinstance(condition, dict) or not condition:
         return True
     fid = condition.get("field")
@@ -145,12 +153,22 @@ def _resolve_credential(value, user):
     return {"id": str(cred.id), "name": cred.name}, None
 
 
+def check_value(field, value):
+    """What is wrong with *value* as an answer to *field*, or None. For the
+    types whose values do not name a row."""
+    return _validate_field(field, value, None)[1]
+
+
 def _validate_field(field, value, user):
     """(resolved value, None) or (None, message) for one active field."""
     ftype = field.get("type")
     if ftype == "text":
         if not isinstance(value, str):
             return None, "must be text"
+        if "\x00" in value:
+            return None, "must not contain a NUL character"
+        if len(value) > MAX_TEXT:
+            return None, f"too long (maximum {MAX_TEXT})"
         min_length = field.get("min_length")
         if min_length is not None and len(value) < min_length:
             return None, f"too short (minimum {min_length})"
@@ -158,11 +176,14 @@ def _validate_field(field, value, user):
         if max_length is not None and len(value) > max_length:
             return None, f"too long (maximum {max_length})"
         pattern = field.get("regex")
+        if pattern is not None and len(value) > MAX_PATTERN_TEXT:
+            return None, f"too long (maximum {MAX_PATTERN_TEXT})"
         if pattern is not None and not re.search(pattern, value):
             return None, "does not match the required pattern"
         return value, None
     if ftype == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value)):
             return None, "must be a number"
         minimum = field.get("min")
         if minimum is not None and value < minimum:
@@ -195,11 +216,15 @@ def _validate_field(field, value, user):
     if ftype == "hosts":
         if not isinstance(value, list):
             return None, "must be a list of hosts"
+        if len(value) > MAX_HOSTS:
+            return None, f"too many hosts (maximum {MAX_HOSTS})"
         out = []
         for item in value:
             host, message = _resolve_host(item, user)
             if message is not None:
                 return None, message
+            if host in out:
+                return None, "must not repeat a host"
             out.append(host)
         return out, None
     if ftype == "site":
@@ -232,57 +257,52 @@ def _validate_field(field, value, user):
     return value, None
 
 
-def _resolve_all(steps, answers, user, lenient_conditional):
-    answers = answers if isinstance(answers, dict) else {}
-    fields = _field_map(steps)
-    errors = []
-    for key in answers:
-        if key not in fields:
-            errors.append(f"answers.{key}: unknown field")
-    resolved = {}
-    for step in steps or []:
-        step_show_if = step.get("show_if")
-        if not _condition_active(step_show_if, answers):
-            continue
-        for field in step.get("fields") or []:
-            fid = field.get("id")
-            if fid is None or fid in resolved:
-                continue
-            field_show_if = field.get("show_if")
-            if not _condition_active(field_show_if, answers):
-                continue
-            if fid not in answers:
-                if lenient_conditional and (step_show_if or field_show_if):
-                    continue
-                errors.append(f"answers.{fid}: required")
-                continue
-            value, message = _validate_field(field, answers[fid], user)
-            if message is not None:
-                errors.append(f"answers.{fid}: {message}")
-            else:
-                resolved[fid] = value
-    if errors:
-        raise RenderError(errors)
-    return resolved
+class Resolved(dict):
+    """Answers by field id, pickers looked up. ``raw`` keeps the same answers as
+    submitted, holding only the questions that were asked: what conditions
+    compare, and what a run records."""
+
+    def __init__(self):
+        super().__init__()
+        self.raw = {}
+
+
+def _is_empty(value):
+    return value is None or value in ("", [], {})
 
 
 def validate_answers(steps, answers, user=None):
-    """Resolve RAW answers against already-validated steps.
+    """Resolve raw answers against already-validated steps.
 
-    Raises RenderError carrying every collected message when anything is
-    unknown, missing or of the wrong shape; returns the resolved dict
-    (picker answers become dicts/lists, inactive fields are dropped).
+    Raises RenderError carrying every message when anything is unknown,
+    missing or of the wrong shape. A question nobody was asked is dropped with
+    its answer, and an optional one left empty resolves to None (or no items).
     """
-    return _resolve_all(steps, answers, user, lenient_conditional=False)
-
-
-def _validate_for_render(steps, answers, user):
-    """The render-side pass over the same rules. The one concession: a
-    missing answer for a conditionally shown field (a step or field with
-    ``show_if``) does not block a render — the template may never ask for
-    it. Everything else, unanswered required fields included, raises
-    exactly as ``validate_answers`` would."""
-    return _resolve_all(steps, answers, user, lenient_conditional=True)
+    answers = answers if isinstance(answers, dict) else {}
+    fields = _field_map(steps)
+    errors = [f"answers.{key}: unknown field" for key in answers if key not in fields]
+    resolved = Resolved()
+    for step in steps or []:
+        if not _condition_active(step.get("show_if"), resolved.raw):
+            continue
+        for field in step.get("fields") or []:
+            fid = field["id"]
+            if not _condition_active(field.get("show_if"), resolved.raw):
+                continue
+            value = answers.get(fid, field.get("default"))
+            if _is_empty(value):
+                if field.get("required", True):
+                    errors.append(f"answers.{fid}: required")
+                else:
+                    resolved[fid] = [] if field["type"] in _LIST_TYPES else None
+                continue
+            resolved.raw[fid] = value
+            resolved[fid], message = _validate_field(field, value, user)
+            if message is not None:
+                errors.append(f"answers.{fid}: {message}")
+    if errors:
+        raise RenderError(errors)
+    return resolved
 
 
 class _Expanded:
@@ -292,17 +312,35 @@ class _Expanded:
         self.items = items
 
 
-def _load_yaml(template_text):
-    """safe_load or the single template error. Parsing first is what keeps
-    answers from injecting YAML structure."""
+def load_document(text, limit=MAX_TEMPLATE):
+    """Parse one YAML document a person wrote, or raise ValueError saying why
+    not. Aliases are refused: a few lines of them can stand for billions of
+    nodes."""
+    if len(text) > limit:
+        raise ValueError(f"is longer than {limit // 1024} KiB")
     try:
-        return yaml.safe_load(template_text)
-    except yaml.YAMLError:
-        raise RenderError(["template: invalid YAML"])
+        if any(isinstance(event, yaml.AliasEvent)
+               for event in yaml.parse(text, Loader=yaml.SafeLoader)):
+            raise yaml.YAMLError("aliases")
+        return yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError, RecursionError):
+        # ValueError: a date that is none, such as 2026-13-45.
+        raise ValueError("invalid YAML") from None
+
+
+def _load_yaml(template_text):
+    """The template as a tree, or the single template error. Parsing first is
+    what keeps answers from injecting YAML structure."""
+    try:
+        return load_document(template_text)
+    except ValueError as exc:
+        raise RenderError([f"template: {exc}"]) from None
 
 
 def _typed(field, value):
     """The render value of a resolved answer for ``{{ answers.<id> }}``."""
+    if value is None:
+        return None
     ftype = field.get("type")
     if ftype == "host":
         return value["hostname"]
@@ -319,7 +357,7 @@ def _typed(field, value):
 
 def _flatten(value):
     """How a typed value reads inside mixed text."""
-    return str(value)
+    return "" if value is None else str(value)
 
 
 def _lookup(expr, path, fields, resolved, each, errors):
@@ -353,7 +391,7 @@ def _lookup(expr, path, fields, resolved, each, errors):
             return False, None
         if resolved is None:
             return True, None
-        return True, resolved[fid][attr]
+        return True, resolved[fid] and resolved[fid][attr]
     if each is not None and parts[0] == each["name"] and all(parts):
         element = each.get("element")
         if each["kind"] == "hosts":
@@ -383,7 +421,8 @@ def _walk_string(text, path, fields, resolved, each, errors):
     if resolved is None:
         return text
     if len(matches) == 1 and matches[0].group(0) == text:
-        return values[0] if ok else None
+        # A copy: one list used twice would be written as a YAML alias.
+        return copy.deepcopy(values[0]) if ok else None
     out = []
     last = 0
     for match, value in zip(matches, values):
@@ -396,7 +435,7 @@ def _walk_string(text, path, fields, resolved, each, errors):
 
 def _if_result(condition, path, fields, resolved, errors):
     """True/False for a ``$if``; None when the directive itself is bad.
-    Tests against RESOLVED answers; static mode only checks shape."""
+    Static mode only checks shape."""
     if not isinstance(condition, dict):
         errors.append(f"{path}.$if: must be a mapping with a 'field'")
         return None
@@ -415,17 +454,10 @@ def _if_result(condition, path, fields, resolved, errors):
         return None
     if resolved is None:
         return True
-    value = resolved.get(fid)
-    operator = operators[0]
-    if operator == "equals":
-        return value == condition["equals"]
-    if operator == "in":
-        try:
-            return value in condition["in"]
-        except TypeError:
-            errors.append(f"{path}.$if: 'in' needs a list to test against")
-            return None
-    return bool(value) == bool(condition["not_empty"])
+    if operators[0] == "in" and not isinstance(condition["in"], list):
+        errors.append(f"{path}.$if: 'in' needs a list to test against")
+        return None
+    return _condition_active(condition, resolved.raw)
 
 
 def _walk_each(node, path, fields, resolved, each, errors, in_list):
@@ -453,6 +485,9 @@ def _walk_each(node, path, fields, resolved, each, errors, in_list):
         bind = None
     if not in_list:
         errors.append(f"{path}: $each is only allowed on a mapping inside a list")
+        bind = None
+    if each is not None:
+        errors.append(f"{path}: $each cannot sit inside another $each")
         bind = None
     if bind is None:
         return {}
@@ -482,7 +517,10 @@ def _walk_mapping(node, path, fields, resolved, each, errors, in_list=False):
         return _walk_each(node, path, fields, resolved, each, errors, in_list)
     out = {}
     for key, value in node.items():
-        if isinstance(key, str) and key.startswith("$"):
+        if not isinstance(key, str):
+            errors.append(f"{path}: the key {key!r} must be text; put it in quotes")
+            continue
+        if key.startswith("$"):
             errors.append(f"{path}: unknown directive '{key}'")
             continue
         child = _walk(value, f"{path}.{key}", fields, resolved, each, errors)
@@ -515,7 +553,12 @@ def _walk(node, path, fields, resolved, each, errors, in_list=False):
 
 
 def render_template(template_text, steps, answers, user=None):
-    """Render a wizard template from steps + raw answers.
+    """The object a wizard makes from these answers; see render()."""
+    return render(template_text, steps, answers, user)[0]
+
+
+def render(template_text, steps, answers, user=None):
+    """``(object, the answers it was made from)``: render a wizard template from steps + raw answers.
 
     The YAML is parsed first, answers are validated second, and substitution
     walks the parsed tree, so an answer is always a value, never structure.
@@ -523,7 +566,7 @@ def render_template(template_text, steps, answers, user=None):
     go; every error names its node path.
     """
     tree = _load_yaml(template_text)
-    resolved = _validate_for_render(steps, answers, user)
+    resolved = validate_answers(steps, answers, user)
     fields = _field_map(steps)
     errors = []
     rendered = _walk(tree, "template", fields, resolved, None, errors)
@@ -531,7 +574,7 @@ def render_template(template_text, steps, answers, user=None):
         raise RenderError(errors)
     if isinstance(rendered, _Expanded):
         rendered = rendered.items
-    return rendered
+    return rendered, resolved.raw
 
 
 def static_validate_template(template_text, steps):
@@ -539,9 +582,9 @@ def static_validate_template(template_text, steps):
     placeholder ids and attributes, ``$each``/``$as`` shape and targets,
     ``$if`` fields and unknown directives. [] means valid."""
     try:
-        tree = yaml.safe_load(template_text)
-    except yaml.YAMLError:
-        return ["template: invalid YAML"]
+        tree = load_document(template_text)
+    except ValueError as exc:
+        return [f"template: {exc}"]
     fields = _field_map(steps)
     errors = []
     _walk(tree, "template", fields, None, None, errors)

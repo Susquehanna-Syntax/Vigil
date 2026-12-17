@@ -1,4 +1,4 @@
-"""Wizard definitions and the record of what one created (wiz.1).
+"""Wizard definitions and the record of what one created.
 
 A wizard is a reusable questionnaire plus a YAML template. The engine in
 ``render.py`` turns answers plus template into the payload of one editor

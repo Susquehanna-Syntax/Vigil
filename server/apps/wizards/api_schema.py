@@ -1,4 +1,4 @@
-"""OpenAPI shapes for the wizard endpoints (wiz.2).
+"""OpenAPI shapes for the wizard endpoints.
 
 Purely documentation types: the views build their JSON by hand, and these
 serializers are what makes the generated schema carry real types instead of

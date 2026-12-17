@@ -1,16 +1,20 @@
-"""The wizard API: authoring CRUD, preview, create and YAML interchange (wiz.2).
+"""The wizard API: authoring CRUD, preview, create and YAML interchange.
 
 Every create runs the *same* code path the manual editors run — the task
 definition spec loader, the automation and policy editors' own save helpers —
 so a wizard-created object is the same kind of row a human writes by hand:
 same validation, same site scoping, same high-risk TOTP gate, same
 compile/sync side effects. ``WizardRun`` then records who answered what, under
-which wizard version; the run's own answers are stored as submitted, never as
-rendered, which is what keeps secrets out of the audit trail.
+which wizard version; pickers are stored as ids, never as what they name,
+which is what keeps stored credentials out of the audit trail.
 """
+import logging
+import re
+
 import yaml
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Max
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
@@ -20,7 +24,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import can
+from apps.accounts.models import Role
+from apps.accounts.permissions import OWNER, can, role_of
 from apps.tasks.authz import author_denied
 from apps.tasks.models import TaskDefinition
 from apps.tasks.serializers import TaskDefinitionSerializer
@@ -44,11 +49,17 @@ from .api_schema import (
     WizardWriteSerializer,
 )
 from .models import Wizard, WizardRun
-from .render import RenderError, render_template, static_validate_template
+from .render import RenderError, load_document, render, render_template, static_validate_template
 from .steps import StepsError, validate_steps
+
+logger = logging.getLogger("apps.wizards")
 
 #: The portable document: everything except the run-only ``builtin`` flag.
 EXPORT_KEYS = ("name", "slug", "description", "icon", "target", "enabled", "steps", "template")
+
+#: Longest value each text field takes; the first three are column widths.
+MAX_LENGTH = {"name": 120, "slug": 120, "icon": 64, "description": 2000}
+MAX_IMPORT = 512 * 1024
 
 
 def _row(wizard: Wizard) -> dict:
@@ -92,25 +103,29 @@ def _view_denied(user) -> Response | None:
 
 
 def _manage_denied(user) -> Response | None:
-    if can(user, None, "wizards", "manage"):
+    """Wizards belong to every site, so writing one takes ``wizards:manage``
+    and, like any global item, authority over the whole install: whoever runs
+    it later may hold more than its author."""
+    if can(user, None, "wizards", "manage") and scoping.site_for_write(
+            user, None, "wizards", "manage")[1] is None:
         return None
-    return Response({"error": "Your role may not manage wizards"},
+    return Response({"error": "Only an administrator of the whole install may change wizards"},
                     status=status.HTTP_403_FORBIDDEN)
 
 
 def _run_denied(user, wizard: Wizard) -> Response | None:
-    """Answering a wizard takes ``wizards:run``, or — for task wizards — the
-    same authority the task editor asks for, so operators who may author
-    definitions may answer their wizards. Disabling a wizard takes it out of
-    circulation while leaving it editable."""
+    """Answering a wizard takes ``wizards:run`` and the role its target's own
+    editor asks for: a wizard never makes what its runner could not make by
+    hand. Which site it may go in is for the editor's code to refuse."""
     if not wizard.enabled:
         return Response({"error": "This wizard is not enabled"},
                         status=status.HTTP_403_FORBIDDEN)
     if can(user, None, "wizards", "run"):
-        return None
-    if wizard.target == Wizard.Target.TASK:
-        return author_denied(user)
-    return Response({"error": "Your role may not run wizards for this target"},
+        if wizard.target == Wizard.Target.TASK:
+            return author_denied(user)
+        if role_of(user) in (Role.ADMIN, OWNER):
+            return None
+    return Response({"error": "Your role may not run this wizard"},
                     status=status.HTTP_403_FORBIDDEN)
 
 
@@ -120,6 +135,15 @@ def _run_denied(user, wizard: Wizard) -> Response | None:
 def _body(request) -> dict | None:
     data = request.data
     return data if isinstance(data, dict) else None
+
+
+def _has_nul(value) -> bool:
+    """PostgreSQL stores a NUL character in neither text nor JSON."""
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(key) or _has_nul(item) for key, item in value.items())
+    return isinstance(value, list) and any(_has_nul(item) for item in value)
 
 
 def _validate_wizard_body(body: dict, wizard: Wizard | None) -> tuple[dict, list[str], str]:
@@ -149,7 +173,15 @@ def _validate_wizard_body(body: dict, wizard: Wizard | None) -> tuple[dict, list
         errors.append("name: required")
         name = ""
     fields["name"] = name.strip()
-    fields["slug"] = fields.get("slug") or slugify(fields["name"])
+    fields["slug"] = fields.get("slug") or base.slug or slugify(fields["name"])
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", fields["slug"]):
+        errors.append("slug: use lowercase letters, digits and single hyphens")
+    for key, longest in MAX_LENGTH.items():
+        if len(fields.get(key, "")) > longest:
+            errors.append(f"{key}: is longer than {longest} characters")
+    for key in ("name", "description", "icon", "template", "steps"):
+        if _has_nul(body.get(key)):
+            errors.append(f"{key}: must not contain a NUL character")
 
     target = body.get("target") if "target" in body else base.target
     if target not in Wizard.Target.values:
@@ -219,19 +251,35 @@ def _policy_row(policy_id):
 
 def _app_rule_errors(rendered: dict) -> list[str]:
     from apps.policies.validation import PolicyError, clean_rules
-    if _policy_row(rendered.get("policy")) is None:
+    policy = _policy_row(rendered.get("policy"))
+    if policy is None:
         return ["policy: no such update policy"]
     raw = {key: rendered.get(key, "") for key in ("app", "source", "state", "version")}
     try:
-        clean_rules([raw])
+        rule = clean_rules([raw])[0]
     except PolicyError as exc:
         return [str(exc)]
+    if policy.app_rules.filter(app=rule["app"], source=rule["source"]).exists():
+        return [f"app: {policy.name} already has a rule for {rule['app']}"]
     return []
 
 
+#: What an editor raises on a value of a type its own form never sends, such as
+#: a number where a name belongs. A template can produce any type.
+_WRONG_TYPE = (TypeError, AttributeError, ValueError, ValidationError)
+_WRONG_TYPE_MESSAGE = "template: a value has the wrong type for this kind of object"
+
+
 def _target_errors(target: str, rendered) -> list[str]:
-    """What the target editor would object to, computed on throwaway rows —
-    nothing is saved here, preview included."""
+    """What the target editor would object to; nothing is saved."""
+    try:
+        return _editor_errors(target, rendered)
+    except _WRONG_TYPE:
+        logger.info("wizard preview: the editor could not read the object", exc_info=True)
+        return [_WRONG_TYPE_MESSAGE]
+
+
+def _editor_errors(target: str, rendered) -> list[str]:
     if not isinstance(rendered, dict):
         return ["template: the rendered payload must be a mapping"]
     if target == Wizard.Target.TASK:
@@ -343,8 +391,9 @@ def _make_app_rule(request, rendered):
         return Response({"errors": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
     with transaction.atomic():
         rule.pop("order", None)
+        last = policy.app_rules.aggregate(last=Max("order"))["last"]
         row = AppRule.objects.create(policy=policy,
-                                     order=policy.app_rules.count() + 1, **rule)
+                                     order=(last or 0) + 1, **rule)
         compile_policy(policy)
         sync_periodic_task(policy)
     return ("app_rule", str(row.pk), {"id": str(row.pk), "name": str(row),
@@ -406,9 +455,10 @@ def wizard_import(request):
     if not isinstance(text, str) or not text.strip():
         return Response({"error": "a 'yaml' string is required"}, status=status.HTTP_400_BAD_REQUEST)
     try:
-        document = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        document = load_document(text, MAX_IMPORT)
+    except ValueError as exc:
+        return Response({"error": f"The file {exc}" if "longer" in str(exc) else f"The file is {exc}"},
+                        status=status.HTTP_400_BAD_REQUEST)
     if not isinstance(document, dict):
         return Response({"error": "expected a YAML mapping"}, status=status.HTTP_400_BAD_REQUEST)
     document.pop("builtin", None)
@@ -497,19 +547,25 @@ def wizard_create(request, pk: int):
     if not isinstance(answers, dict):
         answers = {}
     try:
-        rendered = render_template(wizard.template, wizard.steps or [], answers, request.user)
+        rendered, asked = render(wizard.template, wizard.steps or [], answers, request.user)
     except RenderError as exc:
         return Response({"errors": exc.errors}, status=status.HTTP_400_BAD_REQUEST)
     run_fields = {"wizard": wizard, "wizard_version": wizard.version,
-                  "user": request.user, "answers": answers}
-    made = _TARGET_CREATORS[wizard.target](request, rendered)
+                  "user": request.user, "answers": asked}
+    try:
+        with transaction.atomic():
+            made = _TARGET_CREATORS[wizard.target](request, rendered)
+            if not isinstance(made, Response):
+                created_type, created_id, created = made
+                run = WizardRun.objects.create(
+                    **run_fields, status=WizardRun.Status.CREATED,
+                    created_type=created_type, created_id=created_id)
+    except _WRONG_TYPE:
+        logger.info("wizard create: the editor could not read the object", exc_info=True)
+        made = Response({"errors": [_WRONG_TYPE_MESSAGE]}, status=status.HTTP_400_BAD_REQUEST)
     if isinstance(made, Response):
         WizardRun.objects.create(**run_fields, status=WizardRun.Status.FAILED)
         return made
-    created_type, created_id, created = made
-    run = WizardRun.objects.create(**run_fields,
-                                   status=WizardRun.Status.CREATED,
-                                   created_type=created_type, created_id=created_id)
     return Response({"run": _run_row(run), "created": created}, status=status.HTTP_201_CREATED)
 
 

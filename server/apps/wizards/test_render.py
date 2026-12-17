@@ -1,4 +1,4 @@
-"""Tests for apps.wizards.render — the wizard answer/template engine (wiz.1).
+"""Tests for apps.wizards.render — the wizard answer/template engine.
 
 The engine parses the template as YAML first and substitutes into the parsed
 tree, so an answer can never inject YAML structure. Picker scoping is tested
@@ -307,9 +307,11 @@ class ValidateAnswersTests(FixtureMixin, TestCase):
         errors = self.errors_for(self.answers(h=str(uuid.uuid4())))
         self.assertTrue(errors and any("answers.h" in m for m in errors))
 
-    def test_hosts_allows_empty_list_and_rejects_missing_rows(self):
-        resolved = validate_answers(STEPS, self.answers(hs=[]), user=None)
-        self.assertEqual(resolved["hs"], [])
+    def test_hosts_needs_one_unless_optional_and_rejects_missing_rows(self):
+        self.assertEqual(self.errors_for(self.answers(hs=[])), ["answers.hs: required"])
+        optional = [{"id": "s", "title": "S",
+                     "fields": [{"id": "hs", "type": "hosts", "required": False}]}]
+        self.assertEqual(validate_answers(optional, {"hs": []})["hs"], [])
         errors = self.errors_for(self.answers(hs=[str(self.host.id),
                                                   str(uuid.uuid4())]))
         self.assertTrue(errors and errors[0].startswith("answers.hs"))
@@ -450,7 +452,7 @@ class RenderTemplateTests(FixtureMixin, TestCase):
                                    user=None)
         self.assertEqual(rendered["items"],
                          [{"name": "plain"}, {"name": "conditional"}])
-        rendered = render_template(IF_TEMPLATE, STEPS, self.answers(enabled=False),
+        rendered = render_template(IF_TEMPLATE, STEPS, self.answers(enabled=False, secret_thing="x"),
                                    user=None)
         self.assertEqual(rendered["items"], [{"name": "plain"}])
 
@@ -463,7 +465,7 @@ class RenderTemplateTests(FixtureMixin, TestCase):
 
     def test_if_not_empty_false_keeps_only_when_answer_is_empty(self):
         rendered = render_template(NOT_EMPTY_IF_TEMPLATE, STEPS,
-                                   self.answers(enabled=False), user=None)
+                                   self.answers(enabled=False, secret_thing="x"), user=None)
         self.assertEqual(rendered["items"],
                          [{"name": "plain"}, {"name": "empty"}])
         rendered = render_template(NOT_EMPTY_IF_TEMPLATE, STEPS,

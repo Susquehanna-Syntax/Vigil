@@ -1,4 +1,4 @@
-"""Site scope on wizard picker answers (wiz.1).
+"""Site scope on wizard picker answers.
 
 A wizard picker may only resolve an object the answering user can see, so a
 host that lives in another site must be refused by id and named by field. This

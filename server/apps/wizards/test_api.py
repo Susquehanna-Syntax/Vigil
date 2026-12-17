@@ -1,11 +1,4 @@
-"""API tests for the user-built wizard engine (wiz.1).
-
-The views/urls are not implemented yet, so every request here lands on an
-unmatched URL and fails: that red state is the point of this file. The contract
-being pinned is the one in the wiz.1 phase doc and the row/JSON shapes it
-promises — see apps.wizards.models for the two tables and apps.wizards.urls for
-the (still empty) mount at /api/v1/wizards/.
-"""
+"""The wizard API: authoring, preview, create, import and export."""
 import json
 from types import SimpleNamespace
 
@@ -176,7 +169,7 @@ class WizardPermissionTests(TestCase):
         self.client.force_login(self.viewer)
         self.assertEqual(self.client.get(f"{BASE}{self.wizard.id}/export/").status_code, 200)
 
-    # -- operator: no wizards verbs, but the task run gate is the target's ---
+    # -- operator: reads and runs, within what the target editor allows ------
 
     def test_operator_can_create_a_task_run(self):
         self.client.force_login(self.operator)
@@ -186,9 +179,9 @@ class WizardPermissionTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertTrue(TaskDefinition.objects.filter(owner=self.operator).exists())
 
-    def test_operator_cannot_view_wizards(self):
+    def test_operator_can_view_wizards(self):
         self.client.force_login(self.operator)
-        self.assertEqual(self.client.get(BASE).status_code, 403)
+        self.assertEqual(self.client.get(BASE).status_code, 200)
 
     def test_operator_cannot_run_an_automation_wizard(self):
         self.client.force_login(self.operator)

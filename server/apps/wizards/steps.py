@@ -1,4 +1,4 @@
-"""Validation of a wizard's ``steps`` definition (wiz.1).
+"""Validation of a wizard's ``steps`` definition.
 
 A wizard is a flat list of steps, each holding a flat list of fields, and a
 step or a field may only appear depending on an answer already given. The
@@ -22,23 +22,27 @@ MAX_STEPS = 20
 MAX_FIELDS = 30
 
 STEP_KEYS = frozenset({"id", "title", "help", "fields", "show_if"})
-COMMON_FIELD_KEYS = frozenset({"id", "type", "show_if"})
+COMMON_FIELD_KEYS = frozenset({"id", "type", "label", "help", "required", "show_if"})
 
-#: The config each field type takes beyond id / type / show_if; the pickers,
-#: whose value comes from Vigil itself, take nothing at all.
+MAX_LABEL = 200
+MAX_HELP = 2000
+MAX_OPTIONS = 200
+
+#: The config each field type takes beyond the common keys; the pickers, whose
+#: value comes from this install, take nothing at all — not even a default.
 TYPE_CONFIG: dict[str, frozenset[str]] = {
-    "text": frozenset({"min_length", "max_length", "regex"}),
-    "number": frozenset({"min", "max"}),
-    "duration": frozenset({"min", "max"}),
-    "choice": frozenset({"options"}),
-    "multi_choice": frozenset({"options"}),
-    "bool": frozenset(),
+    "text": frozenset({"min_length", "max_length", "regex", "default"}),
+    "number": frozenset({"min", "max", "default"}),
+    "duration": frozenset({"min", "max", "default"}),
+    "choice": frozenset({"options", "default"}),
+    "multi_choice": frozenset({"options", "default"}),
+    "bool": frozenset({"default"}),
     "host": frozenset(),
     "hosts": frozenset(),
     "site": frozenset(),
     "tag": frozenset(),
     "credential": frozenset(),
-    "schedule": frozenset(),
+    "schedule": frozenset({"default"}),
 }
 
 CHOICE_TYPES = frozenset({"choice", "multi_choice"})
@@ -92,8 +96,9 @@ def _validate_step(entry: Any, path: str, step_ids: set[str],
     title = entry.get("title")
     if not isinstance(title, str) or not title:
         _fail(f"{path}.title", "must be a non-empty string")
-    if "help" in entry and not isinstance(entry["help"], str):
-        _fail(f"{path}.help", "must be a string")
+    if len(title) > MAX_LABEL:
+        _fail(f"{path}.title", f"is longer than {MAX_LABEL} characters")
+    _validate_wording(entry, path)
 
     fields = entry.get("fields")
     if not isinstance(fields, list) or not fields:
@@ -104,6 +109,16 @@ def _validate_step(entry: Any, path: str, step_ids: set[str],
     if "show_if" in entry:
         _validate_condition(entry["show_if"], f"{path}.show_if", known_field_ids)
     return fields
+
+
+def _validate_wording(node: dict, path: str) -> None:
+    for key, longest in (("label", MAX_LABEL), ("help", MAX_HELP)):
+        if key not in node:
+            continue
+        if not isinstance(node[key], str):
+            _fail(f"{path}.{key}", "must be a string")
+        if len(node[key]) > longest:
+            _fail(f"{path}.{key}", f"is longer than {longest} characters")
 
 
 def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
@@ -124,6 +139,10 @@ def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
         field, COMMON_FIELD_KEYS | TYPE_CONFIG[field_type], path, f"{field_type} field"
     )
 
+    _validate_wording(field, path)
+    if "required" in field and not isinstance(field["required"], bool):
+        _fail(f"{path}.required", "must be true or false")
+
     if field_type == "text":
         _validate_text(field, path)
     elif field_type in NUMBER_TYPES:
@@ -131,85 +150,78 @@ def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
     elif field_type in CHOICE_TYPES:
         _validate_options(field, f"{path}.options")
 
+    if "default" in field:
+        # The rules an answer meets, so a default can never be refused later.
+        from .render import check_value
+
+        if message := check_value(field, field["default"]):
+            _fail(f"{path}.default", message)
+
     if "show_if" in field:
         _validate_condition(field["show_if"], f"{path}.show_if", known_field_ids)
     return field_id
 
 
-def _regex_is_catastrophic(pattern: str) -> bool:
-    try:
-        from re import _parser as _regex_parser
-
-        root = _regex_parser.parse(pattern, 0)
-    except Exception:
-        return True
-    return _regex_is_catastrophic_ast(root)
+#: How many ways a repeated group may be split before a pattern counts as able
+#: to hang, and how many open-ended repeats it may hold side by side.
+_REGEX_COMBINATIONS = 16
+_REGEX_OPEN_REPEATS = 4
 
 
-def _regex_kind(node: Any) -> str:
-    kind = node[0]
-    return str(getattr(kind, "name", kind))
+def _regex_can_hang(pattern: str) -> bool:
+    """Can *pattern* backtrack practically forever on one unlucky answer? Python
+    has no match timeout, so such a pattern is refused when the wizard is saved.
+    Errs towards refusing."""
+    from re import _constants as sre
+    from re import _parser
 
+    open_repeats = 0
 
-def _regex_children(node: Any) -> list[Any]:
-    if isinstance(node, list) or type(node).__name__ == "SubPattern":
-        return list(node)
-    if not isinstance(node, tuple) or not node:
-        return []
-
-    kind, value = _regex_kind(node), node[1]
-    if kind == "SUBPATTERN":
-        return list(value[3])
-    if kind == "BRANCH":
-        return [child for branch in value[1] for child in branch]
-    return []
-
-
-def _regex_is_catastrophic_ast(node: Any) -> bool:
-    if isinstance(node, tuple) and node:
-        kind, value = _regex_kind(node), node[1]
-        if kind in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
-            return (_regex_has_repeat(value[2]) or
-                    _regex_has_ambiguous_branch(value[2]))
-    return any(_regex_is_catastrophic_ast(child) for child in _regex_children(node))
-
-
-def _regex_has_repeat(node: Any) -> bool:
-    if isinstance(node, tuple) and node:
-        if _regex_kind(node) in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
-            return True
-    return any(_regex_has_repeat(child) for child in _regex_children(node))
-
-
-def _regex_has_ambiguous_branch(node: Any) -> bool:
-    if isinstance(node, tuple) and node and _regex_kind(node) == "BRANCH":
-        literals = [_regex_literal_alternative(branch) for branch in node[1][1]]
-        if any(literal is None for literal in literals):
-            return False
-        for left in literals:
-            for right in literals:
-                if left != right and (left.startswith(right) or
-                                      right.startswith(left)):
+    def walk(nodes, outer):
+        nonlocal open_repeats
+        for op, arg in nodes:
+            if op in (sre.MAX_REPEAT, sre.MIN_REPEAT, sre.POSSESSIVE_REPEAT):
+                low, high, body = arg
+                high = float("inf") if high == sre.MAXREPEAT else high
+                open_repeats += high == float("inf")
+                if outer > 1 and low != high and outer * high > _REGEX_COMBINATIONS:
                     return True
-    return any(_regex_has_ambiguous_branch(child)
-               for child in _regex_children(node))
+                if walk(body, outer * max(high, 1)):
+                    return True
+            elif op is sre.BRANCH:
+                if outer > _REGEX_COMBINATIONS and _branches_overlap(arg[1]):
+                    return True
+                if any(walk(branch, outer) for branch in arg[1]):
+                    return True
+            elif op is sre.SUBPATTERN:
+                if walk(arg[3], outer):
+                    return True
+            elif op in (sre.ASSERT, sre.ASSERT_NOT):
+                if walk(arg[1], outer):
+                    return True
+            elif op is sre.ATOMIC_GROUP:
+                if walk(arg, outer):
+                    return True
+            elif op is sre.GROUPREF_EXISTS:
+                if any(walk(branch, outer) for branch in arg[1:] if branch):
+                    return True
+        return False
+
+    return walk(_parser.parse(pattern), 1) or open_repeats > _REGEX_OPEN_REPEATS
 
 
-def _regex_literal_alternative(nodes: Any) -> str | None:
-    if isinstance(nodes, list) or type(nodes).__name__ == "SubPattern":
-        pass
-    elif isinstance(nodes, tuple) and nodes:
-        nodes = list(nodes)
-    else:
-        return None
-    if not nodes:
-        return ""
-    chars = []
-    for node in nodes:
-        if not isinstance(node, tuple) or not node or _regex_kind(node) != "LITERAL":
-            return None
-        chars.append(chr(node[1]))
-    return "".join(chars)
+def _branches_overlap(branches) -> bool:
+    """Could two alternatives start on the same text? Only plain words that do
+    not begin one another are known not to."""
+    from re import _constants as sre
+
+    words = []
+    for branch in branches:
+        if any(op is not sre.LITERAL for op, _ in branch):
+            return True
+        words.append("".join(chr(arg) for _, arg in branch))
+    return any(left.startswith(right) for i, left in enumerate(words)
+               for j, right in enumerate(words) if i != j)
 
 
 def _validate_text(field: dict, path: str) -> None:
@@ -226,8 +238,8 @@ def _validate_text(field: dict, path: str) -> None:
             re.compile(regex)
         except re.error:
             _fail(f"{path}.regex", "must compile as a regular expression")
-        if _regex_is_catastrophic(regex):
-            _fail(f"{path}.regex", "must not allow catastrophic backtracking")
+        if _regex_can_hang(regex):
+            _fail(f"{path}.regex", "could take forever on some answers; avoid a repeat inside a repeat")
 
 
 def _validate_number(field: dict, field_type: str, path: str) -> None:
@@ -254,6 +266,8 @@ def _validate_options(field: dict, path: str) -> None:
     options = field["options"]
     if not isinstance(options, list) or not options:
         _fail(path, "must be a non-empty list")
+    if len(options) > MAX_OPTIONS:
+        _fail(path, f"must hold at most {MAX_OPTIONS} options")
 
     seen: set[str] = set()
     for option in options:
