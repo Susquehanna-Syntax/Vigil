@@ -131,6 +131,56 @@ class SignedRequestTests(_Signed):
         self.assertEqual(sig.verify_request(req, self.host), (False, sig.REASON_MALFORMED))
 
 
+class UpgradeTests(_Signed):
+    """A host from before agents had keys: its upgraded agent signs its very
+    first request, with a key only the body of that check-in can introduce."""
+
+    CHECKIN = "/api/v1/checkin"
+
+    def setUp(self):
+        super().setUp()
+        self.pub, self.was = self.host.agent_pubkey, self.kid
+        self.keyless()
+
+    def keyless(self, **over):
+        Host.objects.filter(pk=self.host.pk).update(**{
+            "agent_pubkey": "", "agent_key_id": "", "agent_key_enrol_open": True, **over})
+
+    def checkin(self, key=None, **body):
+        raw = json.dumps({"hostname": "h", "mode": "managed", **body}).encode()
+        ts, nonce = str(int(time.time())), secrets.token_hex(16)
+        s = sig.sign(key or self.key, "POST", self.CHECKIN, raw, ts, nonce)
+        return self.client.post(
+            self.CHECKIN, data=raw, content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {TOKEN}",
+            HTTP_VIGIL_AGENT_SIGNATURE=f'v1 kid="{self.was}" ts="{ts}" nonce="{nonce}" sig="{s}"')
+
+    def stored(self):
+        self.host.refresh_from_db()
+        return self.host.agent_pubkey
+
+    def test_the_first_signed_check_in_registers_the_key(self):
+        resp = self.checkin(public_key=self.pub, key_id=self.was)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self.stored(), self.pub)
+        self.assertEqual(self.checkin().status_code, 200)
+
+    def test_a_key_the_sender_does_not_hold_is_not_registered(self):
+        resp = self.checkin(key=SigningKey.generate(), public_key=self.pub)
+        self.assertEqual((resp.status_code, resp.json()["error"]), (401, "bad signature"))
+        self.assertEqual(self.stored(), "")
+
+    def test_no_usable_key_in_the_body_is_refused(self):
+        for body in ({}, {"public_key": "junk"}, {"public_key": 7}):
+            with self.subTest(body=body):
+                self.assertEqual(self.checkin(**body).json()["error"], "agent key not registered")
+
+    def test_a_closed_window_stays_closed(self):
+        self.keyless(agent_key_enrol_open=False)
+        self.assertEqual(self.checkin(public_key=self.pub).status_code, 401)
+        self.assertEqual(self.stored(), "")
+
+
 class ParseHeaderTests(TestCase):
     SIG = base64.b64encode(bytes(range(64))).decode()
     GOOD = f'v1 kid="{"a" * 16}" ts="1700000000" nonce="{"b" * 32}" sig="{SIG}"'

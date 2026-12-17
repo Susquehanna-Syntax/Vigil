@@ -363,7 +363,8 @@ def checkin(request):
     # A pending host checks in to reach the enrolment queue; rejected hosts
     # are answered just below.
     replayed = getattr(request, "vigil_replayed", False)
-    host, err = authenticate_agent(request, allow_unapproved=True, allow_late=replayed)
+    host, err = authenticate_agent(request, allow_unapproved=True, allow_late=replayed,
+                                   may_enrol=True)
     if err:
         return err
 

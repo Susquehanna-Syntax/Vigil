@@ -499,7 +499,10 @@ The server (`server/apps/hosts/agent_signature.py`) refuses a signature more tha
 300 s from its clock, records each nonce per key for 600 s after the signature
 verifies, and answers 401 with one of: `malformed signature`, `unknown key id`,
 `agent key not registered`, `timestamp outside window`, `nonce replayed`,
-`bad signature`. A request without the header is still accepted with the bearer
+`bad signature`. A host with no key on file, such as one whose agent has just been
+upgraded, registers its key with its first check-in: the signature is checked
+against the `public_key` in that body, and the key is stored if it verifies. A
+request without the header is still accepted with the bearer
 token alone during 2027.1. The conformance vector is
 `server/apps/hosts/test_fixtures/agent_sig_v1.json`, with a byte-identical copy
 in `agent/tests/fixtures/`.
