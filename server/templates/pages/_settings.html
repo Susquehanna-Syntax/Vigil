@@ -713,6 +713,10 @@
                 <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 {% translate "x86-64 (.exe)" %}
               </a>
+              <a href="/agent/download/windows-msi/" class="btn btn-outline btn-sm" title='{% translate "For Group Policy, Intune or SCCM" %}'>
+                <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                {% translate "MSI" %}
+              </a>
             </div>
           </div>
         </div>
@@ -742,6 +746,7 @@
                 <option value="linux-arm64">{% translate "Linux (ARM64)" %}</option>
                 <option value="darwin-arm64">{% translate "macOS (Apple Silicon)" %}</option>
                 <option value="windows-amd64">{% translate "Windows (x86-64)" %}</option>
+                <option value="windows-msi">{% translate "Windows (MSI)" %}</option>
                 <option value="freebsd-amd64">{% translate "FreeBSD (x86-64)" %}</option>
               </select>
             </div>

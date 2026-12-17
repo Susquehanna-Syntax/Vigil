@@ -8,6 +8,10 @@ class AgentBinary(models.Model):
         LINUX_AMD64 = "linux-amd64", "Linux (x86-64)"
         LINUX_ARM64 = "linux-arm64", "Linux (ARM64)"
         WINDOWS_AMD64 = "windows-amd64", "Windows (x86-64)"
+        # Unsigned MSI for Group Policy, Intune and SCCM (issue #99).
+        # A separate platform, not a second file on windows-amd64: install.ps1
+        # consumes the zip, and each row is one artifact with one digest.
+        WINDOWS_MSI = "windows-msi", "Windows (MSI)"
         # Kept so rows uploaded before 2026.15 still load; Intel Macs are no
         # longer built or offered (Apple Silicon only).
         DARWIN_AMD64 = "darwin-amd64", "macOS (Intel)"

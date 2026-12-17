@@ -30,7 +30,8 @@ def _dist_dir() -> Path:
 def _bundled_path(platform: str) -> Path:
     """Path of the bundled artifact for *platform*.
 
-    Three shapes, checked in this order:
+    The Windows MSI is a platform of its own with one shape, ``.msi``. The
+    others have three, checked in this order:
 
     ``.zip``
         A PyInstaller ``--onedir`` build, zipped. Windows needs this: a
@@ -46,6 +47,8 @@ def _bundled_path(platform: str) -> Path:
         keep working, but it cannot be installed as a service.
     """
     d = _dist_dir()
+    if platform == AgentBinary.Platform.WINDOWS_MSI:
+        return d / f"vigil-agent-{platform}.msi"
     as_zip = d / f"vigil-agent-{platform}.zip"
     if as_zip.is_file():
         return as_zip
@@ -143,6 +146,8 @@ def download_agent(request, platform):
         content_type="application/octet-stream",
     )
     filename = f"vigil-agent-{platform}"
+    if platform == AgentBinary.Platform.WINDOWS_MSI:
+        filename += ".msi"
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     if record.version:
         response["X-Vigil-Version"] = record.version

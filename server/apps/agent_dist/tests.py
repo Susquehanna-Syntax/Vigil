@@ -3,7 +3,8 @@ import os
 import tempfile
 from pathlib import Path
 
-from django.test import TestCase, override_settings
+from django.conf import settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from apps.agent_dist.models import AgentBinary
 from apps.agent_dist.views import all_binary_sha256, binary_sha256
@@ -229,3 +230,91 @@ class BundledDigestTests(TestCase):
                 stamped = all_binary_sha256().get("linux-amd64")
 
         self.assertEqual(served, stamped)
+
+
+@override_settings(VIGIL_AGENT_DIST_DIR="/nonexistent-vigil-test-dist")
+class WindowsMsiPlatformTests(TestCase):
+    """The MSI (issue #99 phase 2) is a platform like any other.
+
+    CI puts it in the server image next to the other builds; an admin can also
+    upload one under Settings > Distribution.
+    """
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        from apps.accounts.models import Role, UserProfile
+
+        admin = get_user_model().objects.create_user("msi-admin", password="pw")
+        UserProfile.objects.create(user=admin, role=Role.ADMIN)
+        self.client.force_login(admin)
+
+    def _upload_msi(self, payload: bytes):
+        from io import BytesIO
+        from unittest.mock import patch
+
+        with patch("apps.accounts.totp.require_totp_confirmation", return_value=None):
+            return self.client.post(
+                "/agent/upload/windows-msi/",
+                {"binary": BytesIO(payload), "version": "2027.1.0"},
+                format="multipart")
+
+    def test_upload_accepts_the_windows_msi_platform(self):
+        resp = self._upload_msi(b"MSI-fake-payload")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.json()["platform"], "windows-msi")
+
+    def test_download_404s_before_an_msi_is_uploaded(self):
+        resp = self.client.get("/agent/download/windows-msi/")
+        self.assertEqual(resp.status_code, 404)
+
+    def test_download_serves_the_uploaded_msi(self):
+        self._upload_msi(b"MSI-fake-payload")
+        resp = self.client.get("/agent/download/windows-msi/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(b"".join(resp.streaming_content), b"MSI-fake-payload")
+        self.assertIn("vigil-agent-windows-msi.msi", resp["Content-Disposition"])
+
+    def test_the_msi_in_the_image_is_served(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "vigil-agent-windows-msi.msi").write_bytes(b"bundled")
+            with override_settings(VIGIL_AGENT_DIST_DIR=d):
+                resp = self.client.get("/agent/download/windows-msi/")
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(b"".join(resp.streaming_content), b"bundled")
+                self.assertTrue(resp["X-Vigil-SHA256"])
+
+    def test_settings_offers_it(self):
+        page = Path(settings.BASE_DIR, "templates/pages/_settings.html").read_text(encoding="utf-8")
+        self.assertIn('value="windows-msi"', page)
+        self.assertIn("/agent/download/windows-msi/", page)
+
+
+class WindowsMsiSourceTests(SimpleTestCase):
+    """What a Windows machine would otherwise be the first to find out."""
+
+    ROOT = Path(settings.BASE_DIR).parent
+
+    def _read(self, rel):
+        path = self.ROOT / rel
+        if not path.exists():
+            self.skipTest(f"{rel} is not in this checkout")
+        return path.read_bytes()
+
+    def test_the_scripts_are_plain_ascii(self):
+        # Windows PowerShell reads a file without a BOM in the machine's code
+        # page, where the bytes of a long dash include a closing quote.
+        for rel in ("agent/packaging/wix/vigilinstall.ps1", "scripts/build-msi.ps1"):
+            self.assertTrue(self._read(rel).isascii(), rel)
+
+    def test_the_key_stays_out_of_the_log_and_away_from_repairs(self):
+        wxs = self._read("agent/packaging/wix/Product.wxs").decode()
+        self.assertIn('<Property Id="VIGIL_ENROLL_KEY" Secure="yes" Hidden="yes" />', wxs)
+        self.assertIn('<Property Id="VigilInstall" Hidden="yes" />', wxs)
+        self.assertNotIn("WixQuietExec", wxs)
+        repair = wxs.split('Id="SetVigilRepair"', 1)[1].split("/>", 1)[0]
+        self.assertNotIn("VIGIL_", repair)
+
+    def test_a_failed_upgrade_puts_the_old_agent_back(self):
+        self.assertIn('MajorUpgrade Schedule="afterInstallInitialize"',
+                      self._read("agent/packaging/wix/Product.wxs").decode())
