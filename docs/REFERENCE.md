@@ -684,6 +684,40 @@ again when the tags are applied.
 
 All except `reprovision_preflight` are high-risk and additionally gated by the agent's own `allow_reprovision` opt-in — a compromised server cannot wipe a host that never opted in.
 
+### Inline-script templates
+
+The Windows helpdesk entries in the built-in library (`flush-dns`,
+`run-gpupdate`, `reset-print-spooler`, `reset-windows-update`) are
+*inline-script templates* — task templates whose step is the existing
+`execute_script` action with an inline `script` body. They are templates,
+not new actions; a new one follows the same convention:
+
+- One `execute_script` step carries the body inline with a `shell` appropriate
+  to the platform (`powershell` on Windows; `bash`/`sh` on macOS and Linux).
+  Never `script_name`, and never a `write_file` step followed by
+  `execute_script`: the script text lives in the template, so the operator
+  reads exactly what will run.
+- The step is guarded by `when: agent.os == "<platform>"`, so a host on
+  another operating system reports the step skipped.
+- Inputs reach the body as `VIGIL_INPUT_<ID>` environment variables. A script
+  body never contains `${{ … }}` markers — the validator refuses them, because
+  scripts are full of bare braces.
+- The host owner approves the exact bytes: outside `full_control` the agent
+  runs the body only if its SHA-256 hash is allowlisted on that host
+  (`vigil-agent allow-script`). Any edit changes the hash and needs a new
+  approval.
+- Anything the script deletes is a named glob or a named directory — never a
+  recursive delete — and destructive scripts prefer refusing over guessing
+  (see `reset-windows-update`, which quits if its backup target already
+  exists). Every service the script stops is started again from a `finally`
+  block, so no failure leaves it stopped.
+- PowerShell carries on after most errors and still exits 0, so a failed
+  script would be reported as done. Start the body with
+  `$ErrorActionPreference = 'Stop'`, and end one that runs a program with
+  `exit $LASTEXITCODE`.
+- The template declares the risk its effect warrants; an inline script still
+  derives an effective risk of `high`, because the body is arbitrary code.
+
 ### Deployment flow
 
 1. Write a task definition in the YAML editor (Tasks → New Task)

@@ -180,3 +180,27 @@
   label: Clear workstation temp files (Windows and macOS)
   group: Helpdesk
   summary: Old temp files gone on laptops and desktops, guarded by a when:.
+
+- id: flush-dns
+  file: flush-dns.yaml
+  label: Flush the DNS cache (Windows)
+  group: Helpdesk
+  summary: ipconfig /flushdns as an inline script, hash-approved per host.
+
+- id: run-gpupdate
+  file: run-gpupdate.yaml
+  label: Run group policy update (Windows)
+  group: Helpdesk
+  summary: gpupdate /target:computer /force, waiting or not, your choice.
+
+- id: reset-print-spooler
+  file: reset-print-spooler.yaml
+  label: Reset the print spooler (Windows)
+  group: Helpdesk
+  summary: Restart Spooler and clear the queue - named job files only.
+
+- id: reset-windows-update
+  file: reset-windows-update.yaml
+  label: Reset Windows Update components (Windows)
+  group: Helpdesk
+  summary: Rename SoftwareDistribution aside; never deletes it.

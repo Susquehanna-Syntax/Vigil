@@ -1,4 +1,4 @@
-"""Phase 106.1: helpdesk templates built from existing actions.
+"""Phase 106.1 + 106.2: helpdesk templates built from existing actions.
 
 GitHub issue #106 — the built-in library needs Windows and macOS helpdesk
 entries, guarded by ``when:`` so a step runs only on its operating system.
@@ -13,6 +13,16 @@ pre-flight and are deliberately absent: ``restart_service`` and
 ``check_service`` shell out to ``systemctl`` with no Windows code path
 (``agent/vigil_agent/actions/services.py``), and the existing
 ``check-service.yaml`` already covers the service-health check.
+
+Phase 106.2 adds the four Windows inline-script templates. Per the
+architect's correction each one is a single ``execute_script`` step whose
+PowerShell body is inline in the template — the host owner approves the
+body's hash as for any inline script — and migration 0046 seeds them once
+each. The tests below pin the convention: only ``write_file`` and
+``execute_script`` may appear, the body ships inline with a ``powershell``
+shell, deletes are narrow named globs and nothing recursive is, every
+service a script stops is started again from a ``finally`` block, and the
+picker's copies carry the same steps as the seeded ones.
 """
 
 import importlib
@@ -32,12 +42,33 @@ EDITOR_DIR = Path(__file__).resolve().parent / "editor_templates"
 
 HELPDESK_NAMES = ("Clear temp files (Windows and macOS)",)
 
-#: 26 built-in templates before phase 106.1, plus the one it adds. Assert the
-#: new count, not 26 — later phases add inline-script templates here.
-EXPECTED_BUILTIN_COUNT = 27
+#: Phase 106.2 — the four Windows inline-script templates, file -> name.
+#: Each carries its PowerShell body inline in one ``execute_script`` step
+#: (the architect's correction to the phase doc: no write_file/
+#: execute_script pair, no new actions).
+WINDOWS_HELPDESK_TEMPLATES = {
+    "flush-dns.yaml": "Flush the DNS cache (Windows)",
+    "run-gpupdate.yaml": "Run group policy update (Windows)",
+    "reset-print-spooler.yaml": "Reset the print spooler (Windows)",
+    "reset-windows-update.yaml": "Reset Windows Update components (Windows)",
+}
+WINDOWS_HELPDESK_NAMES = tuple(WINDOWS_HELPDESK_TEMPLATES.values())
+
+#: The action types the inline-script convention allows. The phase-2
+#: templates in fact use only ``execute_script``; the set is the
+#: convention's outer bound, not an expectation that both appear.
+CONVENTION_ACTIONS = {"write_file", "execute_script"}
+
+#: 26 built-in templates before phase 106.1, plus the one it adds, plus
+#: the four inline-script templates phase 106.2 adds. Assert the new
+#: count, not 26 — later phases add more here (macOS, 106.3).
+EXPECTED_BUILTIN_COUNT = 31
 
 _MIGRATION = importlib.import_module(
     "apps.tasks.migrations.0045_seed_helpdesk_templates"
+)
+_WINDOWS_MIGRATION = importlib.import_module(
+    "apps.tasks.migrations.0046_seed_windows_helpdesk_templates"
 )
 
 _DOTTED_NAME_RE = re.compile(r"(?:agent|inputs|host|steps)(?:\.\w+)+")
@@ -82,6 +113,140 @@ class BuiltinTemplateTests(SimpleTestCase):
         self.assertTrue(found, "no helpdesk template on disk")
 
 
+class WindowsInlineScriptTemplateTests(SimpleTestCase):
+    """Phase 106.2: the four Windows templates follow the inline-script
+    convention — one ``execute_script`` step, its body inline, guarded to
+    Windows — and nothing outside ``CONVENTION_ACTIONS`` appears."""
+
+    def _specs(self):
+        for filename, name in WINDOWS_HELPDESK_TEMPLATES.items():
+            path = BUILTIN_DIR / filename
+            self.assertTrue(path.is_file(), f"{filename} is missing")
+            spec = parse_and_validate(path.read_text())
+            self.assertEqual(spec["name"], name, filename)
+            yield filename, spec
+
+    def test_each_windows_template_parses(self):
+        for _ in self._specs():  # parse_and_validate raises on anything else
+            pass
+
+    def test_windows_templates_use_only_convention_actions(self):
+        for filename, spec in self._specs():
+            types = {a["type"] for a in spec["actions"]}
+            self.assertTrue(types, f"{filename} has no actions")
+            self.assertLessEqual(
+                types, CONVENTION_ACTIONS,
+                f"{filename} uses actions outside the convention: "
+                f"{sorted(types - CONVENTION_ACTIONS)}")
+
+    def test_windows_templates_run_their_script_inline(self):
+        for filename, spec in self._specs():
+            for action in spec["actions"]:
+                self.assertEqual(action["type"], "execute_script",
+                                 f"{filename}: only inline-script steps")
+                params = action["params"]
+                self.assertIn("script", params,
+                              f"{filename}: step carries no inline body")
+                self.assertNotIn("script_name", params,
+                                 f"{filename}: script_name is not an inline body")
+                self.assertTrue(params["script"].strip(),
+                                f"{filename}: empty script body")
+                self.assertEqual(params["shell"], "powershell",
+                                 f"{filename}: a Windows script runs under powershell")
+
+    def test_windows_templates_are_guarded_on_agent_os(self):
+        for filename, spec in self._specs():
+            for action in spec["actions"]:
+                self.assertTrue(action["when"], f"{filename}: no when: guard")
+                self.assertEqual(set(_DOTTED_NAME_RE.findall(action["when"])),
+                                 {"agent.os"},
+                                 f"{filename}: guard {action['when']!r} reads "
+                                 "more than agent.os")
+                self.assertIn('"windows"', action["when"],
+                              f"{filename}: guard is not Windows-only")
+
+    def test_spooler_script_deletes_only_named_globs(self):
+        _, spec = next(s for s in self._specs()
+                       if s[0] == "reset-print-spooler.yaml")
+        body = spec["actions"][0]["params"]["script"]
+        self.assertIn("*.SHD", body)
+        self.assertIn("*.SPL", body)
+        self.assertNotIn("-recurse", body.lower(),
+                         "the spooler script deletes recursively")
+        self.assertIn("Stop-Service", body)
+        self.assertIn("Start-Service", body)
+
+    def test_windows_update_script_refuses_an_existing_target(self):
+        _, spec = next(s for s in self._specs()
+                       if s[0] == "reset-windows-update.yaml")
+        body = spec["actions"][0]["params"]["script"]
+        self.assertIn(".bak-", body)
+        self.assertIn("Test-Path", body)
+        self.assertIn("throw \"Refusing:", body)
+        self.assertLess(body.index("Refusing:"), body.index("Stop-Service"))
+        self.assertNotIn("Remove-Item", body,
+                         "the Windows Update reset must rename, never delete")
+
+    def test_spooler_script_restarts_the_service_after_a_failure(self):
+        """Stopping Spooler and then failing half-way must not leave the
+        host with its print service down: the restart belongs in a
+        PowerShell ``finally`` block, which also runs when ``exit`` or a
+        terminating error leaves the ``try``."""
+        _, spec = next(s for s in self._specs()
+                       if s[0] == "reset-print-spooler.yaml")
+        body = spec["actions"][0]["params"]["script"]
+        finally_at = body.find("} finally {")
+        start_at = body.find("Start-Service")
+        self.assertNotEqual(
+            finally_at, -1,
+            "the spooler script has no finally block: a clear that fails "
+            "after Stop-Service would leave Spooler stopped")
+        self.assertGreater(
+            start_at, finally_at,
+            "Start-Service must sit in the finally block, not after it")
+
+    def test_windows_update_script_restarts_services_on_every_path(self):
+        """Same as the spooler case: a failed rename must not strand
+        wuauserv, bits and cryptsvc stopped."""
+        _, spec = next(s for s in self._specs()
+                       if s[0] == "reset-windows-update.yaml")
+        body = spec["actions"][0]["params"]["script"]
+        finally_at = body.find("} finally {")
+        start_at = body.find("Start-Service")
+        self.assertNotEqual(
+            finally_at, -1,
+            "the Windows Update script has no finally block: a "
+            "failed rename would leave wuauserv, bits and cryptsvc stopped")
+        self.assertGreater(
+            start_at, finally_at,
+            "the service restarts must sit in the finally block, not after it")
+
+    def test_a_script_that_fails_says_so(self):
+        """PowerShell exits 0 after most errors. On Windows 11 the update
+        reset was refused the rename and still reported success."""
+        for filename, spec in self._specs():
+            body = spec["actions"][0]["params"]["script"]
+            with self.subTest(template=filename):
+                if filename != "flush-dns.yaml":
+                    self.assertTrue(body.startswith("$ErrorActionPreference = 'Stop'\n"))
+                self.assertNotIn("SilentlyContinue", body)
+                if filename in ("flush-dns.yaml", "run-gpupdate.yaml"):
+                    self.assertIn("exit $LASTEXITCODE", body)
+                else:  # a service that would not start again
+                    self.assertTrue(body.endswith("if ($failed) { exit 1 }\n"))
+
+    def test_editor_copies_carry_the_same_steps_as_the_seeded_ones(self):
+        """The picker copy and the library copy are approved by the body's
+        hash, so their steps — and therefore their hashes — must match."""
+        for filename in WINDOWS_HELPDESK_TEMPLATES:
+            with self.subTest(template=filename):
+                builtin = parse_and_validate((BUILTIN_DIR / filename).read_text())
+                editor = parse_and_validate((EDITOR_DIR / filename).read_text())
+                self.assertEqual(builtin["name"], editor["name"])
+                self.assertEqual(builtin["inputs"], editor["inputs"])
+                self.assertEqual(builtin["actions"], editor["actions"])
+
+
 class HelpdeskEditorIndexTests(SimpleTestCase):
     def _index(self):
         return yaml.safe_load((EDITOR_DIR / "index.yaml").read_text())
@@ -101,6 +266,12 @@ class HelpdeskEditorIndexTests(SimpleTestCase):
         groups = [e["group"] for e in index]
         first, last = groups.index("Helpdesk"), len(groups) - 1 - groups[::-1].index("Helpdesk")
         self.assertEqual(set(groups[first:last + 1]), {"Helpdesk"})
+
+    def test_picker_lists_the_windows_templates(self):
+        helpdesk = {e["file"] for e in self._index() if e["group"] == "Helpdesk"}
+        for filename in WINDOWS_HELPDESK_TEMPLATES:
+            self.assertIn(filename, helpdesk,
+                          f"{filename} is not in the picker's Helpdesk group")
 
 
 class HelpdeskSeedMigrationTests(TestCase):
@@ -163,4 +334,44 @@ class HelpdeskSeedMigrationTests(TestCase):
             ).exists())
         self.assertTrue(TaskDefinition.objects.filter(
             name="Check a service", owner=None, visibility="community"
+        ).exists())
+
+
+class WindowsHelpdeskSeedMigrationTests(TestCase):
+    """Migration 0046 seeds the four Windows templates the way 0045 seeds
+    the phase-1 one: once each, owner-less, community-visible, idempotent,
+    and nothing else's row moves."""
+
+    def test_windows_templates_seeded_once_as_community(self):
+        for name in WINDOWS_HELPDESK_NAMES:
+            rows = TaskDefinition.objects.filter(
+                name=name, owner=None, visibility="community"
+            )
+            self.assertEqual(
+                rows.count(), 1,
+                f"{name} is not seeded exactly once as an owner-less community task",
+            )
+
+    def test_seed_collapses_duplicates_and_is_idempotent(self):
+        name = WINDOWS_HELPDESK_NAMES[0]
+        TaskDefinition.objects.create(
+            name=name, owner=None, visibility="community",
+            description="stale duplicate", yaml_source="stale", parsed_spec={},
+        )
+        _WINDOWS_MIGRATION.seed(global_apps, None)
+        _WINDOWS_MIGRATION.seed(global_apps, None)
+        rows = TaskDefinition.objects.filter(
+            name=name, owner=None, visibility="community"
+        )
+        self.assertEqual(rows.count(), 1)
+        self.assertNotEqual(rows[0].description, "stale duplicate")
+
+    def test_unseed_removes_only_the_windows_templates(self):
+        _WINDOWS_MIGRATION.unseed(global_apps, None)
+        for name in WINDOWS_HELPDESK_NAMES:
+            self.assertFalse(TaskDefinition.objects.filter(
+                name=name, owner=None, visibility="community"
+            ).exists())
+        self.assertTrue(TaskDefinition.objects.filter(
+            name=HELPDESK_NAMES[0], owner=None, visibility="community"
         ).exists())

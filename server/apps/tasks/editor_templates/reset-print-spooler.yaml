@@ -1,0 +1,52 @@
+# Reset the print spooler (Windows)
+#
+# What this does: stops the Spooler service, deletes the queued print
+# jobs, and starts the service again, on Windows hosts only.
+#
+# When to use it: a printer sits on "error" over jobs that will never
+# print, and restarting the printer did not help - the jam is the spool
+# queue on the machine.
+#
+# What to change: nothing. The delete is deliberately narrow: only the
+# *.SHD and *.SPL job files inside %SystemRoot%\System32\spool\PRINTERS
+# go, by name, one pattern per line. There is no recursive delete anywhere
+# in the script, and the Start-Service sits in a finally block so a
+# failed clear still leaves the service running - keep it that way if you
+# edit it.
+#
+# This is an inline-script template: the body lives in the task, and the
+# agent runs these exact bytes only after the host owner approves the
+# body's hash with vigil-agent allow-script.
+
+name: Reset the print spooler (Windows)
+description: |
+  Clear a stuck print queue: stop the Spooler service, delete only the
+  queued job files (*.SHD and *.SPL) in the spool directory, then start
+  the service again. The everyday fix when a printer reports an error on
+  jobs that will never print. The restart runs from a finally block, so a
+  failed clear never leaves the service stopped. The step is guarded by a
+  when: so it runs only on Windows hosts. The script is inline: the agent
+  runs these exact bytes only after the host owner has approved this
+  body's hash.
+risk: standard
+
+actions:
+  - id: reset-spooler
+    type: execute_script
+    when: agent.os == "windows"
+    params:
+      shell: powershell
+      script: |
+        $ErrorActionPreference = 'Stop'
+        $spoolDir = Join-Path $env:SystemRoot 'System32\spool\PRINTERS'
+        $services = @('Spooler')
+        $services += @(Get-Service -Name $services -DependentServices | Where-Object Status -eq 'Running' | ForEach-Object Name)
+        try {
+          Stop-Service -Name Spooler -Force
+          Remove-Item -Path (Join-Path $spoolDir '*.SHD') -Force
+          Remove-Item -Path (Join-Path $spoolDir '*.SPL') -Force
+          'Print queue cleared.'
+        } finally {
+          foreach ($service in $services) { Start-Service -Name $service -ErrorAction Continue -ErrorVariable +failed }
+        }
+        if ($failed) { exit 1 }
