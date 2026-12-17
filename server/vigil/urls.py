@@ -152,6 +152,7 @@ def dashboard(request, open_pane=""):
         # builder only to whoever may change them; the API refuses the rest.
         "wizards_can_view": can(request.user, None, "wizards", "view"),
         "wizards_can_manage": can_manage_wizards(request.user),
+        "wizards_can_run": can(request.user, None, "wizards", "run"),
     })
 
 

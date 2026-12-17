@@ -35,14 +35,16 @@ TYPE_CONFIG: dict[str, frozenset[str]] = {
     "text": frozenset({"min_length", "max_length", "regex", "default"}),
     "number": frozenset({"min", "max", "default"}),
     "duration": frozenset({"min", "max", "default"}),
-    "choice": frozenset({"options", "default"}),
-    "multi_choice": frozenset({"options", "default"}),
+    "choice": frozenset({"options", "labels", "default"}),
+    "multi_choice": frozenset({"options", "labels", "default"}),
     "bool": frozenset({"default"}),
     "host": frozenset(),
     "hosts": frozenset(),
     "site": frozenset(),
     "tag": frozenset(),
     "credential": frozenset(),
+    "task": frozenset(),
+    "policy": frozenset(),
     "schedule": frozenset({"default"}),
 }
 
@@ -157,6 +159,7 @@ def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
         _validate_number(field, field_type, path)
     elif field_type in CHOICE_TYPES:
         _validate_options(field, f"{path}.options")
+        _validate_labels(field, f"{path}.labels")
 
     if "default" in field:
         # The rules an answer meets, so a default can never be refused later.
@@ -315,6 +318,18 @@ def _validate_options(field: dict, path: str) -> None:
         if option in seen:
             _fail(path, f"duplicate option {option!r}")
         seen.add(option)
+
+
+def _validate_labels(field: dict, path: str) -> None:
+    """``labels`` says what to show for an option whose value is not for reading."""
+    labels = field.get("labels", {})
+    if not isinstance(labels, dict):
+        _fail(path, "must map an option to the words shown for it")
+    for option, label in labels.items():
+        if option not in field["options"]:
+            _fail(path, f"{option!r} is not one of the options")
+        if not isinstance(label, str) or not label or len(label) > MAX_LABEL:
+            _fail(path, f"each must be text of at most {MAX_LABEL} characters")
 
 
 def _validate_condition(condition: Any, path: str, known_field_ids: set[str]) -> None:

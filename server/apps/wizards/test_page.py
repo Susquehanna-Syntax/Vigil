@@ -41,3 +41,11 @@ class WizardsPageRenderTests(TestCase):
         admin = _user("wiz-page-owner")
         with mock.patch("apps.wizards.views.can_manage_wizards", return_value=False):
             self.assertNotIn('id="wizards-new-btn"', self._page(admin))
+
+    def test_the_runner_and_its_links_follow_the_run_permission(self):
+        html = self._page(_user("wiz-page-op", Role.OPERATOR))
+        self.assertIn('id="wizards-runner"', html)
+        self.assertEqual(html.count('data-act="wizardsFor" data-a1='), 3)
+        viewer = self._page(_user("wiz-page-eyes", Role.VIEWER))
+        self.assertNotIn('id="wizards-runner"', viewer)
+        self.assertNotIn('data-act="wizardsFor" data-a1=', viewer)

@@ -16,11 +16,12 @@
 /* ── Pure helpers (tested in jstests/wizard-builder.test.mjs) ─────────── */
 
 const WB_TYPES = ['text', 'number', 'duration', 'choice', 'multi_choice', 'bool',
-  'host', 'hosts', 'site', 'tag', 'credential', 'schedule'];
+  'host', 'hosts', 'site', 'tag', 'credential', 'task', 'policy', 'schedule'];
 const WB_TARGETS = ['task', 'automation', 'update_policy', 'app_rule'];
 /** The attributes a picker's placeholder may read, as the renderer allows. */
 const WB_PICKER_ATTRS = { host: ['id', 'name', 'hostname'], site: ['id', 'name'],
-  credential: ['id', 'name'], tag: ['name'] };
+  credential: ['id', 'name'], tag: ['name'], task: ['id', 'name'], policy: ['id', 'name'],
+  schedule: ['minute', 'hour', 'day', 'month', 'weekday'] };
 const WB_CRON = ['minute', 'hour', 'day', 'month', 'weekday'];
 const WB_LIMITS = { steps: 20, fields: 30 };
 const WB_ID_RE = /^[a-z][a-z0-9_]{0,39}$/;
@@ -32,9 +33,7 @@ const WB_INPUTS = ['name', 'slug', 'description', 'icon', 'target', 'enabled', '
 const WB_STEP_PATH = /^steps\[(\d+)\](?:\.fields\[(\d+)\])?(?:\.([a-z_]+))?/;
 
 /** Starter steps and templates, built per call so their labels translate. Each
- *  template passes the server's checks once its answers are given; the
- *  automation and app rule starters name existing rows, so they pass once real
- *  ids are typed in. */
+ *  template passes the server's checks once its answers are given. */
 function _wbStarters() {
   return {
     task: {
@@ -46,7 +45,7 @@ function _wbStarters() {
     automation: {
       steps: [{ id: 'basics', title: t('Automation'), fields: [
         { id: 'name', type: 'text', label: t('Name'), max_length: 120 },
-        { id: 'task_definition', type: 'text', label: t('Task definition id') }] }],
+        { id: 'task_definition', type: 'task', label: t('Task to run') }] }],
       template: "name: '{{ answers.name }}'\ntrigger: event\nevent: host_approved\naction_kind: task\n"
         + "task_definition: '{{ answers.task_definition }}'\n",
     },
@@ -57,7 +56,7 @@ function _wbStarters() {
     },
     app_rule: {
       steps: [{ id: 'rule', title: t('App rule'), fields: [
-        { id: 'policy_id', type: 'text', label: t('Policy id') },
+        { id: 'policy_id', type: 'policy', label: t('Update policy') },
         { id: 'app', type: 'text', label: t('App') }] }],
       template: "policy: '{{ answers.policy_id }}'\napp: '{{ answers.app }}'\nstate: latest\n",
     },
@@ -329,7 +328,7 @@ function wbConditionOp(condition) {
  *  it is typed freely. @param {any} field @returns {Array<[string, string]>} */
 function wbFixedValues(field) {
   if (field && field.type === 'bool') return [['true', t('Yes')], ['false', t('No')]];
-  if (field && field.type === 'choice') return (field.options || []).map((o) => [o, o]);
+  if (field && field.type === 'choice') return (field.options || []).map((o) => [o, (field.labels && field.labels[o]) || o]);
   return [];
 }
 
@@ -566,25 +565,41 @@ function wbSampleAnswers(steps, values) {
   return out;
 }
 
-/** @param {string} text */
+/** One option per line; "value = words" shows the words instead of the value.
+ *  @param {string} text */
 function wbParseOptions(text) {
-  return String(text).split('\n').map((s) => s.trim()).filter(Boolean);
+  return _wbOptionLines(text).map(([value]) => value);
 }
 
-/** @param {string[]} options */
-function wbOptionsText(options) {
-  return (options || []).join('\n');
+/** The words given to options, by value; undefined when none has any.
+ *  @param {string} text */
+function wbParseLabels(text) {
+  const pairs = _wbOptionLines(text).filter(([, words]) => words);
+  return pairs.length ? Object.fromEntries(pairs) : undefined;
+}
+
+/** @param {string} text @returns {string[][]} */
+function _wbOptionLines(text) {
+  return String(text).split('\n').map((line) => {
+    const at = line.indexOf(' = ');
+    return (at < 0 ? [line, ''] : [line.slice(0, at), line.slice(at + 3)]).map((s) => s.trim());
+  }).filter(([value]) => value);
+}
+
+/** @param {string[]} options @param {Record<string, string>=} labels */
+function wbOptionsText(options, labels) {
+  return (options || []).map((o) => (labels && labels[o] ? `${o} = ${labels[o]}` : o)).join('\n');
 }
 
 /* ── Page state ──────────────────────────────────────────────────────── */
 
 /** @type {{rows: any[], mode: string, draft: any, savedId: number|null, saved: string,
  *   dirty: boolean, si: number, fi: number, tab: string, errors: any[],
- *   tryResult: any, bypass: boolean, loaded: boolean}} */
+ *   tryResult: any, bypass: boolean, loaded: boolean, filter: string}} */
 const wbState = {
   rows: [], mode: 'list', draft: null, savedId: null, saved: '', dirty: false,
   si: 0, fi: 0, tab: 'template', errors: [], tryResult: null,
-  bypass: false, loaded: false,
+  bypass: false, loaded: false, filter: '',
 };
 
 /** @param {string} id @returns {any} */
@@ -684,9 +699,10 @@ function wbRenderList() {
   const body = _wbEl('wizards-rows');
   if (!body) return;
   const manage = _wbCanManage();
-  body.innerHTML = wbState.rows.map((row) => {
+  const rows = wbState.rows.filter((row) => !wbState.filter || row.target === wbState.filter);
+  body.innerHTML = rows.map((row) => {
     const actions = [
-      `<button type="button" class="btn btn-sm btn-sky" data-act="wizardRun" data-a1="${escAttr(row.id)}">${escHtml(t('Run'))}</button>`,
+      row.can_run ? `<button type="button" class="btn btn-sm btn-sky" data-act="wizardRun" data-a1="${escAttr(row.id)}">${escHtml(t('Run'))}</button>` : '',
       `<a class="btn btn-sm btn-outline" href="/api/v1/wizards/${escAttr(row.id)}/export/" download>${escHtml(t('Export'))}</a>`,
     ];
     if (manage) {
@@ -706,7 +722,12 @@ function wbRenderList() {
       + `<td><div class="wb-actions">${actions.join('')}</div></td></tr>`;
   }).join('');
   const empty = _wbEl('wizards-empty');
-  if (empty) empty.hidden = wbState.rows.length > 0;
+  if (empty) empty.hidden = rows.length > 0;
+  const bar = _wbEl('wizards-filter');
+  if (bar) {
+    bar.hidden = !wbState.filter;
+    _wbEl('wizards-filter-text').textContent = t('Showing the wizards that make: {target}', { target: wbTargetLabel(wbState.filter) });
+  }
 }
 
 /** @param {string} target */
@@ -731,9 +752,17 @@ async function wizardsLoad() {
   }
 }
 
-/** The runner fills this in; until then the button says so. @param {number} id */
-function wizardRun(id) {
-  showToast(t('Running a wizard is not available yet.'), 'info');
+/** The library, narrowed to the wizards that make one kind of object; '' for
+ *  all. The "From a wizard" buttons on the other pages land here.
+ *  @param {string=} target */
+function wizardsFor(target) {
+  navigateTo('wizards');
+  if (wbState.mode === 'runner') {
+    _wbClose();
+    wizardsLoad();
+  }
+  wbState.filter = target || '';
+  wbRenderList();
 }
 
 function wizardNew() {
@@ -833,10 +862,12 @@ function _wbOpen(draft, savedId) {
 function _wbToggleModes() {
   const list = _wbEl('wizards-list-view');
   const builder = _wbEl('wizards-builder');
-  if (list) list.hidden = wbState.mode === 'builder';
+  const runner = _wbEl('wizards-runner');
+  if (list) list.hidden = wbState.mode !== 'list';
+  if (runner) runner.hidden = wbState.mode !== 'runner';
   if (builder) builder.hidden = wbState.mode !== 'builder';
   const actions = _wbEl('wizards-page-actions');
-  if (actions) actions.hidden = wbState.mode === 'builder';
+  if (actions) actions.hidden = wbState.mode !== 'list';
 }
 
 /** Back to the library. Only the guard can have asked first. */
@@ -939,6 +970,7 @@ function wbTypeLabel(type) {
     text: t('Text'), number: t('Number'), duration: t('Duration'), choice: t('Choice'),
     multi_choice: t('Multiple choice'), bool: t('Yes or no'), host: t('Host'), hosts: t('Hosts'),
     site: t('Site'), tag: t('Tag'), credential: t('Credential'), schedule: t('Schedule'),
+    task: t('Task'), policy: t('Update policy'),
   };
   return names[type] || type;
 }
@@ -984,7 +1016,7 @@ function wbEditorHtml(manage) {
     typeOptions = num('min', t('Minimum')) + num('max', t('Maximum'));
   } else if (field.type === 'choice' || field.type === 'multi_choice') {
     typeOptions = `<div class="form-group">${label('wizards-f-options', t('Options, one per line'))}`
-      + `<textarea class="form-control" id="wizards-f-options" rows="4" data-input="wbFieldOptions" data-a1="$el"${dis}>${escHtml(wbOptionsText(field.options))}</textarea>${err('options')}</div>`;
+      + `<textarea class="form-control" id="wizards-f-options" rows="4" data-input="wbFieldOptions" data-a1="$el"${dis}>${escHtml(wbOptionsText(field.options, field.labels))}</textarea><div class="logs-meta">${escHtml(t('To show other words than the value, write: value = words'))}</div>${err('options')}</div>`;
   }
   // A default is typed as the field's answer: text for text and choice, a
   // number for number and duration. Other types have none the form can write.
@@ -1073,7 +1105,7 @@ function wbRenderTryFields() {
 /** How to type a sample answer for a type that has no plain form. */
 function _wbTryHint(type) {
   switch (type) {
-    case 'host': case 'site': case 'credential': return t('{type}: its id', { type: wbTypeLabel(type) });
+    case 'host': case 'site': case 'credential': case 'task': case 'policy': return t('{type}: its id', { type: wbTypeLabel(type) });
     case 'hosts': return t('Hosts: ids, separated by commas');
     case 'multi_choice': return t('Multiple choice: separated by commas');
     case 'tag': return t('Tag: its name');
@@ -1339,7 +1371,7 @@ function wbFieldProp(key, el) {
 function wbFieldOptions(el) {
   if (!wbState.draft) return;
   const options = wbParseOptions(el.value);
-  wbState.draft.steps = wbUpdateField(wbState.draft.steps, wbState.si, wbState.fi, { options: options.length ? options : undefined });
+  wbState.draft.steps = wbUpdateField(wbState.draft.steps, wbState.si, wbState.fi, { options: options.length ? options : undefined, labels: wbParseLabels(el.value) });
   wbMarkDirty();
 }
 
@@ -1633,9 +1665,15 @@ function _wbWireDrag() {
 if (typeof navigateTo === 'function') {
   const _wbNavigateTo = navigateTo;
   window.navigateTo = function (page) {
+    const shown = _wbEl('page-wizards');
+    const here = !!shown && shown.classList.contains('active');
     _wbNavigateTo(page);
     if (page === 'wizards') {
-      if (wbState.mode === 'builder' && !wbState.dirty) _wbClose();
+      wbState.filter = '';
+      // A wizard being answered waits for someone who went to look something
+      // up; the sidebar's own entry, pressed while here, goes to the library.
+      if (wbState.mode === 'runner' && !here) return;
+      if (wbState.mode !== 'list' && !wbState.dirty) _wbClose();
       if (wbState.mode !== 'builder' && _wbEl('wizards-rows')) wizardsLoad();
     }
   };

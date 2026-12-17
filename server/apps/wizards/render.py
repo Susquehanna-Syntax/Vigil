@@ -26,12 +26,15 @@ MAX_TEXT = 4000
 #: pattern ends.
 MAX_PATTERN_TEXT = 255
 
-#: Picker types and the attributes ``{{ answers.<id>.<attr> }}`` may read.
+#: Types whose answer has parts, and the parts ``{{ answers.<id>.<attr> }}`` may read.
 _PICKER_ATTRS = {
     "host": ("id", "name", "hostname"),
     "site": ("id", "name"),
     "credential": ("id", "name"),
     "tag": ("name",),
+    "task": ("id", "name"),
+    "policy": ("id", "name"),
+    "schedule": ("minute", "hour", "day", "month", "weekday"),
 }
 
 #: Field types ``$each`` may iterate.
@@ -153,6 +156,37 @@ def _resolve_credential(value, user):
     return {"id": str(cred.id), "name": cred.name}, None
 
 
+def _resolve_named(rows, value, what):
+    """(id and name, None) of the row *value* names among *rows*, or (None, message)."""
+    try:
+        row = rows.filter(pk=uuid.UUID(value)).first() if isinstance(value, str) else None
+    except ValueError:
+        row = None
+    if row is None:
+        return None, f"no such {what}"
+    return {"id": str(row.pk), "name": row.name}, None
+
+
+def _resolve_task(value, user):
+    """A task the user could pick by hand: their own, or a shared one."""
+    from django.db.models import Q
+
+    from apps.tasks.models import TaskDefinition
+    rows = TaskDefinition.objects.filter(archived_at__isnull=True)
+    if user is not None:
+        rows = rows.filter(Q(owner=user) | Q(visibility=TaskDefinition.Visibility.COMMUNITY))
+    return _resolve_named(rows, value, "task")
+
+
+def _resolve_policy(value, user):
+    from apps.policies.models import UpdatePolicy
+    rows = UpdatePolicy.objects.all()
+    if user is not None:
+        from vigil import scoping
+        rows = scoping.filter_by_site_field(rows, user)
+    return _resolve_named(rows, value, "update policy")
+
+
 def check_value(field, value):
     """What is wrong with *value* as an answer to *field*, or None. For the
     types whose values do not name a row."""
@@ -233,6 +267,10 @@ def _validate_field(field, value, user):
         return _resolve_tag(value, user)
     if ftype == "credential":
         return _resolve_credential(value, user)
+    if ftype == "task":
+        return _resolve_task(value, user)
+    if ftype == "policy":
+        return _resolve_policy(value, user)
     if ftype == "schedule":
         if not isinstance(value, dict) or not value:
             return None, "must be a schedule"
@@ -348,7 +386,7 @@ def _typed(field, value):
         return [host["id"] for host in value]
     if ftype == "site":
         return value["id"]
-    if ftype == "credential":
+    if ftype in ("credential", "task", "policy"):
         return value["id"]
     if ftype == "tag":
         return value["name"]
@@ -391,7 +429,7 @@ def _lookup(expr, path, fields, resolved, each, errors):
             return False, None
         if resolved is None:
             return True, None
-        return True, resolved[fid] and resolved[fid][attr]
+        return True, resolved[fid] and resolved[fid].get(attr, "*")
     if each is not None and parts[0] == each["name"] and all(parts):
         element = each.get("element")
         if each["kind"] == "hosts":
@@ -542,6 +580,8 @@ def _walk(node, path, fields, resolved, each, errors, in_list=False):
                           errors, in_list=True)
             if child is _DROP:
                 continue
+            if child is None and item is not None:
+                continue  # an optional question left empty adds no item
             if isinstance(child, _Expanded):
                 out.extend(child.items)
             else:

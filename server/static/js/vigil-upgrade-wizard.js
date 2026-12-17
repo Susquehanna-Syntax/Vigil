@@ -42,19 +42,13 @@ function _uwChip(status) {
 /** Show one step: its button and panel gain .active, the other three lose it.
  *  @param {any} root @param {number} index @returns {void} */
 function _uwShowStep(root, index) {
-  root.querySelectorAll('.uw-step-btn').forEach((/** @type {any} */ b, /** @type {number} */ i) =>
-    b.classList.toggle('active', i === index));
-  root.querySelectorAll('.uw-step-panel').forEach((/** @type {any} */ p, /** @type {number} */ i) =>
-    p.classList.toggle('active', i === index));
+  stepperShow(root, index);
 }
 
 /** Next/previous from wherever the wizard stands, clamped at both ends.
  *  @param {any} root @param {number} delta @returns {void} */
 function _uwStepperNavigate(root, delta) {
-  const btns = [...root.querySelectorAll('.uw-step-btn')];
-  const at = btns.findIndex((/** @type {any} */ b) => b.classList.contains('active'));
-  if (at < 0) return;
-  _uwShowStep(root, Math.min(btns.length - 1, Math.max(0, at + delta)));
+  stepperMove(root, delta);
 }
 
 /* ── wave dialog: defaults, validation, payload ───────────────────────── */

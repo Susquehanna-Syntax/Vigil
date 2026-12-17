@@ -21,6 +21,8 @@ class WizardSerializer(serializers.Serializer):
     enabled = serializers.BooleanField()
     builtin = serializers.BooleanField(
         help_text="Read-only here: shipped wizards change by release, not by API edit.")
+    can_run = serializers.BooleanField(
+        help_text="Whether the caller may answer it: enabled, and their role may make its target.")
     version = serializers.IntegerField(
         help_text="Bumped on every save of an existing row; a WizardRun pins the one it used.")
     steps = serializers.ListField(child=serializers.DictField())
@@ -89,6 +91,7 @@ class WizardPreviewSerializer(serializers.Serializer):
     """
 
     object = serializers.DictField()
+    yaml = serializers.CharField(help_text="The same document as YAML, for reading.")
     errors = serializers.ListField(child=serializers.CharField())
 
 
