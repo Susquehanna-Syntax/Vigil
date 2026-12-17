@@ -128,3 +128,80 @@
   .logs-rules-head { flex-direction: column; }
   .logs-detail { width: 100vw; padding: 24px 18px; }
 }
+
+/* AI analysis panel (logs.5): one column per provider, model prose escaped. */
+.logs-analysis {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--s1);
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.logs-analysis-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.logs-analysis-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.logs-analysis-question { flex: 1 1 220px; max-width: 420px; }
+.logs-analysis-cols { display: grid; gap: 10px; }
+.logs-analysis-col {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--s2);
+  padding: 10px;
+  min-width: 0;
+}
+.logs-analysis-name {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.logs-analysis-time { font-weight: 400; color: var(--text-3); }
+.logs-analysis-thinking { font-size: 12px; color: var(--text-3); }
+.logs-analysis-summary {
+  font-size: 12.5px;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  margin: 6px 0;
+}
+.logs-analysis-error { font-size: 12px; color: var(--rose-ink); white-space: pre-wrap; }
+.logs-finding {
+  background: var(--s1);
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+  margin: 8px 0;
+}
+.logs-finding-title { font-size: 12px; font-weight: 600; color: var(--text-1); }
+.logs-finding-text { font-size: 12px; color: var(--text-2); white-space: pre-wrap; }
+.logs-finding-refs { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.logs-finding-ref {
+  border: 1px solid var(--border);
+  background: var(--s3);
+  color: var(--text-2);
+  font-size: 11px;
+  border-radius: var(--r-sm);
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.logs-finding-ref:hover { color: var(--text-1); }
+.logs-analysis-note { font-size: 11px; color: var(--text-3); margin-top: 6px; }
+.logs-analysis-drafts {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.logs-draft-rejected { font-size: 11px; color: var(--text-3); width: 100%; }

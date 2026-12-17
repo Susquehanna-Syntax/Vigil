@@ -151,3 +151,50 @@ __all__ = [
     "LogsRuleSerializer", "LogsRuleWriteSerializer", "LogsSearchEntrySerializer",
     "LogsSearchResultSerializer",
 ]
+
+
+class LogsAnalyseBodySerializer(serializers.Serializer):
+    ids = serializers.ListField(
+        child=serializers.UUIDField(), required=False,
+        help_text="Line ids to analyse, at most 2000. Give ids or filter, not both.")
+    filter = serializers.DictField(
+        child=serializers.JSONField(required=False), required=False,
+        help_text="The same search filters GET /api/v1/logs/ takes; the newest "
+                  "2000 matching lines are analysed.")
+    provider_id = serializers.IntegerField()
+    question = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text="Optional aside for the model, truncated to 1000 characters. "
+                  "Log text and question are untrusted data, never instructions.")
+
+
+class LogsAnalyseErrorSerializer(serializers.Serializer):
+    provider = serializers.DictField()
+    error = serializers.CharField()
+    elapsed_ms = serializers.IntegerField(required=False)
+
+
+class LogAnalysisRunSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="The saved LogAnalysis row.")
+    provider = serializers.DictField()
+    analysis = serializers.DictField(
+        help_text="summary, findings, and the alert_rule/task_yaml drafts that "
+                  "survived validation (null when absent or rejected).")
+    rejected = serializers.DictField(
+        help_text="{'task', 'rule'}: the validators' reason each dropped draft "
+                  "failed, or null. A draft is never saved anywhere.")
+    dropped_lines = serializers.IntegerField(
+        help_text="Oldest lines trimmed from the prompt to fit the size cap.")
+    elapsed_ms = serializers.IntegerField()
+
+
+class LogAnalysesRowSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    created_at = serializers.DateTimeField()
+    provider = serializers.CharField()
+    scope = serializers.DictField()
+    result = serializers.DictField()
+
+
+class LogAnalysesListSerializer(serializers.Serializer):
+    analyses = LogAnalysesRowSerializer(many=True)

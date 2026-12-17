@@ -2,13 +2,15 @@
 import base64
 import binascii
 import json
+import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.db.models import Q
-from django.http import HttpResponse
+from django.http import HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -19,18 +21,26 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from apps.accounts.permissions import can
+from apps.accounts.permissions import IsOperator, can
+from apps.aisuggest.models import AiProvider
+from apps.aisuggest.providers import ProviderError
+from apps.aisuggest.views import _no_providers, _provider_dict
 from apps.hosts.authentication import authenticate_agent
 from apps.hosts.models import Host
 from vigil import scoping
 
+from . import ai
 from .api_schema import (
     LogsErrorSerializer, LogsIngestBodySerializer, LogsIngestResultSerializer,
     LogsContextSerializer, LogsRetentionSerializer, LogsRuleListSerializer,
     LogsRuleSerializer, LogsRuleWriteSerializer, LogsSearchResultSerializer,
+    LogsAnalyseBodySerializer, LogsAnalyseErrorSerializer,
+    LogAnalysisRunSerializer, LogAnalysesListSerializer,
 )
-from .models import LogEntry, LogRetention, LogShipRule, clean_text
+from .models import LogAnalysis, LogEntry, LogRetention, LogShipRule, clean_text
 from .rules import DEFAULT_MAX_LINES_PER_MINUTE, matching_rules, permits
+
+logger = logging.getLogger(__name__)
 
 #: One agent POST may not exceed this; a runaway tail must not eat the dashboard.
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -589,3 +599,154 @@ def retention(request):
         return Response(serializer.data)
 
     return Response(LogsRetentionSerializer(instance).data)
+
+
+# --- AI analysis --------------------------------------------------------------
+
+
+def _analyse_selection(request):
+    """``(entries oldest first, question, error, scope)`` for an analyse body.
+
+    *error* is the response to hand back when the selection is refused;
+    *scope* is what the LogAnalysis row will record — never a copy of the
+    lines, which age out of the store while the analysis lives on."""
+    data = request.data
+    question = str(data.get("question") or "")[:ai.MAX_QUESTION]
+
+    ids = data.get("ids")
+    if ids is not None:
+        if not isinstance(ids, list) or len(ids) > ai.MAX_LINES:
+            return None, question, _detail(
+                f"'ids' must be a list of at most {ai.MAX_LINES} line ids.",
+                status.HTTP_400_BAD_REQUEST), {}
+        try:
+            wanted = {uuid.UUID(str(value)) for value in ids}
+        except ValueError:
+            return None, question, _detail("'ids' must be a list of line ids.",
+                                           status.HTTP_400_BAD_REQUEST), {}
+        rows = list(_visible_entries(request.user).filter(id__in=wanted)
+                    .select_related("host").order_by("ts", "id"))
+        if wanted - {row.id for row in rows}:
+            # Spec's explicit 403: unlike the id-in-URL AI suggest endpoints,
+            # here the caller named the ids, so they already know the lines
+            # exist in their own search; "what you cannot read" is the honest
+            # answer, not a false 404.
+            return None, question, _detail(
+                "One or more of those lines cannot be analysed.",
+                status.HTTP_403_FORBIDDEN), {}
+        if not rows:
+            return None, question, _detail("nothing to analyse",
+                                           status.HTTP_400_BAD_REQUEST), {}
+        return rows, question, None, _analyse_scope({"ids": sorted(str(pk) for pk in wanted)}, question)
+
+    filt = data.get("filter")
+    if filt is not None:
+        if not isinstance(filt, dict):
+            return None, question, _detail(
+                "'filter' must be an object of search filters.",
+                status.HTTP_400_BAD_REQUEST), {}
+        params = QueryDict("", mutable=True)
+        for key, value in filt.items():
+            for item in (value if isinstance(value, list) else [value]):
+                params.appendlist(key, "" if item is None else str(item))
+        qs, err = _filtered_entries(request.user, params)
+        if err is not None:
+            return None, question, err, {}
+        # The cap keeps the NEWEST lines (they carry the incident); the
+        # prompt then reads them oldest first, so the story is in order.
+        rows = list(qs.select_related("host").order_by("-ts", "-id")[:ai.MAX_LINES])
+        rows.reverse()
+        if not rows:
+            return None, question, _detail("no lines match those filters",
+                                           status.HTTP_400_BAD_REQUEST), {}
+        return rows, question, None, _analyse_scope({"filter": dict(filt)}, question)
+
+    return None, question, _detail("ids or filter required",
+                                   status.HTTP_400_BAD_REQUEST), {}
+
+
+def _analyse_scope(base: dict, question: str) -> dict:
+    if question:
+        base["question"] = question
+    return base
+
+
+@extend_schema(methods=["POST"], request=LogsAnalyseBodySerializer,
+               responses={200: LogAnalysisRunSerializer,
+                          400: LogsErrorSerializer, 401: LogsErrorSerializer,
+                          403: LogsErrorSerializer, 404: LogsErrorSerializer,
+                          409: LogsErrorSerializer,
+                          502: LogsAnalyseErrorSerializer})
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def analyse(request):
+    """One provider's read of lines the caller can already search.
+
+    The permission shape is AI suggest's (an operator ask) standing on the
+    logs module's own gate, because everything the model is fed comes from
+    the log store: a user may only have analysed what they may have seen."""
+    gate = _gate(request, "view")
+    if gate is not None:
+        return gate
+    if not IsOperator().has_permission(request, analyse):
+        return _detail(IsOperator.message, status.HTTP_403_FORBIDDEN)
+    if not AiProvider.objects.filter(enabled=True).exists():
+        return _no_providers()
+    provider_id = request.data.get("provider_id")
+    if not provider_id:
+        return _detail("provider_id required", status.HTTP_400_BAD_REQUEST)
+    entries, question, err, scope = _analyse_selection(request)
+    if err is not None:
+        return err
+    try:
+        provider = AiProvider.objects.get(pk=int(provider_id), enabled=True)
+    except (AiProvider.DoesNotExist, TypeError, ValueError):
+        return _detail("provider not found or disabled", status.HTTP_404_NOT_FOUND)
+    if not provider.configured:
+        return _detail(f"{provider.name} is missing a model/URL",
+                       status.HTTP_409_CONFLICT)
+    started = time.monotonic()
+
+    def failed(exc):
+        logger.warning("log analysis via %s failed: %s", provider.name, exc)
+        return Response({"provider": _provider_dict(provider), "error": str(exc),
+                         "elapsed_ms": int((time.monotonic() - started) * 1000)},
+                        status.HTTP_502_BAD_GATEWAY)
+
+    try:
+        out = ai.run_analysis(provider, entries, question)
+    except (ProviderError, ai.AnalysisError) as exc:
+        return failed(exc)
+    row = LogAnalysis.objects.create(
+        user=request.user, provider=provider, provider_name=provider.name,
+        scope=scope, result={"analysis": out["analysis"],
+                             "rejected": out["rejected"]})
+    return Response({
+        "id": str(row.id),
+        "provider": _provider_dict(provider),
+        "analysis": out["analysis"],
+        "rejected": out["rejected"],
+        "dropped_lines": out["dropped_lines"],
+        "elapsed_ms": out["elapsed_ms"],
+    })
+
+
+@extend_schema(methods=["GET"], responses={200: LogAnalysesListSerializer,
+                                           401: LogsErrorSerializer,
+                                           403: LogsErrorSerializer})
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def analyses(request):
+    """The caller's own analyses, newest first.
+
+    Private to the asker on purpose: an analysis is a second reading of
+    data the asker may see, and a site-confined operator's summary can name
+    things a colleague elsewhere must not read back."""
+    gate = _gate(request, "view")
+    if gate is not None:
+        return gate
+    return Response({"analyses": [
+        {"id": str(row.id), "created_at": row.created_at,
+         "provider": row.provider_name, "scope": row.scope,
+         "result": row.result}
+        for row in LogAnalysis.objects.filter(user=request.user)]})

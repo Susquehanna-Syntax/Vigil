@@ -97,6 +97,17 @@
 
         <div class="logs-status" id="logs-status" role="status" aria-live="polite"></div>
 
+        <section class="logs-analysis" id="logs-analysis" hidden>
+          <div class="logs-analysis-head">
+            <span class="logs-analysis-title">{% translate "AI analysis" %}</span>
+            <input type="text" class="form-control logs-analysis-question" id="logs-analysis-question"
+                   maxlength="1000" placeholder="{% translate 'Ask something about these lines (optional)' %}">
+            <button type="button" class="btn btn-ghost btn-xs" data-act="closeLogsAnalysis"
+                    aria-label="{% translate 'Close analysis' %}">{% translate "Close" %}</button>
+          </div>
+          <div class="logs-analysis-cols" id="logs-analysis-cols"></div>
+        </section>
+
         <div class="table-wrap logs-table-wrap">
           <table class="hunt-table logs-table">
             <thead>

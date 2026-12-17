@@ -190,7 +190,7 @@ function _logsRuleBody(form) {
 }
 
 /** Whether any AI provider can answer; the Analyse button is hidden otherwise.
- *  @param {Array<{enabled?: boolean, configured?: boolean}>} providers */
+ *  @param {Array<{id?: number, name?: string, enabled?: boolean, configured?: boolean}>} providers */
 function _logsAiAvailable(providers) {
   return Array.isArray(providers) && providers.some((p) => p.enabled && p.configured);
 }
@@ -211,6 +211,11 @@ const logsState = {
   query: /** @type {Record<string, any>} */ ({}),
   queryAt: 0,
   aiOn: false,
+  providers: /** @type {Array<{id: number, name: string, model?: string,
+    enabled?: boolean, configured?: boolean}>} */ ([]),
+  // provider id -> the latest analysis run shown in the panel.
+  analysis: /** @type {Record<string, any>} */ ({}),
+  analysisSeq: 0,
   filtersLoaded: false,
   sitesOn: false,
   rules: /** @type {Map<string, any>} */ (new Map()),
@@ -407,12 +412,158 @@ function analyseLogsSelection() {
   logsAnalyseLines([...logsState.selected]);
 }
 
-/** The hook logs.5 fills in with the AI analysis of the selected lines. Until
- *  then the button only says that it is not there yet.
+/** The analyse request body for one provider. The question travels only when
+ *  there is one, so the prompt stays a clean log read by default.
+ *  @param {string[]} ids @param {number} providerId @param {string} [question] */
+function _logsAnalyseBody(ids, providerId, question) {
+  const body = { ids: ids, provider_id: providerId };
+  const asked = String(question == null ? '' : question).trim().slice(0, 1000);
+  if (asked) body.question = asked;
+  return body;
+}
+
+/** One finding, escaped: the model's prose is as untrusted as the log text
+ *  it was written about. Cited lines stay clickable, straight to the row.
+ *  @param {Array<{title?: string, severity?: string, evidence?: string[], explanation?: string}>|null} findings */
+function _logsFindingsHtml(findings) {
+  if (!Array.isArray(findings) || findings.length === 0) return '';
+  return findings.map((f) => {
+    const severity = String((f && f.severity) || 'info').replace(/[^a-zA-Z0-9_-]/g, '');
+    const refs = ((f && f.evidence) || []).map((id) => {
+      const entry = logsState.byId.get(id);
+      const label = entry ? _logsTime(entry.ts) : String(id).slice(0, 8);
+      return `<button type="button" class="logs-finding-ref mono" `
+        + `data-act="openLogLine" data-a1="${escAttr(id)}">${escHtml(label)}</button>`;
+    }).join('');
+    return `<div class="logs-finding logs-sev-${escAttr(severity)}">`
+      + `<div class="logs-finding-title">${escHtml((f && f.title) || '')}</div>`
+      + (refs ? `<div class="logs-finding-refs">${refs}</div>` : '')
+      + `<div class="logs-finding-text">${escHtml((f && f.explanation) || '')}</div>`
+      + `</div>`;
+  }).join('');
+}
+
+/** Which editors this analysis's drafts can open, in the order they show.
+ *  @param {{task_yaml?: string, alert_rule?: object}|null} drafts */
+function _logsDraftEditors(drafts) {
+  if (!drafts) return [];
+  const out = [];
+  if (drafts.task_yaml) out.push({ action: 'logsOpenTaskDraft', label: t('Remediation task draft') });
+  if (drafts.alert_rule) out.push({ action: 'logsOpenRuleDraft', label: t('Alert rule draft') });
+  return out;
+}
+
+/** The buttons that hand a draft to its real editor. `key` is the run in
+ *  `logsState.analysis` the draft came back on.
+ *  @param {string} key @param {{task_yaml?: string, alert_rule?: object}|null} drafts */
+function _logsDraftButtonsHtml(key, drafts) {
+  return _logsDraftEditors(drafts).map((e) =>
+    `<button type="button" class="btn btn-outline btn-xs" `
+    + `data-act="${escAttr(e.action)}" data-a1="${escAttr(key)}">${escHtml(e.label)}</button>`,
+  ).join('');
+}
+
+function _logsAnalysisColHtml(p) {
+  return `<div class="logs-analysis-col is-loading" id="logs-analysis-col-${p.id}">`
+    + `<div class="logs-analysis-name">${escHtml(p.name)}</div>`
+    + `<div class="logs-analysis-body logs-analysis-thinking">${escHtml(t('Reading the lines…'))}</div>`
+    + `</div>`;
+}
+
+/** One provider's answer. Model prose and draft errors all arrive escaped;
+ *  the drafts themselves never render inline — they only open editors.
+ *  @param {object} p @param {{analysis?: object, rejected?: object, error?: string,
+ *    dropped_lines?: number, elapsed_ms?: number}} run */
+function _logsAnalysisBodyHtml(p, run) {
+  if (run.error) {
+    return `<div class="logs-analysis-error">${escHtml(run.error)}</div>`;
+  }
+  const analysis = run.analysis || {};
+  const rejected = run.rejected || {};
+  const draftNotices = [rejected.task, rejected.rule].filter(Boolean).map(
+    (why) => `<div class="logs-draft-rejected">${escHtml(why)}</div>`,
+  ).join('');
+  return `<p class="logs-analysis-summary">${escHtml(analysis.summary || '')}</p>`
+    + _logsFindingsHtml(analysis.findings)
+    + (run.dropped_lines
+      ? `<div class="logs-analysis-note">${escHtml(tn('{n} oldest line was dropped to fit the prompt.',
+        '{n} oldest lines were dropped to fit the prompt.', run.dropped_lines,
+        { n: run.dropped_lines }))}</div>`
+      : '')
+    + (_logsDraftEditors(analysis).length || draftNotices
+      ? `<div class="logs-analysis-drafts">${_logsDraftButtonsHtml(String(p.id), analysis)}${draftNotices}</div>`
+      : '');
+}
+
+function _logsRenderAnalysisCol(p) {
+  const col = document.getElementById(`logs-analysis-col-${p.id}`);
+  if (!col) return;
+  const run = logsState.analysis[String(p.id)];
+  col.classList.remove('is-loading');
+  const body = col.querySelector('.logs-analysis-body');
+  if (body) {
+    body.classList.remove('logs-analysis-thinking');
+    body.innerHTML = _logsAnalysisBodyHtml(p, run);
+  }
+  const time = col.querySelector('.logs-analysis-time');
+  if (time) time.textContent = run && run.elapsed_ms != null
+    ? (run.elapsed_ms / 1000).toFixed(1) + 's' : '';
+}
+
+/** One POST per enabled provider, all in flight at once — AI suggest's fan-out
+ *  shape, so the slowest local model only costs its own column.
  *  @param {string[]} ids */
 function logsAnalyseLines(ids) {
-  showToast(tn('AI analysis of {n} line is not available yet.',
-    'AI analysis of {n} lines is not available yet.', ids.length, { n: ids.length }), 'info');
+  const panel = document.getElementById('logs-analysis');
+  const cols = document.getElementById('logs-analysis-cols');
+  const providers = logsState.providers;
+  if (!panel || !cols || !providers.length) return;
+  const seq = ++logsState.analysisSeq;
+  logsState.analysis = {};
+  const asked = /** @type {HTMLInputElement|null} */ (
+    panel.querySelector('#logs-analysis-question'));
+  const question = (asked && asked.value) || '';
+  cols.style.gridTemplateColumns = `repeat(${providers.length}, minmax(0, 1fr))`;
+  cols.innerHTML = providers.map(_logsAnalysisColHtml).join('');
+  panel.hidden = false;
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  for (const p of providers) {
+    apiJson('/api/v1/logs/analyse/', {
+      method: 'POST', body: JSON.stringify(_logsAnalyseBody(ids, p.id, question)),
+    })
+      .then((data) => {
+        logsState.analysis[String(p.id)] = {
+          analysis: data.analysis, rejected: data.rejected,
+          dropped_lines: data.dropped_lines, elapsed_ms: data.elapsed_ms,
+        };
+      })
+      .catch((e) => { logsState.analysis[String(p.id)] = { error: e.message }; })
+      .finally(() => { if (seq === logsState.analysisSeq) _logsRenderAnalysisCol(p); });
+  }
+}
+
+function closeLogsAnalysis() {
+  logsState.analysisSeq++;
+  logsState.analysis = {};
+  const panel = document.getElementById('logs-analysis');
+  if (panel) panel.hidden = true;
+}
+
+/** @param {string} key */
+function logsOpenTaskDraft(key) {
+  const run = logsState.analysis[key];
+  const yaml = run && run.analysis && run.analysis.task_yaml;
+  if (!yaml) return;
+  if (typeof openTaskModal === 'function') openTaskModal({ yaml: yaml });
+  else if (typeof openDefinitionEditor === 'function') openDefinitionEditor(null, yaml);
+}
+
+/** @param {string} key */
+function logsOpenRuleDraft(key) {
+  const run = logsState.analysis[key];
+  const rule = run && run.analysis && run.analysis.alert_rule;
+  if (!rule) return;
+  openRuleForm(rule);
 }
 
 /* ── Side panel and context ──────────────────────────────────────────── */
@@ -515,10 +666,14 @@ async function _logsFillFilters() {
   }
   await _logsFillSites();
   try {
-    logsState.aiOn = _logsAiAvailable(await apiJson('/api/v1/ai/providers/'));
+    const rows = await apiJson('/api/v1/ai/providers/');
+    logsState.providers = Array.isArray(rows)
+      ? rows.filter((p) => p.enabled && p.configured) : [];
   } catch (e) {
-    logsState.aiOn = false;
+    // state-ok: without the provider list the Analyse control just stays
+    // hidden; the logs themselves are already drawn above.
   }
+  logsState.aiOn = _logsAiAvailable(logsState.providers);
   _logsRenderSelection();
   // The rules may have been drawn before the host names were known.
   renderLogRules();
