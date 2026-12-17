@@ -5,6 +5,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils.html import escape
 
 from apps.agent_dist.models import AgentBinary
 from apps.agent_dist.views import all_binary_sha256, binary_sha256
@@ -284,6 +285,12 @@ class WindowsMsiPlatformTests(TestCase):
                 self.assertEqual(b"".join(resp.streaming_content), b"bundled")
                 self.assertTrue(resp["X-Vigil-SHA256"])
 
+    def test_settings_gives_the_command_with_the_server_key(self):
+        from vigil.signing import get_public_key_b64
+
+        page = self.client.get("/")
+        self.assertContains(page, 'id="install-cmd-msi" data-server-key="%s"' % escape(get_public_key_b64()))
+
     def test_settings_offers_it(self):
         page = Path(settings.BASE_DIR, "templates/pages/_settings.html").read_text(encoding="utf-8")
         self.assertIn('value="windows-msi"', page)
@@ -337,13 +344,6 @@ class WindowsMsiSourceTests(SimpleTestCase):
             self.assertRegex(src, r'Quarantine = .*\[guid\]::NewGuid\(\)')
             walk = src.split("function Lock-Tree", 1)[1]
             self.assertLess(walk.index("$decides -and"), walk.index("/setowner"), rel)
-
-    def test_settings_gives_the_command_with_the_server_key(self):
-        from vigil.signing import get_public_key_b64
-
-        page = self._read("server/vigil/urls.py").decode()
-        self.assertIn('"agent_public_key": get_public_key_b64()', page)
-        self.assertRegex(get_public_key_b64(), r"^[A-Za-z0-9+/]{43}=$")
 
     def test_a_failed_upgrade_puts_the_old_agent_back(self):
         self.assertIn('MajorUpgrade Schedule="afterInstallInitialize"',
