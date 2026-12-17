@@ -306,3 +306,5 @@ declare function loadChannels(): unknown;
 declare function loadMaintenance(): unknown;
 /** vigil-security-requirements.js (103.2): the Notifications pane's security requirements. */
 declare function loadSecurityRequirements(): unknown;
+/** vigil-escalations.js (#95): the Notifications pane's escalation policies. */
+declare function loadEscalations(): unknown;

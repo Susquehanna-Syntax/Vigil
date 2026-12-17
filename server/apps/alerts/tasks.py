@@ -33,7 +33,8 @@ from apps.services.models import ServiceRequirement, ServiceWatchState
 from apps.services.requirements import requirement_hosts
 
 from .models import Alert, AlertRule, DeviceAlert, NotificationChannel
-from .notifications import dispatch_alert_notification, dispatch_offline_group, renotify
+from .notifications import (dispatch_alert_notification, dispatch_offline_group,
+                            renotify, send_escalation_step)
 
 logger = logging.getLogger(__name__)
 
@@ -796,6 +797,86 @@ def _renotify_unacknowledged():
         sent += 1 if renotify(device_alert, current) else 0
 
     return f"{sent} alerts re-notified"
+
+
+@shared_task(name="alerts.run_escalations")
+@scoping.system_job(reason="background job: escalation steps run for every site's alerts")
+def run_escalations():
+    """Move every alert still FIRING to its policy's next escalation step.
+
+    Issue #95 phase 3: an alert that nobody acknowledged should reach further
+    as time passes. For a FIRING alert with an enabled policy, once
+    ``now - fired_at`` reaches the next step's ``after_minutes`` the alert is
+    sent to that step's channels and its ``escalation_step`` advances, so each
+    step fires exactly once. An acknowledgement (or a resolve) takes the alert
+    out of FIRING, and the step where it stopped is simply where it stays.
+    """
+    with advisory_lock("alerts.run_escalations") as acquired:
+        if not acquired:
+            return "alerts.run_escalations already running — skipped"
+        return _run_escalations()
+
+
+def _run_escalations():
+    from django.db.models import Q
+
+    from .maintenance import hosts_in_maintenance
+    from .models import EscalationPolicy
+
+    # The common install sets no policy anywhere: one query and out, exactly as
+    # the re-notify beat does when no channel has an interval.
+    policies = list(EscalationPolicy.objects.filter(enabled=True))
+    if not policies:
+        return "0 escalations sent"
+    by_rule = {p.rule_id: p for p in policies if p.rule_id}
+    by_kind = {p.device_kind: p for p in policies if p.device_kind}
+
+    current = now()
+    sent = 0
+    firing = list(Alert.objects.filter(
+        state=Alert.State.FIRING, rule_id__in=by_rule,
+    ).filter(Q(acknowledged_until__isnull=True) | Q(acknowledged_until__lt=current)
+     ).select_related("host", "rule"))
+    skip = hosts_in_maintenance([a.host for a in firing])
+    for alert in firing:
+        if alert.host_id not in skip:
+            sent += _advance_escalation(alert, by_rule[alert.rule_id], current)
+    for alert in DeviceAlert.objects.filter(
+            state=DeviceAlert.State.FIRING,
+            device_check__kind__in=by_kind).select_related("device", "device_check"):
+        sent += _advance_escalation(alert, by_kind[alert.device_check.kind], current)
+    return f"{sent} escalations sent"
+
+
+def _advance_escalation(alert, policy, current) -> bool:
+    """Send *alert*'s next escalation step if it is due, and move past it.
+    Returns whether anything went out. At most one step goes per alert per
+    pass, so a long-delayed alert does not page every step at once."""
+    steps = policy.steps or []
+    step = alert.escalation_step or 0
+    if step >= len(steps):
+        return False
+    # int() so a step stored as text (an import or a row predating the
+    # write-path normalization) still escalates instead of raising here, which
+    # would stop every other alert's escalation in this pass.
+    try:
+        after = int(steps[step].get("after_minutes"))
+    except (TypeError, ValueError):
+        logger.warning("run_escalations: policy %s has a step with no usable "
+                       "after_minutes; left in place", policy.pk)
+        return False
+    # From the last firing notice, so a lapsed acknowledgement, which sends
+    # one, gives people the full delay again. No notice: from when it fired.
+    if current - (alert.notified_at or alert.fired_at) < timedelta(minutes=after):
+        return False
+    # Moves on even when nobody could be told: a channel that was turned off
+    # or deleted must not keep the alert from the people after it.
+    sent = send_escalation_step(alert, steps[step].get("channel_ids", []))
+    if not sent:
+        logger.warning("run_escalations: step %d of policy %s reached no channel", step + 1, policy.pk)
+    alert.escalation_step = step + 1
+    alert.save(update_fields=["escalation_step"])
+    return bool(sent)
 
 
 @shared_task(name="alerts.mark_stale_hosts_offline")

@@ -148,3 +148,41 @@ class AlertDurationRequestSerializer(serializers.Serializer):
 class AlertBulkResultSerializer(serializers.Serializer):
     updated = serializers.IntegerField()
     skipped = serializers.IntegerField()
+
+
+class EscalationStepSerializer(serializers.Serializer):
+    """One escalation step: the delay past ``fired_at`` and the channels that
+    hear the alert once it has stayed FIRING that long."""
+
+    after_minutes = serializers.IntegerField()
+    channel_ids = serializers.ListField(child=serializers.CharField())
+
+
+class EscalationPolicySerializer(serializers.Serializer):
+    """An escalation policy as the API returns it (issue #95 phase 3). Exactly
+    one of ``rule`` / ``device_kind`` is set."""
+
+    id = serializers.CharField()
+    name = serializers.CharField()
+    enabled = serializers.BooleanField()
+    rule = serializers.CharField(allow_null=True,
+                                 help_text="Alert rule id for a host-alert policy; null on a device one.")
+    device_kind = serializers.CharField(allow_blank=True,
+                                        help_text="Device-check kind for a device policy; blank on a rule one.")
+    steps = serializers.ListField(child=EscalationStepSerializer())
+    created_at = serializers.DateTimeField()
+    can_change = serializers.BooleanField(
+        help_text="Whether the caller may change it; a policy for every site is an install admin's.")
+
+
+class EscalationPolicyWriteSerializer(serializers.Serializer):
+    """Create or update a policy. ``rule`` and ``device_kind``: exactly one."""
+
+    name = serializers.CharField(required=False, help_text="Required on create.")
+    enabled = serializers.BooleanField(required=False)
+    rule = serializers.CharField(required=False, allow_null=True,
+                                 help_text="Alert rule id; mutually exclusive with device_kind.")
+    device_kind = serializers.CharField(required=False, allow_blank=True,
+                                        help_text="Device-check kind; mutually exclusive with rule.")
+    steps = serializers.ListField(child=serializers.DictField(), required=False,
+                                  help_text="1-10 steps, after_minutes strictly increasing, channel ids known.")

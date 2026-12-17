@@ -289,6 +289,12 @@
 .relay-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* Maintenance window form: the seven weekday boxes, spaced so each label reads with its own box. */
 .maint-days { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+/* Escalation policy form: one row per step — its delay, its channels, its remove button. */
+.esc-step-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 12px; }
+.esc-step-row .form-group { margin-bottom: 10px; }
+.esc-step-min { flex: 0 0 120px; }
+.esc-step-ch { flex: 1 1 200px; min-width: 0; }
+.esc-step-del { margin: 24px 0 10px; }
 
 /* Service requirements (#101): each host a requirement covers, as a chip. A
    supported one is tinted mint like the watched-OK it means; an unsupported one

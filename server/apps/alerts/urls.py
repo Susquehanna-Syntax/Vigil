@@ -1,6 +1,7 @@
 from django.urls import path
 
-from . import channel_views, maintenance_views, slack_actions, views
+from . import (channel_views, escalation_views, maintenance_views, slack_actions,
+               views)
 
 urlpatterns = [
     path("", views.alert_list, name="alert-list"),
@@ -28,4 +29,8 @@ urlpatterns = [
     # Maintenance windows (sprint M7).
     path("maintenance/", maintenance_views.window_index, name="alert-maintenance-index"),
     path("maintenance/<uuid:window_id>/", maintenance_views.window_detail, name="alert-maintenance-detail"),
+    # Escalation policies (issue #95 phase 3).
+    path("escalations/", escalation_views.policy_index, name="alert-escalation-index"),
+    path("escalations/<uuid:policy_id>/", escalation_views.policy_detail,
+         name="alert-escalation-detail"),
 ]

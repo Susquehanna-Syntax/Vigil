@@ -2,7 +2,7 @@ import logging
 from datetime import timedelta
 
 from . import channels
-from .models import DeviceAlert, NotificationChannel
+from .models import DeviceAlert, EscalationPolicy, NotificationChannel
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +174,74 @@ def channels_for_device_alert(alert, event="firing") -> list:
             if scoping.site_id_of(c) in (device_site_id, None)]
 
 
+def _is_device(alert) -> bool:
+    return isinstance(alert, DeviceAlert)
+
+
+def escalation_policy_for(alert):
+    """The enabled EscalationPolicy that governs *alert*, or None. A host alert
+    matches on its rule; a device alert on its check's kind (the device-alert
+    key the policy names). A rule-less host alert or a device alert with no
+    check has nothing to match, exactly as it has nothing to re-notify on."""
+    if _is_device(alert):
+        kind = getattr(alert.device_check, "kind", None) if alert.device_check_id else None
+        if not kind:
+            return None
+        return EscalationPolicy.objects.filter(enabled=True, device_kind=kind).first()
+    if alert.rule_id is None:
+        return None
+    return EscalationPolicy.objects.filter(enabled=True, rule_id=alert.rule_id).first()
+
+
+def _resolved_channels(alert):
+    """The channels that hear *alert*'s resolved notice.
+
+    Without a policy this is exactly the old rule (item 6's compatibility):
+    every channel that resolves-notices to. With a policy it drops any channel
+    the policy names in a step that this alert never reached — an escalation
+    channel nobody paged must not be told a problem it never heard of is over.
+    A channel that heard the alert firing, or was escalated to, is kept."""
+    base = (channels_for_device_alert(alert, "resolved") if _is_device(alert)
+            else channels_for_host_alert(alert, "resolved"))
+    policy = escalation_policy_for(alert)
+    if policy is None:
+        return base
+    fired = {str(c.pk) for c in (channels_for_device_alert(alert, "firing")
+             if _is_device(alert) else channels_for_host_alert(alert, "firing"))}
+    escalated = policy.escalated_channel_ids(getattr(alert, "escalation_step", 0) or 0)
+    never = policy.all_channel_ids() - fired - escalated
+    return [c for c in base if str(c.pk) not in never]
+
+
+def send_escalation_step(alert, channel_ids) -> int:
+    """Send the current escalation step of *alert* to *channel_ids* and return
+    how many heard it (issue #95 phase 3).
+
+    Straight through ``deliver`` on the step's own channel list — not the
+    firing dispatch: an escalation channel is named by the policy, ignores the
+    channel's ``on_firing`` switch, and is not the alert's first notice (so it
+    leaves ``notified_at`` and the event bus alone). The routing filters still
+    apply to a host alert; a device alert has no rule to filter on, as its
+    firing dispatch also skips them."""
+    if _is_device(alert):
+        message = message_for(_device_payload(alert, "firing"))
+    else:
+        message = message_for(_build_payload(alert, "firing"), alert.host)
+    from vigil import scoping
+
+    rows = NotificationChannel.objects.filter(pk__in=channel_ids, enabled=True)
+    # The site rule again: the rule or the channel can have moved since.
+    if _is_device(alert):
+        rows = [c for c in rows if scoping.site_id_of(c) in (alert.device.site_id, None)]
+    else:
+        rows = [c for c in _channels_for_host(rows, alert.host) if _routes_to(c, alert, alert.host)]
+    sent = 0
+    for channel in rows:
+        deliver(channel, message)
+        sent += 1
+    return sent
+
+
 def renotify_channels(alert, at) -> list:
     """The channels due for a re-send of *alert*'s firing notice (issue #95
     phase 2): the ones that would have heard it fire, that set an interval, and
@@ -241,7 +309,8 @@ def dispatch_device_alert(alert, event="firing"):
         return
     # Named targets, not channels: that is the channel-types module this file
     # sends through (M7).
-    targets = channels_for_device_alert(alert, event)
+    targets = (_resolved_channels(alert) if event == "resolved"
+               else channels_for_device_alert(alert, event))
     if not targets:
         return
 
@@ -287,7 +356,8 @@ def dispatch_alert_notification(alert, event="firing"):
     if alert.host_id and in_maintenance(alert.host):
         return False
 
-    targets = channels_for_host_alert(alert, event)
+    targets = (_resolved_channels(alert) if event == "resolved"
+               else channels_for_host_alert(alert, event))
     message = message_for(_build_payload(alert, event), alert.host)
 
     for channel in targets:

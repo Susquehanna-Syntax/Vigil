@@ -711,6 +711,12 @@ CELERY_BEAT_SCHEDULE = {
         # task is a single query and returns when no channel sets an interval.
         "schedule": 60.0,
     },
+    "run-escalations": {
+        "task": "alerts.run_escalations",
+        # Every 60 seconds: an alert still FIRING after a policy step's delay
+        # moves to that step's channels. A no-op when no policy is configured.
+        "schedule": 60.0,
+    },
     "mark-stale-hosts-offline": {
         "task": "alerts.mark_stale_hosts_offline",
         "schedule": 120.0,  # every 2 minutes

@@ -1,10 +1,87 @@
 import uuid
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
-from apps.hosts.models import Host
+from apps.hosts.models import DeviceCheck, Host
+from vigil import scoping
 from vigil.scoping import SiteScopedManager
+
+#: Escalation steps (issue #95 phase 3): a policy has at most this many, each
+#: no sooner than a minute and no later than a week after the alert fired.
+MAX_STEPS = 10
+MIN_AFTER_MINUTES = 1
+MAX_AFTER_MINUTES = 10080  # a week
+
+
+def _steps_of(policy_steps):
+    """The ``{"after_minutes", "channel_ids"}`` list of a policy, one bad shape
+    at a time: ``(steps, error)``. ``clean()`` and the write serializer share
+    this so the two never drift apart."""
+    if not isinstance(policy_steps, list):
+        return None, "steps must be a list."
+    if not 1 <= len(policy_steps) <= MAX_STEPS:
+        return None, (f"steps must hold between 1 and {MAX_STEPS} entries.")
+    out, previous = [], 0
+    for index, raw in enumerate(policy_steps):
+        if not isinstance(raw, dict):
+            return None, f"step {index} must be an object."
+        try:
+            after = int(raw.get("after_minutes"))
+        except (TypeError, ValueError, OverflowError):
+            return None, f"step {index} needs an integer after_minutes."
+        if after < MIN_AFTER_MINUTES or after > MAX_AFTER_MINUTES:
+            return None, (f"step {index} after_minutes must be between "
+                          f"{MIN_AFTER_MINUTES} and {MAX_AFTER_MINUTES}.")
+        if after <= previous:
+            return None, f"step {index} after_minutes must be greater than the previous step's."
+        channel_ids = raw.get("channel_ids")
+        if not isinstance(channel_ids, list) or not channel_ids:
+            return None, f"step {index} needs a non-empty list of channel_ids."
+        parsed = []
+        for cid in channel_ids:
+            try:
+                parsed.append(uuid.UUID(str(cid)))
+            except (TypeError, ValueError):
+                return None, f"step {index} has a channel id that is not a UUID: {cid!r}."
+        out.append({"after_minutes": after, "channel_ids": [str(c) for c in parsed]})
+        previous = after
+    return out, None
+
+
+def validate_escalation_policy(rule, device_kind, steps):
+    """Raise ``ValidationError`` unless *rule* / *device_kind* is exactly one of
+    the two and *steps* is a well-formed, strictly-increasing plan whose
+    channels all exist and share the policy's site (issue #95 phase 3).
+
+    The site rule mirrors how a channel is chosen for an alert
+    (notifications._channels_for_host): global channels reach every site, a
+    site's channel only its own. A policy for every site may only name global
+    channels; one on a site's rule may name that site's too."""
+    if bool(rule) == bool(device_kind):
+        raise ValidationError({"rule": [
+            "Set exactly one of rule or device_kind: an escalation policy is "
+            "attached to one alert rule or one device-alert kind."]})
+    if device_kind and device_kind not in DeviceCheck.Kind.values:
+        raise ValidationError({"device_kind": [f"unknown device check {device_kind!r}."]})
+    clean, error = _steps_of(steps)
+    if error:
+        raise ValidationError({"steps": [error]})
+
+    wanted = {cid for step in clean for cid in step["channel_ids"]}
+    found = {str(c.pk): c for c in NotificationChannel.objects.filter(pk__in=wanted)}
+    missing = wanted - set(found)
+    if missing:
+        raise ValidationError({"steps": [
+            "unknown channel id(s): " + ", ".join(sorted(missing))]})
+    # The policy belongs to its rule's site, or to every site.
+    policy_site = rule.target_site_id if rule else None
+    for channel in found.values():
+        if scoping.site_id_of(channel) not in (policy_site, None):
+            raise ValidationError({"steps": [
+                f"The channel {channel.name} belongs to a site this policy does not cover."]})
+    return clean
 
 
 class AlertRule(models.Model):
@@ -188,6 +265,13 @@ class Alert(models.Model):
     #: its resolved notice is still owed; the stale-host job sends it.
     resolve_pending = models.BooleanField(default=False, db_index=True)
 
+    #: How many escalation steps of the alert rule's policy have been sent
+    #: (issue #95 phase 3). 0 = none yet. The task sends step ``escalation_step``
+    #: once its delay past ``fired_at`` has passed, then increments it, so each
+    #: step runs exactly once and an acknowledgement (state leaves FIRING) stops
+    #: the walk.
+    escalation_step = models.PositiveSmallIntegerField(default=0)
+
     class Meta:
         ordering = ["-fired_at"]
 
@@ -255,6 +339,11 @@ class DeviceAlert(models.Model):
     #: Channel id -> ISO time of that channel's last re-send (see Alert).
     renotified = models.JSONField(default=dict, blank=True)
 
+    #: How many escalation steps of this device kind's policy have been sent
+    #: (issue #95 phase 3). Same meaning as ``Alert.escalation_step``; device
+    #: alerts escalate through their own device-kind policy.
+    escalation_step = models.PositiveSmallIntegerField(default=0)
+
     class Meta:
         ordering = ["-fired_at"]
         indexes = [
@@ -264,3 +353,71 @@ class DeviceAlert(models.Model):
 
     def __str__(self):
         return f"[{self.severity}] {self.device_id}: {self.message}"
+
+
+class EscalationPolicy(models.Model):
+    """An ordered set of escalation steps attached to one alert rule, or to one
+    device-alert kind (issue #95 phase 3).
+
+    An alert still FIRING after a step's delay moves to that step's channels;
+    each step runs once. Exactly one of ``rule`` or ``device_kind`` is set:
+    ``rule`` for a host alert rule, ``device_kind`` (a DeviceCheck kind such as
+    ``icmp`` or ``http``) for every DeviceAlert of that kind.
+
+    ``steps`` is a JSON list of ``{"after_minutes": int, "channel_ids": [uuid]}``
+    ordered by ``after_minutes`` (strictly increasing, 1-10080). Validation
+    lives in :func:`validate_escalation_policy`, run by ``clean()``.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=200)
+    enabled = models.BooleanField(default=True)
+    #: Set for a host-alert policy; null for a device-kind one.
+    rule = models.ForeignKey(AlertRule, on_delete=models.CASCADE, null=True, blank=True,
+                             related_name="escalation_policies")
+    #: A DeviceCheck kind ("icmp", "tcp", "http", "dns"); blank for a rule policy.
+    device_kind = models.CharField(max_length=60, blank=True, default="")
+    steps = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["rule"], name="one_escalation_per_rule"),
+            models.UniqueConstraint(fields=["device_kind"], condition=~models.Q(device_kind=""),
+                                    name="one_escalation_per_device_kind"),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def target_site_id(self):
+        """The site of the policy's rule; None covers every site."""
+        return self.rule.target_site_id if self.rule_id else None
+
+    def escalated_channel_ids(self, step_count):
+        """The union of channel_ids across the first *step_count* steps: the
+        channels an alert following this policy has been escalated to so far."""
+        ids = set()
+        for step in (self.steps or [])[:step_count]:
+            ids.update(str(c) for c in step.get("channel_ids", []))
+        return ids
+
+    def all_channel_ids(self):
+        """Every channel id named anywhere in the policy, reached or not."""
+        ids = set()
+        for step in (self.steps or []):
+            ids.update(str(c) for c in step.get("channel_ids", []))
+        return ids
+
+    def clean(self):
+        # Store the validated list back, not the raw input: the beat and the
+        # resolved-notice matching both expect integer delays and canonical
+        # UUID strings, and callers save this instance right after full_clean.
+        self.steps = validate_escalation_policy(self.rule, self.device_kind, self.steps)
+        same = (EscalationPolicy.objects.filter(rule=self.rule) if self.rule_id
+                else EscalationPolicy.objects.filter(device_kind=self.device_kind))
+        if other := same.exclude(pk=self.pk).first():
+            raise ValidationError({"rule" if self.rule_id else "device_kind": [
+                f"{other.name} already escalates these alerts. Edit that policy."]})

@@ -646,6 +646,13 @@
         <button class="btn btn-accent btn-sm" data-act="addSecurityRequirement">{% translate "Add a security requirement" %}</button>
         <a class="btn btn-outline btn-sm" href="/api/v1/hosts/security/posture.csv" download>{% translate "Export fleet posture CSV" %}</a>
       </div>
+      {# Logic: static/js/vigil-escalations.js | API: /api/v1/alerts/escalations/ #}
+      <div class="section-label set-label-far">{% translate "Escalation policies" %}</div>
+      <div class="totp-card">
+        <p class="totp-sub">{% blocktranslate %}An alert nobody acknowledges moves on: after each step's delay it goes to that step's channels too. One policy per alert rule, and one per device-check kind.{% endblocktranslate %}</p>
+        <div id="escalations-list"><p class="muted">{% translate "Loading…" %}</p></div>
+        <button class="btn btn-accent btn-sm" data-act="addEscalation">{% translate "Add an escalation policy" %}</button>
+      </div>
         </div>
         <div class="settings-pane" data-pane="remote">
       <div class="section-label set-label-far">{% translate "Remote Control (RustDesk)" %}</div>
