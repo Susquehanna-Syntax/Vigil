@@ -364,6 +364,18 @@ def post_log_lines(config: AgentConfig, session: str, lines: list[str]) -> bool:
         return False
 
 
+def post_log_entries(config: AgentConfig, entries: list, cursors: dict,
+                     timeout=_TIMEOUT) -> requests.Response:
+    """Ship a batch of log entries and their cursors (logs.2).
+
+    Unlike the other posts this returns the raw response rather than raising: a
+    ``413`` is not an error to report but the shipper's signal to split the batch
+    in half and try each, and every other status is the shipper's call to make
+    too — hold, back off, or requeue. Only a transport failure propagates."""
+    url = f"{config.server_url}/api/v1/agent/logs/"
+    return _post(config, url, {"entries": entries, "cursors": cursors}, timeout=timeout)
+
+
 def fetch_stack_env(config: AgentConfig, ticket: str) -> str:
     """Redeem a deploy's one-time env ticket (M11) for the .env text."""
     url = f"{config.server_url}/api/v1/agent/stack-env/{ticket}/"

@@ -106,6 +106,35 @@ through the `docker` group, which is root by another name.
 Every container action is a signed task like any other; no UI path hands
 anyone the socket.
 
+## Log shipping (2027.1 logs.2)
+
+The agent can read this host's logs and ship the lines the dashboard's rules
+select, so they land in Vigil's unified log screen. It is a read path only: the
+agent opens logs, never edits or removes them, and a background thread does the
+shipping — a slow or unreachable server only holds and retries, and never delays
+a check-in.
+
+What it may read:
+
+- **journald** through `journalctl`, as root in managed/full_control. Monitor
+  mode runs unprivileged and sees only what its own journal access already
+  allows.
+- **files under `/var/log`** — only real paths beneath that directory, resolved
+  with `realpath`; a symlink or any path that escapes `/var/log` is refused, so a
+  planted link cannot turn log shipping into a read of `/etc/shadow`.
+- **the Windows Event Log**, for the channels the rules name. The **Security**
+  channel is held to a higher bar and is read only when this host's `agent.yml`
+  says `allow_security_log: true` — never inferred, and never widened by
+  anything the server sends.
+- **container logs** through `docker logs` — a single non-streaming read, never
+  `--follow` — so through the same engine-socket rules as Containers above.
+
+Which lines ship, at what severity, and how many a minute are the server's rules
+to decide; the agent applies those filters and the per-minute cap before a single
+line leaves the host. The whole path sits behind the `log_ship` kill switch in
+`agent.yml` (on by default): set it `false` and the agent stops advertising the
+feature and reads nothing at all.
+
 ## Switching modes
 
 Edit `mode:` in `agent.yml`, then **re-run the installer**:
