@@ -123,6 +123,11 @@ class FilesSocketTests(_SocketCase):
 
     def setUp(self):
         super().setUp()
+        # A TransactionTestCase flushes the migration's global site; the task
+        # permission check behind a send needs it, as production always has it.
+        from apps_business.sites.models import Site
+
+        Site.objects.get_or_create(is_global=True, defaults={"name": "Global", "slug": "global"})
         self.host.agent_features = ["file_browse", "file_pull", "file_transfer"]
         self.host.save(update_fields=["agent_features"])
         self.session.kind = RemoteSession.Kind.FILES
@@ -212,6 +217,36 @@ class FilesSocketTests(_SocketCase):
         self.assertEqual(await _get(FileTicket.objects.count), 0)
         self.assertEqual(await _get(lambda: self.audits("remote.files_send").count()), 0)
         self.assertIsNone(await agent.receive_json(timeout=0.5))
+
+    async def test_a_send_by_an_operator_is_refused_without_a_ticket(self):
+        # Browsing rides the shell's permission; getting a file back is an
+        # admin's, as it is on the pull endpoint.
+        from apps.accounts.models import UserProfile
+
+        await _get(lambda: UserProfile.objects.filter(user=self.user)
+                   .update(role=Role.OPERATOR))
+        browser, agent = await self.pair()
+        await browser.send_json({"id": 6, "op": "send", "path": "/var/log/app.log"})
+        reply = await _until(browser, lambda f: f.get("id") == 6)
+        self.assertIsNotNone(reply)
+        self.assertFalse(reply["ok"])
+        self.assertIn("administrator", reply["error"])
+        self.assertEqual(await _get(FileTicket.objects.count), 0)
+        self.assertIsNone(await agent.receive_json(timeout=0.5))
+
+    async def test_a_send_to_a_host_out_of_task_scope_is_refused(self):
+        from unittest.mock import patch
+
+        from django.http import HttpResponse
+
+        browser, agent = await self.pair()
+        with patch("apps.tasks.authz.run_denied", return_value=HttpResponse(status=403)):
+            await browser.send_json({"id": 7, "op": "send", "path": "/var/log/app.log"})
+            reply = await _until(browser, lambda f: f.get("id") == 7)
+        self.assertIsNotNone(reply)
+        self.assertFalse(reply["ok"])
+        self.assertIn("may not run tasks", reply["error"])
+        self.assertEqual(await _get(FileTicket.objects.count), 0)
 
     async def test_a_send_without_the_pull_feature_is_refused(self):
         self.host.agent_features = ["file_browse"]

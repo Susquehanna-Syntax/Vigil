@@ -155,13 +155,15 @@ actions:
             Remove-Item -LiteralPath $zipPath -Force
             throw "Diagnostics bundle was $size bytes, at or over the 25 MiB cap; it was deleted."
           }
-          if (Test-Path -LiteralPath $target) { throw "$target already exists; nothing was overwritten." }
           # Logs and network details: SYSTEM and Administrators only, before
           # and after the move (a move to another drive takes on its ACL).
-          $lock = { param($path) icacls $path /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+          # /L sets the ACL on a link itself, never on what it points to.
+          $lock = { param($path) icacls $path /L /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
                     if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $path." } }
           & $lock $zipPath
-          Move-Item -LiteralPath $zipPath -Destination $target
+          # File.Move fails if anything is already at $target, a file, folder
+          # or link, so a name planted in a shared folder is never written to.
+          [System.IO.File]::Move($zipPath, $target)
           & $lock $target
           "Diagnostics bundle written to $target ($size bytes)."
         } finally {

@@ -56,7 +56,9 @@ actions:
         fi
         # Homebrew refuses to run as root, and root must not run code that
         # another account can change: run it as the account that owns it.
-        owner="$(stat -f %Su "$(realpath "$brew")")"
+        # Resolved once: the file whose owner is checked is the file run.
+        brew="$(realpath "$brew")"
+        owner="$(stat -f %Su "$brew")"
         case "$owner" in
           ""|root|[-.]*|*[!A-Za-z0-9._-]*)
             echo "Homebrew at $brew belongs to '$owner'; it is not run as root." >&2
