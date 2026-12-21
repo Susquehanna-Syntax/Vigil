@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  TEMPLATE, not a deployable profile.
+
+  Replace every REPLACE_WITH_... placeholder and mint fresh PayloadUUIDs
+  (`uuidgen`) before uploading this to Jamf Pro or Kandji; the file keeps no
+  real enrollment key, and it must not gain one in version control.
+
+  This is a Custom Settings profile: Jamf and Kandji write its keys to
+  /Library/Managed Preferences/com.susquehannasyntax.vigil.install.plist.
+  docs/mass-deployment.md shows the script that turns that plist into the
+  /Library/Application Support/Vigil/install.env the PKG's postinstall reads.
+-->
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<dict>
+		<key>PayloadDisplayName</key>
+		<string>Vigil install</string>
+		<key>PayloadEnabled</key>
+		<true/>
+		<key>PayloadIdentifier</key>
+		<string>com.susquehannasyntax.vigil.install</string>
+		<key>PayloadOrganization</key>
+		<string>REPLACE_WITH_YOUR_ORGANIZATION</string>
+		<key>PayloadType</key>
+		<string>com.susquehannasyntax.vigil.install</string>
+		<key>PayloadUUID</key>
+		<string>REPLACE_WITH_A_FRESH_UUID</string>
+		<key>PayloadVersion</key>
+		<integer>1</integer>
+		<key>VIGIL_SERVER</key>
+		<string>https://vigil.example.com</string>
+		<key>VIGIL_ENROLL_KEY</key>
+		<string>REPLACE_WITH_AN_ENROLLMENT_KEY</string>
+		<key>VIGIL_SITE</key>
+		<string>REPLACE_WITH_A_SITE_NAME</string>
+		<key>VIGIL_SERVER_PUBLIC_KEY</key>
+		<string>REPLACE_WITH_THE_SERVER_PUBLIC_KEY_OR_DELETE</string>
+	</dict>
+	<key>PayloadDescription</key>
+	<string>Tells the Vigil PKG installer which server to enrol this Mac on.</string>
+	<key>PayloadDisplayName</key>
+	<string>Vigil install</string>
+	<key>PayloadEnabled</key>
+	<true/>
+	<key>PayloadIdentifier</key>
+	<string>com.susquehannasyntax.vigil.profile</string>
+	<key>PayloadOrganization</key>
+	<string>REPLACE_WITH_YOUR_ORGANIZATION</string>
+	<key>PayloadRemovalDisallowed</key>
+	<false/>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>REPLACE_WITH_A_FRESH_UUID</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

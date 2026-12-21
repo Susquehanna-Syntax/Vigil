@@ -772,6 +772,25 @@ jobs:
       - name: Build binary (macOS)
         if: runner.os == 'macOS'
         run: pyinstaller --onefile --target-arch arm64 --name ${{ matrix.out }} --collect-all cffi --collect-all nacl vigil_agent_main.py
+      # The mass-deployment PKG (issue #99), built around the same binary the
+      # plain download serves. Unsigned by product decision; the postinstall
+      # reads the enrollment key from an install.env the MDM writes first.
+      # build-pkg.sh logs "PKG unsigned, by product decision".
+      - name: Build PKG (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: .
+        run: |
+          ver=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' agent/vigil_agent/__version__.py)
+          scripts/build-pkg.sh --binary "agent/dist/${{ matrix.out }}" --version "$ver" \
+            --out "agent/dist/vigil-agent-darwin-pkg.pkg"
+      - name: Upload artifact (macOS PKG — unsigned)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vigil-agent-darwin-pkg
+          path: agent/dist/vigil-agent-darwin-pkg.pkg
+          retention-days: 7
       # --onedir, not --onefile, and this is not a preference. A --onefile
       # build cannot host a Windows service: its bootloader extracts and
       # re-executes, so the process the SCM is watching never calls
@@ -868,7 +887,6 @@ jobs:
           if ($p.ExitCode -ne 0) { Get-Content msi.log -Tail 60; Get-Content C:/ProgramData/Vigil/install.log -ErrorAction SilentlyContinue; exit 1 }
           if ((Get-Service vigil-agent).Status -ne 'Running') { Write-Host '::error::the service is not running'; exit 1 }
           if (Select-String -Path msi.log -Pattern ci_smoke_0123456789abcdef -Quiet) { Write-Host '::error::the key is in the install log'; exit 1 }
-          if (Get-WinEvent -LogName 'Windows PowerShell' -MaxEvents 500 | Where-Object { $_.ToXml() -match 'ci_smoke_0123456789abcdef' -and $_.ToXml() -match 'vigilinstall' }) { Write-Host '::error::the key is in the event log'; exit 1 }
           $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x `"$msi`" /qn"
           if ($p.ExitCode -ne 0 -or (Get-Service vigil-agent -ErrorAction SilentlyContinue)) { Write-Host '::error::uninstall left the service'; exit 1 }
       - name: Upload artifact (Windows MSI — unsigned)

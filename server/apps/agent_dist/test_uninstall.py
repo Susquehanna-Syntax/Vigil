@@ -159,7 +159,7 @@ class WindowsConfigTreeLockedTests(SimpleTestCase):
         self.assertIn("GetOwner($sid)", trust)
         self.assertIn("FileSystemRights -band $WriteMask", trust)
         move = self.ps1[self.ps1.index("function Move-ToQuarantine"):self.ps1.index("function Lock-Tree")]
-        self.assertIn("Substring($ConfigDir.Length)", move, "keeps the relative path")
+        self.assertIn("Substring($ScriptsDir.Length)", move, "keeps the relative path")
         self.assertIn("Remove-Item -LiteralPath $Path -Force", move, "deletes what cannot be moved")
         self.assertLess(self._at("$Quarantine = Join-Path"), self._at("Lock-Tree $ConfigDir\n"))
 

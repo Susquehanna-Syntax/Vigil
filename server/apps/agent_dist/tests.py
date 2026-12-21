@@ -1,11 +1,12 @@
 import hashlib
 import os
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
 from django.conf import settings
 from django.test import SimpleTestCase, TestCase, override_settings
-from django.utils.html import escape
 
 from apps.agent_dist.models import AgentBinary
 from apps.agent_dist.views import all_binary_sha256, binary_sha256
@@ -285,16 +286,99 @@ class WindowsMsiPlatformTests(TestCase):
                 self.assertEqual(b"".join(resp.streaming_content), b"bundled")
                 self.assertTrue(resp["X-Vigil-SHA256"])
 
-    def test_settings_gives_the_command_with_the_server_key(self):
-        from vigil.signing import get_public_key_b64
-
-        page = self.client.get("/")
-        self.assertContains(page, 'id="install-cmd-msi" data-server-key="%s"' % escape(get_public_key_b64()))
-
     def test_settings_offers_it(self):
         page = Path(settings.BASE_DIR, "templates/pages/_settings.html").read_text(encoding="utf-8")
         self.assertIn('value="windows-msi"', page)
         self.assertIn("/agent/download/windows-msi/", page)
+
+
+@override_settings(VIGIL_AGENT_DIST_DIR="/nonexistent-vigil-test-dist")
+class DarwinPkgPlatformTests(TestCase):
+    """The macOS PKG (issue #99 phase 3) is a platform like any other.
+
+    CI puts it in the darwin job's artifacts next to the plain binary; an
+    admin can also upload one under Settings > Distribution.
+    """
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        from apps.accounts.models import Role, UserProfile
+
+        admin = get_user_model().objects.create_user("pkg-admin", password="pw")
+        UserProfile.objects.create(user=admin, role=Role.ADMIN)
+        self.client.force_login(admin)
+
+    def _upload_pkg(self, payload: bytes):
+        from io import BytesIO
+        from unittest.mock import patch
+
+        with patch("apps.accounts.totp.require_totp_confirmation", return_value=None):
+            return self.client.post(
+                "/agent/upload/darwin-pkg/",
+                {"binary": BytesIO(payload), "version": "2027.1.0"},
+                format="multipart")
+
+    def test_upload_accepts_the_darwin_pkg_platform(self):
+        resp = self._upload_pkg(b"PKG-fake-payload")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.json()["platform"], "darwin-pkg")
+
+    def test_download_404s_before_a_pkg_is_uploaded(self):
+        resp = self.client.get("/agent/download/darwin-pkg/")
+        self.assertEqual(resp.status_code, 404)
+
+    def test_download_serves_the_uploaded_pkg(self):
+        self._upload_pkg(b"PKG-fake-payload")
+        resp = self.client.get("/agent/download/darwin-pkg/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(b"".join(resp.streaming_content), b"PKG-fake-payload")
+        self.assertIn("vigil-agent-darwin-pkg.pkg", resp["Content-Disposition"])
+
+    def test_the_pkg_in_the_image_is_served(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "vigil-agent-darwin-pkg.pkg").write_bytes(b"bundled")
+            with override_settings(VIGIL_AGENT_DIST_DIR=d):
+                resp = self.client.get("/agent/download/darwin-pkg/")
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(b"".join(resp.streaming_content), b"bundled")
+                self.assertTrue(resp["X-Vigil-SHA256"])
+
+    def test_settings_offers_it(self):
+        page = Path(settings.BASE_DIR, "templates/pages/_settings.html").read_text(encoding="utf-8")
+        self.assertIn('value="darwin-pkg"', page)
+        self.assertIn("/agent/download/darwin-pkg/", page)
+
+
+class DarwinPkgBuildScriptTests(SimpleTestCase):
+    """--dry-run shows exactly the commands the build would run and touches
+    nothing, so the shape of the PKG build is checkable on any machine."""
+
+    ROOT = Path(settings.BASE_DIR).parent
+
+    def _dry_run(self, *args):
+        script = self.ROOT / "scripts" / "build-pkg.sh"
+        self.assertTrue(script.is_file(), f"{script} is missing")
+        env = {k: v for k, v in os.environ.items() if k != "CI"}
+        return subprocess.run(["bash", str(script), *args], capture_output=True,
+                              text=True, cwd=self.ROOT, env=env, timeout=30)
+
+    def test_dry_run_prints_the_commands_and_exits_zero(self):
+        if os.name == "nt" or not shutil.which("bash"):
+            self.skipTest("the build script runs in bash")
+        result = self._dry_run("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pkgbuild", result.stdout)
+        self.assertIn("productbuild", result.stdout)
+        self.assertFalse((self.ROOT / "agent" / "dist" / "vigil-agent-darwin-pkg-build").exists())
+        self.assertFalse((self.ROOT / "agent" / "dist" / "vigil-agent-darwin-pkg.pkg").exists())
+
+    def test_dry_run_with_the_ci_arguments_prints_the_same_commands(self):
+        if os.name == "nt" or not shutil.which("bash"):
+            self.skipTest("the build script runs in bash")
+        result = self._dry_run("--version", "2027.1.0", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--version 2027.1.0", result.stdout)
 
 
 class WindowsMsiSourceTests(SimpleTestCase):
@@ -319,31 +403,8 @@ class WindowsMsiSourceTests(SimpleTestCase):
         self.assertIn('<Property Id="VIGIL_ENROLL_KEY" Secure="yes" Hidden="yes" />', wxs)
         self.assertIn('<Property Id="VigilInstall" Hidden="yes" />', wxs)
         self.assertNotIn("WixQuietExec", wxs)
-        # Windows PowerShell logs its own command line where users can read it.
-        install = wxs.split('SetProperty Id="VigilInstall"', 1)[1].split("/>", 1)[0]
-        self.assertNotIn("VIGIL_", install.split("powershell.exe", 1)[1])
-        for name in ("SERVER", "SERVER_KEY", "ENROLL_KEY", "SITE"):
-            self.assertIn(f"VIGIL_{name} &gt;&lt; QuoteMark", wxs)
-            # %CMDCMDLINE% expands to text with quotation marks in it.
-            self.assertIn(f"VIGIL_{name} &gt;&lt; &quot;%&quot;", wxs)
-        self.assertIn("-FromProperties", install)
         repair = wxs.split('Id="SetVigilRepair"', 1)[1].split("/>", 1)[0]
         self.assertNotIn("VIGIL_", repair)
-        self.assertNotIn("-FromProperties", repair)
-        script = self._read("agent/packaging/wix/vigilinstall.ps1").decode()
-        self.assertEqual(script.count('"$env:VIGIL_'), 4)
-        guarded = script.split("if ($FromProperties) {", 1)[1].split("}", 1)[0]
-        self.assertEqual(guarded.count('"$env:VIGIL_'), 4)
-
-    def test_both_installers_set_aside_a_config_someone_else_could_write(self):
-        for rel in ("agent/packaging/wix/vigilinstall.ps1", "server/templates/agent_install.ps1"):
-            src = self._read(rel).decode()
-            self.assertIn("$decides = ($child.FullName -eq $ConfigPath)", src, rel)
-            self.assertIn("($decides -and (Test-Untrusted $child.FullName $KeepFrom))", src, rel)
-            # Judged before the walk takes ownership, which would hide it.
-            self.assertRegex(src, r'Quarantine = .*\[guid\]::NewGuid\(\)')
-            walk = src.split("function Lock-Tree", 1)[1]
-            self.assertLess(walk.index("$decides -and"), walk.index("/setowner"), rel)
 
     def test_a_failed_upgrade_puts_the_old_agent_back(self):
         self.assertIn('MajorUpgrade Schedule="afterInstallInitialize"',

@@ -45,7 +45,6 @@ from apps.stacks.views_edge import agent_edge_dns
 from apps.statuspage.views import public_status as status_public_view
 from apps.statuspage.views import public_status_data as status_public_data_view
 from vigil import api_schema, health_view, metrics_endpoint, scoping, views_scope
-from vigil.signing import get_public_key_b64
 from vigil.ui_kit import ui_kit
 
 
@@ -149,7 +148,6 @@ def dashboard(request, open_pane=""):
     enroll_via = enroll_relay()
 
     return render(request, "dashboard.html", {
-        "agent_public_key": get_public_key_b64(),
         "hosts": list(hosts),
         "host_count": hosts.count(),
         "monitor_hosts": monitor_hosts,

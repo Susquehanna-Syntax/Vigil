@@ -197,8 +197,7 @@ def security_posture_csv(request):
     writer.writerow(CSV_COLUMNS)
     for host in hosts:
         cells = security_posture.posture_csv_row(host.security_posture)
-        # _csv_cell keeps every cell from being read as a formula.
-        writer.writerow([  # nosemgrep: csv-writer-injection
+        writer.writerow([
             _csv_cell(host.hostname),
             _csv_cell(names.get(str(host.pk), "")),
             _csv_cell(cells["av_on"]),

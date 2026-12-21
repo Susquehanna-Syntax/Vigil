@@ -16,6 +16,11 @@ class AgentBinary(models.Model):
         # longer built or offered (Apple Silicon only).
         DARWIN_AMD64 = "darwin-amd64", "macOS (Intel)"
         DARWIN_ARM64 = "darwin-arm64", "macOS (Apple Silicon)"
+        # Unsigned PKG for Jamf, Kandji and other MDMs (issue #99).
+        # A separate platform, not a second file on darwin-arm64: the PKG is
+        # the one artifact an MDM pushes, and each row is one artifact with
+        # one digest, as for windows-msi.
+        DARWIN_PKG = "darwin-pkg", "macOS (PKG)"
         FREEBSD_AMD64 = "freebsd-amd64", "FreeBSD (x86-64)"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
