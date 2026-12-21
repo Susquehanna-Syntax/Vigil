@@ -137,6 +137,11 @@ class MacOSPendingTests(TestCase):
         self.assertTrue(big.reboot_required)
         self.assertFalse(rows["Security Update 2024-004"].reboot_required)
 
+    def test_a_label_that_would_split_or_read_as_an_option_is_dropped(self):
+        update_macos_pending(self.host, [_macos_row(label) for label in (
+            "Safari 18", "Safari 18,macOS 15", "-force", "bad\nlabel")])
+        self.assertEqual(set(self._rows()), {"Safari 18"})
+
     def test_one_host_cannot_report_without_end(self):
         update_macos_pending(self.host, [_macos_row(f"U{i}") for i in range(600)])
         self.assertEqual(len(self._rows()), 500)

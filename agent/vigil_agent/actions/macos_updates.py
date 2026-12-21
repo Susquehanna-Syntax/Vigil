@@ -142,17 +142,6 @@ def _install_labels(params: dict) -> list[str]:
     return labels
 
 
-def _restart_flag(params: dict) -> bool:
-    """The ``restart`` parameter as a bool. Resolved task inputs arrive as
-    strings, so "false" must not read as a request to reboot the machine."""
-    value = params.get("restart")
-    if value in (None, "", False, "false", "False"):
-        return False
-    if value in (True, "true", "True"):
-        return True
-    raise ValueError("restart must be true or false")
-
-
 def _restart_required(output: str) -> bool:
     """True when a successful install transcript says a restart is needed."""
     text = (output or "").lower()
@@ -167,7 +156,6 @@ def _macos_update_install(params: dict, _config: AgentConfig) -> str:
         raise ValueError("macos_update_install is only supported on macOS")
 
     labels = _install_labels(params)
-    restart = _restart_flag(params)
     # A patch policy sends every Mac the labels any of them was offered. This
     # one installs only what its own last scan found, so the rest are not
     # failures. --no-scan reads that scan's list instead of asking Apple again.
@@ -181,23 +169,20 @@ def _macos_update_install(params: dict, _config: AgentConfig) -> str:
     reboot_required = False
 
     for label in to_install:
+        # Never --restart: restarting is the separate reboot action's job.
         cmd = ["softwareupdate", "--install", label, "--no-scan"]
-        # Restart after the last one only: earlier, it would stop the rest.
-        if restart and label == to_install[-1]:
-            cmd.append("--restart")
         try:
             output = _run(cmd, timeout=_INSTALL_TIMEOUT)
         except Exception as exc:
             failed.append({"label": label, "error": str(exc)})
             continue
         installed.append(label)
-        if not restart and _restart_required(output):
+        if _restart_required(output):
             reboot_required = True
 
     payload = {
         "kind": "macos_update_install",
         "supported": True,
-        "restart_requested": restart,
         "labels": labels,
         "not_offered": not_offered,
         "installed": installed,

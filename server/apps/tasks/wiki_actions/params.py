@@ -252,7 +252,6 @@ ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
     ("windows_update_install", "include_kb"): "Comma-separated KBs; when given, only these install. `KB5034441` and `5034441` both work.",
     ("windows_update_install", "exclude_kb"): "Comma-separated KBs that never install. Wins over include_kb.",
     ("macos_update_install", "labels"): "Comma-separated Apple update labels from the scan. Each label is installed separately. A label this Mac's last scan did not list is skipped and reported as not offered.",
-    ("macos_update_install", "restart"): "true lets macOS restart after the last label (softwareupdate's `--restart`). false leaves any required restart to a later `reboot` step.",
     ("stack_deploy", "project"): "The compose project name.",
     ("stack_deploy", "compose"): "The compose file itself, as Vigil stores it. Checked like the stack editor checks it.",
     ("stack_deploy", "working_dir"): "Where the stack lives on the host — /opt/vigil/stacks/<name> for a new one.",

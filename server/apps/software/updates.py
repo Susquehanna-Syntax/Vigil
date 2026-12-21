@@ -89,6 +89,16 @@ def ingest_windows_updates(host, raw) -> bool:
     return True
 
 
+def usable_label(label: str) -> bool:
+    """Whether *label* can travel in a patch policy's comma-separated list.
+
+    The label comes from a host. One holding a comma would split, on every
+    other Mac, into labels nobody approved, a declined one included; one
+    starting with "-" would reach softwareupdate as an option."""
+    return bool(label) and "," not in label and not label.startswith("-") \
+        and label.isprintable()
+
+
 def update_macos_pending(host, rows) -> bool:
     """Store the agent's ``macos_update_scan`` list as this host's Apple rows.
 
@@ -104,7 +114,7 @@ def update_macos_pending(host, rows) -> bool:
         if not isinstance(item, dict):
             continue
         key = str(item.get("label") or "").strip()[:300]
-        if not key:
+        if not usable_label(key):
             continue
         pending[key] = {
             "title": str(item.get("title") or key)[:300],

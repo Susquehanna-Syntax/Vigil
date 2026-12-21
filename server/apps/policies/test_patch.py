@@ -149,6 +149,16 @@ class PatchStepTests(TestCase):
                              deferral_days=7, reboot="never")
         self.assertEqual(macos_eligible_labels(policy), ["Apple 1", "Apple 2"])
 
+    def test_a_stored_label_with_a_comma_never_reaches_a_policy(self):
+        # Rows from before the intake check, or written some other way.
+        mac = make_host("mac-comma")
+        pending(mac, "Fine", days_ago=10, kind="macos")
+        pending(mac, "Fine,Declined", days_ago=10, kind="macos")
+        UpdateDecision.objects.create(kind="macos", key="Declined", decision="declined")
+        policy = make_policy(name="m3", rules=[], patch_enabled=True,
+                             deferral_days=7, reboot="never")
+        self.assertEqual(macos_eligible_labels(policy), ["Fine"])
+
     def test_macos_policy_install_step_carries_eligible_labels(self):
         mac = make_host("mac-install")
         pending(mac, "Security Update 2024-004", days_ago=10, kind="macos")

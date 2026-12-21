@@ -56,7 +56,10 @@ def macos_eligible_labels(policy, at=None) -> list[str]:
     aged = {key for key, first in PendingUpdate.objects.filter(kind=MACOS)
             .values("key").annotate(first=Min("first_seen")).values_list("key", "first")
             if first <= cutoff}
-    return sorted((aged | set(_approved(MACOS))) - declined(MACOS))
+    from apps.software.updates import usable_label
+
+    return sorted(label for label in (aged | set(_approved(MACOS))) - declined(MACOS)
+                  if usable_label(label))
 
 
 def _reboot_params(policy) -> dict | None:

@@ -402,7 +402,8 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "label": "Install Apple updates",
         "risk": "standard",
         "required": ["labels"],
-        "optional": ["restart"],
+        # No restart: that is the reboot action's, with its own approval.
+        "optional": [],
         "outputs": {"installed_count": "int", "failed_count": "int",
                     "reboot_required": "bool"},
     },

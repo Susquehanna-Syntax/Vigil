@@ -117,7 +117,7 @@ class MacOSUpdateScanTests(unittest.TestCase):
 
 
 class MacOSUpdateInstallTests(unittest.TestCase):
-    def _install(self, labels, outputs, *, calls=None, restart=False, platform="darwin",
+    def _install(self, labels, outputs, *, calls=None, platform="darwin",
                  offered=None):
         def run(cmd, timeout=None, extra_env=None):
             if cmd[:2] == ["softwareupdate", "--list"]:
@@ -132,7 +132,7 @@ class MacOSUpdateInstallTests(unittest.TestCase):
                 raise value
             return value
 
-        params = {"labels": labels, "restart": restart}
+        params = {"labels": labels}
         with patch.object(sys, "platform", platform), patch.object(executor, "_run", run):
             return executor._macos_update_install(params, _config())
 
@@ -163,35 +163,6 @@ class MacOSUpdateInstallTests(unittest.TestCase):
         self.assertTrue(data["reboot_required"])
         self.assertTrue(out.data["reboot_required"])
 
-    def test_restart_param_adds_restart_flag(self):
-        calls = []
-        self._install("macOS 14.5", {"macOS 14.5": "done"}, restart=True, calls=calls)
-        self.assertEqual(calls, [
-            ["softwareupdate", "--install", "macOS 14.5", "--no-scan", "--restart"],
-        ])
-
-    def test_a_false_restart_string_does_not_restart(self):
-        # A resolved task input arrives as a string, and "false" is no more a
-        # request to reboot the machine than a checkbox left unticked is.
-        calls = []
-        self._install("macOS 14.5", {"macOS 14.5": "done"}, restart="false", calls=calls)
-        self.assertEqual(calls, [
-            ["softwareupdate", "--install", "macOS 14.5", "--no-scan"],
-        ])
-
-    def test_a_true_restart_string_adds_the_flag(self):
-        calls = []
-        self._install("macOS 14.5", {"macOS 14.5": "done"}, restart="true", calls=calls)
-        self.assertEqual(calls, [
-            ["softwareupdate", "--install", "macOS 14.5", "--no-scan", "--restart"],
-        ])
-
-    def test_an_unreadable_restart_value_is_refused(self):
-        calls = []
-        with self.assertRaises(ValueError):
-            self._install("macOS 14.5", {"macOS 14.5": "done"}, restart="maybe", calls=calls)
-        self.assertEqual(calls, [], "nothing runs until the flag reads cleanly")
-
     def test_a_value_that_reads_as_a_flag_is_not_a_label(self):
         # Apple never prints a label that begins with "-"; one that does would
         # reach softwareupdate as an option of its own instead of a product.
@@ -217,6 +188,11 @@ class MacOSUpdateInstallTests(unittest.TestCase):
         self.assertEqual(out.data,
                          {"installed_count": 1, "failed_count": 1, "reboot_required": False})
 
+    def test_it_never_asks_macos_to_restart(self):
+        calls = []
+        self._install("A,B", {"A": "done", "B": "done"}, calls=calls)
+        self.assertNotIn("--restart", [arg for call in calls for arg in call])
+
     def test_only_labels_this_mac_was_offered_are_installed(self):
         calls = []
         out = self._install("macOS 14.5,Safari 18", {"Safari 18": "done"},
@@ -225,12 +201,6 @@ class MacOSUpdateInstallTests(unittest.TestCase):
         data = json.loads(out)
         self.assertEqual((data["installed"], data["not_offered"], data["failed"]),
                          (["Safari 18"], ["macOS 14.5"], []))
-
-    def test_a_restart_waits_for_the_last_label(self):
-        calls = []
-        self._install("A,B", {"A": "done", "B": "done"}, restart=True, calls=calls)
-        self.assertEqual(calls, [["softwareupdate", "--install", "A", "--no-scan"],
-                                 ["softwareupdate", "--install", "B", "--no-scan", "--restart"]])
 
     def test_non_macos_raises(self):
         calls = []
