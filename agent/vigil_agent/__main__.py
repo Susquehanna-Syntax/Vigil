@@ -639,17 +639,26 @@ def _build_when_context(config, params: dict) -> dict:
         else sysname
     )
 
+    # So a step can ask for what it needs: an agent that predates the patch
+    # policy's Apple steps, or whose owner does not allow them, skips those
+    # steps instead of failing the whole patch run. The feature covers the
+    # pair of actions, so each action answers for itself by name as well: a
+    # Mac allowed to scan but not install skips the install, not the scan.
+    names = [name for name in features.advertised(config)
+             if name != "macos_updates"
+             or config.task_allowed("macos_update_scan")
+             or config.task_allowed("macos_update_install")]
+    if "macos_updates" in names:
+        names += [action for action in ("macos_update_scan", "macos_update_install")
+                  if config.task_allowed(action)]
+
     return {
         "agent": {
             "os": os_name,
             "arch": arch,
             "pkg_manager": pkg,
             "hostname": _plat.node(),
-            # So a step can ask for what it needs: an agent that predates the
-            # patch policy's Apple scan, or whose owner does not allow it,
-            # skips that step instead of failing the whole patch run.
-            "features": [name for name in features.advertised(config)
-                         if name != "macos_updates" or config.task_allowed("macos_update_scan")],
+            "features": names,
         },
         "inputs": (params.get("variables") or {}),
         "host": {},   # reserved for future server-pushed context

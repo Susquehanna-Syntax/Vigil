@@ -116,20 +116,147 @@ class MacOSUpdateScanTests(unittest.TestCase):
         self.assertEqual(len(data["updates"][0]["label"]), 300)
 
 
+class MacOSUpdateInstallTests(unittest.TestCase):
+    def _install(self, labels, outputs, *, calls=None, restart=False, platform="darwin",
+                 offered=None):
+        def run(cmd, timeout=None, extra_env=None):
+            if cmd[:2] == ["softwareupdate", "--list"]:
+                self.assertEqual(cmd, ["softwareupdate", "--list", "--no-scan"])
+                return "".join(f"* Label: {label}\n\tTitle: {label}, Version: 1,\n"
+                               for label in (offered if offered is not None else outputs))
+            if calls is not None:
+                calls.append(list(cmd))
+            label = cmd[2]
+            value = outputs.get(label, "")
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        params = {"labels": labels, "restart": restart}
+        with patch.object(sys, "platform", platform), patch.object(executor, "_run", run):
+            return executor._macos_update_install(params, _config())
+
+    def test_installs_each_label_once_and_never_all(self):
+        calls = []
+        out = self._install("macOS 14.5,Security Update 2024-004",
+                            {"macOS 14.5": "done", "Security Update 2024-004": "done"},
+                            calls=calls)
+        self.assertEqual(calls, [
+            ["softwareupdate", "--install", "macOS 14.5", "--no-scan"],
+            ["softwareupdate", "--install", "Security Update 2024-004", "--no-scan"],
+        ])
+        self.assertNotIn("--all", " ".join(" ".join(call) for call in calls))
+        data = json.loads(out)
+        self.assertEqual(data["kind"], "macos_update_install")
+        self.assertEqual(data["installed"], ["macOS 14.5", "Security Update 2024-004"])
+        self.assertEqual(data["failed"], [])
+        self.assertFalse(data["reboot_required"])
+        self.assertEqual(out.data,
+                         {"installed_count": 2, "failed_count": 0, "reboot_required": False})
+
+    def test_restart_notice_from_install_output_sets_reboot_required(self):
+        out = self._install("macOS 14.5",
+                            {"macOS 14.5": "Software Update Tool\n"
+                                            "Installing macOS 14.5\n"
+                                            "*** The restart of your system is required ***\n"})
+        data = json.loads(out)
+        self.assertTrue(data["reboot_required"])
+        self.assertTrue(out.data["reboot_required"])
+
+    def test_restart_param_adds_restart_flag(self):
+        calls = []
+        self._install("macOS 14.5", {"macOS 14.5": "done"}, restart=True, calls=calls)
+        self.assertEqual(calls, [
+            ["softwareupdate", "--install", "macOS 14.5", "--no-scan", "--restart"],
+        ])
+
+    def test_a_false_restart_string_does_not_restart(self):
+        # A resolved task input arrives as a string, and "false" is no more a
+        # request to reboot the machine than a checkbox left unticked is.
+        calls = []
+        self._install("macOS 14.5", {"macOS 14.5": "done"}, restart="false", calls=calls)
+        self.assertEqual(calls, [
+            ["softwareupdate", "--install", "macOS 14.5", "--no-scan"],
+        ])
+
+    def test_a_true_restart_string_adds_the_flag(self):
+        calls = []
+        self._install("macOS 14.5", {"macOS 14.5": "done"}, restart="true", calls=calls)
+        self.assertEqual(calls, [
+            ["softwareupdate", "--install", "macOS 14.5", "--no-scan", "--restart"],
+        ])
+
+    def test_an_unreadable_restart_value_is_refused(self):
+        calls = []
+        with self.assertRaises(ValueError):
+            self._install("macOS 14.5", {"macOS 14.5": "done"}, restart="maybe", calls=calls)
+        self.assertEqual(calls, [], "nothing runs until the flag reads cleanly")
+
+    def test_a_value_that_reads_as_a_flag_is_not_a_label(self):
+        # Apple never prints a label that begins with "-"; one that does would
+        # reach softwareupdate as an option of its own instead of a product.
+        calls = []
+        with self.assertRaises(ValueError):
+            self._install("-force,macOS 14.5", {}, calls=calls)
+        self.assertEqual(calls, [])
+
+    def test_failed_label_is_reported_and_later_labels_still_run(self):
+        calls = []
+        out = self._install("bad,good",
+                            {"bad": RuntimeError("softwareupdate failed"),
+                             "good": "done"},
+                            calls=calls)
+        self.assertEqual(calls, [
+            ["softwareupdate", "--install", "bad", "--no-scan"],
+            ["softwareupdate", "--install", "good", "--no-scan"],
+        ])
+        data = json.loads(out)
+        self.assertEqual(data["installed"], ["good"])
+        self.assertEqual([row["label"] for row in data["failed"]], ["bad"])
+        self.assertEqual(data["failed"][0]["error"], "softwareupdate failed")
+        self.assertEqual(out.data,
+                         {"installed_count": 1, "failed_count": 1, "reboot_required": False})
+
+    def test_only_labels_this_mac_was_offered_are_installed(self):
+        calls = []
+        out = self._install("macOS 14.5,Safari 18", {"Safari 18": "done"},
+                            offered=["Safari 18"], calls=calls)
+        self.assertEqual(calls, [["softwareupdate", "--install", "Safari 18", "--no-scan"]])
+        data = json.loads(out)
+        self.assertEqual((data["installed"], data["not_offered"], data["failed"]),
+                         (["Safari 18"], ["macOS 14.5"], []))
+
+    def test_a_restart_waits_for_the_last_label(self):
+        calls = []
+        self._install("A,B", {"A": "done", "B": "done"}, restart=True, calls=calls)
+        self.assertEqual(calls, [["softwareupdate", "--install", "A", "--no-scan"],
+                                 ["softwareupdate", "--install", "B", "--no-scan", "--restart"]])
+
+    def test_non_macos_raises(self):
+        calls = []
+        with self.assertRaises(ValueError):
+            self._install("macOS 14.5", {"macOS 14.5": "done"}, calls=calls,
+                          platform="linux")
+        self.assertEqual(calls, [], "the install must not run the command elsewhere")
+
+
 class MacOSUpdateRegistrationTests(unittest.TestCase):
     def test_action_is_registered_in_the_agent(self):
         self.assertIn("macos_update_scan", _ALL_ACTIONS)
         self.assertIs(executor._HANDLERS["macos_update_scan"],
                       macos_updates._macos_update_scan)
+        self.assertIn("macos_update_install", _ALL_ACTIONS)
+        self.assertIs(executor._HANDLERS["macos_update_install"],
+                      macos_updates._macos_update_install)
 
     def test_feature_is_announced(self):
         self.assertIn("macos_updates", FEATURES)
 
     def test_when_context_offers_the_feature_list(self):
-        # The scheduled scan ships with a when: predicate that reads
-        # agent.features, so an agent predating the scan skips that step
+        # The scheduled steps ship with when: predicates that read
+        # agent.features, so an agent predating them skips those steps
         # instead of failing the whole run. This agent must answer the
-        # question with the same list its check-in sends.
+        # question with the feature name the steps ask for.
         from vigil_agent.__main__ import _build_when_context
         ctx = _build_when_context(_config(), {})
         self.assertIn("macos_updates", ctx["agent"]["features"])
@@ -141,18 +268,52 @@ class MacOSUpdateRegistrationTests(unittest.TestCase):
         self.assertTrue(config.task_allowed("run_package_updates"))
         self.assertNotIn("macos_updates", _build_when_context(config, {})["agent"]["features"])
 
-    def test_the_shipped_guard_skips_an_old_when_context(self):
+    def test_the_shipped_guards_skip_an_old_when_context(self):
         from vigil_agent.expression import evaluate
-        guard = ('agent.os in ("macos", "darwin") '
-                 'and "macos_updates" in agent.features')
+        scan_guard = ('agent.os in ("macos", "darwin") '
+                      'and "macos_updates" in agent.features '
+                      'and "macos_update_scan" in agent.features')
+        install_guard = ('agent.os in ("macos", "darwin") '
+                         'and "macos_updates" in agent.features '
+                         'and "macos_update_install" in agent.features')
         old = {"agent": {"os": "darwin", "arch": "arm64",
                          "pkg_manager": "brew", "hostname": "mac"}}
-        self.assertFalse(evaluate(guard, old),
+        self.assertFalse(evaluate(scan_guard, old),
                          "an agent without the feature key must skip the step")
-        new = {"agent": {"os": "darwin", "features": list(FEATURES)}}
-        self.assertTrue(evaluate(guard, new))
-        self.assertFalse(evaluate(guard, {"agent": {"os": "linux",
-                                                    "features": list(FEATURES)}}))
+        self.assertFalse(evaluate(install_guard, old))
+        new = {"agent": {"os": "darwin",
+                         "features": list(FEATURES) + ["macos_update_scan",
+                                                       "macos_update_install"]}}
+        self.assertTrue(evaluate(scan_guard, new))
+        self.assertTrue(evaluate(install_guard, new))
+        self.assertFalse(evaluate(scan_guard, {"agent": {"os": "linux",
+                                                         "features": list(FEATURES)}}))
+
+    def test_the_guards_answer_a_split_allowlist(self):
+        # Each step asks for its own action by name, so a Mac whose owner
+        # allowed only one of the two runs that one and skips the other
+        # instead of failing the whole patch run.
+        from vigil_agent.expression import evaluate
+        from vigil_agent.__main__ import _build_when_context
+        scan_guard = ('agent.os in ("macos", "darwin") '
+                      'and "macos_updates" in agent.features '
+                      'and "macos_update_scan" in agent.features')
+        install_guard = ('agent.os in ("macos", "darwin") '
+                         'and "macos_updates" in agent.features '
+                         'and "macos_update_install" in agent.features')
+        def mac_features(**kw):
+            agent = _build_when_context(_config(**kw), {})["agent"]
+            agent["os"] = "darwin"  # the CI box is not a Mac; only features vary
+            return {"agent": agent}
+        scan_only = mac_features(mode="managed", allowlist={"macos_update_scan"})
+        self.assertTrue(evaluate(scan_guard, scan_only))
+        self.assertFalse(evaluate(install_guard, scan_only))
+        install_only = mac_features(mode="managed", allowlist={"macos_update_install"})
+        self.assertTrue(evaluate(install_guard, install_only))
+        self.assertFalse(evaluate(scan_guard, install_only))
+        both = mac_features()
+        self.assertTrue(evaluate(scan_guard, both))
+        self.assertTrue(evaluate(install_guard, both))
 
 
 if __name__ == "__main__":

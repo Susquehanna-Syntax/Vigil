@@ -102,8 +102,10 @@ patch release fixes things. Business-only items say so; everything else is in ev
   or everywhere. Vigil alerts on each check a host fails, and exports the fleet's state as CSV.
 - **Windows helpdesk templates** (issue #106): flush DNS, update group policy, reset the print spooler, reset Windows
   Update.
-- **Apple updates** (issue #104). A patch policy also lists the updates macOS is offering each Mac, on the Software page.
-  It does not install them.
+- **Apple updates** (issue #104). A patch policy lists the updates macOS is offering each Mac, on the Software page, and
+  installs them with the same deferral, approve and decline rules as Windows updates, restarting only when macOS asks
+  to. On Apple silicon, a macOS upgrade itself can ask for an administrator's password; that update then fails and is
+  reported.
 
 **Machines**
 - **Get a file from a host** (issue #98): an admin asks for one file, up to 25 MB, confirms with a 2FA code and downloads

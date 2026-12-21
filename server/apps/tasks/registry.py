@@ -398,6 +398,14 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": [],
         "outputs": {"count": "int"},
     },
+    "macos_update_install": {
+        "label": "Install Apple updates",
+        "risk": "standard",
+        "required": ["labels"],
+        "optional": ["restart"],
+        "outputs": {"installed_count": "int", "failed_count": "int",
+                    "reboot_required": "bool"},
+    },
     # ── System ──────────────────────────────────────────────────────────────
     "clear_temp_files": {
         "label": "Clear /tmp",

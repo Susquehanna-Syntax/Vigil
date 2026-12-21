@@ -11,7 +11,7 @@ from apps.tasks.models import Task
 from .compile import compile_policy
 from .drift import policy_drift
 from .models import PolicyChange, UpdatePolicy
-from .patch import eligible_kbs, patch_changes, patch_steps
+from .patch import eligible_kbs, macos_eligible_labels, patch_changes, patch_steps
 from .run import run_policy
 from .test_drift import make_host
 from .test_policy_api import admin_client
@@ -119,15 +119,97 @@ class PatchStepTests(TestCase):
         self.assertEqual(scan["type"], "macos_update_scan")
         self.assertEqual(
             scan["when"],
-            'agent.os in ("macos", "darwin") and "macos_updates" in agent.features')
+            'agent.os in ("macos", "darwin") and "macos_updates" in agent.features '
+            'and "macos_update_scan" in agent.features')
         self.assertEqual(scan["params"], {})
 
-    def test_apple_updates_are_not_claimed_as_installs_yet(self):
-        # The scan reports them; nothing installs them until the next phase, so
-        # a policy must not promise an install for a macos row.
+    def test_apple_updates_are_claimed_as_installs(self):
         mac = make_host("mac-1")
         pending(mac, "macOS Sonoma 14.5", days_ago=10, kind="macos")
         policy = make_policy(name="p", rules=[], patch_enabled=True, deferral_days=0)
+        changes = patch_changes(policy, [mac.pk])
+        self.assertEqual(list(changes), [str(mac.pk)])
+        row = changes[str(mac.pk)][0]
+        self.assertEqual(row["update"], "macOS Sonoma 14.5")
+        self.assertEqual(row["kind"], "macos")
+        self.assertEqual(row["action"], "install_update")
+
+    def test_macos_eligible_labels_use_deferral_and_decisions(self):
+        mac = make_host("mac-elig")
+        pending(mac, "Apple 1", days_ago=10, kind="macos")
+        pending(mac, "Apple 2", days_ago=1, kind="macos")
+        pending(mac, "Apple 3", days_ago=10, kind="macos")
+        UpdateDecision.objects.create(kind="macos", key="Apple 3", decision="declined")
+        policy = make_policy(name="m1", rules=[], patch_enabled=True,
+                             deferral_days=7, reboot="never")
+        self.assertEqual(macos_eligible_labels(policy), ["Apple 1"])
+
+        UpdateDecision.objects.create(kind="macos", key="Apple 2", decision="approved")
+        policy = make_policy(name="m2", rules=[], patch_enabled=True,
+                             deferral_days=7, reboot="never")
+        self.assertEqual(macos_eligible_labels(policy), ["Apple 1", "Apple 2"])
+
+    def test_macos_policy_install_step_carries_eligible_labels(self):
+        mac = make_host("mac-install")
+        pending(mac, "Security Update 2024-004", days_ago=10, kind="macos")
+        pending(mac, "macOS 14.5", days_ago=10, kind="macos")
+        pending(mac, "Too New", days_ago=1, kind="macos")
+        pending(mac, "Declined", days_ago=10, kind="macos")
+        UpdateDecision.objects.create(kind="macos", key="Declined", decision="declined")
+        policy = make_policy(name="install-apple", rules=[], patch_enabled=True,
+                             deferral_days=7, reboot="never")
+        ids = steps_by_id(policy)
+        install = ids["macos_update_install"]
+        self.assertEqual(install["type"], "macos_update_install")
+        self.assertEqual(
+            install["when"],
+            'agent.os in ("macos", "darwin") and "macos_updates" in agent.features '
+            'and "macos_update_install" in agent.features')
+        self.assertEqual(install["params"],
+                         {"labels": "Security Update 2024-004,macOS 14.5"})
+
+    def test_macos_policy_install_step_is_absent_with_no_eligible_labels(self):
+        make_host("mac-empty")
+        ids = steps_by_id(make_policy(name="empty-apple", rules=[], patch_enabled=True,
+                                      deferral_days=7, reboot="in_window"))
+        self.assertNotIn("macos_update_install", ids)
+        self.assertNotIn("reboot_macos", ids)
+
+    def test_macos_reboot_step_follows_install_reboot_required(self):
+        mac = make_host("mac-reboot")
+        pending(mac, "Apple 1", days_ago=10, kind="macos")
+        policy = make_policy(name="reboot-apple", rules=[], patch_enabled=True,
+                             deferral_days=0, reboot="in_window")
+        ids = steps_by_id(policy)
+        install_id = "macos_update_install"
+        reboot = ids["reboot_macos"]
+        self.assertEqual(reboot["type"], "reboot")
+        self.assertEqual(reboot["params"], {
+            "delay_seconds": 300, "notify": True,
+            "notify_message": "Updates were installed. This computer restarts in 5 minutes.",
+        })
+        self.assertEqual(
+            reboot["when"],
+            'agent.os in ("macos", "darwin") and '
+            f'steps.{install_id}.result.reboot_required == True')
+
+    def test_windows_classifications_do_not_filter_apple_changes(self):
+        mac = make_host("mac-preview")
+        pending(mac, "Apple 1", days_ago=10, kind="macos")
+        policy = make_policy(name="classification-apple", rules=[], patch_enabled=True,
+                             deferral_days=0, windows_classifications=["Security Updates"],
+                             reboot="never")
+        changes = patch_changes(policy, [mac.pk])
+        self.assertEqual([c["update"] for c in changes[str(mac.pk)]], ["Apple 1"])
+
+    def test_macos_changes_honor_deferral_and_declines(self):
+        mac = make_host("mac-preview-2")
+        pending(mac, "Apple Deferred", days_ago=1, kind="macos")
+        pending(mac, "Apple Declined", days_ago=10, kind="macos")
+        UpdateDecision.objects.create(kind="macos", key="Apple Declined",
+                                      decision="declined")
+        policy = make_policy(name="filter-apple", rules=[], patch_enabled=True,
+                             deferral_days=7, reboot="never")
         self.assertEqual(patch_changes(policy, [mac.pk]), {})
 
 

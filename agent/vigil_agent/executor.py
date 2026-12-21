@@ -582,7 +582,10 @@ from .actions.lockdown import (  # noqa: E402,F401
     _device_wipe,
 )
 from .actions.logs import _container_logs  # noqa: E402,F401
-from .actions.macos_updates import _macos_update_scan  # noqa: E402,F401
+from .actions.macos_updates import (  # noqa: E402,F401
+    _macos_update_install,
+    _macos_update_scan,
+)
 from .actions.packages import (  # noqa: E402,F401
     _assert_initramfs_clean,
     _clear_temp_files,
@@ -759,6 +762,7 @@ _HANDLERS: dict[str, callable] = {
     "windows_update_install": _windows_update_install,
     # macOS software updates
     "macos_update_scan": _macos_update_scan,
+    "macos_update_install": _macos_update_install,
     # Apps
     "app_inventory": _app_inventory,
     "app_install": _app_install,

@@ -37,6 +37,13 @@ EXAMPLE_TITLES: dict[str, tuple[str, str]] = {
     "macos_update_scan": ("List the Apple updates a Mac is missing",
                           ("Read-only: it asks macOS which updates it would "
                            "install and files the list on the Software page.")),
+    "macos_update_install": ("Install selected Apple updates",
+                             ("Runs softwareupdate once for each approved "
+                              "label this Mac is offered, and reports whether "
+                              "macOS says a reboot is needed. On Apple silicon, "
+                              "a macOS upgrade itself can ask for an "
+                              "administrator's password; that label then fails "
+                              "and is reported.")),
     "execute_script": ("Run an allowlisted script",
                        ("Give a script_name to run a file from the agent's "
                         "script directory, or a shell and an inline script "

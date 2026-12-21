@@ -108,6 +108,46 @@ class MacosScanFeatureGateTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.state, Task.State.FAILED)
 
+    def test_install_to_a_host_without_the_feature_is_refused(self):
+        host = self._host("mac-old-install", ["signed_v2"])
+        task = _make_task(host, action="macos_update_install",
+                          params={"labels": "macOS 14.5"})
+        self.assertEqual(self._checkin(host).status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual(task.state, Task.State.FAILED)
+        self.assertIn("macos_updates", task.result_output)
+
+    def test_a_step_that_guards_install_by_feature_is_not_refused(self):
+        host = self._host("mac-patch-install", ["signed_v2"])
+        task = _make_task(host, action="_script",
+                          params={"steps": [
+                              {"action": "run_package_updates"},
+                              {"action": "macos_update_install",
+                               "when": 'agent.os in ("macos", "darwin") '
+                                       'and "macos_updates" in agent.features',
+                               "params": {"labels": "macOS 14.5"}}]})
+        self._checkin(host)
+        task.refresh_from_db()
+        self.assertNotEqual(task.state, Task.State.FAILED)
+        self.assertNotIn("Refused", task.result_output or "")
+
+    def test_a_guard_naming_the_action_by_name_is_not_refused(self):
+        # The shipped install step asks twice: once for the feature the pair
+        # of actions shares and once for its own action name. The first still
+        # speaks for the step at check-in.
+        host = self._host("mac-patch-names", ["signed_v2"])
+        task = _make_task(host, action="_script", params={"steps": [
+            {"action": "run_package_updates"},
+            {"action": "macos_update_install",
+             "when": 'agent.os in ("macos", "darwin") '
+                     'and "macos_updates" in agent.features '
+                     'and "macos_update_install" in agent.features',
+             "params": {"labels": "macOS 14.5"}}]})
+        self._checkin(host)
+        task.refresh_from_db()
+        self.assertNotEqual(task.state, Task.State.FAILED)
+        self.assertNotIn("Refused", task.result_output or "")
+
     def test_an_ungated_action_is_never_refused(self):
         host = self._host("lin-1", ["signed_v2"])
         task = _make_task(host, action="restart_service",

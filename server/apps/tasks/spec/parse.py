@@ -200,6 +200,8 @@ def parse_and_validate(yaml_source: str) -> dict[str, Any]:
             _validate_prune_params(params, index + 1)
         elif action_type == "docker_compose_up":
             _validate_flag_param(params, "build", index + 1)
+        elif action_type == "macos_update_install":
+            _validate_flag_param(params, "restart", index + 1)
         elif action_type == "app_install_custom":
             _validate_custom_install_params(params, index + 1)
         elif action_type == "execute_script":

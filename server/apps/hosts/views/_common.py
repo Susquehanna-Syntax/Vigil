@@ -288,7 +288,12 @@ def _refuse_outdated_reboot(host: Host) -> None:
 #: feature (issue #98). A host pushes nothing until its agent has said it
 #: can run it; a later phase adds its entries here and the gate below
 #: refuses them without further changes.
-ACTION_FEATURES = {"fetch_file": "file_transfer", "upload_file": "file_pull", "macos_update_scan": "macos_updates"}
+ACTION_FEATURES = {
+    "fetch_file": "file_transfer",
+    "upload_file": "file_pull",
+    "macos_update_scan": "macos_updates",
+    "macos_update_install": "macos_updates",
+}
 
 
 def _step_asks_for(step: dict, feature: str) -> bool:
