@@ -85,6 +85,14 @@ class Message:
     rule: str = ""
     link: str = ""
     payload: dict = field(default_factory=dict)
+    #: A grouped notice: the notice each alert would have sent on its own. A
+    #: paging channel sends these, so every incident can close by itself.
+    parts: tuple["Message", ...] = ()
+
+    @property
+    def alert_id(self) -> str:
+        """The one alert this is about, or "" (a test, or a group)."""
+        return str(self.payload.get("alert_id") or "")
 
 
 class ChannelType:
@@ -410,6 +418,8 @@ from . import (  # noqa: F401
     email,
     gotify,
     ntfy,
+    opsgenie,
+    pagerduty,
     pushover,
     slack,
     teams,

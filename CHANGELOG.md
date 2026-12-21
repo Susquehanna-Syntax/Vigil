@@ -92,6 +92,10 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - Check-ins a relay held while offline add their readings on reconnect and no longer use up waiting tasks (#86).
 - **Exceptions to an alert rule** (issue #96). The rule editor lists them: for one host or one tag, a different threshold,
   a different sustained-for time, or no alerts at all. A host's exception beats a tag's.
+- **PagerDuty and Opsgenie channels** (issue #95). An alert opens an incident and its resolved notice closes it, one
+  incident per alert. Atlassian shuts Opsgenie down on 5 April 2027.
+- **Grouped offline notices obey channel routing** (issue #95). When 3 or more hosts of a site went offline together, a
+  channel limited to certain tags or severities heard about all of them; now it hears only about the hosts it is routed to.
 - **Escalation** (issue #95). An alert nobody acknowledges goes to more channels as time passes: up to 10 steps for one
   alert rule or one kind of device check, under Settings → Notifications.
 - **Security requirements** (issue #103). Require antivirus, disk encryption or a limit on local administrators, per site

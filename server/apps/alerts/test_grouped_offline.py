@@ -220,3 +220,42 @@ class GroupedNoticeTests(TestCase):
             covered = dispatch_offline_group(alerts, event="firing")
         self.assertEqual(covered, [])
         deliver.assert_not_called()
+
+
+class GroupedOfflineRoutingTests(TestCase):
+    """A grouped notice obeys each channel's own routing filters."""
+
+    def setUp(self):
+        self.alerts = []
+        for name, tags in (("db", ["prod"]), ("web", ["Prod"]), ("lab", [])):
+            host = Host.objects.create(hostname=name, agent_token=f"tok-{name}" + "a" * 28,
+                                       os="linux", status=Host.Status.OFFLINE, tags=tags)
+            self.alerts.append(Alert.objects.create(
+                host=host, severity="critical", state=Alert.State.FIRING,
+                message=f"Host offline: {name}"))
+
+    def _sent(self, event="firing", **channel):
+        NotificationChannel.objects.create(name="c", kind="webhook", **channel)
+        with patch("apps.alerts.notifications.deliver") as deliver:
+            covered = dispatch_offline_group(self.alerts, event=event)
+        self.assertEqual(covered, self.alerts)
+        return [call.args[1] for call in deliver.call_args_list]
+
+    def test_a_channel_hears_only_about_the_hosts_it_is_routed_to(self):
+        for event in ("firing", "resolved"):
+            with self.subTest(event=event):
+                NotificationChannel.objects.all().delete()
+                sent, = self._sent(event, tags=["prod"])
+                self.assertEqual(sent.payload["hosts"], ["db", "web"])
+                self.assertEqual(sent.host, "2 hosts")
+                self.assertEqual(sent.link, "")
+
+    def test_a_channel_routed_to_one_of_them_gets_the_ordinary_notice(self):
+        self.alerts[1].host.tags = []
+        sent, = self._sent(tags=["prod"])
+        self.assertEqual((sent.host, sent.alert_id), ("db", str(self.alerts[0].pk)))
+
+    def test_the_group_carries_each_hosts_own_notice_for_paging_channels(self):
+        sent, = self._sent()
+        self.assertEqual([p.alert_id for p in sent.parts], [str(a.pk) for a in self.alerts])
+        self.assertEqual([p.host for p in sent.parts], ["db", "web", "lab"])

@@ -46,6 +46,8 @@ function _channelTypeInfo(kind) {
     email: ['mail', t('Free. Sends through the mail server set under Settings › Email.')],
     webhook: ['integration', t('Free. Posts each alert as JSON to a URL you run. This is the alert channel; event webhooks for tasks and hosts are the Business feature under API & Webhooks.')],
     ticket: ['integration', t('Free. Opens a ticket in your helpdesk through its create-ticket API.')],
+    pagerduty: ['integration', t('Free. Opens a PagerDuty incident when an alert fires and resolves it when it clears.')],
+    opsgenie: ['integration', t('Free. Opens an Opsgenie alert when an alert fires and closes it when it clears. Atlassian shuts Opsgenie down on 5 April 2027.')],
   }[kind];
   return info || ['integration', ''];
 }

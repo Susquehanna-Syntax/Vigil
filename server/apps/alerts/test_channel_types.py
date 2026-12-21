@@ -505,3 +505,162 @@ class TicketBodyCheckedOnSaveTests(TestCase):
     def test_the_form_shows_the_body_as_a_json_box(self):
         kinds = {f.name: f.kind for f in channels.get("ticket").fields}
         self.assertEqual(kinds["body"], "json")
+
+
+ALERT_ID = "3f2b6e0a-6c1f-4d43-9d1c-2f0b1a5e7d99"
+
+
+class PagerDutyTests(_Net, TestCase):
+
+    def _send(self, **extra):
+        extra.setdefault("payload", {"alert_id": ALERT_ID})
+        channels.get("pagerduty").send({"routing_key": "r_key!secret"}, message(**extra))
+        return self.sent_json()
+
+    def test_a_firing_alert_is_a_trigger_to_the_events_api(self):
+        sent = self._send()
+        method, scheme, address, port, hostname, path = self.transport.call_args.args[:6]
+        self.assertEqual((method, scheme, address, port, hostname, path),
+                         ("POST", "https", PUBLIC, 443, "events.pagerduty.com", "/v2/enqueue"))
+        self.assertEqual(sent["event_action"], "trigger")
+        self.assertEqual(sent["routing_key"], "r_key!secret")
+        self.assertEqual(sent["dedup_key"], ALERT_ID)
+        self.assertEqual(sent["payload"]["summary"], "[FIRING] [CRITICAL] Alert: web-1")
+        self.assertEqual(sent["payload"]["severity"], "critical")
+        self.assertEqual(sent["payload"]["source"], "web-1")
+        self.assertEqual(sent["payload"]["custom_details"],
+                         {"text": "CPU 97% > 90% <b>&", "site": "Leeds",
+                          "value": 97.0, "rule": "High CPU"})
+        self.assertEqual(sent["links"], [{"href": "https://vigil.test/hosts/7/",
+                                          "text": "Open in Vigil"}])
+
+    def test_the_resolve_goes_out_under_the_same_dedup_key_as_the_trigger(self):
+        fired = self._send()
+        resolved = self._send(event="resolved")
+        self.assertEqual(resolved["event_action"], "resolve")
+        self.assertEqual(resolved["dedup_key"], fired["dedup_key"])
+        self.assertEqual(sorted(resolved), ["dedup_key", "event_action", "routing_key"])
+
+    def test_a_group_opens_and_closes_one_incident_per_alert(self):
+        for event, action in (("firing", "trigger"), ("resolved", "resolve")):
+            parts = tuple(message(event=event, payload={"alert_id": i}) for i in ("a-1", "b-2"))
+            self.transport.reset_mock()
+            self._send(event=event, payload={"alert_ids": ["a-1", "b-2"]}, parts=parts)
+            sent = [json.loads(c.args[6]) for c in self.transport.call_args_list]
+            self.assertEqual([(e["event_action"], e["dedup_key"]) for e in sent],
+                             [(action, "a-1"), (action, "b-2")])
+
+    def test_a_long_title_is_cut_to_what_pagerduty_accepts(self):
+        self.assertEqual(len(self._send(title="x" * 2000)["payload"]["summary"]), 1024)
+
+    def test_the_severity_arrives_in_pagerdutys_own_words(self):
+        for severity in ("critical", "warning", "info"):
+            with self.subTest(severity=severity):
+                self.assertEqual(self._send(severity=severity)["payload"]["severity"],
+                                 severity)
+
+    def test_tests_share_one_incident_and_a_task_notice_gets_its_own(self):
+        self.assertEqual(self._send(event="test", payload={})["dedup_key"], "vigil-test")
+        self.assertNotIn("dedup_key", self._send(event="notification", payload={}))
+
+    def test_a_refusal_is_a_channel_error(self):
+        self.transport.return_value = 400
+        with self.assertRaises(channels.ChannelError):
+            self._send()
+
+
+class OpsgenieTests(_Net, TestCase):
+
+    def _send(self, **extra):
+        extra.setdefault("payload", {"alert_id": ALERT_ID})
+        config = {"api_key": "og_key!secret", "region": "us"}
+        config.update(extra.pop("config", {}))
+        channels.get("opsgenie").send(config, message(**extra))
+        return self.sent_json()
+
+    def test_a_firing_alert_creates_an_alert_at_the_us_api_with_the_genie_key(self):
+        sent = self._send()
+        method, scheme, address, port, hostname, path = self.transport.call_args.args[:6]
+        self.assertEqual((method, scheme, address, port, hostname, path),
+                         ("POST", "https", PUBLIC, 443, "api.opsgenie.com", "/v2/alerts"))
+        self.assertEqual(self.sent_headers()["Authorization"], "GenieKey og_key!secret")
+        self.assertEqual(sent["alias"], ALERT_ID)
+        self.assertEqual(sent["message"], "[FIRING] [CRITICAL] Alert: web-1")
+        self.assertEqual(sent["description"],
+                         "CPU 97% > 90% <b>&\nHost: web-1\nSite: Leeds\nValue: 97.0\n"
+                         "Rule: High CPU")
+        self.assertEqual(sent["entity"], "web-1")
+        self.assertEqual(sent["details"]["severity"], "critical")
+
+    def test_the_eu_region_posts_to_the_eu_api(self):
+        self._send(config={"region": "eu"})
+        self.assertEqual(self.transport.call_args.args[4], "api.eu.opsgenie.com")
+
+    def test_the_severity_stays_itself_and_sets_opgenies_priority(self):
+        for severity, priority in (("critical", "P1"), ("warning", "P3"), ("info", "P5")):
+            with self.subTest(severity=severity):
+                sent = self._send(severity=severity)
+                self.assertEqual(sent["details"]["severity"], severity)
+                self.assertEqual(sent["priority"], priority)
+
+    def test_the_close_uses_the_alias_the_alert_was_opened_under(self):
+        opened = self._send()
+        self._send(event="resolved")
+        method, _scheme, _address, _port, hostname, path = self.transport.call_args.args[:6]
+        self.assertEqual((method, hostname, path),
+                         ("POST", "api.opsgenie.com",
+                          f"/v2/alerts/{opened['alias']}/close?identifierType=alias"))
+        self.assertEqual(self.sent_headers()["Authorization"], "GenieKey og_key!secret")
+
+    def test_tests_share_one_alert_and_a_task_notice_gets_its_own(self):
+        self.assertEqual(self._send(event="test", payload={})["alias"], "vigil-test")
+        self.assertNotIn("alias", self._send(event="notification", payload={}))
+
+    def test_a_group_opens_one_alert_per_host(self):
+        parts = tuple(message(payload={"alert_id": i}) for i in ("a-1", "b-2"))
+        self._send(payload={"alert_ids": ["a-1", "b-2"]}, parts=parts)
+        self.assertEqual([json.loads(c.args[6])["alias"] for c in self.transport.call_args_list],
+                         ["a-1", "b-2"])
+
+    def test_a_refusal_is_a_channel_error(self):
+        self.transport.return_value = 422
+        with self.assertRaises(channels.ChannelError):
+            self._send()
+
+
+class PagingSecretsApiTests(TestCase):
+    """The PagerDuty routing key and the Opsgenie API key are ``secret``
+    settings: encrypted at rest and never returned by the API."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(_user("admin", Role.ADMIN))
+
+    def _create(self, name, kind, config):
+        return self.client.post("/api/v1/alerts/channels/",
+                                {"name": name, "kind": kind, "config": config},
+                                format="json")
+
+    def test_the_paging_secrets_never_appear_in_api_output(self):
+        # "!" is outside the base64 alphabet (CleanConfigTests), so the
+        # stored ciphertext can never contain these by chance.
+        for kind, field, value in (("pagerduty", "routing_key", "pd!key"),
+                                   ("opsgenie", "api_key", "og!key")):
+            with self.subTest(kind=kind):
+                resp = self._create(f"Page {kind}", kind,
+                                    {field: value, "region": "us"})
+                self.assertEqual(resp.status_code, 201, resp.content)
+                row = resp.json()
+                self.assertNotIn(field, row["config"])
+                self.assertEqual(row["secrets_set"], [field])
+                self.assertNotIn(value.encode(),
+                                 self.client.get("/api/v1/alerts/channels/").content)
+                stored = NotificationChannel.objects.get(pk=row["id"]).config[field]
+                self.assertTrue(stored.startswith(channels.ENCRYPTED_PREFIX))
+
+    def test_the_region_is_us_or_eu(self):
+        self.assertEqual(self._create("Page eu", "opsgenie",
+                                      {"api_key": "k", "region": "eu"}).status_code, 201)
+        resp = self._create("Page wrong", "opsgenie", {"api_key": "k", "region": "de"})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("region", resp.json()["config"])
