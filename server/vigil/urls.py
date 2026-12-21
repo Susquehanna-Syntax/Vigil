@@ -35,6 +35,7 @@ from apps.hosts.models import Host, HostPin
 from apps.hosts.views import checkin, register
 from apps.instance.config import setting
 from apps.playbooks.urls import legacy_urlpatterns as _legacy_playbook_urls
+from apps.remote.rustdesk import agent_rustdesk_state
 from apps.remote.views import agent_wake
 from apps.reprovision.installer_views import enroll as reprovision_enroll
 from apps.logs.views import agent_logs
@@ -254,6 +255,8 @@ urlpatterns = [
     path("api/v1/agent/logs/", agent_logs, name="agent-logs"),
     path("api/v1/agent/file-upload/<uuid:ticket_id>/", agent_file_upload, name="agent-file-upload"),
     path("api/v1/agent/wake", agent_wake, name="agent-wake"),
+    path("api/v1/agent/rustdesk/sessions/<uuid:session_id>/state/",
+         agent_rustdesk_state, name="agent-rustdesk-state"),
     path("api/v1/hosts/", include("apps.hosts.urls")),
     path("api/v1/metrics/", include("apps.metrics.urls")),
     path("api/v1/alerts/", include("apps.alerts.urls")),
@@ -290,6 +293,7 @@ urlpatterns = [
     path("api/v1/reports/", include("apps.reports.urls")),
     path("api/v1/relays/", include("apps.relays.urls")),
     path("api/v1/sessions/", include("apps.remote.urls")),
+    path("api/v1/remote/rustdesk/", include("apps.remote.rustdesk_urls")),
     path("api/v1/agent-profiles/", include("apps.agentprofiles.urls")),
     path("api/v1/enrollment-keys/", include("apps.agentprofiles.enrollment_urls")),
     path("api/v1/reprovision/", include("apps.reprovision.urls")),

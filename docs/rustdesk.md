@@ -11,11 +11,11 @@ ID and relay server (`hbbs` + `hbbr`) as a container next to Vigil, behind a
 compose profile. A default install starts nothing new and tells agents
 nothing about RustDesk.
 
-> **Status.** Today the relay service and its settings are all there is:
-> the session broker, the agent-side client install with its consent prompt,
-> and the technician UI arrive in follow-up work. Turning the switch on
-> before then changes what Vigil *offers*, not yet what a technician can
-> click.
+> **Status.** Today there is the relay service, its settings and the
+> server's session API: a one-time id and password, the end user's consent
+> and an audit row for every step, behind a 2FA code. The agent-side client
+> with its consent prompt and the technician UI arrive in follow-up work, and
+> until then no agent offers RustDesk, so the API refuses every host.
 
 ## Enable it
 
