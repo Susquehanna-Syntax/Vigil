@@ -111,6 +111,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
 **Machines**
 - **Get a file from a host** (issue #98): an admin asks for one file, up to 25 MB, confirms with a 2FA code and downloads
   it. Password files, private keys and the agent's own secrets are refused. Needs agent 2027.1 (`upload_file`).
+- **Browse a host's files live** (issue #98): a read-only `files` session lists folders, shows file details and sends one
+  file back through the same path. It uses the remote shell's permission and opt-in and refuses the same sensitive
+  files. Needs agent 2027.1 (`file_browse`).
 - **A macOS PKG for Jamf, Kandji and other MDMs** (issue #99). It reads the server and enrollment key from a file the
   MDM writes first; see `docs/mass-deployment.md`. Like the MSI, it is unsigned.
 - **A Windows MSI** (issue #99) for Group Policy, Intune and SCCM, with the server address and an enrollment key as

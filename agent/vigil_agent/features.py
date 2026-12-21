@@ -69,6 +69,9 @@ import sys
 # reads ``softwareupdate --list``.
 # file_pull (issue #98): upload_file sends one file the server asked for. A
 # feature of its own, so push can ship without pull.
+# file_browse (98.3): this agent answers live file-browser requests on a
+# ``files`` session — read-only list/stat/send over the session channel.
+# Whether it *will* is the shell's own opt-in, made again per ticket.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
@@ -78,7 +81,8 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "edge_proxy", "edge_dns",
             "file_transfer", "file_pull",
             "container_update",
-            "log_ship", "log_tail", "macos_updates")
+            "log_ship", "log_tail", "macos_updates",
+            "file_browse")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose

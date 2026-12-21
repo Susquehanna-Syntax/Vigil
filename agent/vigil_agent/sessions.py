@@ -46,7 +46,7 @@ if os.name == "posix":
 #: A session never outlives this, however long both peers stay quiet. Matches
 #: the server's own hard limit (apps/remote/ws.py).
 MAX_SECONDS = 8 * 3600
-KINDS = ("shell", "container", "rdp", "docker", "logtail")
+KINDS = ("shell", "container", "rdp", "docker", "logtail", "files")
 _CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 _WAKE_PATH = "/api/v1/agent/wake"
@@ -194,6 +194,10 @@ def allowed(config, kind: str) -> bool:
     if kind == "logtail":
         # Reading a log and shipping it are one permission on this host.
         return bool(config.log_ship)
+    if kind == "files":
+        # A read-only browser rides the shell's opt-in: same channel, and the
+        # agent's own path validators keep it to what a task could read.
+        return bool(config.remote_shell_allowed)
     return bool(config.remote_shell_allowed)
 
 
@@ -451,6 +455,9 @@ class SessionThread(threading.Thread):
         if self.kind == "logtail":
             self._run_logtail()
             return
+        if self.kind == "files":
+            self._run_files()
+            return
         try:
             if os.name != "posix" and self.kind == "container":
                 # No docker on Windows, and no pty to run it in if there were.
@@ -535,6 +542,40 @@ class SessionThread(threading.Thread):
             logger.debug("session %s ended: %s", self.sid, exc)
             self._end(f"error ({type(exc).__name__})")
         finally:
+            self._cleanup()
+            logger.info("remote session %s closed (%s)", self.sid, self.reason or "closed")
+            self._done.set()
+
+    def _run_files(self) -> None:
+        """A live file browser (98.3): no local process, just the page's list,
+        stat and send requests answered by :class:`files_session.FilesSession`
+        — the same read-only ground a task could cover, and no more."""
+        from .files_session import FilesSession
+
+        handler = None
+        try:
+            ws = self.ws_factory(session_url(self.config.server_url, self.sid),
+                                 self.config.agent_token)
+            self._ws = ws
+            handler = FilesSession(self.config, self.ticket, ws)
+            logger.info("remote session %s files opened", self.sid)
+            deadline = time.monotonic() + MAX_SECONDS
+            while not self._stopping.is_set():
+                if time.monotonic() >= deadline:
+                    self._end("time limit")
+                    break
+                raw = ws.recv()
+                if raw is None:
+                    continue
+                if not handler.handle(raw):
+                    self._end("closed")
+                    break
+        except Exception as exc:  # noqa: BLE001 - a closed socket raises websocket's own types
+            logger.debug("session %s ended: %s", self.sid, exc)
+            self._end(f"error ({type(exc).__name__})")
+        finally:
+            if handler is not None:
+                handler.close()
             self._cleanup()
             logger.info("remote session %s closed (%s)", self.sid, self.reason or "closed")
             self._done.set()

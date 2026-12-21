@@ -39,6 +39,8 @@ class RemoteSession(models.Model):
         DOCKER = "docker", "Live Docker"
         # logs.3: a live log tail, opened only by its own socket.
         LOGTAIL = "logtail", "Live log"
+        # 98.3: a live read-only file browser over the shell's channel.
+        FILES = "files", "File browser"
 
     class State(models.TextChoices):
         PENDING = "pending", "Pending"

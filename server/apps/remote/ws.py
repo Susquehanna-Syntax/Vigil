@@ -225,6 +225,8 @@ def _close_for(send):
 
 async def _browser_reader(receive, session, state):
     b2a = bus.B2A_KEY.format(sid=str(session.id))
+    a2b = bus.A2B_KEY.format(sid=str(session.id))
+    files = session.kind == RemoteSession.Kind.FILES
     while True:
         message = await receive()
         kind = message.get("type")
@@ -232,8 +234,40 @@ async def _browser_reader(receive, session, state):
             return "browser closed"
         if kind != "websocket.receive":
             continue
-        frame = _decode_frame(message.get("text"))
+        text = message.get("text") or ""
+        if files and len(text.encode()) > MAX_FRAME_BYTES:
+            # Same ceiling the agent side enforces, answered rather than
+            # dropped: a page that sent this is waiting on the id.
+            frame = _decode_frame(text)
+            rid = frame.get("id") if frame else None
+            if rid is not None and not isinstance(rid, bool):
+                await bus.push(a2b, {"id": rid, "ok": False,
+                                     "error": f"frame is over "
+                                              f"{MAX_FRAME_BYTES // 1024} KiB"})
+            continue
+        frame = _decode_frame(text)
         if frame is None:
+            continue
+        if files:
+            # A browser file-browser frame is a request, not keystrokes: the
+            # server answers only what it can route an answer back to, and a
+            # send first has to earn its ticket here.
+            state.last_input = time.monotonic()
+            if frame.get("t") is not None:
+                continue
+            rid = frame.get("id")
+            if isinstance(rid, bool) or not isinstance(rid, (int, str)):
+                continue
+            if not isinstance(frame.get("op"), str):
+                continue
+            if frame["op"] == "send":
+                try:
+                    frame = await sync_to_async(_issue_files_send,
+                                                thread_sensitive=True)(session, frame)
+                except ValueError as exc:
+                    await bus.push(a2b, {"id": rid, "ok": False, "error": str(exc)})
+                    continue
+            await bus.push(b2a, frame)
             continue
         t = frame.get("t")
         if t == "in":
@@ -258,6 +292,11 @@ async def _browser_writer(send, session, state, recording):
         if item is None:
             continue
         t = item.get("t")
+        if t is None and session.kind == RemoteSession.Kind.FILES:
+            # A file-browser reply or error is the agent's JSON, not this
+            # file's vocabulary: the page correlates it by id.
+            await _send_json(send, item)
+            continue
         if t == "out":
             data = _decode_b64(item.get("d"))
             if data is None:
@@ -325,10 +364,12 @@ async def agent_socket(scope, receive, send, sid):
         await _close_quietly(send, exc.code)
         return
 
-    # A docker session or a log tail carries frames of its own vocabulary — request, reply and
-    # stream events with no "t" at all — which pass through untouched in both
-    # directions. Every other kind keeps the terminal rules exactly as they were.
-    raw = session.kind in (RemoteSession.Kind.DOCKER, RemoteSession.Kind.LOGTAIL)
+    # A docker session, a log tail or a file browser carries frames of its own
+    # vocabulary — request, reply and stream events with no "t" at all — which
+    # pass through untouched in both directions. Every other kind keeps the
+    # terminal rules exactly as they were.
+    raw = session.kind in (RemoteSession.Kind.DOCKER, RemoteSession.Kind.LOGTAIL,
+                           RemoteSession.Kind.FILES)
     await send({"type": "websocket.accept"})
     # Only the server decides a session is open; the agent is told, never asked.
     await bus.push(bus.A2B_KEY.format(sid=sid), {"t": "open"})
@@ -601,6 +642,47 @@ def _open_recording(session):
     session.recording = writer.relative_path
     RemoteSession.objects.filter(pk=session.pk).update(recording=writer.relative_path)
     return writer
+
+
+def _issue_files_send(session, frame: dict) -> dict:
+    """A browser ``send`` (98.3) earns its pull ticket here, the same row the
+    pull endpoint would have made — same model, same expiry — and the agent is
+    handed the id so it can run the phase 2 path without a second round trip.
+
+    The path is the browser's, so the checks a task would have passed come
+    first: absolute, no ``..``, and a host that reports ``file_pull``. The
+    agent re-checks them all through its own validators; this is the gate that
+    keeps the ticket, and the audit row, on the side that issues them.
+    """
+    from apps.filetransfer.models import FileTicket
+    from apps.filetransfer.views import CHUNK_BYTES, _pull_cap
+
+    path = frame.get("path")
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError("send needs an absolute path")
+    if len(path) > 4096 or ".." in re.split(r"[/\\]+", path):
+        raise ValueError("a path may not contain '..'")
+    if "file_pull" not in set(session.host.agent_features or []):
+        raise ValueError("this host does not report the file_pull feature")
+    ticket = FileTicket.objects.create(
+        staged=None, host=session.host, direction=FileTicket.Direction.PULL,
+        dest=path, expires_at=now() + timedelta(minutes=FileTicket.TTL_MINUTES))
+    _audit_files_send(session, path)
+    frame = dict(frame)
+    frame["ticket_id"] = str(ticket.id)
+    frame["size_limit"] = _pull_cap()
+    frame["chunk_bytes"] = min(CHUNK_BYTES,
+                               settings.DATA_UPLOAD_MAX_MEMORY_SIZE or CHUNK_BYTES)
+    return frame
+
+
+def _audit_files_send(session, path: str) -> None:
+    try:
+        from apps_business.audits.models import record
+    except ImportError:
+        return
+    record("remote.files_send", user=session.user, target=session.host.hostname,
+           session=str(session.id), path=path[:4096])
 
 
 def _audit_end(session, reason: str) -> None:

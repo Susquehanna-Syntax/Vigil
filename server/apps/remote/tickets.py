@@ -32,7 +32,7 @@ TICKET_TTL_SECONDS = 60
 TICKET_VERSION = 1
 #: The kinds an agent may be handed. ``docker`` (dx.2) opens no local process:
 #: it is a channel for requests, gated per request rather than per session.
-KINDS = frozenset({"shell", "container", "rdp", "docker", "logtail"})
+KINDS = frozenset({"shell", "container", "rdp", "docker", "logtail", "files"})
 
 #: What an ``auth`` block covers, and how far from now it may be to still count
 #: as fresh. The agent refuses anything beyond this window; the server never
