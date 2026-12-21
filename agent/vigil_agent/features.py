@@ -72,6 +72,9 @@ import sys
 # file_browse (98.3): this agent answers live file-browser requests on a
 # ``files`` session — read-only list/stat/send over the session channel.
 # Whether it *will* is the shell's own opt-in, made again per ticket.
+# event_watch (issue #100): this agent takes log watch rules in the check-in
+# response and reports ``eventlog/count`` points; on Windows it counts the
+# pushed Event Log rules with Get-WinEvent.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
@@ -82,7 +85,7 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "file_transfer", "file_pull",
             "container_update",
             "log_ship", "log_tail", "macos_updates",
-            "file_browse")
+            "file_browse", "event_watch")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose

@@ -59,6 +59,17 @@
         <div class="alert-list" id="alerts-list-resolved"></div>
       </div>
 
+      {# Log watch rules (issue #100): counts of Windows Event Log entries, #}
+      {# pushed by the server to hosts that report the event_watch feature. #}
+      {# Hidden until the admin-only list loads, so viewers never see it. #}
+      {# Logic: static/js/vigil-alerts.js | API: /api/v1/alerts/log-watch/ #}
+      <div class="section-label set-label-far" id="logwatch-label" hidden>{% translate "Log watch rules" %}</div>
+      <div class="totp-card" id="logwatch-card" hidden>
+        <p class="totp-sub">{% translate "The server pushes these to agents that report the event_watch feature, which count matching events and send them as eventlog counts. Alert on one with an alert rule on eventlog / count labelled rule = its name. A rule stays put (it is not auto-resolved) if its host loses the feature." %}</p>
+        <div id="logwatch-list"></div>
+        <button class="btn btn-accent btn-sm" data-act="addLogWatchRule">{% translate "Add a log watch rule" %}</button>
+      </div>
+
       {# Alert rules (issue #96). Logic: static/js/vigil-alerts.js | API: GET/POST /api/v1/alerts/rules/, GET/PATCH .../<id>/ #}
       <div class="section-label set-label-far">{% translate "Alert rules" %}</div>
       <div class="totp-card">

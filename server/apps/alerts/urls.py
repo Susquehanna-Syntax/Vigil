@@ -1,7 +1,7 @@
 from django.urls import path
 
-from . import (channel_views, escalation_views, maintenance_views, slack_actions,
-               views)
+from . import (channel_views, escalation_views, logwatch_views, maintenance_views,
+               slack_actions, views)
 
 urlpatterns = [
     path("", views.alert_list, name="alert-list"),
@@ -33,4 +33,8 @@ urlpatterns = [
     path("escalations/", escalation_views.policy_index, name="alert-escalation-index"),
     path("escalations/<uuid:policy_id>/", escalation_views.policy_detail,
          name="alert-escalation-detail"),
+    # Log watch rules pushed to event_watch agents (issue #100).
+    path("log-watch/", logwatch_views.logwatch_rule_index, name="logwatch-rule-index"),
+    path("log-watch/watchers/", logwatch_views.logwatch_rule_watchers, name="logwatch-rule-watchers"),
+    path("log-watch/<uuid:rule_id>/", logwatch_views.logwatch_rule_detail, name="logwatch-rule-detail"),
 ]

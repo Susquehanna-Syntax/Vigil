@@ -177,8 +177,14 @@ def _check_rule(rule, host, current_time, effective=None):
         time__gte=since,
     ).order_by("-time")
 
+    # Issue #100: a rule with labels reads only the series that carry every
+    # one of them (eventlog/count is one series per log watch rule). Compared
+    # here, never turned into ORM lookups, so a key is only ever a key.
+    wanted = dict(rule.labels or {})
     groups: dict[str, list] = {}
     for labels, value in points.values_list("labels", "value"):
+        if wanted and any((labels or {}).get(k) != v for k, v in wanted.items()):
+            continue
         # The group key is the whole label set — what the agent sent per mount
         # or core. `mount` alone would split one mount's points when device and
         # fstype vary between check-ins.

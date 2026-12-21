@@ -99,6 +99,10 @@ class AlertRule(models.Model):
     operator = models.CharField(max_length=10)  # gt, lt, gte, lte, eq
     threshold = models.FloatField()
     severity = models.CharField(max_length=10, choices=Severity.choices)
+    #: Restrict the evaluated series to those carrying every one of these
+    #: label key/values (issue #100: one `eventlog/count` series per rule,
+    #: labelled `{"rule": name}`). Empty means no filter.
+    labels = models.JSONField(default=dict, blank=True)
     duration_seconds = models.IntegerField(default=0)  # sustained for N seconds
     enabled = models.BooleanField(default=True)
     is_default = models.BooleanField(default=True)  # shipped with Vigil vs user-created
@@ -304,6 +308,43 @@ class MaintenanceWindow(models.Model):
     hosts = models.ManyToManyField(Host, blank=True, related_name="maintenance_windows")
     tags = models.JSONField(default=list, blank=True)
     enabled = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+
+
+class LogWatchRule(models.Model):
+    """A server-pushed log counting rule (issue #100), delivered in the
+    check-in response to hosts that advertise the ``event_watch`` feature.
+    The agent counts matching events and reports each rule as an
+    ``eventlog/count`` metric point labelled ``{"rule": name}``, which an
+    AlertRule with a matching ``labels`` filter alerts on.
+
+    The agent re-validates what it is handed (see
+    agent/vigil_agent/collector/eventlog.py); the serializer here normalizes
+    params into exactly the shape that validator accepts."""
+
+    class Kind(models.TextChoices):
+        EVENTLOG = "eventlog", "Windows Event Log"
+        # Phase 2 (issue #100): journald and syslog counts on Linux/FreeBSD.
+        LOGWATCH = "logwatch", "Journal / syslog"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    #: Matches the agent's `_NAME_RE`: letters, digits, dot, underscore, dash.
+    name = models.CharField(max_length=60)
+    kind = models.CharField(max_length=20, choices=Kind.choices,
+                            default=Kind.EVENTLOG)
+    #: Whole host-tag values the rule targets; empty = every host in reach.
+    target_tags = models.JSONField(default=list, blank=True)
+    #: Null = global (every site's hosts). Same column style as
+    #: MaintenanceWindow: not a SiteScopedManager model, read through
+    #: scoping.filter_by_site_field and written through site_for_write.
+    site_id = models.UUIDField(null=True, blank=True, db_index=True)
+    enabled = models.BooleanField(default=True)
+    #: eventlog: {log, levels, event_ids, provider, window_minutes} as
+    #: normalized by LogWatchRuleSerializer. Other kinds: theirs.
+    params = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):

@@ -38,7 +38,8 @@ from rest_framework.response import Response
 
 from apps.accounts.models import Role
 from apps.agentprofiles.models import AgentProfile, EnrollmentKey
-from apps.alerts.models import Alert, AlertRule, DeviceAlert, MaintenanceWindow, NotificationChannel
+from apps.alerts.models import (Alert, AlertRule, DeviceAlert, LogWatchRule,
+                                MaintenanceWindow, NotificationChannel)
 from apps.automations.models import Automation
 from apps.compliance.models import ComplianceException
 from apps.dashboards.models import Dashboard
@@ -329,6 +330,7 @@ ROUTE_FILLERS = {
     # Ship rules are not in the fixture; a definite-absent id keeps the walk
     # honest (404 vs 404 for a site-scoped detail that never existed here).
     "api/v1/logs/rules/<uuid:rule_id>/": {"rule_id": uuid.UUID(int=0)},
+    "api/v1/alerts/log-watch/<uuid:rule_id>/": {"rule_id": lambda o: o["logwatch"].id},
     "api/v1/logs/<uuid:entry_id>/context/": {"entry_id": uuid.UUID(int=0)},
     "api/v1/logs/reviews/<uuid:review_id>/": {"review_id": uuid.UUID(int=0)},
     "api/v1/logs/reviews/<uuid:review_id>/run/": {"review_id": uuid.UUID(int=0)},
@@ -694,6 +696,10 @@ class SiteIsolationTests(TestCase):
                 state=DiscoveryScan.State.DONE)
             DiscoveredHost.objects.create(scan=o["scan"], ip="192.0.2.5", alive_by="ping")
             o["page"] = StatusPage.objects.create(title=f"{tag}-page", site_id=site.pk)
+            o["logwatch"] = LogWatchRule.objects.create(
+                name=f"{tag}-logwatch", kind="eventlog", site_id=site.pk,
+                params={"log": "System", "levels": [1, 2], "event_ids": None,
+                        "provider": None, "window_minutes": 60})
             o["window"] = MaintenanceWindow.objects.create(
                 name=f"{tag}-window", site_id=site.pk, kind="once",
                 starts_at=timezone.now(), ends_at=timezone.now() + timedelta(hours=1))

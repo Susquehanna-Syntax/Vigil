@@ -1,4 +1,5 @@
 import math
+import re
 from datetime import timedelta
 from uuid import UUID
 
@@ -364,7 +365,13 @@ def _rule_row(rule) -> dict:
         "target_tags": list(rule.target_tags or []),
         "target_site_id": str(rule.target_site_id) if rule.target_site_id else None,
         "target_hosts": [str(h) for h in rule.target_hosts.values_list("pk", flat=True)],
+        "labels": dict(rule.labels or {}),
     }
+
+
+#: A series label a rule may filter on (issue #100): {"rule": "backup-fail"}.
+_LABEL_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_MAX_LABELS = 5
 
 
 def _clean_rule_fields(data, user, partial):
@@ -429,6 +436,19 @@ def _clean_rule_fields(data, user, partial):
 
     if "enabled" in data:
         values["enabled"] = bool(data["enabled"])
+
+    if "labels" in data:
+        raw = data["labels"]
+        if raw is None:
+            raw = {}
+        if not (isinstance(raw, dict) and len(raw) <= _MAX_LABELS
+                and all(isinstance(k, str) and _LABEL_KEY.fullmatch(k) and "__" not in k
+                        and isinstance(v, str) and len(v) <= 120
+                        for k, v in raw.items())):
+            return values, hosts, _rule_err(
+                f"labels must map at most {_MAX_LABELS} lowercase names to text of "
+                "at most 120 characters, e.g. {\"rule\": \"backup-fail\"}.")
+        values["labels"] = dict(raw)
 
     if "target_tags" in data:
         raw = data["target_tags"]

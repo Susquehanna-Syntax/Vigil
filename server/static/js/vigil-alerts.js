@@ -786,3 +786,240 @@ delegateClick('[data-unack]', (el) => unacknowledgeAlert(el.dataset.unack));
 function bulkAlertAcknowledgePermanently() {
   bulkAlertAction('acknowledge', null);
 }
+
+/* ── Log watch rules (issue #100) ────────────────────────────────────── */
+/* The card in _alerts.html. Rules travel to event_watch agents in the
+   check-in response, so the editor is a thin admin form over
+   /api/v1/alerts/log-watch/. The eventlog kind is only offered while some
+   watching host exists — GET .../log-watch/watchers/. Rows reuse the relay
+   row styles, like maintenance windows do. */
+let _logwatchRulesById = {};
+
+/* "System · levels 1,2 · events 7009,7036 · last 60 min" — the params of an
+   eventlog rule in one line. Plain text: the caller escapes it. */
+function _logwatchSummary(rule) {
+  const p = rule.params || {};
+  const parts = [p.log || '—'];
+  if (p.levels && p.levels.length) parts.push(t('levels {levels}', { levels: p.levels.join(',') }));
+  if (p.event_ids && p.event_ids.length) parts.push(t('events {ids}', { ids: p.event_ids.join(',') }));
+  if (p.provider) parts.push(t('provider {provider}', { provider: p.provider }));
+  parts.push(t('last {n} min', { n: p.window_minutes || 60 }));
+  return parts.join(' · ');
+}
+
+/* The kind select's options. `logwatch` (phase 2) is only ever shown as the
+   kind a stored row already has; eventlog appears once some host reports
+   event_watch, so the form cannot offer a rule that would never run. */
+function _logwatchKindOptions(watcherCount, currentKind) {
+  const kinds = [];
+  if (watcherCount > 0 || currentKind === 'eventlog') kinds.push('eventlog');
+  if (currentKind && !kinds.includes(currentKind)) kinds.push(currentKind);
+  return kinds.map((k) => `<option value="${escAttr(k)}">${escHtml(k)}</option>`).join('');
+}
+
+function _logwatchRowHtml(rule) {
+  const id = escAttr(rule.id);
+  const name = String(rule.name);
+  return '<div class="relay-row">'
+    + '<div class="relay-main">'
+      + `<div class="relay-name">${escHtml(name)}`
+      + `<span class="relay-badge">${escHtml(rule.kind)}</span></div>`
+      + `<div class="relay-meta">${escHtml(_logwatchSummary(rule))}</div>`
+      + `<div class="relay-meta">${(rule.target_tags || []).length
+        ? escHtml(t('tags: {tags}', { tags: rule.target_tags.join(', ') }))
+        : escHtml(t('Every host in its site'))}</div>`
+    + '</div>'
+    + `<div class="relay-status-cell">`
+      + `<span class="relay-status ${rule.enabled ? 'ok' : 'off'}">`
+      + `${escHtml(rule.enabled ? t('On') : t('Off'))}</span>`
+      + '<div class="relay-actions">'
+        + `<button class="btn btn-sm btn-outline" data-act="editLogWatchRule" data-a1="${id}">${escHtml(t('Edit'))}</button>`
+        + `<button class="btn btn-sm btn-outline" data-act="toggleLogWatchRule" data-a1="${id}">${rule.enabled ? escHtml(t('Turn off')) : escHtml(t('Turn on'))}</button>`
+        + `<button class="btn btn-sm btn-rose" data-act="deleteLogWatchRule" data-a1="${id}">${escHtml(t('Delete'))}</button>`
+      + '</div>'
+    + '</div>'
+  + '</div>';
+}
+
+async function loadLogWatchRules() {
+  const card = document.getElementById('logwatch-card');
+  const list = document.getElementById('logwatch-list');
+  if (!card || !list) return;
+  let rows;
+  try {
+    rows = await apiJson('/api/v1/alerts/log-watch/');
+  } catch (e) {
+    // state-ok: admin-only card. A viewer's 403 keeps it hidden, which is
+    // the page's normal face for them, not a failure to report.
+    card.hidden = true;
+    return;
+  }
+  _logwatchRulesById = {};
+  rows.forEach((r) => { _logwatchRulesById[r.id] = r; });
+  document.getElementById('logwatch-label').hidden = false;
+  card.hidden = false;
+  list.innerHTML = rows.length ? rows.map(_logwatchRowHtml).join('')
+    : `<p class="muted">${escHtml(t('No log watch rules yet.'))}</p>`;
+}
+
+function _logwatchNumberList(text) {
+  // "7009, 7036" -> [7009, 7036]; [] for empty text; null on junk, which the
+  // caller refuses before hitting the server.
+  const parts = String(text || '').split(',').map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return [];
+  const nums = [];
+  for (const p of parts) {
+    if (!/^\d+$/.test(p)) return null;
+    nums.push(Number(p));
+  }
+  return nums;
+}
+
+async function openLogWatchForm(rule) {
+  const editing = Boolean(rule && rule.id);
+  let watchers = 0;
+  try {
+    watchers = (await apiJson('/api/v1/alerts/log-watch/watchers/')).count;
+  } catch (e) { /* state-ok: a missing watcher count only shortens the kind
+                   select; the save re-checks watchers on the server. */ }
+  const p = (rule && rule.params) || {};
+  const m = mountModal('logwatch-form', { wide: true });
+  const levelsOn = new Set(p.levels && p.levels.length ? p.levels : [1, 2]);
+  const levelBoxes = [1, 2, 3, 4, 5].map((lv) => '<label class="setting-check">'
+    + `<input type="checkbox" data-level="${lv}"${levelsOn.has(lv) ? ' checked' : ''}> ${lv}</label>`).join('');
+  m.setBody(`
+    <div class="modal-title"><span id="lwf-title"></span>
+      <button class="modal-close" id="lwf-x" aria-label="${escAttr(t('Close'))}">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="form-group"><label class="form-label" for="lwf-name">${escHtml(t('Name'))}</label>
+      <input type="text" class="form-control" id="lwf-name" maxlength="60" autocomplete="off"
+             placeholder="${escAttr(t('disk-errors'))}"></div>
+    <div class="form-group"><label class="form-label" for="lwf-kind">${escHtml(t('Kind'))}</label>
+      <select class="form-control" id="lwf-kind">${_logwatchKindOptions(watchers, editing ? rule.kind : null)}</select>
+      <div class="totp-sub">${escHtml(t('Event log counting needs at least one host reporting the event_watch feature.'))}</div></div>
+    <div class="form-group"><label class="form-label" for="lwf-log">${escHtml(t('Event log'))}</label>
+      <input type="text" class="form-control" id="lwf-log" maxlength="120" autocomplete="off"
+             placeholder="${escAttr(t('System'))}">
+      <div class="totp-sub">${escHtml(t('System, Application, Security, or any channel name.'))}</div></div>
+    <div class="form-group"><span class="form-label">${escHtml(t('Levels (1 critical … 5 verbose)'))}</span>
+      <div class="maint-days">${levelBoxes}</div></div>
+    <div class="form-group"><label class="form-label" for="lwf-ids">${escHtml(t('Event ids'))}</label>
+      <input type="text" class="form-control" id="lwf-ids" autocomplete="off"
+             placeholder="${escAttr(t('7009, 7036'))}">
+      <div class="totp-sub">${escHtml(t('Leave empty to count every event of the chosen levels.'))}</div></div>
+    <div class="form-group"><label class="form-label" for="lwf-provider">${escHtml(t('Provider'))}</label>
+      <input type="text" class="form-control" id="lwf-provider" maxlength="120" autocomplete="off"></div>
+    <div class="form-group"><label class="form-label" for="lwf-window">${escHtml(t('Window in minutes'))}</label>
+      <input type="number" class="form-control" id="lwf-window" min="1" max="1440" step="1"
+             value="${editing && p.window_minutes ? escAttr(p.window_minutes) : 60}"></div>
+    <div class="form-group"><label class="form-label" for="lwf-tags">${escHtml(t('Tags'))}</label>
+      <input type="text" class="form-control" id="lwf-tags" autocomplete="off"
+             placeholder="${escAttr(t('web, edge'))}" value="${editing ? escAttr((rule.target_tags || []).join(', ')) : ''}">
+      <div class="totp-sub">${escHtml(t('Leave empty to reach every host in the site that reports the feature.'))}</div></div>
+    <div class="form-group" id="lwf-site-field" hidden><label class="form-label" for="lwf-site">${escHtml(t('Site'))}</label>
+      <select class="form-control" id="lwf-site"></select></div>
+    <div class="confirm-actions">
+      <button class="btn btn-outline btn-sm" id="lwf-cancel">${escHtml(t('Cancel'))}</button>
+      <button class="btn btn-mint btn-sm" id="lwf-save">${escHtml(t('Save'))}</button>
+    </div>`);
+  const $ = (sel) => m.modal.querySelector(sel);
+  $('#lwf-title').textContent = editing ? t('Edit {name}', { name: rule.name }) : t('Add a log watch rule');
+  if (editing) {
+    $('#lwf-name').value = rule.name;
+    $('#lwf-kind').value = rule.kind;
+    $('#lwf-log').value = p.log || '';
+    $('#lwf-ids').value = (p.event_ids || []).join(', ');
+    $('#lwf-provider').value = p.provider || '';
+  }
+  sitePickFill($('#lwf-site'), $('#lwf-site-field'), editing ? rule.site_id : null, { editing });
+  const close = () => m.close();
+  $('#lwf-x').onclick = close;
+  $('#lwf-cancel').onclick = close;
+  $('#lwf-save').onclick = async () => {
+    const name = $('#lwf-name').value.trim();
+    if (!name) { showToast(t('Give the rule a name'), 'error'); return; }
+    const eventIds = _logwatchNumberList($('#lwf-ids').value);
+    if (eventIds === null) { showToast(t('Event ids must be whole numbers, separated by commas'), 'error'); return; }
+    const levels = [];
+    /** @type {NodeListOf<HTMLInputElement>} */ (m.modal.querySelectorAll('input[data-level]'))
+      .forEach((cb) => { if (cb.checked) levels.push(Number(cb.dataset.level)); });
+    if (!levels.length) { showToast(t('Pick at least one level'), 'error'); return; }
+    const windowMinutes = Number($('#lwf-window').value);
+    if (!Number.isInteger(windowMinutes) || windowMinutes < 1 || windowMinutes > 1440) {
+      showToast(t('The window must be 1 to 1440 minutes'), 'error'); return;
+    }
+    const body = {
+      name,
+      kind: $('#lwf-kind').value,
+      target_tags: $('#lwf-tags').value.split(',').map((tag) => tag.trim()).filter(Boolean),
+      params: {
+        log: $('#lwf-log').value.trim() || 'System', // i18n-ignore — a Windows channel name, not UI text
+        levels,
+        event_ids: eventIds.length ? eventIds : null,
+        provider: $('#lwf-provider').value.trim() || null,
+        window_minutes: windowMinutes,
+      },
+    };
+    const site = sitePickValue($('#lwf-site'), $('#lwf-site-field'));
+    if (site !== undefined) body.site_id = site;
+    try {
+      await apiJson(editing ? `/api/v1/alerts/log-watch/${rule.id}/` : '/api/v1/alerts/log-watch/', {
+        method: editing ? 'PATCH' : 'POST', body: JSON.stringify(body),
+      });
+      close();
+      showToast(t('Log watch rule saved'), 'success');
+      loadLogWatchRules();
+    } catch (e) {
+      showToast(e.body && e.body.error ? e.body.error : e.message, 'error');
+    }
+  };
+  requestAnimationFrame(() => { m.open(); $('#lwf-name').focus(); });
+}
+
+function addLogWatchRule() { openLogWatchForm(null); }
+
+function editLogWatchRule(id) {
+  const rule = _logwatchRulesById[id];
+  if (rule) openLogWatchForm(rule);
+}
+
+async function toggleLogWatchRule(id) {
+  const rule = _logwatchRulesById[id];
+  if (!rule) return;
+  try {
+    await apiJson(`/api/v1/alerts/log-watch/${id}/`, {
+      method: 'PATCH', body: JSON.stringify({ enabled: !rule.enabled }),
+    });
+  } catch (e) {
+    showToast(e.body && e.body.error ? e.body.error : e.message, 'error');
+  }
+  loadLogWatchRules();
+}
+
+async function deleteLogWatchRule(id) {
+  const rule = _logwatchRulesById[id];
+  if (!rule) return;
+  const ok = await confirmModal(t('Delete {name}? Hosts stop counting those events.', { name: rule.name }),
+    { title: t('Delete log watch rule'), confirmText: t('Delete'), danger: true });
+  if (!ok) return;
+  try {
+    await apiJson(`/api/v1/alerts/log-watch/${id}/`, { method: 'DELETE' });
+    showToast(t('{name} deleted', { name: rule.name }), 'success');
+  } catch (e) {
+    showToast(e.body && e.body.error ? e.body.error : e.message, 'error');
+  }
+  loadLogWatchRules();
+}
+
+/* The alerts-page reload hook above only refreshes alert lists; wrap it once
+   more so landing on Alerts also re-reads the rules card. */
+if (typeof navigateTo === 'function') {
+  const _origNavigateLogWatch = navigateTo;
+  window.navigateTo = function (pageName) {
+    _origNavigateLogWatch(pageName);
+    if (pageName === 'alerts') loadLogWatchRules();
+  };
+}
+document.addEventListener('DOMContentLoaded', loadLogWatchRules);

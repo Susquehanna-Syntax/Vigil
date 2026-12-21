@@ -849,6 +849,12 @@ def checkin(request):
         # The agent ignores a longer list whole, so the first 200 beat none.
         service_watch = sorted({r.name for r in requirements_for_host(host)})[:200]
 
+    # Issue #100: log watch rules travel to the agents that asked for them
+    # by advertising `event_watch`; every other host must not see the key.
+    from apps.alerts.logwatch import has_event_watch, rules_for_host
+
+    log_watch_rules = rules_for_host(host) if has_event_watch(host) else None
+
     return Response(
         {
             "status": "ok",
@@ -875,6 +881,9 @@ def checkin(request):
             "software_digest": snapshot.digest if snapshot else "",
             "agent_support": _agent_support(host.agent_version),
             **({"service_watch": service_watch} if service_watch is not None else {}),
+            # Windows Event Log rules (issue #100): absent, not empty, for
+            # every host that does not advertise `event_watch`.
+            **({"log_watch_rules": log_watch_rules} if log_watch_rules is not None else {}),
             # apps.logs (logs.1): the ship rules + last cursors, only for
             # agents that advertised "log_ship".
             **_ship_response_keys(host),
