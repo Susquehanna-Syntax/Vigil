@@ -19,12 +19,23 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet("Install", "Rollback", "Uninstall")][string]$Phase,
-    [string]$Server = "",
-    [string]$EnrollKey = "",
-    [string]$Site = ""
+    # Only Product.wxs's first install passes it. A repair, which any user can
+    # start, must not take anything from the environment.
+    [switch]$FromProperties
 )
 
 $ErrorActionPreference = "Stop"
+
+# From the environment, not the command line: Windows PowerShell writes its own
+# command line to an event log that every user can read.
+$Server = $ServerKey = $EnrollKey = $Site = ""
+if ($FromProperties) {
+    $Server    = "$env:VIGIL_SERVER"
+    $ServerKey = "$env:VIGIL_SERVER_KEY"
+    $EnrollKey = "$env:VIGIL_ENROLL_KEY"
+    $Site      = "$env:VIGIL_SITE"
+}
+Remove-Item Env:VIGIL_ENROLL_KEY -ErrorAction SilentlyContinue
 
 $InstallDir  = Join-Path $env:ProgramFiles "Vigil"
 $ConfigDir   = Join-Path $env:ProgramData "Vigil"
@@ -68,33 +79,40 @@ $Trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-18310380
 # Write-type rights (the same set vigil_agent/scripttrust.py checks).
 $WriteMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000
 
-function Test-Untrusted([string]$Path) {
+function Test-Untrusted([string]$Path, [string[]]$Allow = $Trusted) {
     $sid = [System.Security.Principal.SecurityIdentifier]
     $acl = Get-Acl -LiteralPath $Path
-    if ($Trusted -notcontains $acl.GetOwner($sid).Value) { return $true }
+    if ($Allow -notcontains $acl.GetOwner($sid).Value) { return $true }
     foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
         if ($rule.AccessControlType -ne 'Allow') { continue }
         if ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
-        if (($Trusted -notcontains $rule.IdentityReference.Value) -and ([int64]$rule.FileSystemRights -band $WriteMask)) { return $true }
+        if (($Allow -notcontains $rule.IdentityReference.Value) -and ([int64]$rule.FileSystemRights -band $WriteMask)) { return $true }
     }
     return $false
 }
 
+# agent.yml and data\ say which server the agent obeys. A file there is kept when
+# it comes from an administrator or the agent's own service account. Anyone
+# else's is set aside, and the install starts from a fresh config.
+$KeepFrom = @($Trusted)
+if ("$(& sc.exe showsid $ServiceName)" -match 'S-1-5-80-[0-9-]+') { $KeepFrom += $Matches[0] }
+try { $KeepFrom += @(Get-LocalGroupMember -SID "S-1-5-32-544" | ForEach-Object { $_.SID.Value }) } catch { }
+
 # A script under scripts\ that a non-administrator can change is the user's,
 # not the agent's: quarantine it rather than adopt it (agent_install.ps1).
 function Move-ToQuarantine([string]$Path) {
-    $rel = $Path.Substring($ScriptsDir.Length).TrimStart('\')
+    $rel = $Path.Substring($ConfigDir.Length).TrimStart('\')
     $dest = Join-Path $script:Quarantine $rel
     try {
         New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
         Move-Item -LiteralPath $Path -Destination $dest -ErrorAction Stop
-        Say "Quarantined a script a non-administrator could change: $Path"
+        Say "Quarantined a file a non-administrator could change: $Path"
     } catch {
         try {
             Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
-            Say "Deleted a script a non-administrator could change (it could not be moved): $Path"
+            Say "Deleted a file a non-administrator could change (it could not be moved): $Path"
         } catch {
-            throw "A script under $ScriptsDir is not an administrator's and can be neither moved nor deleted: $Path"
+            throw "A file under $ConfigDir is not an administrator's and can be neither moved nor deleted: $Path"
         }
     }
 }
@@ -114,7 +132,10 @@ function Lock-Tree([string]$Root) {
                 continue
             }
             $inScripts = $child.FullName.StartsWith($ScriptsDir + '\', [System.StringComparison]::OrdinalIgnoreCase)
-            if (-not $child.PSIsContainer -and $inScripts -and (Test-Untrusted $child.FullName)) {
+            $decides = ($child.FullName -eq $ConfigPath) -or
+                $child.FullName.StartsWith($DataDir + '\', [System.StringComparison]::OrdinalIgnoreCase)
+            if (-not $child.PSIsContainer -and (($inScripts -and (Test-Untrusted $child.FullName)) -or
+                    ($decides -and (Test-Untrusted $child.FullName $KeepFrom)))) {
                 Move-ToQuarantine $child.FullName
                 continue
             }
@@ -181,7 +202,8 @@ if (Test-Link $ConfigDir) {
 New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 Invoke-AclStep $ConfigDir /setowner $Admins /L
 Invoke-AclStep $ConfigDir /inheritance:r /grant "*S-1-5-18:(OI)(CI)(F)" /grant "$($Admins):(OI)(CI)(F)" /grant "*S-1-5-32-545:(RX)" /L
-$script:Quarantine = Join-Path $ConfigDir ("quarantine-" + (Get-Date -Format "yyyyMMddHHmmss"))
+# A name nobody could have planted a link under, made new now that the folder is locked.
+$script:Quarantine = Join-Path $ConfigDir ("quarantine-" + (Get-Date -Format "yyyyMMddHHmmss") + "-" + [guid]::NewGuid().ToString("N"))
 $script:Locked = $true
 Lock-Tree $ConfigDir
 New-Item -ItemType Directory -Force -Path $DataDir    | Out-Null
@@ -194,6 +216,9 @@ if (-not $HasConfig -and $Server -notmatch '^https?://[A-Za-z0-9._~:/?#\[\]@!$&(
 }
 if ($EnrollKey -and $EnrollKey -notmatch '^[A-Za-z0-9_-]{16,128}$') {
     throw "VIGIL_ENROLL_KEY must be 16-128 letters, digits, '-' or '_'."
+}
+if ($ServerKey -and $ServerKey -notmatch '^[A-Za-z0-9+/]{43}=$') {
+    throw "VIGIL_SERVER_KEY is not a Vigil server key. Copy it from Settings, Distribution."
 }
 if ($Site -and $Site -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}$') {
     throw "VIGIL_SITE must be 1-60 letters, digits, spaces, '.', '_' or '-'."
@@ -258,6 +283,19 @@ if (-not (Test-Path $ConfigPath)) {
     }
     Write-ConfigText $cfgText
     Say "Existing config kept; enroll key refreshed from VIGIL_ENROLL_KEY."
+}
+# As agent_install.ps1: with the key the agent accepts only this server.
+if ($ServerKey) {
+    $cfgText = [System.IO.File]::ReadAllText($ConfigPath)
+    if ($cfgText -match '(?m)^server_public_key:') {
+        $cfgText = $cfgText -replace '(?m)^server_public_key:[^\r\n]*', "server_public_key: `"$ServerKey`""
+    } else {
+        if (-not $cfgText.EndsWith("`n")) { $cfgText += "`r`n" }
+        $cfgText += "server_public_key: `"$ServerKey`"`r`n"
+    }
+    Write-ConfigText $cfgText
+} elseif (-not $HasConfig) {
+    Say "WARNING: no VIGIL_SERVER_KEY: the agent will trust the first server that answers at $Server."
 }
 if (Test-Path $ConfigPath) {
     Invoke-AclStep $ConfigPath /inheritance:r /grant "*S-1-5-18:(F)" /grant "*S-1-5-32-544:(F)" /L
