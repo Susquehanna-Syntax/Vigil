@@ -107,7 +107,11 @@ actions:
         $stage = Join-Path ([System.IO.Path]::GetTempPath()) ('vigil-diagnostics-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $stage | Out-Null
         try {
-          $zipPath = Join-Path $dest ('vigil-diagnostics-' + $env:COMPUTERNAME + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.zip')
+          $name = 'vigil-diagnostics-' + $env:COMPUTERNAME + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.zip'
+          # Built in the private stage folder and moved, never written
+          # through a name someone else put in the destination first.
+          $zipPath = Join-Path $stage $name
+          $target = Join-Path $dest $name
           $os = Get-CimInstance Win32_OperatingSystem
           "Caption: $($os.Caption)", "Version: $($os.Version) Build $($os.BuildNumber)" |
             Out-File (Join-Path $stage 'os-version.txt')
@@ -121,13 +125,21 @@ actions:
           }
           Get-WinEvent -LogName System -MaxEvents 200 |
             Format-Table -AutoSize | Out-String -Width 300 | Out-File (Join-Path $stage 'event-log-tail.txt')
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force
+          Compress-Archive -Path (Join-Path $stage '*.txt') -DestinationPath $zipPath
           $size = (Get-Item -LiteralPath $zipPath).Length
           if ($size -ge 26214400) {
             Remove-Item -LiteralPath $zipPath -Force
             throw "Diagnostics bundle was $size bytes, at or over the 25 MiB cap; it was deleted."
           }
-          "Diagnostics bundle written to $zipPath ($size bytes)."
+          if (Test-Path -LiteralPath $target) { throw "$target already exists; nothing was overwritten." }
+          # Logs and network details: SYSTEM and Administrators only, before
+          # and after the move (a move to another drive takes on its ACL).
+          $lock = { param($path) icacls $path /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $path." } }
+          & $lock $zipPath
+          Move-Item -LiteralPath $zipPath -Destination $target
+          & $lock $target
+          "Diagnostics bundle written to $target ($size bytes)."
         } finally {
           Remove-Item -Path $stage -Recurse -Force -ErrorAction Continue -ErrorVariable +stageFailed
         }

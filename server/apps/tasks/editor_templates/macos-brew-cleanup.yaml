@@ -2,7 +2,8 @@
 #
 # What this does: runs brew cleanup --prune=30 - old formula versions,
 # downloads and cache older than 30 days go - on macOS hosts only. If
-# brew is not on PATH the script says so and exits 0 untouched.
+# brew is not installed the script says so and exits 0 untouched. Brew
+# runs as the account that owns the Homebrew install, never as root.
 #
 # When to use it: a development Mac's disk keeps shrinking and Homebrew
 # is holding on to every version it ever downloaded.
@@ -25,8 +26,9 @@ description: |
   Free the disk a development Mac's package manager has been hoarding:
   brew cleanup --prune=30 drops old formula versions, the downloads and
   cache older than 30 days, and the leftovers of uninstalled formulae.
-  On a host without brew on PATH the script says so and exits 0 without
-  doing anything. The step is guarded by a when: so it runs only on
+  On a host without brew the script says so and exits 0 without doing
+  anything. As root, it runs brew as the account that owns the Homebrew
+  install, as Homebrew requires. The step is guarded by a when: so it runs only on
   macOS hosts; on anything else it reports skipped. The script is
   inline: the agent runs these exact bytes only after the host owner
   has approved this body's hash. The output is brew's own report of
@@ -41,8 +43,23 @@ actions:
       shell: bash
       script: |
         set -eu
-        if ! command -v brew >/dev/null 2>&1; then
-          echo "brew is not on PATH; nothing to clean up."
+        brew=""
+        for candidate in "$(command -v brew 2>/dev/null || true)" /opt/homebrew/bin/brew /usr/local/bin/brew; do
+          if [ -n "$candidate" ] && [ -x "$candidate" ]; then brew="$candidate"; break; fi
+        done
+        if [ -z "$brew" ]; then
+          echo "brew is not installed; nothing to clean up."
           exit 0
         fi
-        brew cleanup --prune=30
+        if [ "$(id -u)" -ne 0 ]; then
+          exec "$brew" cleanup --prune=30
+        fi
+        # Homebrew refuses to run as root, and root must not run code that
+        # another account can change: run it as the account that owns it.
+        owner="$(stat -f %Su "$(realpath "$brew")")"
+        case "$owner" in
+          ""|root|[-.]*|*[!A-Za-z0-9._-]*)
+            echo "Homebrew at $brew belongs to '$owner'; it is not run as root." >&2
+            exit 1 ;;
+        esac
+        sudo -n -H -u "$owner" -- "$brew" cleanup --prune=30

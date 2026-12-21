@@ -343,8 +343,42 @@ class MacOSInlineScriptTemplateTests(SimpleTestCase):
         body = self._body("macos-brew-cleanup.yaml", "cleanup")
         self.assertIn("command -v brew", body)
         self.assertIn("exit 0", body)
-        self.assertLess(body.index("command -v brew"), body.index("brew cleanup --prune=30"))
+        self.assertLess(body.index("command -v brew"), body.index("cleanup --prune=30"))
         self.assertEqual(self._declared_risk("macos-brew-cleanup.yaml"), "standard")
+
+    def _brew_as_root(self, owner):
+        """The brew script as root, with id, stat and sudo stubbed: what ran."""
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+
+        if not shutil.which("bash"):
+            self.skipTest("needs bash")
+        with tempfile.TemporaryDirectory() as tmp:
+            brew = Path(tmp, "brew")
+            brew.write_text("#!/bin/sh\necho \"brew ran as $(id -u) with $*\"\n")
+            brew.chmod(0o755)
+            stubs = ("id() { echo 0; }\n"
+                     f"stat() {{ echo '{owner}'; }}\n"
+                     "sudo() { echo \"sudo $*\"; }\n")
+            done = subprocess.run(
+                ["bash", "-c", stubs + self._body("macos-brew-cleanup.yaml", "cleanup")],
+                env={"PATH": f"{tmp}:{os.environ['PATH']}"},
+                capture_output=True, text=True, timeout=30)
+            return done.returncode, done.stdout.replace(tmp, "TMP"), done.stderr
+
+    def test_as_root_brew_runs_as_the_account_that_owns_it(self):
+        code, out, _err = self._brew_as_root("alice")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), "sudo -n -H -u alice -- TMP/brew cleanup --prune=30")
+
+    def test_a_root_owned_or_odd_brew_is_not_run(self):
+        for owner in ("root", "", "-x", "a b"):
+            with self.subTest(owner=owner):
+                code, out, err = self._brew_as_root(owner)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("not run as root", err)
 
     def test_diagnostics_has_a_macos_and_a_windows_step(self):
         _, spec = next(s for s in self._specs() if s[0] == "collect-diagnostics.yaml")
