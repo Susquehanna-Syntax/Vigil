@@ -1,0 +1,47 @@
+# Flush the DNS cache (macOS)
+#
+# What this does: clears the DNS resolver cache with dscacheutil
+# -flushcache and sends mDNSResponder a hangup signal, on macOS hosts
+# only. Both commands need root, which is the account the agent runs as
+# on a managed Mac.
+#
+# When to use it: a Mac keeps resolving a name to an address it gave up
+# on hours ago, and nothing else has changed.
+#
+# What to change: nothing - the script is the two commands.
+#
+# This is an inline-script template: the command body lives right here in
+# the task, so you can read exactly what will run. The agent on a managed
+# host refuses it until the host owner approves this exact body's hash,
+# the same one-time approval any inline script needs:
+#
+#     vigil-agent allow-script --hash sha256:<the hash the editor shows>
+#
+# Editing even one character of the body changes the hash and needs a new
+# approval - that is the point. The when: guard keeps the step off Windows
+# and Linux hosts, where it reports skipped.
+
+name: Flush the DNS cache (macOS)
+description: |
+  Clear the DNS resolver cache with dscacheutil -flushcache and nudge
+  mDNSResponder with a hangup signal — the first fix for a Mac that keeps
+  resolving a name to an address it gave up on hours ago. The step is
+  guarded by a when: so it runs only on macOS hosts; on anything else it
+  reports skipped. Both commands need root, which is the account the
+  agent runs as on a managed Mac. The script is inline: the agent runs
+  these exact bytes only after the host owner has approved this body's
+  hash. The step prints "DNS cache flushed." when both commands
+  succeeded; if either fails the step carries its error output and ends
+  non-zero.
+risk: low
+actions:
+  - id: flush
+    type: execute_script
+    when: agent.os == "darwin"
+    params:
+      shell: bash
+      script: |
+        set -eu
+        dscacheutil -flushcache
+        killall -HUP mDNSResponder
+        echo "DNS cache flushed."

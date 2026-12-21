@@ -204,3 +204,21 @@
   label: Reset Windows Update components (Windows)
   group: Helpdesk
   summary: Rename SoftwareDistribution aside; never deletes it.
+
+- id: macos-flush-dns
+  file: macos-flush-dns.yaml
+  label: Flush the DNS cache (macOS)
+  group: Helpdesk
+  summary: dscacheutil -flushcache and a mDNSResponder nudge, guarded to macOS.
+
+- id: macos-brew-cleanup
+  file: macos-brew-cleanup.yaml
+  label: Clean up Homebrew (macOS)
+  group: Helpdesk
+  summary: brew cleanup --prune=30; hosts without brew exit 0 untouched.
+
+- id: collect-diagnostics
+  file: collect-diagnostics.yaml
+  label: Collect a diagnostics bundle (macOS and Windows)
+  group: Helpdesk
+  summary: Capped 25 MiB zip of logs and settings; never the agent's own files.

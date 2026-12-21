@@ -1,0 +1,26 @@
+name: Flush the DNS cache (macOS)
+description: |
+  Clear the DNS resolver cache with dscacheutil -flushcache and nudge
+  mDNSResponder with a hangup signal — the first fix for a Mac that keeps
+  resolving a name to an address it gave up on hours ago. The step is
+  guarded by a when: so it runs only on macOS hosts; on anything else it
+  reports skipped. Both commands need root, which is the account the
+  agent runs as on a managed Mac. The script is inline: the agent runs
+  these exact bytes only after the host owner has approved this body's
+  hash. The step prints "DNS cache flushed." when both commands
+  succeeded; if either fails the step carries its error output and ends
+  non-zero.
+risk: low
+author: Vigil
+created: 2026-12-17
+actions:
+  - id: flush
+    type: execute_script
+    when: agent.os == "darwin"
+    params:
+      shell: bash
+      script: |
+        set -eu
+        dscacheutil -flushcache
+        killall -HUP mDNSResponder
+        echo "DNS cache flushed."

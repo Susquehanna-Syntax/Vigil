@@ -100,8 +100,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
   alert rule or one kind of device check, under Settings → Notifications.
 - **Security requirements** (issue #103). Require antivirus, disk encryption or a limit on local administrators, per site
   or everywhere. Vigil alerts on each check a host fails, and exports the fleet's state as CSV.
-- **Windows helpdesk templates** (issue #106): flush DNS, update group policy, reset the print spooler, reset Windows
-  Update.
+- **Helpdesk templates** (issue #106). Windows: flush DNS, update group policy, reset the print spooler, reset Windows
+  Update. macOS: flush DNS, clean up Homebrew. Both: collect a diagnostics zip (logs, OS version, network settings,
+  services) to send on, never holding the agent's own settings.
 - **Apple updates** (issue #104). A patch policy lists the updates macOS is offering each Mac, on the Software page, and
   installs them with the same deferral, approve and decline rules as Windows updates, restarting only when macOS asks
   to. On Apple silicon, a macOS upgrade itself can ask for an administrator's password; that update then fails and is

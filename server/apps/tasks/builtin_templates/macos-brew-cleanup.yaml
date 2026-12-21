@@ -1,0 +1,28 @@
+name: Clean up Homebrew (macOS)
+description: |
+  Free the disk a development Mac's package manager has been hoarding:
+  brew cleanup --prune=30 drops old formula versions, the downloads and
+  cache older than 30 days, and the leftovers of uninstalled formulae.
+  On a host without brew on PATH the script says so and exits 0 without
+  doing anything. The step is guarded by a when: so it runs only on
+  macOS hosts; on anything else it reports skipped. The script is
+  inline: the agent runs these exact bytes only after the host owner
+  has approved this body's hash. The output is brew's own report of
+  what it removed; the step ends non-zero, with brew's error text, if
+  brew itself failed.
+risk: standard
+author: Vigil
+created: 2026-12-17
+actions:
+  - id: cleanup
+    type: execute_script
+    when: agent.os == "darwin"
+    params:
+      shell: bash
+      script: |
+        set -eu
+        if ! command -v brew >/dev/null 2>&1; then
+          echo "brew is not on PATH; nothing to clean up."
+          exit 0
+        fi
+        brew cleanup --prune=30

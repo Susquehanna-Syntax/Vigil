@@ -23,6 +23,12 @@ each. The tests below pin the convention: only ``write_file`` and
 shell, deletes are narrow named globs and nothing recursive is, every
 service a script stops is started again from a ``finally`` block, and the
 picker's copies carry the same steps as the seeded ones.
+
+Phase 106.3 adds the three macOS helpdesk templates — DNS flush, Homebrew
+cleanup and a capped diagnostics bundle — on the same convention: inline
+``execute_script`` bodies (bash, guarded to macOS), seeded by migration
+0047. The diagnostics scripts must name their cap, enforce it, and never
+reference the agent's configuration or anything holding credentials.
 """
 
 import importlib
@@ -54,21 +60,35 @@ WINDOWS_HELPDESK_TEMPLATES = {
 }
 WINDOWS_HELPDESK_NAMES = tuple(WINDOWS_HELPDESK_TEMPLATES.values())
 
+#: Phase 106.3 — the three macOS inline-script templates, file -> name.
+#: Same convention as phase 106.2: every step is one ``execute_script``
+#: whose bash body is inline in the template, guarded to macOS with
+#: ``agent.os == "darwin"`` (the value the agent reports on macOS).
+MACOS_HELPDESK_TEMPLATES = {
+    "macos-flush-dns.yaml": "Flush the DNS cache (macOS)",
+    "macos-brew-cleanup.yaml": "Clean up Homebrew (macOS)",
+    "collect-diagnostics.yaml": "Collect a diagnostics bundle (macOS and Windows)",
+}
+MACOS_HELPDESK_NAMES = tuple(MACOS_HELPDESK_TEMPLATES.values())
+
 #: The action types the inline-script convention allows. The phase-2
 #: templates in fact use only ``execute_script``; the set is the
 #: convention's outer bound, not an expectation that both appear.
 CONVENTION_ACTIONS = {"write_file", "execute_script"}
 
 #: 26 built-in templates before phase 106.1, plus the one it adds, plus
-#: the four inline-script templates phase 106.2 adds. Assert the new
-#: count, not 26 — later phases add more here (macOS, 106.3).
-EXPECTED_BUILTIN_COUNT = 31
+#: the four inline-script templates phase 106.2 adds, plus the three
+#: macOS templates phase 106.3 adds.
+EXPECTED_BUILTIN_COUNT = 34
 
 _MIGRATION = importlib.import_module(
     "apps.tasks.migrations.0045_seed_helpdesk_templates"
 )
 _WINDOWS_MIGRATION = importlib.import_module(
     "apps.tasks.migrations.0046_seed_windows_helpdesk_templates"
+)
+_MACOS_MIGRATION = importlib.import_module(
+    "apps.tasks.migrations.0047_seed_macos_helpdesk_templates"
 )
 
 _DOTTED_NAME_RE = re.compile(r"(?:agent|inputs|host|steps)(?:\.\w+)+")
@@ -247,6 +267,164 @@ class WindowsInlineScriptTemplateTests(SimpleTestCase):
                 self.assertEqual(builtin["actions"], editor["actions"])
 
 
+class MacOSInlineScriptTemplateTests(SimpleTestCase):
+    """Phase 106.3: the three macOS templates follow the same
+    inline-script convention as phase 106.2 — ``execute_script`` steps
+    whose bash bodies are inline, guarded to macOS — and the diagnostics
+    bundle stays capped and free of the agent's own configuration."""
+
+    def _specs(self):
+        for filename, name in MACOS_HELPDESK_TEMPLATES.items():
+            path = BUILTIN_DIR / filename
+            self.assertTrue(path.is_file(), f"{filename} is missing")
+            spec = parse_and_validate(path.read_text())
+            self.assertEqual(spec["name"], name, filename)
+            yield filename, spec
+
+    def _body(self, filename, step_id):
+        _, spec = next(s for s in self._specs() if s[0] == filename)
+        return next(a for a in spec["actions"] if a["id"] == step_id)["params"]["script"]
+
+    def _declared_risk(self, filename):
+        """The risk the template declares in its YAML. Parsing raises an
+        execute_script task's effective risk to the action's own level,
+        so spec["risk"] cannot pin the declared one."""
+        return yaml.safe_load((BUILTIN_DIR / filename).read_text())["risk"]
+
+    def test_each_macos_template_parses(self):
+        for _ in self._specs():  # parse_and_validate raises on anything else
+            pass
+
+    def test_macos_templates_use_only_convention_actions(self):
+        for filename, spec in self._specs():
+            types = {a["type"] for a in spec["actions"]}
+            self.assertTrue(types, f"{filename} has no actions")
+            self.assertLessEqual(
+                types, CONVENTION_ACTIONS,
+                f"{filename} uses actions outside the convention: "
+                f"{sorted(types - CONVENTION_ACTIONS)}")
+
+    def test_macos_templates_run_their_script_inline(self):
+        for filename, spec in self._specs():
+            for action in spec["actions"]:
+                self.assertEqual(action["type"], "execute_script",
+                                 f"{filename}: only inline-script steps")
+                params = action["params"]
+                self.assertIn("script", params,
+                              f"{filename}: step carries no inline body")
+                self.assertNotIn("script_name", params,
+                                 f"{filename}: script_name is not an inline body")
+                self.assertTrue(params["script"].strip(),
+                                f"{filename}: empty script body")
+
+    def test_macos_steps_are_guarded_on_agent_os(self):
+        for filename, spec in self._specs():
+            for action in spec["actions"]:
+                self.assertTrue(action["when"], f"{filename}: no when: guard")
+                self.assertEqual(set(_DOTTED_NAME_RE.findall(action["when"])),
+                                 {"agent.os"},
+                                 f"{filename}: guard {action['when']!r} reads "
+                                 "more than agent.os")
+                expected = ('"windows"', "powershell") \
+                    if "windows" in action["when"] else ('"darwin"', "bash")
+                self.assertIn(expected[0], action["when"],
+                              f"{filename}/{action['id']}: wrong OS guard")
+                self.assertEqual(action["params"]["shell"], expected[1],
+                                 f"{filename}/{action['id']}: shell must fit "
+                                 "the guarded platform")
+
+    def test_dns_flush_script_and_risk(self):
+        body = self._body("macos-flush-dns.yaml", "flush")
+        self.assertIn("dscacheutil -flushcache", body)
+        self.assertIn("killall -HUP mDNSResponder", body)
+        self.assertEqual(self._declared_risk("macos-flush-dns.yaml"), "low")
+
+    def test_brew_script_skips_a_host_without_brew(self):
+        body = self._body("macos-brew-cleanup.yaml", "cleanup")
+        self.assertIn("command -v brew", body)
+        self.assertIn("exit 0", body)
+        self.assertLess(body.index("command -v brew"), body.index("brew cleanup --prune=30"))
+        self.assertEqual(self._declared_risk("macos-brew-cleanup.yaml"), "standard")
+
+    def test_diagnostics_has_a_macos_and_a_windows_step(self):
+        _, spec = next(s for s in self._specs() if s[0] == "collect-diagnostics.yaml")
+        self.assertEqual([a["id"] for a in spec["actions"]], ["macos", "windows"])
+        self.assertEqual(self._declared_risk("collect-diagnostics.yaml"), "standard")
+        self.assertEqual({i["id"] for i in spec["inputs"]}, {"dest_dir"})
+        self.assertFalse(next(i for i in spec["inputs"] if i["id"] == "dest_dir")["required"])
+
+    def test_diagnostics_scripts_collect_the_named_artifacts(self):
+        mac = self._body("collect-diagnostics.yaml", "macos")
+        for marker in ("tail -n 2000", "tail -n 200", "sw_vers", "ifconfig",
+                       "launchctl list", "/var/tmp", "VIGIL_INPUT_DEST_DIR"):
+            self.assertIn(marker, mac, f"macOS diagnostics script: {marker}")
+        win = self._body("collect-diagnostics.yaml", "windows")
+        for marker in ("-Tail 2000", "-MaxEvents 200", "Win32_OperatingSystem",
+                       "ipconfig /all", "Get-Service", "$env:TEMP",
+                       "VIGIL_INPUT_DEST_DIR"):
+            self.assertIn(marker, win, f"Windows diagnostics script: {marker}")
+
+    def test_diagnostics_scripts_cap_the_bundle_at_25_mib(self):
+        """The zip is measured after it is written and deleted when the
+        25 MiB cap is reached, and the failure is reported, not swallowed."""
+        mac = self._body("collect-diagnostics.yaml", "macos")
+        self.assertIn("26214400", mac)
+        self.assertLess(mac.index("zip -q"), mac.index("26214400"))
+        self.assertIn("rm -f", mac)
+        self.assertLess(mac.index("26214400"), mac.rindex("exit 1"))
+        win = self._body("collect-diagnostics.yaml", "windows")
+        self.assertIn("26214400", win)
+        self.assertLess(win.index("Compress-Archive"), win.index("26214400"))
+        self.assertIn("Remove-Item", win)
+        self.assertIn("25 MiB", win)
+
+    def test_the_macos_bundle_is_private_and_holds_the_five_files(self):
+        """Run for real in bash: the Linux fallbacks in the script exist for this."""
+        import os
+        import shutil
+        import stat
+        import subprocess
+        import tempfile
+        import zipfile
+
+        if not shutil.which("bash"):
+            self.skipTest("needs bash")
+        with tempfile.TemporaryDirectory() as dest, tempfile.TemporaryDirectory() as tmp:
+            env = {"PATH": os.environ["PATH"], "HOME": tmp, "TMPDIR": tmp,
+                   "VIGIL_INPUT_DEST_DIR": dest}
+            done = subprocess.run(["bash", "-c", self._body("collect-diagnostics.yaml", "macos")],
+                                  env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            bundle, = Path(dest).iterdir()
+            self.assertEqual(stat.S_IMODE(bundle.stat().st_mode), 0o600)
+            self.assertEqual(sorted(zipfile.ZipFile(bundle).namelist()),
+                             ["agent-log-tail.txt", "network.txt", "os-version.txt",
+                              "services.txt", "syslog-tail.txt"])
+            self.assertEqual(list(Path(tmp).iterdir()), [], "the stage folder is left behind")
+
+    def test_diagnostics_scripts_never_touch_the_agent_config(self):
+        """The bundle must not carry the agent's own configuration or any
+        file holding credentials — not even as an exclusion the script
+        names; it collects only the artifact paths above."""
+        for step_id in ("macos", "windows"):
+            body = self._body("collect-diagnostics.yaml", step_id)
+            with self.subTest(step=step_id):
+                lowered = body.lower()
+                for forbidden in ("agent.yml", "agent.yaml", "token", ".key"):
+                    self.assertNotIn(forbidden, lowered,
+                                     f"the {step_id} diagnostics script names "
+                                     f"{forbidden!r}")
+
+    def test_editor_copies_carry_the_same_steps_as_the_seeded_ones(self):
+        for filename in MACOS_HELPDESK_TEMPLATES:
+            with self.subTest(template=filename):
+                builtin = parse_and_validate((BUILTIN_DIR / filename).read_text())
+                editor = parse_and_validate((EDITOR_DIR / filename).read_text())
+                self.assertEqual(builtin["name"], editor["name"])
+                self.assertEqual(builtin["inputs"], editor["inputs"])
+                self.assertEqual(builtin["actions"], editor["actions"])
+
+
 class HelpdeskEditorIndexTests(SimpleTestCase):
     def _index(self):
         return yaml.safe_load((EDITOR_DIR / "index.yaml").read_text())
@@ -270,6 +448,12 @@ class HelpdeskEditorIndexTests(SimpleTestCase):
     def test_picker_lists_the_windows_templates(self):
         helpdesk = {e["file"] for e in self._index() if e["group"] == "Helpdesk"}
         for filename in WINDOWS_HELPDESK_TEMPLATES:
+            self.assertIn(filename, helpdesk,
+                          f"{filename} is not in the picker's Helpdesk group")
+
+    def test_picker_lists_the_macos_templates(self):
+        helpdesk = {e["file"] for e in self._index() if e["group"] == "Helpdesk"}
+        for filename in MACOS_HELPDESK_TEMPLATES:
             self.assertIn(filename, helpdesk,
                           f"{filename} is not in the picker's Helpdesk group")
 
@@ -375,3 +559,44 @@ class WindowsHelpdeskSeedMigrationTests(TestCase):
         self.assertTrue(TaskDefinition.objects.filter(
             name=HELPDESK_NAMES[0], owner=None, visibility="community"
         ).exists())
+
+
+class MacOSHelpdeskSeedMigrationTests(TestCase):
+    """Migration 0047 seeds the three macOS templates the way 0045 seeds
+    the phase-1 one and 0046 the Windows four: once each, owner-less,
+    community-visible, idempotent, and nothing else's row moves."""
+
+    def test_macos_templates_seeded_once_as_community(self):
+        for name in MACOS_HELPDESK_NAMES:
+            rows = TaskDefinition.objects.filter(
+                name=name, owner=None, visibility="community"
+            )
+            self.assertEqual(
+                rows.count(), 1,
+                f"{name} is not seeded exactly once as an owner-less community task",
+            )
+
+    def test_seed_collapses_duplicates_and_is_idempotent(self):
+        name = MACOS_HELPDESK_NAMES[0]
+        TaskDefinition.objects.create(
+            name=name, owner=None, visibility="community",
+            description="stale duplicate", yaml_source="stale", parsed_spec={},
+        )
+        _MACOS_MIGRATION.seed(global_apps, None)
+        _MACOS_MIGRATION.seed(global_apps, None)
+        rows = TaskDefinition.objects.filter(
+            name=name, owner=None, visibility="community"
+        )
+        self.assertEqual(rows.count(), 1)
+        self.assertNotEqual(rows[0].description, "stale duplicate")
+
+    def test_unseed_removes_only_the_macos_templates(self):
+        _MACOS_MIGRATION.unseed(global_apps, None)
+        for name in MACOS_HELPDESK_NAMES:
+            self.assertFalse(TaskDefinition.objects.filter(
+                name=name, owner=None, visibility="community"
+            ).exists())
+        for survivor in (HELPDESK_NAMES[0], WINDOWS_HELPDESK_NAMES[0]):
+            self.assertTrue(TaskDefinition.objects.filter(
+                name=survivor, owner=None, visibility="community"
+            ).exists())
