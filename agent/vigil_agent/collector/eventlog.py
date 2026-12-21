@@ -44,6 +44,19 @@ _ARGV = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
 _PROVIDER_RE = re.compile(r"^[A-Za-z0-9 _.()/-]{1,120}$")
 
 
+def canonical_log(log):
+    """The log's own name, or None. Windows names logs case-insensitively and
+    ignores the spaces around one, so "security " is the Security log and must
+    meet the same gate; a known log always comes back spelled as Windows does."""
+    if not isinstance(log, str):
+        return None
+    log = log.strip()
+    for known in _KNOWN_LOGS:
+        if log.casefold() == known.casefold():
+            return known
+    return log if _CHANNEL_RE.fullmatch(log) else None
+
+
 def _windows() -> bool:
     return sys.platform == "win32"
 
@@ -62,9 +75,8 @@ def _clean_rule(entry) -> dict | None:
     params = entry.get("params")
     if not isinstance(params, dict):
         return None
-    log = params.get("log")
-    known = log in _KNOWN_LOGS
-    if not (isinstance(log, str) and (known or _CHANNEL_RE.fullmatch(log))):
+    log = canonical_log(params.get("log"))
+    if log is None:
         return None
     levels = params.get("levels", _DEFAULT_LEVELS)
     if not (isinstance(levels, list) and levels
@@ -92,12 +104,20 @@ def validate_log_watch_rules(raw) -> list[dict]:
     list. Used on the check-in response and re-applied here as a second pass;
     the accepted shape is what ``collect_event_log`` consumes."""
     kept = []
+    names = set()
     for entry in raw or []:
         rule = _clean_rule(entry)
         if rule is None:
             name = entry.get("name") if isinstance(entry, dict) else entry
             logger.warning("Ignoring invalid log watch rule %r", name)
             continue
+        # One count per name: a second rule with it would report into the
+        # first one's series, and the alert reading it.
+        if rule["name"].casefold() in names:
+            logger.warning("Ignoring log watch rule %r: the name is already used",
+                           rule["name"])
+            continue
+        names.add(rule["name"].casefold())
         if len(kept) >= _MAX_RULES:
             logger.warning("Ignoring log watch rule %r: %d rules is the cap",
                            rule["name"], _MAX_RULES)
@@ -139,7 +159,7 @@ def collect_event_log(rules, allow_security_log: bool = False) -> list[dict]:
         return []
     points = []
     for rule in validate_log_watch_rules(rules):
-        if rule["params"]["log"] == "Security" and not allow_security_log:
+        if canonical_log(rule["params"]["log"]) == "Security" and not allow_security_log:
             _warn_once(f"eventlog rule {rule['name']!r} reading the Security log "
                        "(allow_security_log: true in agent.yml is required)",
                        RuntimeError("the local configuration forbids it"))

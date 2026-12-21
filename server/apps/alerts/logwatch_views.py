@@ -6,6 +6,7 @@ windows' pattern — a plain ``site_id`` column, null meaning global.
 """
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
+from django.db.models import Q
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
@@ -95,6 +96,20 @@ def _watchers(user, site_id, tags) -> list:
     return sorted(out)
 
 
+def _name_taken(name, site_id, exclude=None) -> bool:
+    """Whether a host this rule could reach already gets a rule of this name.
+
+    A host receives the global rules and its own site's, and the agent
+    reports one count per name, so a name is unique across those (case
+    ignored); a global rule's name across every site."""
+    rows = LogWatchRule.objects.filter(name__iexact=name)
+    if site_id is not None:
+        rows = rows.filter(Q(site_id__isnull=True) | Q(site_id=site_id))
+    if exclude is not None:
+        rows = rows.exclude(pk=exclude.pk)
+    return rows.exists()
+
+
 def _over_cap(site_id, exclude=None) -> bool:
     rows = LogWatchRule.objects.filter(site_id=site_id)
     if exclude is not None:
@@ -122,6 +137,9 @@ def logwatch_rule_index(request):
     values = serializer.validated_data
     if _over_cap(site_id):
         return _err(f"A site may hold at most {MAX_RULES_PER_SCOPE} log watch rules.")
+    if _name_taken(values["name"], site_id):
+        return _err("A log watch rule with this name already reaches these hosts; "
+                    "each needs its own name, because the count is reported by name.")
     if not _watchers(request.user, site_id, values.get("target_tags")):
         return _err("No host this rule targets reports the event_watch feature; "
                     "no rule would ever run.")
@@ -179,6 +197,9 @@ def logwatch_rule_detail(request, rule_id):
 
     if moved and _over_cap(site_id, exclude=rule):
         return _err(f"A site may hold at most {MAX_RULES_PER_SCOPE} log watch rules.")
+    if _name_taken(values["name"], site_id, exclude=rule):
+        return _err("A log watch rule with this name already reaches these hosts; "
+                    "each needs its own name, because the count is reported by name.")
     if moved or _RETARGETING & set(data):
         if not _watchers(request.user, site_id, values.get("target_tags")):
             return _err("No host this rule targets reports the event_watch feature; "

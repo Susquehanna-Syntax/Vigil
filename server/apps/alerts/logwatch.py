@@ -38,12 +38,18 @@ def rules_for_host(host) -> list[dict]:
     scope; no site filtering here — the rule rows carry their own site_id
     and match the host directly."""
     out = []
+    names = set()
     for rule in (LogWatchRule.objects.filter(enabled=True)
                  .order_by("-created_at", "name")):
         if rule.kind != LogWatchRule.Kind.EVENTLOG:
             continue
         if not matches_host(rule, host):
             continue
+        # The agent reports one series per name; the API keeps names unique,
+        # and this keeps a row written some other way from doubling one.
+        if rule.name.casefold() in names:
+            continue
+        names.add(rule.name.casefold())
         out.append({"name": rule.name, "kind": rule.kind,
                     "params": dict(rule.params or {})})
         if len(out) >= MAX_PUSHED_RULES:

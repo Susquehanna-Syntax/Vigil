@@ -165,6 +165,20 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(eventlog.collect_event_log([rule]), [])
             self.assertEqual(run.call_count, 0)
 
+    def test_the_security_log_in_any_case_is_still_the_security_log(self):
+        # Windows names logs case-insensitively: "security" is the same log.
+        with patch.object(eventlog, "_windows", return_value=True), \
+             patch.object(collector.subprocess, "run", return_value=_proc("4")) as run:
+            for log in ("security", "SECURITY", " Security", "Security "):
+                self.assertEqual(eventlog.collect_event_log(
+                    [_rule(log=log)], allow_security_log=False), [], log)
+        run.assert_not_called()
+
+    def test_two_rules_with_one_name_report_once(self):
+        rules = eventlog.validate_log_watch_rules(
+            [_rule(name="dup", log="System"), _rule(name="dup", log="Application")])
+        self.assertEqual([r["params"]["log"] for r in rules], ["System"])
+
     def test_a_security_rule_with_allow_security_log_true_runs(self):
         rule = _rule(name="brute-force", log="Security")
         with patch.object(eventlog, "_windows", return_value=True), \

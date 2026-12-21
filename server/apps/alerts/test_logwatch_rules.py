@@ -281,9 +281,9 @@ class LogWatchApiTests(TestCase):
         for log in ("", "Backup*Log", "sys tem!!", "S" * 121, 7, ["System"]):
             answer = self._post(name="chan", kind="eventlog", params={"log": log})
             self.assertEqual(answer.status_code, 400, log)
-        for log in ("System", "Application", "Security", "Backup/Operational",
-                    "Microsoft-Windows-Folder Redirection/Operational"):
-            answer = self._post(name="chan", kind="eventlog", params={"log": log})
+        for n, log in enumerate(("System", "Application", "Security", "Backup/Operational",
+                                 "Microsoft-Windows-Folder Redirection/Operational")):
+            answer = self._post(name=f"chan-{n}", kind="eventlog", params={"log": log})
             self.assertEqual(answer.status_code, 201, log)
 
     def test_params_are_bounded_as_the_agent_validates_them(self):
@@ -622,3 +622,57 @@ class ProviderValidationTests(TestCase):
         resp = self.client.post(INDEX, {"name": "p2", "kind": "eventlog", "params": {
             "log": "System", "provider": "Service Control Manager"}}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
+
+
+class LogWatchNameTests(TestCase):
+    """One name, one series: an agent reports a count per rule name, so two
+    rules a host could both receive must never share one."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(_user("names-admin", Role.ADMIN))
+        _watched("names-watched")
+
+    def _post(self, name, log="System"):
+        return self.client.post(INDEX, {"name": name, "kind": "eventlog",
+                                        "params": {"log": log}}, format="json")
+
+    def test_a_second_rule_with_a_taken_name_is_refused(self):
+        self.assertEqual(self._post("disk-errors").status_code, 201)
+        resp = self._post("disk-errors", log="Application")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("name", resp.json()["error"].lower())
+
+    def test_the_name_check_ignores_case(self):
+        self.assertEqual(self._post("disk-errors").status_code, 201)
+        self.assertEqual(self._post("Disk-Errors").status_code, 400)
+
+    def test_renaming_onto_a_taken_name_is_refused(self):
+        self.assertEqual(self._post("a-rule").status_code, 201)
+        other = self._post("b-rule").json()["id"]
+        resp = self.client.patch(f"{INDEX}{other}/", {"name": "a-rule"}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_a_site_rule_cannot_shadow_a_global_one(self):
+        LogWatchRule.objects.create(name="global-one", kind="eventlog", site_id=None,
+                                    params={"log": "System", "levels": [1, 2]})
+        site_rule = LogWatchRule(name="global-one", kind="eventlog",
+                                 site_id=__import__("uuid").uuid4(), params={})
+        from .logwatch_views import _name_taken
+
+        self.assertTrue(_name_taken(site_rule.name, site_rule.site_id))
+
+    def test_the_security_log_in_any_case_counts_as_security(self):
+        from .serializers import LogWatchRuleSerializer
+
+        ser = LogWatchRuleSerializer(data={"name": "s", "kind": "eventlog",
+                                           "params": {"log": "security"}})
+        self.assertTrue(ser.is_valid(), ser.errors)
+        self.assertEqual(ser.validated_data["params"]["log"], "Security")
+
+    def test_the_push_never_carries_two_rules_with_one_name(self):
+        host = _watched("dup-host")
+        for site_id in (None, None):
+            LogWatchRule.objects.create(name="dup", kind="eventlog", site_id=site_id,
+                                        params={"log": "System", "levels": [1, 2]})
+        self.assertEqual([r["name"] for r in rules_for_host(host)], ["dup"])

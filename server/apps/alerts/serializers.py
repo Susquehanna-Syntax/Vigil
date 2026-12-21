@@ -19,6 +19,19 @@ MAX_RULES_PER_SCOPE = 20
 _EVENTLOG_KEYS = {"log", "levels", "event_ids", "provider", "window_minutes"}
 
 
+def _canonical_log(log):
+    """The log's own name, or None. Windows names logs case-insensitively and
+    ignores the spaces around one, so "security " is the Security log and must
+    meet the same gate; a known log always comes back spelled as Windows does."""
+    if not isinstance(log, str):
+        return None
+    log = log.strip()
+    for known in _KNOWN_LOGS:
+        if log.casefold() == known.casefold():
+            return known
+    return log if _CHANNEL_RE.fullmatch(log) else None
+
+
 def _plain_int(value, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
@@ -65,9 +78,8 @@ class LogWatchRuleSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 f"Unknown eventlog params: {', '.join(sorted(unknown))}.")
 
-        log = raw.get("log")
-        if not (isinstance(log, str)
-                and (log in _KNOWN_LOGS or _CHANNEL_RE.fullmatch(log))):
+        log = _canonical_log(raw.get("log"))
+        if log is None:
             raise serializers.ValidationError(
                 "log must be System, Application, Security or a channel name "
                 "(letters, digits, space, underscore, dot, slash and dash).")
