@@ -56,8 +56,8 @@ async function apfLoadContext() {
   ]);
   _apfActions = actions || [];
   const relays = (Array.isArray(relayBody) ? relayBody : (relayBody.relays || []))
-    .filter(r => r && r.kind === 'REMOTE' && r.enabled);
-  _apfCtx = { actions: _apfActions, relays };
+    .filter(r => r && r.kind === 'remote' && r.enabled && !r.over_limit);
+  _apfCtx = { actions: _apfActions, relays, enrollRelay: String((relayBody && relayBody.enroll_relay) || '') };
   return _apfCtx;
 }
 

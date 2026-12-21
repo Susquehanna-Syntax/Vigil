@@ -150,6 +150,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
   back to whoever called the relay.
 - An agent's live-session socket path is checked with the same rules as every other agent path.
 - The Add Host wizard lists a relay as soon as it is added in Settings, without reloading the page.
+- Install commands point at your relay. Add Host never listed any relay, so every command, Windows and Linux, used the
+  dashboard's address. It now lists them and starts on the first connected one; you can still pick the dashboard. The
+  one-liners, copy buttons and downloads under Settings → Agent Binary use the relay too.
 
 **Also**
 - The paid edition is called **SQSY Business** everywhere Vigil shows it.

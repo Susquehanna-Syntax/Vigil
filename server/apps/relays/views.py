@@ -29,7 +29,7 @@ from .api_schema import (
     UpgradeRequiredSerializer,
 )
 from .models import (
-    Relay, enabled_remote_count, generate_key, in_service, set_key,
+    Relay, enabled_remote_count, enroll_relay, generate_key, in_service, set_key,
 )
 
 
@@ -90,9 +90,11 @@ def _over_limit() -> Response:
 def relay_index(request):
     if request.method == "GET":
         serving = {relay.id for relay in in_service()}
+        default = enroll_relay()
         return Response({
             "allowed": relays_allowed(),
             "used": len(in_service()),
+            "enroll_relay": str(default.id) if default else None,
             "relays": [_row(relay, serving) for relay in Relay.objects.all()],
         })
 
