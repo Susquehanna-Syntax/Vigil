@@ -225,12 +225,21 @@ class HostsLifecycleSerializer(serializers.Serializer):
     state_label = serializers.CharField(help_text="The human name of the state.")
     notes = serializers.CharField()
     warranty_checked_at = serializers.DateTimeField(
-        allow_null=True, help_text="When the vendor lookup last answered — "
-                                   "always null until that lookup ships.")
+        allow_null=True, help_text="When the vendor lookup last answered; "
+                                   "null until a check has run.")
     warranty_status = serializers.CharField(
-        help_text="What the vendor lookup last said — empty until it ships.")
+        help_text="What the vendor lookup last said: ok, not_found, error or "
+                  "unsupported; empty until a check has run.")
     updated_at = serializers.DateTimeField(
         allow_null=True, help_text="Null until somebody saves the record.")
+
+
+class HostsWarrantyRefreshQueuedSerializer(serializers.Serializer):
+    """The 202 of the lifecycle refresh: queued, not answered. The task
+    writes the vendor's reply into the record some seconds later."""
+
+    queued = serializers.BooleanField()
+    task_id = serializers.CharField()
 
 
 class HostsLifecycleWriteSerializer(serializers.Serializer):

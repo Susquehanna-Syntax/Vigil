@@ -670,6 +670,13 @@ CELERY_BEAT_SCHEDULE = {
         # held by this install, or within three weeks of expiry.
         "schedule": 6 * 3600.0,
     },
+    "refresh-warranties": {
+        "task": "hosts.refresh_all_warranties",
+        # Weekly. Each host's own task re-checks the licence, the vendor
+        # keys and the seven-day freshness window, so an install with
+        # nothing set sends nothing.
+        "schedule": 7 * 24 * 3600.0,
+    },
     "reconcile-playbooks": {
         "task": "playbooks.reconcile",
         # Every 5 minutes. A host that gains a targeted tag should pick the

@@ -109,3 +109,40 @@ def import_ad_computers() -> dict:
     config.last_sync_status = f"OK: {created} created, {updated} updated"
     config.save(update_fields=["last_sync", "last_sync_status"])
     return {"created": created, "updated": updated, "errors": errors}
+
+
+@shared_task(name="hosts.refresh_warranty")
+@scoping.system_job(reason="background job: warranty lookup covers any host")
+def refresh_warranty(host_id) -> str:
+    """Ask one host's vendor for its warranty and store the answer.
+
+    Returns the outcome name ("skipped", "ok", "not_found", "error",
+    "unsupported"). Every decision — licence off, no serial, no vendor with
+    keys, a check inside the freshness window — lives in
+    ``warranty.refresh.refresh_host``, so the sweep below can name each
+    host with a serial and let it decline on its own."""
+    from .warranty.refresh import refresh_host
+
+    return refresh_host(host_id)
+
+
+@shared_task(name="hosts.refresh_all_warranties")
+@scoping.system_job(reason="background job: the weekly warranty sweep is install-wide")
+def refresh_all_warranties() -> dict:
+    """Queue one warranty refresh per host whose agent reported a serial.
+
+    A no-op without the warranty_lookup feature. Which of those hosts is
+    actually due (vendor keys set, last check older than a week) is decided
+    per host, so one vendor answering slowly cannot hold up the rest."""
+    from vigil.licensing import has_feature
+
+    if not has_feature("warranty_lookup"):
+        return {"queued": 0}
+
+    from .models import HostInventory
+
+    host_ids = list(HostInventory.objects.exclude(service_tag="")
+                    .values_list("host_id", flat=True))
+    for host_id in host_ids:
+        refresh_warranty.delay(str(host_id))
+    return {"queued": len(host_ids)}

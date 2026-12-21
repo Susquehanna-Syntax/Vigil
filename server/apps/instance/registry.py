@@ -106,6 +106,12 @@ GROUPS: tuple[tuple[str, str, str], ...] = (
         "--profile rustdesk. Off until you turn it on; with it off, agents "
         "are told nothing about RustDesk."
     )),
+    ("warranty", "Vendor warranty lookup", (
+        "Fills a host's warranty end date from its vendor: Dell or Lenovo. "
+        "Off until a vendor's own keys are set; with no keys Vigil sends "
+        "nothing to anyone. Business only. HP, Apple, Microsoft and Framework "
+        "offer no warranty API Vigil can ask, so their hosts are never asked."
+    )),
 )
 
 KEYS: tuple[Key, ...] = (
@@ -221,6 +227,15 @@ KEYS: tuple[Key, ...] = (
         "The id_ed25519 public key hbbs prints on first start. Public "
         "material, but stored like a secret so it stays out of API "
         "responses and logs."),
+
+    # ── Vendor warranty lookup ───────────────────────────────────────────
+    Key("DELL_CLIENT_ID", "warranty", STR, "Dell client ID",
+        "From TechDirect (Services > APIs), approved for the Warranty API. "
+        "Lookups for a vendor stay off until its keys are set here.", "client_id"),
+    Key("DELL_CLIENT_SECRET", "warranty", SECRET, "Dell client secret"),
+    Key("LENOVO_WARRANTY_API_KEY", "warranty", SECRET, "Lenovo ClientID",
+        "Lenovo's warranty API ClientID, from your Lenovo account "
+        "representative or the Lenovo Partner Program."),
 )
 
 BY_NAME: dict[str, Key] = {k.name: k for k in KEYS}

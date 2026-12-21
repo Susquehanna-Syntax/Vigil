@@ -111,6 +111,10 @@ patch release fixes things. Business-only items say so; everything else is in ev
 **Machines**
 - **Get a file from a host** (issue #98): an admin asks for one file, up to 25 MB, confirms with a 2FA code and downloads
   it. Password files, private keys and the agent's own secrets are refused. Needs agent 2027.1 (`upload_file`).
+- **Warranty lookup from the vendor** (issue #107, Business): a host's warranty end date is filled weekly, or on demand
+  from its lifecycle record, from Dell (TechDirect) or Lenovo once their keys are set in Settings. With no keys nothing is
+  sent to any vendor. HP, Apple, Microsoft and Framework offer no API Vigil can use, so those hosts show `unsupported`;
+  a date typed by hand is never overwritten.
 - **Browse a host's files live** (issue #98): a read-only `files` session lists folders, shows file details and sends one
   file back through the same path. It uses the remote shell's permission and opt-in and refuses the same sensitive
   files. Needs agent 2027.1 (`file_browse`).

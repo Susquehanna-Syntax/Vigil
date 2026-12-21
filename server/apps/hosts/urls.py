@@ -61,6 +61,8 @@ urlpatterns = [
     path("<uuid:host_id>/depends-on/", views.host_depends_on, name="host-depends-on"),
     path("<uuid:host_id>/pin/", views.host_pin, name="host-pin"),
     path("<uuid:host_id>/lifecycle/", views.host_lifecycle, name="host-lifecycle"),
+    path("<uuid:host_id>/lifecycle/refresh/", views.host_lifecycle_refresh,
+         name="host-lifecycle-refresh"),
     path("<uuid:host_id>/docker/", docker_views.host_docker, name="host-docker"),
     path("<uuid:host_id>/docker/live/", docker_views.host_docker_live, name="host-docker-live"),
     path("docker-summary/", docker_views.host_docker_summary, name="host-docker-summary"),
