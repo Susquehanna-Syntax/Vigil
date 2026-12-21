@@ -123,6 +123,7 @@ def dashboard(request, open_pane=""):
         _h.replaces = replacement_candidate(_h)
 
     from apps.accounts.permissions import can
+    from apps.relays.models import enroll_relay
     from apps.wizards.views import can_manage_wizards
     from vigil.editions import active_edition, business_routes, enabled_features
 
@@ -145,6 +146,7 @@ def dashboard(request, open_pane=""):
             HostPin.objects.filter(user=request.user, host_id=OuterRef("pk"))))
         .order_by("-monitor_pinned", F("last_checkin").desc(nulls_last=True))[:8]
     ]
+    enroll_via = enroll_relay()
 
     return render(request, "dashboard.html", {
         "agent_public_key": get_public_key_b64(),
@@ -162,7 +164,8 @@ def dashboard(request, open_pane=""):
         "vigil_timezone": setting("VIGIL_TIMEZONE"),
         "vigil_time_format": setting("VIGIL_TIME_FORMAT"),
         "vigil_username": request.user.username,
-        "vigil_public_url": django_settings.VIGIL_PUBLIC_URL,
+        "vigil_enroll_relay_url": enroll_via.url if enroll_via else "",
+        "vigil_enroll_url": enroll_via.url if enroll_via else django_settings.VIGIL_PUBLIC_URL,
         # Issue #79: the same list the license endpoint reports, so scripts gate
         # their Business-only calls (branding, sites, api-keys) at render time
         # instead of discovering a 404 on every page load.

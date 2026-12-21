@@ -97,6 +97,22 @@ function _enrollProfile(id) {
   return _enrollProfiles.find((/** @type {any} */ p) => String(p.id) === String(id)) || null;
 }
 
+/* What step 1 starts from: the profile, checking in with the server's choice of
+   relay when the profile names none that works. The admin sees it in "Checks in
+   with" and can still pick this dashboard. */
+/** @param {any} profile @param {any} ctx @returns {any} */
+function _enrollValues(profile, ctx) {
+  const named = String((profile && profile.primary_relay) || '');
+  if (!ctx.enrollRelay || ctx.relays.some((/** @type {any} */ r) => String(r.id) === named)) return profile;
+  return {
+    ...profile,
+    primary_relay: ctx.enrollRelay,
+    // The API refuses a relay that is both first and a fallback.
+    fallback_relays: ((profile && profile.fallback_relays) || [])
+      .filter((/** @type {any} */ id) => String(id) !== ctx.enrollRelay),
+  };
+}
+
 /* Every field the form holds that the profile does not — sent as overrides, so
    "Create install command" mints exactly what is on screen and nothing else. */
 /** @param {any} profile @param {Record<string, any>} values @returns {Record<string, any>} */
@@ -203,7 +219,7 @@ async function openEnrollWizard() {
     }
     const sel = /** @type {HTMLSelectElement} */ (document.getElementById('enroll-profile'));
     if (sel) sel.value = _enrollProfileId;
-    apfRender(form, _enrollProfile(_enrollProfileId), ctx);
+    apfRender(form, _enrollValues(_enrollProfile(_enrollProfileId), ctx), ctx);
     _enrollWatchForm(form);
   } catch (e) {
     const p = document.createElement('p');
@@ -246,7 +262,8 @@ async function enrollUseProfile() {
   if (!sel || !form) return;
   _enrollProfileId = sel.value;
   try {
-    apfRender(form, _enrollProfile(_enrollProfileId), await apfLoadContext());
+    const ctx = await apfLoadContext();
+    apfRender(form, _enrollValues(_enrollProfile(_enrollProfileId), ctx), ctx);
   } catch (e) {
     showToast(e.message, 'error');
   }

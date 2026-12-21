@@ -30,6 +30,10 @@ browsing from, so an agent enrolled over the LAN still checks in after it
 leaves. Agents enrolled *before* you set the variable keep the old address and
 need `agent.yml` updated (or a re-install) to follow you off-LAN.
 
+If a relay is connected, that one-liner and the Add Host wizard use the relay's
+address instead. The wizard's **Checks in with** field still lets you pick the
+dashboard.
+
 ---
 
 ## Option A — Cloudflare Tunnel (public hostname, no open ports)

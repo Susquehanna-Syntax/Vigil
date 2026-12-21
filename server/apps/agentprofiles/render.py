@@ -11,7 +11,7 @@ import uuid
 
 import yaml
 
-from apps.relays.models import Relay
+from apps.relays.models import Relay, direct_allowed, enroll_relay
 from apps.tasks.refusals import AGENT_ACTIONS
 
 from .models import AgentProfile
@@ -266,6 +266,9 @@ def agent_settings(clean: dict, dashboard_url: str) -> dict:
     primary = None
     if clean.get("primary_relay"):
         primary = Relay.objects.filter(pk=clean["primary_relay"]).first()
+    if primary is None and not direct_allowed():
+        # The dashboard refuses agents, so its address would enroll nothing.
+        primary = enroll_relay()
 
     settings_out: dict = {}
     settings_out["server_url"] = primary.url if primary else dashboard

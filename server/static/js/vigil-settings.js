@@ -248,13 +248,14 @@ async function loadFleetVersions() {
 }
 
 function copyInstallCmd() {
-  const cmd = `curl -fsSL ${window.location.origin}/agent/install.sh | sudo bash`; // i18n-ignore
+  // What the page shows is what gets copied: it already names the right address.
+  const cmd = document.getElementById('install-cmd').textContent;
   copyText(cmd).then((ok) => showToast(ok ? t('Copied') : t('Copy failed'),
                                        ok ? 'success' : 'error'));
 }
 
 function copyInstallCmdPs1() {
-  const cmd = `irm ${window.location.origin}/agent/install.ps1 | iex`; // i18n-ignore
+  const cmd = document.getElementById('install-cmd-ps1').textContent;
   copyText(cmd).then((ok) => showToast(ok ? t('Copied') : t('Copy failed'),
                                        ok ? 'success' : 'error'));
 }
