@@ -24,6 +24,7 @@ from unittest import mock
 
 from nacl.signing import SigningKey
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
 from django.db import transaction
@@ -76,8 +77,6 @@ from vigil.testsupport import require_business_module
 
 # Exercises core with the Business apps; a source checkout has none.
 require_business_module()
-from apps_business.clientreports.delivery import issue_for
-from apps_business.clientreports.models import ClientReport
 from apps_business.sites.models import (
     AutomationSiteAssignment,
     ChannelSiteAssignment,
@@ -812,9 +811,13 @@ class SiteIsolationTests(TestCase):
                 name=f"{tag}-hook", url=f"https://hooks.example.com/{tag}",
                 events=["alert.sent"], created_by=member)
             o["webhook"].sites.set([site])
-            o["client_report"] = ClientReport.objects.create(
-                name=f"{tag}-client-report", site=site, recipients=[f"owner@{tag}.test"])
-            o["report_issue"] = issue_for(o["client_report"], date(2026, 11, 1))
+            if settings.BUSINESS_CLIENT_REPORTS:  # not in Business before 2027.1.0
+                from apps_business.clientreports.delivery import issue_for
+                from apps_business.clientreports.models import ClientReport
+
+                o["client_report"] = ClientReport.objects.create(
+                    name=f"{tag}-client-report", site=site, recipients=[f"owner@{tag}.test"])
+                o["report_issue"] = issue_for(o["client_report"], date(2026, 11, 1))
 
             # A pulled file: the download route names the upload, and its
             # site is its host's.
