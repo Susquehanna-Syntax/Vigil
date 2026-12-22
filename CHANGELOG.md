@@ -71,6 +71,13 @@ patch release fixes things. Business-only items say so; everything else is in ev
   check-ins of agents that no longer send a token.
 - A host rebuilt by Vigil enrols its new key by itself.
 
+**Remote control with RustDesk** (issue #97, off by default)
+- See and use the screen of the person at a Windows, Linux or macOS computer, through a RustDesk relay you run
+  yourself. That person is asked every time, sees a notice for as long as the session lasts, and can end it.
+- A host offers it only when its own `agent.yml` says so (`remote_rustdesk`). RustDesk runs for the length of a session
+  and is never installed as a service. The one-time password is encrypted to the host's own key.
+- Starting a session takes a 2FA code, and every step is in the audit log. Setup: `docs/rustdesk.md`.
+
 **HTTPS in one setting** (issue #70)
 - `VIGIL_TLS_MODE` is `off` or `proxy`, and gives the six HTTPS variables their values. Unset, it follows `VIGIL_PUBLIC_URL`. A
   variable you set yourself still wins, and `docker-compose.yml` now passes all six to the container.

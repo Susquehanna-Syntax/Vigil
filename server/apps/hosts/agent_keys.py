@@ -221,11 +221,13 @@ def forget_key(host, *, enrol_open: bool) -> None:
 def end_sessions(host, reason: str) -> None:
     """Close every live session to *host*: it is no longer an approved host."""
     from apps.remote.models import RemoteSession
+    from apps.remote.rustdesk import end_for_host
     from apps.remote.tasks import close_matching
 
     close_matching(RemoteSession.objects.filter(
         host=host, state__in=[RemoteSession.State.PENDING, RemoteSession.State.OPEN]),
         "closed", reason)
+    end_for_host(host, reason)
 
 
 # ── A machine ID that changed ────────────────────────────────────────────────

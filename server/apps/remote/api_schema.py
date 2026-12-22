@@ -109,7 +109,7 @@ class RemoteSessionErrorSerializer(serializers.Serializer):
 #: serializers above carry as free text.
 RUSTDESK_STATES = ["requested", "consent_pending", "consented", "connected",
                    "ended", "refused", "expired", "failed"]
-RUSTDESK_AGENT_STATES = ["consented", "refused", "connected", "ended", "failed"]
+RUSTDESK_AGENT_STATES = ["consented", "refused", "connected", "ended", "failed", "running"]
 
 
 class RustdeskSessionStartSerializer(serializers.Serializer):
@@ -148,10 +148,10 @@ class RustdeskSessionCreatedSerializer(RustdeskSessionStatusSerializer):
 class RustdeskAgentStateSerializer(serializers.Serializer):
     """What the agent says happened, and what it says comes back.
 
-    ``refused`` and ``failed`` are terminal like ``ended``, and the agent may
-    not report a session ended before one was ever connected. ``expired`` is
-    not here at all: that is the server's clock, not the host's news.
+    ``refused`` and ``failed`` are terminal like ``ended``. ``running`` changes
+    nothing: it asks for the state. ``expired`` is not here at all: that is the
+    server's clock, not the host's news.
     """
 
-    #: The five words an agent may report; anything else is a 400.
+    #: The words an agent may report; anything else is a 400.
     state = serializers.CharField(help_text="One of: " + ", ".join(RUSTDESK_AGENT_STATES))

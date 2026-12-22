@@ -586,6 +586,22 @@ The session lives 60 s past the last browser's departure, cancelled by a rejoin.
 - Names travel as URL segments: no whitespace, no `.` or `..` segments, and `/`
   only in image references.
 
+### Remote control with RustDesk (`rustdesk`, 2027.1)
+
+An agent advertises `rustdesk` when its own `agent.yml` turned it on. The server then
+sends a wake ticket of kind `rustdesk` with `rd_id`, `rd_relay`, `rd_key` (the relay's
+public key), `rd_by` (the technician) and `rd_password_sealed`: the one-time password
+in a libsodium sealed box to the agent's Ed25519 key converted to Curve25519, in
+base64. The ticket is signed but not secret, and relays carry it.
+
+No WebSocket is opened. The agent reports to
+`POST /api/v1/agent/rustdesk/sessions/<sid>/state/` with `{"state", "reason"}`, where
+`state` is `consented`, `refused`, `connected`, `ended`, `failed` or `running`. The
+answer is `{"state"}`, the state the server holds. `running` changes nothing and is
+sent every 5 seconds: an agent must stop the session when the answer is `ended`,
+`refused`, `expired` or `failed`, when it is any 4xx but 429, and when no answer came
+for 60 seconds. The server ends a session whose agent was silent for 3 minutes.
+
 ### Live log tails (`log_tail`, 2027.1)
 
 An agent advertises `log_tail` while `log_ship` is on (the default), and polls

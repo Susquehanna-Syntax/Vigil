@@ -146,6 +146,14 @@ allow_remote_desktop: false   # Web RDP: Windows Remote Desktop, xrdp on Linux,
 # remote_desktop_port: 3389   # where the desktop listens on 127.0.0.1
                               # (default 3389; 5900 on a Mac)
 
+# Remote control of this screen with RustDesk. The person at the screen is asked
+# every time, and nothing runs between sessions. Never in monitor mode.
+# remote_rustdesk:
+#   enabled: true               # offer it
+#   install: true               # download the pinned RustDesk client when needed
+#   client_url: https://...     # your own copy instead of GitHub's, https only,
+#   client_sha256: ...          # and its checksum
+
 # The account a web shell runs as (Linux/macOS). Container shells run as
 # whoever the container itself says.
 remote_shell_user: root

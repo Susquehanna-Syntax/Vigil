@@ -7,6 +7,7 @@ written down, and the password exists in plaintext exactly twice: in the create
 response and in the signed ticket.
 """
 
+import base64
 import hashlib
 from datetime import timedelta
 from unittest.mock import patch
@@ -14,6 +15,8 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.utils.timezone import now
+from nacl.public import SealedBox
+from nacl.signing import SigningKey
 from rest_framework.test import APIClient
 
 from apps.accounts.models import Role, UserProfile
@@ -38,7 +41,12 @@ from apps_business.sites.models import (  # noqa: E402
 AGENT_TOKEN = "a" * 64
 OTHER_AGENT_TOKEN = "b" * 64
 
-ENABLED = override_settings(RUSTDESK_ENABLED=True)
+RELAY = {"RUSTDESK_RELAY_HOST": "rd.example.com", "RUSTDESK_RELAY_KEY": "relay-public-key"}
+ENABLED = override_settings(RUSTDESK_ENABLED=True, **RELAY)
+
+#: The key the hosts here sign with; the ticket's password is encrypted to it.
+AGENT_KEY = SigningKey.generate()
+AGENT_PUBKEY = base64.b64encode(bytes(AGENT_KEY.verify_key)).decode()
 
 
 def make_user(username: str, role=str) -> get_user_model():
@@ -93,7 +101,7 @@ class CreateRustdeskSessionTests(CodeWavedThrough, TestCase):
         self.host = Host.objects.create(
             hostname="desk-host", agent_token=AGENT_TOKEN,
             status=Host.Status.ONLINE, mode=Host.Mode.MANAGED,
-            agent_features=["rustdesk"])
+            agent_features=["rustdesk"], agent_pubkey=AGENT_PUBKEY)
         self.admin = make_user("root", Role.ADMIN)
         self.client.force_authenticate(self.admin)
 
@@ -122,6 +130,15 @@ class CreateRustdeskSessionTests(CodeWavedThrough, TestCase):
         self.assertEqual(RustdeskSession.objects.count(), 0)
         self.assertEqual(peek(WAKE_KEY.format(host_id=self.host.id)), [])
         self.assertIn("agent", refusal_rows().get().detail["reason"])
+
+    def test_no_session_without_a_relay_or_a_key_to_encrypt_to(self):
+        with self.settings(RUSTDESK_RELAY_KEY=""):
+            self.assertIn("relay", self.post().json()["error"])
+        Host.objects.filter(pk=self.host.pk).update(agent_pubkey="")
+        resp = self.post()
+        self.assertEqual(resp.status_code, 409)
+        self.assertIn("signing key", resp.json()["error"])
+        self.assertEqual(RustdeskSession.objects.count(), 0)
 
     def test_a_viewer_cannot_open_a_desktop(self):
         self.client.force_authenticate(make_user("watcher", Role.VIEWER))
@@ -247,10 +264,14 @@ class CreateRustdeskSessionTests(CodeWavedThrough, TestCase):
         self.assertEqual(ticket["kind"], "rustdesk")
         self.assertEqual(ticket["sid"], str(session.id))
         self.assertEqual(ticket["rd_id"], session.session_id)
-        self.assertEqual(ticket["rd_password"], body["password"])
-
-        # A relay that intercepted the wake answer could not hand this ticket
-        # to another agent, and could not read it without the signing key.
+        self.assertEqual((ticket["rd_relay"], ticket["rd_key"], ticket["rd_by"]),
+                         ("rd.example.com", "relay-public-key", "root"))
+        # A relay carries this ticket: it can read it, but not the password.
+        self.assertNotIn(body["password"], str(queue))
+        box = SealedBox(AGENT_KEY.to_curve25519_private_key())
+        self.assertEqual(box.decrypt(base64.b64decode(ticket["rd_password_sealed"])).decode(),
+                         body["password"])
+        # Nor can it hand the ticket to another agent.
         with self.assertRaises(ValueError):
             verify_ticket(queue[0], agent_token=OTHER_AGENT_TOKEN)
 
@@ -276,11 +297,11 @@ class AgentStateTests(CodeWavedThrough, TestCase):
         self.host = Host.objects.create(
             hostname="desk-host", agent_token=AGENT_TOKEN,
             status=Host.Status.ONLINE, mode=Host.Mode.MANAGED,
-            agent_features=["rustdesk"])
+            agent_features=["rustdesk"], agent_pubkey=AGENT_PUBKEY)
         self.other = Host.objects.create(
             hostname="elsewhere", agent_token=OTHER_AGENT_TOKEN,
             status=Host.Status.ONLINE, mode=Host.Mode.MANAGED,
-            agent_features=["rustdesk"])
+            agent_features=["rustdesk"], agent_pubkey=AGENT_PUBKEY)
         self.admin = make_user("root", Role.ADMIN)
         self.client.force_authenticate(self.admin)
         self.body = self.client.post("/api/v1/remote/rustdesk/sessions/",
@@ -335,11 +356,34 @@ class AgentStateTests(CodeWavedThrough, TestCase):
         self.assertEqual(self.state(), RustdeskSession.State.CONSENT_PENDING)
         self.assertEqual(transitions().count(), 0)
 
-    def test_ending_a_session_that_was_never_connected_is_refused(self):
+    def test_the_end_user_can_change_their_mind_before_anyone_connects(self):
+        self.assertEqual(self.report("ended").status_code, 409)     # nothing agreed yet
         self.report("consented")
-        resp = self.report("ended")
-        self.assertEqual(resp.status_code, 409, resp.content)
-        self.assertEqual(self.state(), RustdeskSession.State.CONSENTED)
+        self.assertEqual(self.report("ended").status_code, 200)
+        self.assertEqual(self.state(), RustdeskSession.State.ENDED)
+
+    def test_running_asks_for_the_state_and_changes_nothing(self):
+        self.report("consented")
+        self.assertEqual(self.report("running").json(), {"state": "consented"})
+        self.assertEqual(transitions().count(), 1)
+        self.client.post(f"/api/v1/remote/rustdesk/sessions/{self.session.pk}/end/")
+        self.assertEqual(self.report("running").json(), {"state": "ended"})
+
+    def test_a_host_that_is_no_longer_trusted_loses_its_session(self):
+        from apps.hosts import agent_keys
+
+        self.report("consented")
+        self.report("connected")
+        agent_keys.revoke(self.host.pk)
+        self.assertEqual(self.state(), RustdeskSession.State.ENDED)
+        self.assertIn(self.report("running").status_code, (401, 403))
+
+    def test_a_silent_agent_does_not_keep_a_session_open(self):
+        self.report("consented")
+        self.report("connected")
+        self.assertEqual(expire_due(now() + timedelta(minutes=2)), 0)
+        self.assertEqual(expire_due(now() + timedelta(minutes=4)), 1)
+        self.assertEqual(self.state(), RustdeskSession.State.ENDED)
 
     def test_a_terminal_session_answers_nothing_more(self):
         self.report("refused", reason="declined")
@@ -396,7 +440,7 @@ class EndByTechnicianTests(CodeWavedThrough, TestCase):
         self.host = Host.objects.create(
             hostname="desk-host", agent_token=AGENT_TOKEN,
             status=Host.Status.ONLINE, mode=Host.Mode.MANAGED,
-            agent_features=["rustdesk"])
+            agent_features=["rustdesk"], agent_pubkey=AGENT_PUBKEY)
         self.owner = make_user("root", Role.ADMIN)
         self.client.force_authenticate(self.owner)
         self.body = self.client.post("/api/v1/remote/rustdesk/sessions/",
@@ -457,7 +501,7 @@ class ExpiryTests(CodeWavedThrough, TestCase):
         self.host = Host.objects.create(
             hostname="desk-host", agent_token=AGENT_TOKEN,
             status=Host.Status.ONLINE, mode=Host.Mode.MANAGED,
-            agent_features=["rustdesk"])
+            agent_features=["rustdesk"], agent_pubkey=AGENT_PUBKEY)
         self.admin = make_user("root", Role.ADMIN)
         self.client.force_authenticate(self.admin)
         self.body = self.client.post("/api/v1/remote/rustdesk/sessions/",
@@ -487,6 +531,7 @@ class ExpiryTests(CodeWavedThrough, TestCase):
                              {"state": state}, format="json",
                              HTTP_AUTHORIZATION=f"Bearer {AGENT_TOKEN}")
         moment = self.session.expires_at + timedelta(minutes=30)
+        RustdeskSession.objects.filter(pk=self.session.pk).update(seen_at=moment)
         self.assertEqual(expire_due(moment), 0)
         self.session.refresh_from_db()
         self.assertEqual(self.session.state, RustdeskSession.State.CONNECTED)
@@ -495,7 +540,9 @@ class ExpiryTests(CodeWavedThrough, TestCase):
         self.client.post(f"/api/v1/agent/rustdesk/sessions/{self.session.pk}/state/",
                          {"state": "consented"}, format="json",
                          HTTP_AUTHORIZATION=f"Bearer {AGENT_TOKEN}")
-        self.assertEqual(expire_due(self.session.expires_at - timedelta(seconds=1)), 0)
+        moment = self.session.expires_at - timedelta(seconds=1)
+        RustdeskSession.objects.filter(pk=self.session.pk).update(seen_at=moment)
+        self.assertEqual(expire_due(moment), 0)
         self.session.refresh_from_db()
         self.assertEqual(self.session.state, RustdeskSession.State.CONSENTED)
 
@@ -516,7 +563,7 @@ class NoRustdeskTicketWithoutTheSwitchTests(CodeWavedThrough, TestCase):
         self.host = Host.objects.create(
             hostname="desk-host", agent_token=AGENT_TOKEN,
             status=Host.Status.ONLINE, mode=Host.Mode.MANAGED,
-            agent_features=["rustdesk"])
+            agent_features=["rustdesk"], agent_pubkey=AGENT_PUBKEY)
         self.admin = make_user("root", Role.ADMIN)
         self.client.force_authenticate(self.admin)
 
@@ -527,7 +574,7 @@ class NoRustdeskTicketWithoutTheSwitchTests(CodeWavedThrough, TestCase):
         self.assertEqual(peek(WAKE_KEY.format(host_id=self.host.id)), [])
 
     def test_an_existing_session_can_still_be_read_and_ended(self):
-        with patch("apps.remote.rustdesk.setting", return_value=True):
+        with self.settings(RUSTDESK_ENABLED=True, **RELAY):
             body = self.client.post("/api/v1/remote/rustdesk/sessions/",
                                     {"host": str(self.host.id)},
                                     format="json").json()
@@ -578,7 +625,7 @@ class RustdeskSecondFactorTests(TestCase):
         self.host = Host.objects.create(
             hostname="desk-2fa", agent_token=AGENT_TOKEN,
             status=Host.Status.ONLINE, mode=Host.Mode.MANAGED,
-            agent_features=["rustdesk"])
+            agent_features=["rustdesk"], agent_pubkey=AGENT_PUBKEY)
         self.admin = make_user("root2", Role.ADMIN)
         self.client.force_authenticate(self.admin)
 
