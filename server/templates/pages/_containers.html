@@ -24,6 +24,7 @@
         <input type="hidden" id="containers-host" value="">
         <div class="ctr-pins" id="containers-pins" role="group" aria-label="{% translate "Pinned hosts" %}"></div>
         <span class="section-count" id="docker-count"></span>
+        <span class="ctr-state ctr-live-pill" id="ctr-live-pill" role="status" hidden></span>
       </div>
 
       <div id="containers-empty" class="monitor-empty">
@@ -53,6 +54,16 @@
         <div class="ctr-storage" id="ctr-storage" hidden></div>
 
         <div data-ctr-panel="containers">
+          <div class="ctr-viewbar">
+            <label for="ctr-sort">{% translate "Sort by" %}</label>
+            <select class="form-control" id="ctr-sort">
+              <option value="name">{% translate "Name" %}</option>
+              <option value="state">{% translate "State" %}</option>
+              <option value="cpu">{% translate "CPU" %}</option>
+              <option value="mem">{% translate "Memory" %}</option>
+            </select>
+            <button class="chip ctr-chip is-on" id="ctr-group-btn" type="button" aria-pressed="true">{% translate "Group by stack" %}</button>
+          </div>
           <div class="managed-stacks" id="managed-stacks"></div>
           <div id="docker-stacks" class="docker-stacks">
             <div class="docker-empty" id="docker-empty">{% translate "No containers reported for this host." %}</div>

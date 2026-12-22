@@ -19,6 +19,9 @@ class Elem {
     this.hidden = false;
     this._text = '';
     this._html = '';
+    this.children = [];
+    this.dataset = {};
+    this.style = {};
     this.classList = { _set: new Set(), add(c) { this._set.add(c); }, remove(c) { this._set.delete(c); },
       toggle(c, on) { (on ?? !this._set.has(c)) ? this._set.add(c) : this._set.delete(c); },
       contains(c) { return this._set.has(c); } };
@@ -29,6 +32,10 @@ class Elem {
   get innerHTML() { return this._html; }
   setAttribute(k, v) { this.attributes[k] = String(v); }
   getAttribute(k) { return this.attributes[k] ?? null; }
+  appendChild(c) { this.children.push(c); return c; }
+  append(...nodes) { this.children.push(...nodes); }
+  insertBefore(c) { this.children.push(c); return c; }
+  get deepHtml() { return this._html + this.children.map((c) => c.deepHtml).join(''); }
   addEventListener() {}
   querySelector() { return null; }
   querySelectorAll() { return []; }
@@ -103,10 +110,10 @@ function loadHost() {
 test('a covered container wears its policy badge and the needs-agent words', async () => {
   const { ctx, byId } = loadHost();
   // renderDockerContainers is async; pump until the host's rows land.
-  for (let i = 0; i < 50 && !byId('docker-stacks').innerHTML.includes('web'); i++) {
+  for (let i = 0; i < 50 && !byId('docker-stacks').deepHtml.includes('web'); i++) {
     await new Promise((r) => setTimeout(r, 1));
   }
-  const html = byId('docker-stacks').innerHTML;
+  const html = byId('docker-stacks').deepHtml;
   assert.ok(html.includes('nightly'), 'policy name on the badge');
   assert.ok(html.includes('needs agent 2027.1'), 'old-agent hosts say so');
   assert.ok(html.includes('auto-update policy'), 'the banner warns the sweep cannot run');

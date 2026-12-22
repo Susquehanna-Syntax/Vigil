@@ -78,7 +78,7 @@ class ContainersControlTests(SimpleTestCase):
         self.assertIn('id="containers-host-btn"', page)
         self.assertIn('data-ctr-pick-host', page)
         self.assertIn('id="containers-host"', page)
-        self.assertNotIn("<select", page)
+        self.assertNotRegex(page, r"<select[^>]*containers-host")
 
 
 class ContainersColumnTests(SimpleTestCase):

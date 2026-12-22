@@ -14,7 +14,8 @@
 //      /api/v1/hosts/{id}/docker/ (images, volumes, networks, storage — 14.3),
 //      /api/v1/hosts/docker-summary/ (the host picker),
 //      POST /api/v1/stacks/adopt/, POST /api/v1/hosts/{id}/containers/{name}/logs/,
-//      GET /api/v1/stacks/update-runs/?host= (the Updates tab)
+//      GET /api/v1/stacks/update-runs/?host= (the Updates tab),
+//      GET /api/v1/hosts/{id}/docker/live/ and vigil-docker-live.js (live rows)
 
 let containersHostId = null;
 /** The page's state beyond the host: the open tab, the filter bar, and what
@@ -52,7 +53,12 @@ function containersHostLabel(hostId) {
 /** @param {*=} hostId @returns {void} */
 function selectContainersHost(hostId) {
   const input = /** @type {HTMLInputElement} */ (document.getElementById('containers-host'));
-  if (containersHostId !== (hostId || null)) { ctrState.raw = null; ctrState.docker = null; }
+  if (containersHostId !== (hostId || null)) {
+    ctrState.raw = null;
+    ctrState.docker = null;
+    _ctrCloseLive();
+    _ctrPill('');
+  }
   containersHostId = hostId || null;
   if (input) input.value = hostId || '';
   const label = /** @type {HTMLElement|null} */ (document.getElementById('containers-host-label'));
@@ -97,6 +103,7 @@ function refreshContainers() {
   if (!containersHostId) return;
   renderDockerContainers(containersHostId);
   loadDockerResources(containersHostId);
+  _ctrGoLive();
 }
 
 // Open the Containers page on a given host — the Monitor page's Containers
@@ -123,7 +130,7 @@ pollingInterval(() => {
 const _origNavigateContainers = navigateTo;
 window.navigateTo = function(pageName) {
   _origNavigateContainers(pageName);
-  if (pageName !== 'containers') return;
+  if (pageName !== 'containers') { _ctrCloseLive(); return; }
   if (containersHostId) { refreshContainers(); return; }
   _ctrHosts(true).then((hosts) => {
     if (containersHostId) return;   // picked while the list loaded
@@ -210,7 +217,7 @@ function ctrChipChoices(tab) {
 
 function _ctrContainerMatches(c) {
   const q = ctrState.q.toLowerCase();
-  if (q && ![c.name, c.image, c.stack, c.service].some(v => (v || '').toLowerCase().includes(q))) return false;
+  if (q && ![c.name, c.image, c.stack, c.service, c.state].some(v => (v || '').toLowerCase().includes(q))) return false;
   const state = (c.state || '').toLowerCase();
   const code = _ctrExitCode(c);
   switch (ctrState.tab === 'containers' ? ctrState.chip : '') {
@@ -224,7 +231,6 @@ function _ctrContainerMatches(c) {
 
 async function renderDockerContainers(hostId, fromCache) {
   const wrap = document.getElementById('docker-stacks');
-  const countEl = document.getElementById('docker-count');
   if (!wrap) return;
   if (!fromCache || !ctrState.raw || ctrState.raw.hostId !== hostId) {
     const managed = typeof renderManagedStacks === 'function' ? renderManagedStacks(hostId) : null;
@@ -238,15 +244,44 @@ async function renderDockerContainers(hostId, fromCache) {
       if (resp.ok) fetched = await resp.json();
       if (stackResp.ok) stackRows = await stackResp.json();
       updateRuns = runsResp;
-    } catch (e) { showLoadFailure(wrap, t('this host\'s containers'), e, () => renderDockerContainers(hostId)); return; }
+    } catch (e) {
+      if (hostId !== containersHostId) return;
+      // A live page has something better to show than this.
+      if (_ctrLive && _ctrLive.rows && ctrState.raw) return;
+      _ctrDom = null;
+      showLoadFailure(wrap, t('this host\'s containers'), e, () => renderDockerContainers(hostId));
+      return;
+    }
     await managed;   // the Edit buttons need the managed stacks
     if (hostId !== containersHostId) return;   // the operator moved on
     ctrState.raw = { hostId, containers: fetched, stacks: stackRows, runs: updateRuns };
+    _renderUpdateHistory();
   }
+  _ctrDraw(hostId, wrap);
+}
+
+/** The containers to show: what the last check-in reported or, on a live host,
+ *  what its engine says now. Only the server knows some things (policy, newer
+ *  image, roll back), and it knows them by container name. */
+function _ctrRows() {
+  const reported = ctrState.raw.containers;
+  if (!_ctrLive || !_ctrLive.rows) return reported;
+  const byName = new Map(reported.map(c => [c.name, c]));
+  return [..._ctrLive.rows.values()].map((row) => {
+    const known = byName.get(row.name) || {};
+    // The engine names an image by its hash once its tag has moved on.
+    const image = /^sha256:/.test(row.image) && known.image ? known.image : row.image;
+    return { ...known, ...row, image, ..._ctrLive.stats.get(row.id) };
+  });
+}
+
+/** What the page shows, worked out from ctrState, as blocks for _ctrPaint. */
+function _ctrDraw(hostId, wrap) {
+  const countEl = document.getElementById('docker-count');
   const editButton = (name) => (typeof managedStackEditButton === 'function' ? managedStackEditButton(name) : '');
-  const allContainers = ctrState.raw.containers;
+  const allContainers = _ctrRows();
   const stacks = ctrState.raw.stacks;
-  const containers = allContainers.filter(_ctrContainerMatches);
+  const containers = allContainers.filter(_ctrContainerMatches).sort(_ctrCompare);
   const filtering = !!(ctrState.q || ctrState.chip);
   const tabCount = document.getElementById('ctr-n-containers');
   if (tabCount) tabCount.textContent = /** @type {string} */ (allContainers.length || '');
@@ -269,101 +304,40 @@ async function renderDockerContainers(hostId, fromCache) {
   const hostIsEmpty = !allContainers.length && !allDown.length;
   if (typeof setContainersEmpty === 'function') setContainersEmpty(hostIsEmpty);
   if (!containers.length && !downStacks.length) {
-    countEl.textContent = '';
-    wrap.innerHTML = `<div class="docker-empty">${filtering && allContainers.length
+    if (ctrState.tab === 'containers') countEl.textContent = '';
+    _ctrPaint(wrap, [{ key: 'empty', cls: '', html: `<div class="docker-empty">${filtering && allContainers.length
       ? escHtml(t('No containers match this filter.')) : escHtml(t('No containers reported for this host.'))}</div>`
       + (hostIsEmpty && typeof setContainersEmpty === 'function'
-        ? `<div class="docker-empty-act"><button class="btn btn-sm btn-accent" type="button" data-stack-new>${escHtml(t('New stack'))}</button></div>` : '');
+        ? `<div class="docker-empty-act"><button class="btn btn-sm btn-accent" type="button" data-stack-new>${escHtml(t('New stack'))}</button></div>` : '') }]);
     return;
   }
-  countEl.textContent = filtering
-    ? t('{shown} of {total} containers', { shown: containers.length, total: allContainers.length })
-    : tn('{n} container', '{n} containers', containers.length);
-
-  // Group by compose stack; ungrouped containers sort last.
-  const groups = {};
-  for (const c of containers) {
-    const key = c.stack || '';
-    (groups[key] = groups[key] || []).push(c);
+  // Live events draw this while another tab, with its own count, is open.
+  if (ctrState.tab === 'containers') {
+    countEl.textContent = filtering
+      ? t('{shown} of {total} containers', { shown: containers.length, total: allContainers.length })
+      : tn('{n} container', '{n} containers', containers.length);
   }
-  const stackNames = Object.keys(groups).sort((a, b) => {
-    if (a === '') return 1;
-    if (b === '') return -1;
-    return a.localeCompare(b);
-  });
 
-  let html = allContainers.some(c => c.update_policy && c.update_policy.needs_agent)
-    ? `<div class="docker-empty ctr-auto-note">${escHtml(t('An auto-update policy covers containers here, but the agent is too old to run it — needs agent 2027.1.'))}</div>` : '';
-  for (const stack of stackNames) {
-    const rows = groups[stack];
-    const label = stack || t('Ungrouped');
-    // A stack header counts its own rows; tn() with that number is the only
-    // form under which the English below reads exactly as it did.
-    const noun = tn('container', 'containers', rows.length);
-    const info = stackInfo[stack];
-    const stackMeta = info ? `<span class="chip chip-muted apps-src" title="${escAttr((info.config_files || []).join(', '))}">${escHtml(info.ownership)}</span>${info.engine ? `<span class="chip chip-muted apps-src">${escHtml(info.engine)}</span>` : ''}` : '';
-    // A stack from Git updates by redeploying: its images are built from the repo, not pulled.
-    const gitStack = stack && typeof managedGitStack === 'function' ? managedGitStack(stack) : null;
-    const stackActs = stack ? `<span class="docker-stack-acts">
-        <button class="btn btn-xs btn-outline" data-stack-act="Restart stack" data-host="${escAttr(hostId)}" data-project="${escAttr(stack)}">${t('Restart')}</button>
-        ${gitStack
-          ? `<button class="btn btn-xs btn-outline" data-stack-git-update="${escAttr(gitStack.id)}" title="${escAttr(t('Fetch the latest commit, rebuild and redeploy'))}">${t('Update')}</button>`
-          : `<button class="btn btn-xs btn-outline" data-stack-act="Update stack" data-host="${escAttr(hostId)}" data-project="${escAttr(stack)}">${t('Update')}</button>`}
-        ${info && info.ownership === 'external' ? `<button class="btn btn-xs btn-lav" data-stack-adopt data-host="${escAttr(hostId)}" data-project="${escAttr(stack)}" title="${escAttr(t('Let Vigil manage this stack where it stands — nothing is recreated'))}">${t('Adopt')}</button>` : ''}
-      </span>` : '';
-    html += `<div class="docker-stack">
-      <div class="docker-stack-header">
-        <span class="docker-stack-name">${escHtml(label)}</span>
-        ${stack ? editButton(stack) : ''}
-        <span class="docker-stack-count">${rows.length} ${escHtml(noun)}</span>
-        ${stack ? _stackStateBadge(rows) : ''}
-        ${stackMeta}${_stackUpdateBadge(stack)}${stackActs}
-      </div>
-      <table class="ctr-table">
-        <colgroup>
-          <col class="ctr-c-name"><col class="ctr-c-image"><col class="ctr-c-state">
-          <col class="ctr-c-cpu"><col class="ctr-c-mem"><col class="ctr-c-acts">
-        </colgroup>
-        <thead><tr>
-          <th>${t('Name')}</th><th>${t('Image')}</th><th>${t('State')}</th>
-          <th class="num">${t('CPU')}</th><th class="num">${t('Memory')}</th><th></th>
-        </tr></thead>
-        <tbody>`;
-    for (const c of rows) {
-      const state = (c.state || '').toLowerCase();
-      const cpu = (c.cpu_percent === null || c.cpu_percent === undefined)
-        ? '—' : c.cpu_percent.toFixed(1) + '%';
-      let mem = '—';
-      if (c.mem_usage_bytes !== null && c.mem_usage_bytes !== undefined) {
-        mem = formatBytes(c.mem_usage_bytes);
-        if (c.mem_limit_bytes) mem += ' / ' + formatBytes(c.mem_limit_bytes);
-      }
-      const svc = c.service ? `<div class="ctr-svc">${escHtml(c.service)}</div>` : '';
-      const pol = c.update_policy
-        ? `<span class="chip chip-muted ctr-pol" title="${escAttr(t('{mode} — policy {name}', { mode: c.update_policy.mode, name: c.update_policy.name }))}${c.update_policy.needs_agent ? escAttr(' · ' + t('needs agent 2027.1')) : ''}">${escHtml(c.update_policy.name)}${c.update_policy.needs_agent ? ` · ${escHtml(t('needs agent 2027.1'))}` : ''}</span>` : '';
-      html += `<tr>
-        <td><div class="ctr-name">${escHtml(c.name || '')}</div>${svc}${pol}</td>
-        <td class="ctr-image">${escHtml(c.image || '')}</td>
-        <td>${_ctrStateBadge(c)}</td>
-        <td class="ctr-stat">${cpu}</td>
-        <td class="ctr-stat">${mem}</td>
-        <td class="ctr-fix">${c.outdated ? `<button class="btn btn-xs btn-accent" data-ctr-update data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}" title="${escAttr(t('A newer image is available'))}">${t('Update')}</button>` : ''}
-          ${state === 'running'
-            ? `<button class="btn btn-xs btn-outline" data-ctr-act="Restart container" data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}">${t('Restart')}</button>
-               <button class="btn btn-xs btn-outline" data-ctr-act="Stop container" data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}">${t('Stop')}</button>`
-            : `<button class="btn btn-xs btn-outline" data-ctr-act="Start container" data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}">${t('Start')}</button>`}
-          <button class="btn btn-xs btn-outline" data-ctr-shell data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}" title="${escAttr(t('Open a shell in this container'))}">${t('Shell')}</button>
-          <button class="btn btn-xs btn-outline" data-ctr-logs data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}">${t('Logs')}</button>
-          ${c.previous_image && !c.rolled_back ? `<button class="btn btn-xs btn-outline" data-ctr-rollback data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}" data-image="${escAttr(c.previous_image)}" title="${escAttr(t('Go back to {image}', { image: c.previous_image }))}">${t('Roll back')}</button>` : ''}
-          ${c.rolled_back ? `<span class="chip apps-chip-warn" title="${escAttr(t('Pinned to {image} — the next update clears it', { image: c.rolled_back }))}">${t('rolled back')}</span>` : ''}</td>
-      </tr>`;
-    }
-    html += `</tbody></table></div>`;
+  /** @type {any[]} */
+  const blocks = [];
+  if (allContainers.some(c => c.update_policy && c.update_policy.needs_agent)) {
+    blocks.push({ key: 'note', cls: 'docker-empty ctr-auto-note', html: escHtml(t('An auto-update policy covers containers here, but the agent is too old to run it — needs agent 2027.1.')) });
+  }
+  // A stack comes where its first container does in the chosen order.
+  const groups = new Map();
+  for (const c of containers) {
+    const key = ctrView.group ? c.stack || '' : null;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  for (const [stack, rows] of groups) {
+    blocks.push({ key: `stack:${stack}`, cls: 'docker-stack', rows,
+      head: stack === null ? null : _ctrStackHead(hostId, stack, rows, stackInfo[stack], editButton) });
   }
   for (const s of downStacks) {
     // A down stack reports none, so its count is plural — "0 containers".
     const noun = tn('container', 'containers', 0);
-    html += `<div class="docker-stack">
+    blocks.push({ key: `down:${s.project}`, cls: 'docker-stack', html: `
       <div class="docker-stack-header">
         <span class="docker-stack-name">${escHtml(s.project)}</span>
         ${editButton(s.project)}
@@ -371,48 +345,443 @@ async function renderDockerContainers(hostId, fromCache) {
         <span class="ctr-state stopped">${t('down')}</span>
         <span class="chip chip-muted apps-src">${escHtml(s.ownership)}</span>
       </div>
-      <div class="docker-empty">${escHtml(t("No containers reported. Just deployed? They appear after the host's next check-in. Otherwise it was taken down or its containers were removed; Edit it to deploy it again."))}</div>
-    </div>`;
+      <div class="docker-empty">${escHtml(t("No containers reported. Just deployed? They appear after the host's next check-in. Otherwise it was taken down or its containers were removed; Edit it to deploy it again."))}</div>` });
   }
-  wrap.innerHTML = html;
-  _renderUpdateHistory();
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll('[data-ctr-update]'))) btn.addEventListener('click', () => {
-    if (typeof openUpdateContainer === 'function') {
-      openUpdateContainer(btn.dataset.host, btn.dataset.name);
+  _ctrPaint(wrap, blocks);
+}
+
+function _ctrStackHead(hostId, stack, rows, info, editButton) {
+  const label = stack || t('Ungrouped');
+  // A stack header counts its own rows; tn() with that number is the only
+  // form under which the English below reads exactly as it did.
+  const noun = tn('container', 'containers', rows.length);
+  const stackMeta = info ? `<span class="chip chip-muted apps-src" title="${escAttr((info.config_files || []).join(', '))}">${escHtml(info.ownership)}</span>${info.engine ? `<span class="chip chip-muted apps-src">${escHtml(info.engine)}</span>` : ''}` : '';
+  // A stack from Git updates by redeploying: its images are built from the repo, not pulled.
+  const gitStack = stack && typeof managedGitStack === 'function' ? managedGitStack(stack) : null;
+  const stackActs = stack ? `<span class="docker-stack-acts">
+      <button class="btn btn-xs btn-outline" data-stack-act="Restart stack" data-host="${escAttr(hostId)}" data-project="${escAttr(stack)}">${t('Restart')}</button>
+      ${gitStack
+        ? `<button class="btn btn-xs btn-outline" data-stack-git-update="${escAttr(gitStack.id)}" title="${escAttr(t('Fetch the latest commit, rebuild and redeploy'))}">${t('Update')}</button>`
+        : `<button class="btn btn-xs btn-outline" data-stack-act="Update stack" data-host="${escAttr(hostId)}" data-project="${escAttr(stack)}">${t('Update')}</button>`}
+      ${info && info.ownership === 'external' ? `<button class="btn btn-xs btn-lav" data-stack-adopt data-host="${escAttr(hostId)}" data-project="${escAttr(stack)}" title="${escAttr(t('Let Vigil manage this stack where it stands — nothing is recreated'))}">${t('Adopt')}</button>` : ''}
+    </span>` : '';
+  return `
+        <span class="docker-stack-name">${escHtml(label)}</span>
+        ${stack ? editButton(stack) : ''}
+        <span class="docker-stack-count">${rows.length} ${escHtml(noun)}</span>
+        ${stack ? _stackStateBadge(rows) : ''}
+        ${stackMeta}${_stackUpdateBadge(stack)}${stackActs}`;
+}
+
+/** The markup of one container's cells; its CPU and memory are _ctrPaintStats's. */
+function _ctrCells(hostId, c) {
+  const svc = c.service ? `<div class="ctr-svc">${escHtml(c.service)}</div>` : '';
+  const pol = c.update_policy
+    ? `<span class="chip chip-muted ctr-pol" title="${escAttr(t('{mode} — policy {name}', { mode: c.update_policy.mode, name: c.update_policy.name }))}${c.update_policy.needs_agent ? escAttr(' · ' + t('needs agent 2027.1')) : ''}">${escHtml(c.update_policy.name)}${c.update_policy.needs_agent ? ` · ${escHtml(t('needs agent 2027.1'))}` : ''}</span>` : '';
+  const target = `data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}"`;
+  return {
+    name: `<div class="ctr-name">${escHtml(c.name || '')}</div>${svc}${pol}`,
+    image: escHtml(c.image || ''),
+    state: `${_ctrStateBadge(c)}${_ctrHealthBadge(c)}`,
+    acts: `${c.outdated ? `<button class="btn btn-xs btn-accent" data-ctr-update ${target} title="${escAttr(t('A newer image is available'))}">${t('Update')}</button>` : ''}
+          ${_ctrIsRunning(c)
+            ? `<button class="btn btn-xs btn-outline" data-ctr-act="Restart container" ${target}>${t('Restart')}</button>
+               <button class="btn btn-xs btn-outline" data-ctr-act="Stop container" ${target}>${t('Stop')}</button>`
+            : `<button class="btn btn-xs btn-outline" data-ctr-act="Start container" ${target}>${t('Start')}</button>`}
+          <button class="btn btn-xs btn-outline" data-ctr-shell ${target} title="${escAttr(t('Open a shell in this container'))}">${t('Shell')}</button>
+          <button class="btn btn-xs btn-outline" data-ctr-logs ${target}>${t('Logs')}</button>
+          ${c.previous_image && !c.rolled_back ? `<button class="btn btn-xs btn-outline" data-ctr-rollback ${target} data-image="${escAttr(c.previous_image)}" title="${escAttr(t('Go back to {image}', { image: c.previous_image }))}">${t('Roll back')}</button>` : ''}
+          ${c.rolled_back ? `<span class="chip apps-chip-warn" title="${escAttr(t('Pinned to {image} — the next update clears it', { image: c.rolled_back }))}">${t('rolled back')}</span>` : ''}`,
+  };
+}
+
+function _ctrIsRunning(c) { return (c.state || '').toLowerCase() === 'running'; }
+
+/** Docker's own health check, said only when it is not fine. */
+function _ctrHealthBadge(c) {
+  const status = `${c.health || ''} ${c.status || ''}`.toLowerCase();
+  if (!_ctrIsRunning(c)) return '';
+  if (status.includes('unhealthy')) return ` <span class="ctr-state exited">${escHtml(t('unhealthy'))}</span>`;
+  return status.includes('starting') ? ` <span class="ctr-state partial">${escHtml(t('health check starting'))}</span>` : '';
+}
+
+/* ── Painting in place ───────────────────────────────────────────────────
+   The page redraws on every engine event, so it writes only what changed: a
+   block is kept by its key and a container's row by its id, which is what lets
+   the focus, a text selection and the scroll position survive. */
+
+/** What is on the page, or null when something else wrote over it.
+ *  @type {{blocks: Map<string, any>, rows: Map<string, any>}|null} */
+let _ctrDom = null;
+/** The markup last given to an element. @type {WeakMap<Element, string>} */
+const _ctrHtml = new WeakMap();
+
+function _ctrSetHtml(el, html) {
+  if (_ctrHtml.get(el) === html) return;
+  _ctrHtml.set(el, html);
+  el.innerHTML = html;
+}
+
+/** Make *wanted* the children of *parent*, moving only what is out of place. */
+function _ctrPlace(parent, wanted) {
+  const keep = new Set(wanted);
+  for (const child of [...parent.children]) if (!keep.has(child)) child.remove();
+  wanted.forEach((el, i) => {
+    if (parent.children[i] !== el) parent.insertBefore(el, parent.children[i] || null);
+  });
+}
+
+/** @param {HTMLElement} wrap @param {{key: string, cls: string, html?: string, head?: string|null, rows?: any[]}[]} blocks */
+function _ctrPaint(wrap, blocks) {
+  if (!_ctrDom) {
+    wrap.innerHTML = '';
+    _ctrDom = { blocks: new Map(), rows: new Map() };
+  }
+  const refocus = _ctrHoldFocus(wrap);
+  const before = _ctrDom;
+  _ctrDom = { blocks: new Map(), rows: new Map() };
+  for (const block of blocks) {
+    const kept = before.blocks.get(block.key) || _ctrNewBlock(block);
+    _ctrDom.blocks.set(block.key, kept);
+    if (!block.rows) { _ctrSetHtml(kept.el, block.html); continue; }
+    if (kept.head) _ctrSetHtml(kept.head, block.head);
+    _ctrPlace(kept.body, block.rows.map((c) => {
+      const id = c.id || c.container_id || c.name;
+      const row = before.rows.get(id) || _ctrNewRow(id);
+      _ctrDom.rows.set(id, row);
+      _ctrPaintRow(row, c);
+      return row.el;
+    }));
+  }
+  _ctrPlace(wrap, blocks.map((block) => _ctrDom.blocks.get(block.key).el));
+  refocus();
+}
+
+function _ctrNewBlock(block) {
+  const el = document.createElement('div');
+  el.className = block.cls;
+  if (!block.rows) return { el };
+  const table = document.createElement('table');
+  table.className = 'ctr-table';
+  table.innerHTML = `<colgroup>
+          <col class="ctr-c-name"><col class="ctr-c-image"><col class="ctr-c-state">
+          <col class="ctr-c-cpu"><col class="ctr-c-mem"><col class="ctr-c-acts">
+        </colgroup>
+        <thead><tr>
+          <th>${t('Name')}</th><th>${t('Image')}</th><th>${t('State')}</th>
+          <th class="num">${t('CPU')}</th><th class="num">${t('Memory')}</th><th></th>
+        </tr></thead>`;
+  const body = document.createElement('tbody');
+  table.appendChild(body);
+  let head = null;
+  if (block.head !== null) {
+    head = document.createElement('div');
+    head.className = 'docker-stack-header';
+    el.appendChild(head);
+  }
+  el.appendChild(table);
+  return { el, head, body };
+}
+
+function _ctrNewRow(id) {
+  const el = document.createElement('tr');
+  el.className = 'ctr-row';
+  el.dataset.cid = id;
+  const cell = (cls) => {
+    const td = document.createElement('td');
+    td.className = cls;
+    el.appendChild(td);
+    return td;
+  };
+  const stat = () => {
+    const td = cell('ctr-stat');
+    const text = document.createElement('div');
+    const bar = document.createElement('div');
+    bar.className = 'ctr-bar';
+    const fill = document.createElement('div');
+    bar.appendChild(fill);
+    td.append(text, bar);
+    return { text, bar, fill };
+  };
+  return { el, c: null, name: cell(''), image: cell('ctr-image'), state: cell(''),
+           cpu: stat(), mem: stat(), acts: cell('ctr-fix') };
+}
+
+function _ctrPaintRow(row, c) {
+  const cells = _ctrCells(containersHostId, c);
+  for (const cell of ['name', 'image', 'state', 'acts']) _ctrSetHtml(row[cell], cells[cell]);
+  _ctrPaintStats(row, c);
+}
+
+/** The two figures, which change every two seconds on a live host. */
+function _ctrPaintStats(row, c) {
+  row.c = c;
+  const cpu = _ctrIsRunning(c) ? c.cpu_percent ?? null : null;
+  const mem = _ctrIsRunning(c) ? c.mem_usage_bytes ?? null : null;
+  const show = (stat, text, percent) => {
+    if (stat.text.textContent !== text) stat.text.textContent = text;
+    stat.bar.hidden = percent === null;
+    if (percent !== null) stat.fill.style.width = `${Math.min(percent, 100).toFixed(1)}%`;
+  };
+  show(row.cpu, cpu === null ? '—' : cpu.toFixed(1) + '%', cpu);
+  show(row.mem, mem === null ? '—' : formatBytes(mem),
+    mem !== null && c.mem_limit_bytes ? mem / c.mem_limit_bytes * 100 : null);
+  // The column is too narrow for both figures.
+  row.mem.text.title = mem !== null && c.mem_limit_bytes ? `${formatBytes(mem)} / ${formatBytes(c.mem_limit_bytes)}` : '';
+}
+
+/** Remember the focused button; the function returned puts the focus back if
+ *  painting took it, on the same button or else the first one beside it. */
+function _ctrHoldFocus(wrap) {
+  const was = /** @type {HTMLElement|null} */ (document.activeElement);
+  const home = was && was !== document.body && wrap.contains(was) ? was.closest('tr, .docker-stack-header') : null;
+  if (!home) return () => {};
+  const words = was.textContent;
+  return () => {
+    if (document.activeElement === was) return;
+    const buttons = /** @type {HTMLElement[]} */ ([...home.querySelectorAll('button')]);
+    const next = wrap.contains(was) ? was : buttons.find(b => b.textContent === words) || buttons[0];
+    if (next) next.focus({ preventScroll: true });
+  };
+}
+
+/* ── Order and grouping ──────────────────────────────────────────────── */
+const ctrView = { sort: 'name', group: true };
+const CTR_VIEW_KEY = 'vigil-ctr-view';
+
+function _ctrCompare(a, b) {
+  const words = (x, y) => (x || '').localeCompare(y || '');
+  const byName = (ctrView.group && words(a.stack, b.stack)) || words(a.name, b.name);
+  if (ctrView.sort === 'state') return words(a.state, b.state) || byName;
+  if (ctrView.sort === 'name') return byName;
+  const field = ctrView.sort === 'cpu' ? 'cpu_percent' : 'mem_usage_bytes';
+  const size = (c) => (_ctrIsRunning(c) ? c[field] ?? -1 : -1);   // no figure: last
+  return size(b) - size(a) || byName;
+}
+
+/** Read the saved view; anything but a view of ours is ignored. */
+function _ctrLoadView() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(CTR_VIEW_KEY)); } catch (e) { /* state-ok: junk or a private window */ }
+  if (saved && ['name', 'state', 'cpu', 'mem'].includes(saved.sort)) ctrView.sort = saved.sort;
+  if (saved && typeof saved.group === 'boolean') ctrView.group = saved.group;
+  _ctrShowView();
+}
+
+function _ctrShowView() {
+  const sort = /** @type {HTMLSelectElement|null} */ (document.getElementById('ctr-sort'));
+  const group = document.getElementById('ctr-group-btn');
+  if (sort) sort.value = ctrView.sort;
+  if (group) {
+    group.setAttribute('aria-pressed', String(ctrView.group));
+    group.classList.toggle('is-on', ctrView.group);
+  }
+}
+
+function _ctrChangeView(change) {
+  Object.assign(ctrView, change);
+  try { localStorage.setItem(CTR_VIEW_KEY, JSON.stringify(ctrView)); } catch (e) { /* state-ok: private window */ }
+  _ctrShowView();
+  _ctrRedraw();
+}
+
+/** Draw again from what the page already holds. */
+function _ctrRedraw() {
+  if (containersHostId && ctrState.raw) renderDockerContainers(containersHostId, true);
+}
+
+/* ── Buttons ─────────────────────────────────────────────────────────── */
+delegateClick('[data-ctr-update]', (btn) => {
+  if (typeof openUpdateContainer === 'function') openUpdateContainer(btn.dataset.host, btn.dataset.name);
+});
+delegateClick('[data-ctr-act]', (btn) => {
+  openBuiltinTask(btn.dataset.ctrAct, btn.dataset.host, { container_name: btn.dataset.name });
+});
+delegateClick('[data-ctr-rollback]', (btn) => {
+  openBuiltinTask('Roll back container', btn.dataset.host,  // i18n-ignore
+    { container_name: btn.dataset.name, image: btn.dataset.image });
+});
+delegateClick('[data-ctr-logs]', (btn) => openContainerLogs(btn.dataset.host, btn.dataset.name));
+// The same terminal dialog the Connect menu opens. The container's name is
+// what the agent shells into; the host id is where the session starts.
+delegateClick('[data-ctr-shell]', (btn) => {
+  loadTerminalAssets()
+    .then(() => openSession(btn.dataset.host, 'container', btn.dataset.name))
+    .catch((err) => showToast(err.message, 'error'));
+});
+delegateClick('[data-stack-adopt]', async (btn) => {
+  const { host, project } = btn.dataset;
+  const totp = await totpPrompt(t('Adopting {project} reads its compose file and .env into Vigil.', { project }));
+  if (!totp) return;
+  try {
+    await apiJson('/api/v1/stacks/adopt/', { method: 'POST', body: JSON.stringify(
+      { host_id: host, project, totp: totp.trim() }) });
+    showToast(t("Adopting {project} — it appears under Managed by Vigil after the agent's next check-in", { project }), 'success');
+  } catch (e) { showToast(e.message, 'error'); }
+});
+delegateClick('[data-stack-act]', (btn) => {
+  openBuiltinTask(btn.dataset.stackAct, btn.dataset.host, { project: btn.dataset.project });
+});
+delegateClick('[data-stack-git-update]', (btn) => updateGitStack(btn.dataset.stackGitUpdate));
+delegateClick('#ctr-group-btn', () => _ctrChangeView({ group: !ctrView.group }));
+
+/* ── The live channel (dx.3c) ────────────────────────────────────────────
+   On a host that offers it, the engine's own events and figures lie over the
+   last check-in's rows (_ctrRows). Losing the channel takes them away again,
+   so the page never goes on showing old rows as live ones. */
+const CTR_LOST_MS = 30000;
+const CTR_LIST_MS = 1000;
+
+/** The open channel, or null.
+ *  @type {{channel: any, up: boolean, rows: Map<string, any>|null, stats: Map<string, any>,
+ *  listing: boolean, missed: boolean, listedAt: number, listTimer: any, lostTimer: any, frame: any, drawing: boolean}|null} */
+let _ctrLive = null;
+
+/** Open the channel to the chosen host, unless it has none or one is open. */
+async function _ctrGoLive() {
+  const hostId = containersHostId;
+  if (!hostId || _ctrLive) return;
+  let answer;
+  try {
+    answer = await apiJson(`/api/v1/hosts/${encodeURIComponent(hostId)}/docker/live/`);
+  } catch (e) {
+    answer = { live: false, reason: e.message };
+  }
+  if (hostId !== containersHostId || _ctrLive || !_ctrPageShown()) return;
+  if (!answer.live) { _ctrPill('snapshot', _ctrWhyNot(answer.reason)); return; }
+  const live = _ctrLive = { channel: connectDockerLive(hostId), up: false, rows: null, stats: new Map(),
+    listing: false, missed: false, listedAt: 0, listTimer: null, lostTimer: null, frame: null, drawing: false };
+  // A late answer of a channel that is closed by now goes nowhere.
+  const current = (fn) => (arg) => { if (_ctrLive === live) fn(arg); };
+  live.channel.stream('events', {}, current((ev) => _ctrOnEvent(live, ev)), current(_ctrDropLive));
+  live.channel.stream('stats', {}, current((ev) => _ctrOnStats(live, ev)),
+    current(() => { live.stats.clear(); _ctrDrawSoon(live); }));
+  live.channel.onStatus(current((status) => _ctrOnStatus(live, status)));
+}
+
+function _ctrPageShown() {
+  const page = document.getElementById('page-containers');
+  return !!page && page.classList.contains('active');
+}
+
+function _ctrWhyNot(reason) {
+  if (reason === 'offline') return t('the host is offline');
+  if (reason === 'agent_unsupported') return t("the host's agent does not offer live updates");
+  return reason;
+}
+
+function _ctrCloseLive() {
+  if (!_ctrLive) return;
+  const live = _ctrLive;
+  _ctrLive = null;
+  clearTimeout(live.listTimer);
+  clearTimeout(live.lostTimer);
+  live.channel.close();
+}
+
+/** Give the channel up and show what the host last reported. The page's own
+ *  refresh tries again. */
+function _ctrDropLive(reason) {
+  _ctrCloseLive();
+  _ctrPill('snapshot', reason);
+  if (containersHostId) renderDockerContainers(containersHostId);
+}
+
+function _ctrOnStatus(live, status) {
+  live.up = status === 'live';
+  if (live.up) {
+    clearTimeout(live.lostTimer);
+    live.lostTimer = null;
+    _ctrList(live);
+  } else if (status === 'reconnecting') {
+    if (live.rows) _ctrPill('reconnecting');
+    live.lostTimer ||= setTimeout(() => _ctrDropLive(t('the live connection was lost')), CTR_LOST_MS);
+  }
+}
+
+function _ctrList(live) {
+  live.listing = true;
+  live.missed = false;
+  live.listedAt = Date.now();
+  live.channel.request('list', {}).then((rows) => {
+    if (_ctrLive !== live) return;
+    live.listing = false;
+    live.rows = new Map(rows.map(row => [row.id, row]));
+    _ctrPill('live');
+    _ctrDrawSoon(live);
+    if (live.missed) _ctrListSoon(live);
+  }, (e) => {
+    live.listing = false;
+    // Refused by the host. A list lost with the socket is asked for again.
+    if (_ctrLive === live && live.up) _ctrDropLive(e.message);
+  });
+}
+
+/** List again, at most once a second however many containers are created. */
+function _ctrListSoon(live) {
+  live.listTimer ||= setTimeout(() => {
+    live.listTimer = null;
+    if (live.up) _ctrList(live);
+  }, Math.max(0, CTR_LIST_MS - (Date.now() - live.listedAt)));
+}
+
+function _ctrOnEvent(live, ev) {
+  if (ev.type !== 'container') return;
+  live.missed = true;   // a list on its way may have been read before this
+  if (!live.rows) return;
+  const [action, detail] = ev.action.split(': ');
+  const row = live.rows.get(ev.id);
+  if (action === 'destroy') {
+    live.rows.delete(ev.id);
+    live.stats.delete(ev.id);
+  } else if (!row || action === 'rename') {
+    _ctrListSoon(live);
+    return;
+  } else {
+    const change = {
+      start: { state: 'running', status: '', health: '' },
+      unpause: { state: 'running', status: '', health: '' },
+      pause: { state: 'paused', status: '', health: '' },
+      die: { state: 'exited', status: `Exited (${ev.attributes.exitCode || 0})`, health: '' },  // i18n-ignore: the engine's own words
+      health_status: { status: '', health: detail },
+    }[action];
+    if (!change) return;   // exec_start and the like change nothing here
+    live.rows.set(ev.id, { ...row, ...change });
+    if (change.state) live.stats.delete(ev.id);
+  }
+  _ctrDrawSoon(live);
+}
+
+function _ctrOnStats(live, ev) {
+  live.stats.set(ev.id, ev);
+  // The figures alone: the order stays put, or buttons would move under the pointer.
+  live.frame ||= requestAnimationFrame(() => {
+    live.frame = null;
+    if (_ctrLive !== live || !live.rows || !_ctrDom) return;
+    for (const [id, row] of _ctrDom.rows) {
+      if (live.rows.has(id) && live.stats.has(id)) _ctrPaintStats(row, { ...row.c, ...live.stats.get(id) });
     }
   });
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll('[data-ctr-act]'))) btn.addEventListener('click', () => {
-    openBuiltinTask(btn.dataset.ctrAct, btn.dataset.host, { container_name: btn.dataset.name });
+}
+
+/** Several events in one burst draw once. */
+function _ctrDrawSoon(live) {
+  if (live.drawing) return;
+  live.drawing = true;
+  requestAnimationFrame(() => {
+    live.drawing = false;
+    if (_ctrLive === live) _ctrRedraw();
   });
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll('[data-ctr-rollback]'))) btn.addEventListener('click', () => {
-    openBuiltinTask('Roll back container', btn.dataset.host,  // i18n-ignore
-      { container_name: btn.dataset.name, image: btn.dataset.image });
-  });
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll('[data-ctr-logs]'))) btn.addEventListener('click', () => {
-    openContainerLogs(btn.dataset.host, btn.dataset.name);
-  });
-  // The same terminal dialog the Connect menu opens. The container's name is
-  // what the agent shells into; the host id is where the session starts.
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll('[data-ctr-shell]'))) btn.addEventListener('click', () => {
-    loadTerminalAssets()
-      .then(() => openSession(btn.dataset.host, 'container', btn.dataset.name))
-      .catch((err) => showToast(err.message, 'error'));
-  });
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll('[data-stack-adopt]'))) btn.addEventListener('click', async () => {
-    const totp = await totpPrompt(t('Adopting {project} reads its compose file and .env into Vigil.', { project: btn.dataset.project }));
-    if (!totp) return;
-    try {
-      await apiJson('/api/v1/stacks/adopt/', { method: 'POST', body: JSON.stringify(
-        { host_id: btn.dataset.host, project: btn.dataset.project, totp: totp.trim() }) });
-      showToast(t("Adopting {project} — it appears under Managed by Vigil after the agent's next check-in", { project: btn.dataset.project }), 'success');
-    } catch (e) { showToast(e.message, 'error'); }
-  });
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll('[data-stack-act]'))) btn.addEventListener('click', () => {
-    openBuiltinTask(btn.dataset.stackAct, btn.dataset.host, { project: btn.dataset.project });
-  });
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll('[data-stack-git-update]'))) btn.addEventListener('click', () => {
-    updateGitStack(btn.dataset.stackGitUpdate);
-  });
+}
+
+/** @param {'live'|'reconnecting'|'snapshot'|''} mode @param {string=} why */
+function _ctrPill(mode, why) {
+  const pill = document.getElementById('ctr-live-pill');
+  if (!pill) return;
+  const words = { live: t('Live'), reconnecting: t('Reconnecting…'), snapshot: t('Snapshot') }[mode] || '';
+  pill.hidden = !words;
+  pill.className = `ctr-state ctr-live-pill ${{ live: 'running', reconnecting: 'partial' }[mode] || 'stopped'}`;
+  pill.textContent = why ? `${words}: ${why}` : words;
 }
 
 
@@ -849,7 +1218,25 @@ document.addEventListener('input', (/** @type {InputEvent} */ ev) => {
   _ctrFilterTimer = setTimeout(() => { ctrState.q = /** @type {HTMLInputElement} */ (ev.target).value.trim(); _renderCtrPanel(); }, 120);
 });
 
+document.addEventListener('change', (ev) => {
+  const el = /** @type {HTMLSelectElement} */ (ev.target);
+  if (el.id === 'ctr-sort') _ctrChangeView({ sort: el.value });
+});
+
+// "/" is the search page's key everywhere else (vigil-search.js), so this one
+// listens first and keeps the key to itself.
+document.addEventListener('keydown', (ev) => {
+  const target = /** @type {HTMLElement} */ (ev.target);
+  const typing = target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
+  if (ev.key !== '/' || ev.ctrlKey || ev.metaKey || ev.altKey || typing) return;
+  if (!_ctrPageShown() || !containersHostId || document.querySelector('.modal.open')) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  document.getElementById('ctr-filter-q').focus();
+}, true);
+
 document.addEventListener('DOMContentLoaded', () => {
+  _ctrLoadView();
   let tab = 'containers';
   try { tab = sessionStorage.getItem('vigil-ctr-tab') || 'containers'; } catch (e) { /* state-ok: private window */ }
   if (CTR_CHIPS[tab]) setCtrTab(tab);

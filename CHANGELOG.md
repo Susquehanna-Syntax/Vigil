@@ -160,6 +160,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
   events to count (log, levels, event ids, provider, window), and each count comes back as an `eventlog / count` metric
   labelled with the rule's name. An alert rule's new `labels` field picks one series. The Security log is read only where
   the host's own `agent.yml` sets `allow_security_log: true`. Needs agent 2027.1 (`event_watch`).
+- **Live Containers page:** on a host whose agent offers it, containers appear, stop and change on the page as they do on
+  the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is
+  showing and why. The list can be sorted, shown without its stacks, and filtered by state.
 - **Disk health** (issue #102): agents read SMART state (through `smartctl`, if smartmontools is installed), Linux
   software RAID and Windows disks and storage pools about once an hour. The host drawer shows each disk, and Vigil raises
   a critical alert for a failing disk or a degraded array and a warning for lost sectors. A disk that can't be read says
