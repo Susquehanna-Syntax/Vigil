@@ -893,6 +893,171 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <h2 class="section-title" style="color:var(--lavender-ink)">Changelog</h2>
       <p class="section-desc">What changed in each Vigil release, newest first. Versions are <code>year.minor.patch</code>: a minor release can be any size, a patch release fixes things. Business-only items say so; everything else is in every edition.</p>
 
+      <h3 id="changelog-2027-1-0">2027.1.0</h3>
+      <p class="prose"><strong>Breaking: the server runs as non-root</strong></p>
+      <ul class="prose">
+        <li>The server image now runs every app container as the unprivileged <code>vigil</code> user (uid 1000), not root. Gunicorn and every request it served used to run as UID 0, so a code-execution bug in the web app was an immediate root shell in a container that also mounts the shared images volume. Nothing else changes about how Vigil behaves.</li>
+        <li><strong>Compose installs need no manual step</strong>, but they do need one extra container on the upgrade: <code>docker compose up -d</code> runs a one-shot <code>volume-init</code> service first, as root, which hands the media, images, backups, staticfiles and secrets volumes to uid 1000 and then exits. It runs on every start but only touches files not already owned by uid 1000. The app services wait for it, so <code>docker compose up -d</code> stays the whole upgrade.<ul>
+          <li>The recursive chown is what costs time: on an install with a large images volume expect the upgrade's first <code>docker compose up -d</code> to sit at <code>volume-init</code> for a while before Django starts. It is one-time work, and later starts only walk the tree.</li>
+        </ul></li>
+        <li><strong>Installs that don't use compose</strong> fix each volume themselves, once, before starting 2027.1.0:</li>
+      </ul>
+      <div class="code-block"><pre>docker run --rm -u 0 --entrypoint sh \
+    -v vigil_media:/app/media \
+    -v vigil_images:/var/lib/vigil/images \
+    -v vigil_backups:/var/lib/vigil/backups \
+    -v vigil_staticfiles:/app/staticfiles \
+    -v vigil_secrets:/app/secrets \
+    susquehannasyntax/vigil:2027.1.0 \
+    -c 'chown -R 1000:1000 /app/media /var/lib/vigil/images /var/lib/vigil/backups /app/staticfiles /app/secrets &amp;&amp; chmod 711 /app/secrets'</pre></div>
+      <p class="prose">Use the volume names your install actually has, and its own image. The secrets directory's mode (711: vigil writes into it and reads what is already there, without listing it) is re-applied by <code>volume-init</code> too.</p>
+      <ul class="prose">
+        <li><strong><code>VIGIL_RUN_AS_ROOT</code> is gone.</strong> It was the escape hatch that kept a root-owned volume working, and there is no root branch left for it to select. If it is set in your <code>.env</code>, delete the line: the variable is now simply unknown to the server, so it does nothing, and a container started as uid 0 fails at once with a message telling you to run <code>volume-init</code> (or to drop the <code>user:</code> override that put it there). A root-owned volume cannot be repaired from inside a non-root container — that is what the one-shot service above is for.</li>
+        <li><strong>Every long-running service has a memory and CPU limit</strong> (issue #69). The defaults are deliberately generous so an ordinary install never meets them, and each one is a variable in <code>.env</code>, so you can raise or lower any of them without editing <code>docker-compose.yml</code>:</li>
+      </ul>
+      <div class="table-wrap"><table>
+        <tr><th>Service</th><th>Memory</th><th>CPUs</th><th>Override</th></tr>
+        <tr><td>web (gunicorn)</td><td>2 GB</td><td>2</td><td><code>VIGIL_WEB_MEM</code> / <code>VIGIL_WEB_CPUS</code></td></tr>
+        <tr><td>celery-worker</td><td>2 GB</td><td>2</td><td><code>VIGIL_WORKER_MEM</code> / <code>VIGIL_WORKER_CPUS</code></td></tr>
+        <tr><td>celery-beat</td><td>256 MB</td><td>0.5</td><td><code>VIGIL_BEAT_MEM</code> / <code>VIGIL_BEAT_CPUS</code></td></tr>
+        <tr><td>db (TimescaleDB)</td><td>2 GB</td><td>2</td><td><code>VIGIL_DB_MEM</code> / <code>VIGIL_DB_CPUS</code></td></tr>
+        <tr><td>link (relay link)</td><td>256 MB</td><td>1</td><td><code>VIGIL_LINK_MEM</code> / <code>VIGIL_LINK_CPUS</code></td></tr>
+        <tr><td>redis</td><td>256 MB</td><td>1</td><td><code>VIGIL_REDIS_MEM</code> / <code>VIGIL_REDIS_CPUS</code></td></tr>
+        <tr><td>guacd (Web RDP)</td><td>512 MB</td><td>1</td><td><code>VIGIL_GUACD_MEM</code> / <code>VIGIL_GUACD_CPUS</code></td></tr>
+      </table></div>
+      <p class="prose">A container is OOM-killed at its memory limit rather than slowed, and the app inside it sees a plain restart — so on a host with less RAM than the table asks for, lower the limits rather than reading a crash as a bug. <code>db</code> sizes TimescaleDB's own caches to the memory it is given. The one-shot services (<code>volume-init</code>, <code>secrets</code>) are left unlimited on purpose: an OOM there would fail the upgrade itself.</p>
+      <p class="prose"><strong>Agents sign their requests with a key of their own</strong> (issue #66)</p>
+      <ul class="prose">
+        <li>An agent used to prove who it was with a token that never changed and that every relay on the way could read and use. From 2027.1 each agent makes its own key, which never leaves the host, and signs every request with it. Once the server confirms the key, the agent stops sending its token. Nothing to do: it happens at the first check-ins after the upgrade.</li>
+        <li><strong>Older agents keep working.</strong> <code>VIGIL_AGENT_LEGACY_BEARER</code> decides what a token without a signature may do. It is <code>all</code> in 2027.1. Set it to <code>unkeyed</code> when your agents are upgraded, so a copied token is worthless for a host that signs. <code>checkin</code> gives older agents only their upgrade, and <code>off</code> refuses them. A later release tightens the default.</li>
+        <li>The host page shows the key. An admin can replace it, revoke it (the host's sessions close and it waits for approval) or allow a new one, each with a 2FA code.</li>
+        <li><strong>Changed: a host that reports a different machine ID waits for approval again</strong>, with an alert. Before, its record moved to the other machine without a word. Expect this after you reinstall a system and keep its <code>agent.yml</code>, and for a machine that makes a new <code>/etc/machine-id</code> at each boot: give that one a fixed ID.</li>
+        <li>Update your relays too. An older relay passes signed requests on, but while its link to Vigil is down it does not keep the check-ins of agents that no longer send a token.</li>
+        <li>A host rebuilt by Vigil enrols its new key by itself.</li>
+      </ul>
+      <p class="prose"><strong>Backups of stack volumes</strong> (off by default)</p>
+      <ul class="prose">
+        <li>A stack's editor has a Backups tab: back up its Docker volumes on a schedule or right away, to the storage Vigil's own backups go to or to S3 storage of their own. Files are encrypted on the host with a key per backup; the storage login never leaves the server.</li>
+        <li>Restore to a new volume, or in place. In place, the backup is first unpacked and checked in full beside the volume in use, and what was there comes back if anything goes wrong. A backup can also be downloaded as a <code>.tar.gz</code>.</li>
+        <li>A backup that fails, or that nobody made, raises an alert. A host allows it in its own <code>agent.yml</code> (<code>allow_volume_backup</code>, <code>allow_volume_restore</code>). Setup: <code>docs/volume-backups.md</code>.</li>
+        <li>A host or stack that still has volume backups can no longer be deleted: the keys that open them would go with it.</li>
+        <li>Large downloads are now sent as they are read. The server used to put the whole file together in memory first.</li>
+      </ul>
+      <p class="prose"><strong>Remote control with RustDesk</strong> (issue #97, off by default)</p>
+      <ul class="prose">
+        <li>See and use the screen of the person at a Windows, Linux or macOS computer, through a RustDesk relay you run yourself. That person is asked every time, sees a notice for as long as the session lasts, and can end it.</li>
+        <li>A host offers it only when its own <code>agent.yml</code> says so (<code>remote_rustdesk</code>). RustDesk runs for the length of a session and is never installed as a service. The one-time password is encrypted to the host's own key.</li>
+        <li>The <strong>Remote control</strong> page asks for a session, shows its ID and password once, follows it live and lists past ones. A host's Connect menu leads there too. Admins see every session on their sites, others their own.</li>
+        <li>Starting a session takes a 2FA code, and every step is in the audit log. Setup: <code>docs/rustdesk.md</code>.</li>
+      </ul>
+      <p class="prose"><strong>HTTPS in one setting</strong> (issue #70)</p>
+      <ul class="prose">
+        <li><code>VIGIL_TLS_MODE</code> is <code>off</code> or <code>proxy</code>, and gives the six HTTPS variables their values. Unset, it follows <code>VIGIL_PUBLIC_URL</code>. A variable you set yourself still wins, and <code>docker-compose.yml</code> now passes all six to the container.</li>
+        <li><strong>Changed for an <code>https://</code> public URL</strong>: Vigil now trusts the proxy's forwarded headers, marks its cookies Secure, redirects plain HTTP that came through the proxy and sends one day of HSTS, without being told to. <strong>Sign in at the public address from now on</strong>: a sign-in at <code>http://&lt;LAN address&gt;:9200</code> no longer sticks. <code>VIGIL_SECURE_COOKIES=false</code> or <code>VIGIL_TLS_MODE=off</code> keeps it.</li>
+        <li>Agents, relays and the health check are never redirected by the mode, so agents on a LAN address keep checking in.</li>
+      </ul>
+      <p class="prose"><strong>One container in full</strong></p>
+      <ul class="prose">
+        <li>On a host with a live connection, click a container's name to see its settings, last health checks, environment, storage, networks and ports, a live log you can search and download, and five minutes of CPU, memory, network and disk use.</li>
+        <li>Environment values stay hidden until an admin shows them with a 2FA code. Reading a live log also takes an admin and a code, as it does everywhere else. Both are in the audit log.</li>
+      </ul>
+      <p class="prose"><strong>Files page</strong> (issue #98)</p>
+      <ul class="prose">
+        <li>Look through the folders of a Linux or macOS host, send a file to one or many hosts, and fetch one back. Admins only, and each takes a 2FA code. Browsing changes nothing on the host. It needs the 2027.1 agent, and <code>allow_remote_shell: true</code> in the host's <code>agent.yml</code> for browsing.</li>
+        <li>The Transfers tab lists what is on its way, what arrived and what failed, and why. A fetched file can be downloaded for seven days.</li>
+      </ul>
+      <p class="prose"><strong>Fixed: getting a file back from a host through a relay</strong></p>
+      <ul class="prose">
+        <li>The agent sent the file in a way relays refuse. Hosts behind a relay need the 2027.1 agent for this.</li>
+      </ul>
+      <p class="prose"><strong>Breaking: file tasks stay out of folders other users can change</strong></p>
+      <ul class="prose">
+        <li><code>write_file</code>, <code>create_directory</code>, <code>delete_path</code>, <code>copy_file</code>, <code>move_file</code> and <code>set_permissions</code> refuse a path inside a folder someone other than root can write (home folders, <code>/tmp</code>, group-writable shares) and a path through a symbolic link, unless root made that link, like <code>/etc</code> on macOS. If tasks on a host really manage files there, set <code>file_actions_allow_user_dirs: true</code> in that host's <code>agent.yml</code>.</li>
+        <li><code>allow_reprovision</code> counts only as an unquoted <code>true</code>. A quoted <code>"false"</code> used to turn it on (#89). A host that has <code>"true"</code> in quotes must drop the quotes to keep rebuilds working.</li>
+        <li>An agent refuses a task dated more than ten minutes ahead of its own clock, so keep hosts on time sync.</li>
+      </ul>
+      <p class="prose"><strong>Logs</strong></p>
+      <ul class="prose">
+        <li>A Logs page under Security searches the log lines of every host in one place: the systemd journal, files in <code>/var/log</code>, the Windows event log and container output. Rules decide what each host ships, and a retention setting how long it is kept. Passwords and keys are blanked out before a line is stored.</li>
+        <li>The <strong>Live</strong> tab follows one host's log as it is written. Nothing it shows is stored. Operators and administrators can use it; viewers see shipped lines only.</li>
+        <li>A connected AI model can explain selected lines or a whole search, and draft a task or an alert rule. Nothing runs or is saved until you do it.</li>
+        <li><strong>Reviews</strong> have an AI model read the new lines on a schedule and raise an alert when it finds a problem. Automations can react to one. For administrators of the whole install.</li>
+        <li>Shipping and live logs need agent 2027.1. <code>log_ship: false</code> in a host's <code>agent.yml</code> switches both off.</li>
+      </ul>
+      <p class="prose"><strong>Wizards</strong></p>
+      <ul class="prose">
+        <li>A Wizards page under Endpoint Management asks a few questions and fills in a task, an automation or a policy for you to check before it is created. Administrators can build their own in the dashboard; ready-made ones are included.</li>
+      </ul>
+      <p class="prose"><strong>Containers</strong></p>
+      <ul class="prose">
+        <li>Container pages update live from Docker on hosts with agent 2027.1 (<code>allow_live_docker</code>, on by default).</li>
+        <li>The Images, Volumes and Networks tabs are live too. Tick several to remove them at once; what is in use cannot be ticked.</li>
+        <li><strong>Prune…</strong> shows what would go and how much space that frees before you confirm, and can clear the build cache.</li>
+        <li><strong>Pull image…</strong> fetches an image. Removing or pruning volumes stays a task with its own 2FA code and one-minute wait.</li>
+      </ul>
+      <p class="prose"><strong>On a phone</strong></p>
+      <ul class="prose">
+        <li>The sidebar starts folded, so pages have room.</li>
+      </ul>
+      <p class="prose"><strong>Schedules and alerts</strong></p>
+      <ul class="prose">
+        <li>Automations, playbooks and policies keep a task's schedule window and retries (#112).</li>
+        <li>An overnight window belongs to the day it opens: Friday 23:00 to 03:00 covers early Saturday, not early Friday. An end like 17:30 now means 17:30 (#113). Compliance scans follow the same rule.</li>
+        <li>A rollout finishes a wave when some hosts report "not applicable" (#110).</li>
+        <li>An acknowledged alert closes when the metric recovers (#114).</li>
+        <li>Check-ins a relay held while offline add their readings on reconnect and no longer use up waiting tasks (#86).</li>
+        <li><strong>Exceptions to an alert rule</strong> (issue #96). The rule editor lists them: for one host or one tag, a different threshold, a different sustained-for time, or no alerts at all. A host's exception beats a tag's.</li>
+        <li><strong>PagerDuty and Opsgenie channels</strong> (issue #95). An alert opens an incident and its resolved notice closes it, one incident per alert. Atlassian shuts Opsgenie down on 5 April 2027.</li>
+        <li><strong>Grouped offline notices obey channel routing</strong> (issue #95). When 3 or more hosts of a site went offline together, a channel limited to certain tags or severities heard about all of them; now it hears only about the hosts it is routed to.</li>
+        <li><strong>Escalation</strong> (issue #95). An alert nobody acknowledges goes to more channels as time passes: up to 10 steps for one alert rule or one kind of device check, under Settings → Notifications.</li>
+        <li><strong>Security requirements</strong> (issue #103). Require antivirus, disk encryption or a limit on local administrators, per site or everywhere. Vigil alerts on each check a host fails, and exports the fleet's state as CSV.</li>
+        <li><strong>Helpdesk templates</strong> (issue #106). Windows: flush DNS, update group policy, reset the print spooler, reset Windows Update. macOS: flush DNS, clean up Homebrew. Both: collect a diagnostics zip (logs, OS version, network settings, services) to send on, never holding the agent's own settings.</li>
+        <li><strong>Apple updates</strong> (issue #104). A patch policy lists the updates macOS is offering each Mac, on the Software page, and installs them with the same deferral, approve and decline rules as Windows updates, restarting only when macOS asks to. On Apple silicon, a macOS upgrade itself can ask for an administrator's password; that update then fails and is reported.</li>
+      </ul>
+      <p class="prose"><strong>Machines</strong></p>
+      <ul class="prose">
+        <li><strong>Get a file from a host</strong> (issue #98): an admin asks for one file, up to 25 MB, confirms with a 2FA code and downloads it. Password files, private keys and the agent's own secrets are refused. Needs agent 2027.1 (<code>upload_file</code>).</li>
+        <li><strong>Count Windows Event Log entries</strong> (issue #100): log watch rules on the Alerts page tell Windows agents which events to count (log, levels, event ids, provider, window), and each count comes back as an <code>eventlog / count</code> metric labelled with the rule's name. An alert rule's new <code>labels</code> field picks one series. The Security log is read only where the host's own <code>agent.yml</code> sets <code>allow_security_log: true</code>. Needs agent 2027.1 (<code>event_watch</code>).</li>
+        <li><strong>Count error lines in Linux and FreeBSD logs</strong> (issue #100): a log watch rule can also count journal or syslog errors that match a pattern, for one service or all of them. <strong>Alert on it</strong> next to a rule makes the alert for its count.</li>
+        <li><strong>Backup jobs that report in:</strong> any backup tool that can call a URL reports each run to Vigil (Backups page). A reported failure alerts at once, and so does a backup that has not succeeded in time. Each job has its own token, shown once and stored as a hash; a new token ends the old one.</li>
+        <li><strong>Windows Server Backup and restic report themselves:</strong> list them under <code>backup_watch</code> in a host's <code>agent.yml</code>, with the job's id and token, and the agent sends each job the time and result of its last run.</li>
+        <li><strong>Baselines page:</strong> say what a group of hosts should look like (lines in files, whole files, services, packages, kernel and registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (<code>baselines</code>), and <code>baseline_check</code> in the allowlist of a host in managed mode.</li>
+        <li><strong>Host page:</strong> a host now opens on a page of its own instead of the panel at the side, with tabs for its overview, security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share. Links from Jackil open this page rather than Monitor.</li>
+        <li><strong>Baselines that fix drift</strong> (off by default): a baseline can put back what its scheduled check finds changed. A host allows it in its own <code>agent.yml</code> (<code>allow_baseline_enforce: true</code>), and every save of such a baseline takes a two-factor code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical alert. Needs agent 2027.1 (<code>baselines_enforce</code>).</li>
+        <li><strong>Accounts page:</strong> where each local account exists across your hosts, who is an admin there, and the fingerprints of the SSH keys that open it. Agents from 2027.1 report this once an hour. Admins can disable, enable or delete an account with a two-factor code. Disabling also stops SSH key logins. Root and the admin account Vigil manages can't be changed there.</li>
+        <li><strong>SSH keys:</strong> a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag. Vigil keeps its keys in a marked block of <code>authorized_keys</code>, leaves the user's own lines alone unless told otherwise, puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an install admin and a two-factor code. Needs agent 2027.1 (<code>ssh_keys</code>), and <code>ssh_keys_apply</code> in the allowlist of a host in managed mode.</li>
+        <li><strong>Site admins:</strong> an admin of one site who is not an admin of another can no longer use admin actions on that other site's hosts and stacks.</li>
+        <li><strong>Local admin passwords:</strong> Vigil can give the admin account of each Windows and Linux host its own random password and change it on a schedule. A policy picks hosts by tag. An admin reads a password on the Credentials page with a two-factor code, and a password that has been shown is replaced within 8 hours. A password the host did not confirm is kept next to the last one known to work. Off until the host's own <code>agent.yml</code> sets <code>allow_local_admin: true</code>. Needs agent 2027.1 (<code>local_admin</code>). Macs are not supported.</li>
+        <li><strong>Live Containers page:</strong> on a host whose agent offers it, containers appear, stop and change on the page as they do on the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is showing and why. The list can be sorted, shown without its stacks, and filtered by state.<ul>
+          <li><strong>Instant actions:</strong> there, start, stop, restart, update, pause and kill happen at once instead of at the next check-in, for one container or for every one you tick. One authenticator code unlocks changes on that host for 15 minutes. High-risk changes, such as removing a container or a volume, are still tasks, with their code and one-minute hold.</li>
+          <li><strong>Tidy rows:</strong> a container's buttons stay on one line; those that do not fit are under a three-dot menu.</li>
+          <li><strong>Remove permanently:</strong> deletes a container and its unnamed volumes from the host and, once it is gone, its update history, rollback point and past images from Vigil. <strong>Forget</strong>, on the Updates tab, clears up after a container that went some other way, and a stack that is down can be deleted with its compose file, <code>.env</code> and every revision. Named volumes are never touched.</li>
+        </ul></li>
+        <li><strong>Disk health</strong> (issue #102): agents read SMART state (through <code>smartctl</code>, if smartmontools is installed), Linux software RAID and Windows disks and storage pools about once an hour. The host page shows each disk, and Vigil raises a critical alert for a failing disk or a degraded array and a warning for lost sectors. A disk that can't be read says "unknown", never "healthy"; asking disks needs root, so on monitor-mode hosts they stay unknown. Sleeping disks are not woken. Needs agent 2027.1 (<code>storage_health</code>).</li>
+        <li><strong>Warranty alerts and export</strong> (issue #107, Business): an info alert 60 days before a host's warranty ends (<code>VIGIL_WARRANTY_ALERT_DAYS</code>), and every host's warranty as CSV, for admins, under Settings.</li>
+        <li><strong>Warranty lookup from the vendor</strong> (issue #107, Business): a host's warranty end date is filled weekly, or on demand from its lifecycle record, from Dell (TechDirect) or Lenovo once their keys are set in Settings. With no keys nothing is sent to any vendor. HP, Apple, Microsoft and Framework offer no API Vigil can use, so those hosts show <code>unsupported</code>; a date typed by hand is never overwritten.</li>
+        <li><strong>Browse a host's files live</strong> (issue #98): a read-only <code>files</code> session lists folders, shows file details and sends one file back through the same path. It uses the remote shell's permission and opt-in and refuses the same sensitive files. Needs agent 2027.1 (<code>file_browse</code>).</li>
+        <li><strong>A macOS PKG for Jamf, Kandji and other MDMs</strong> (issue #99). It reads the server and enrollment key from a file the MDM writes first; see <code>docs/mass-deployment.md</code>. Like the MSI, it is unsigned.</li>
+        <li><strong>A Windows MSI</strong> (issue #99) for Group Policy, Intune and SCCM, with the server address and an enrollment key as properties. It is under Settings → Distribution and is not signed. See <code>docs/mass-deployment.md</code>.</li>
+        <li>Approving or rejecting a machine, or editing its tags, at the moment it checks in no longer gets undone by that check-in.</li>
+      </ul>
+      <p class="prose"><strong>Stack editor</strong></p>
+      <ul class="prose">
+        <li>Problems are marked on their line, with a list below the file that takes you there. It also says which <code>.env</code> variables nothing uses.</li>
+        <li>Ctrl+F finds text in the compose file, Tab moves the picked lines in or out, and long files stay quick to type in.</li>
+        <li><strong>Changes</strong> compares the files with any saved revision side by side. For the <code>.env</code> it names what differs, never a value. <strong>Go back to it…</strong> saves that revision's compose file and <code>.env</code> as the next one.</li>
+        <li><strong>Deployment</strong> follows a deploy until it ends, with the state of each container.</li>
+        <li>The <code>.env</code> variables sit under the compose file, at full width, and <strong>Import .env file</strong> fills them in from a file. A name already listed gets the file's value, the rest stay as they are, and nothing is stored until you save.</li>
+      </ul>
+      <p class="prose"><strong>Agent footprint</strong> (issue #72)</p>
+      <ul class="prose">
+        <li>The Linux installer points the agent service's <code>TMPDIR</code> at a <code>0700</code> directory under the agent data dir, so the one-file build unpacks its bundle there instead of <code>/tmp</code> — which some hosts mount noexec, and which endpoint security tools watch. The installer creates the directory; <strong>existing installs get the new <code>TMPDIR</code> only when reinstalled or updated by the installer</strong>, because the agent never rewrites its own unit file. An agent running from an unpack folder it cannot write or execute logs one warning at start-up. Windows and macOS are unchanged.</li>
+      </ul>
+      <p class="prose"><strong>Upgrades</strong></p>
+      <ul class="prose">
+        <li>Fresh installs run 16 squashed migrations in place of 154 for tasks, hosts, playbooks, vulnerabilities, automations and alerts. Existing installs upgrade as before. The replaced migration files stay in 2027.1 and are removed in 2027.2, so upgrade to 2027.1 before 2027.2.</li>
+      </ul>
+
       <h3 id="changelog-2026-17-0">2026.17.0</h3>
       <p class="prose">The depth and polish release: no new product areas, but nine milestones that make what Vigil already does work for more networks, at more scale, and more safely.</p>
       <p class="prose"><strong>Agentless monitoring</strong></p>

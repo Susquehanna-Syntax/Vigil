@@ -269,6 +269,61 @@ patch release fixes things. Business-only items say so; everything else is in ev
   and alerts. Existing installs upgrade as before. The replaced migration files stay in 2027.1 and are removed in
   2027.2, so upgrade to 2027.1 before 2027.2.
 
+## 2026.17.0
+
+The depth and polish release: no new product areas, but nine milestones that make what Vigil already does work for more
+networks, at more scale, and more safely.
+
+**Agentless monitoring**
+- An agent whose own `agent.yml` says `poller: true` becomes a **poller** for its site. Unmanaged devices get **checks**
+  (ping, TCP port, HTTP(S) with certificate expiry, DNS) that the poller runs, signed, from inside the network: an
+  up/down dot, a latency chart, and an alert after two failures in a row that clears itself.
+- **SNMP** v2c and v3 (SHA or SHA-256 authentication, AES-128 privacy) as a check kind: uptime, system name and any OIDs
+  you label, plus the **interface table** with traffic graphs per interface. Communities and passwords are stored
+  encrypted and handed only to the poller.
+- **Discovery** on the Inventory page: a poller sweeps one private subnet and offers what answered, to add as devices.
+- Polled devices appear on the **Topology** page with their state and a line to their poller, and on **status pages**
+  beside hosts.
+- **SSH config backup** (Business): a device check that logs in with a key Vigil makes, runs one command (`show
+  running-config`, `cat /conf/config.xml`, `/export`) and keeps every changed configuration, encrypted, to view,
+  download or compare. The device's host key is pinned on first sight.
+
+**Alerting**
+- New **notification channels**: Slack (with an Acknowledge button), Microsoft Teams, Discord, ntfy, Gotify, Pushover,
+  email, and a ticket webhook with your own JSON body. Each channel shows whether its last message got through.
+- **Maintenance windows**, one-off or weekly: their hosts raise no alerts and send no notifications, and status pages
+  show the window to visitors.
+- A host can **depend on** another (a switch, firewall or hypervisor): while the parent is offline, the hosts behind it
+  stay quiet and the parent's alert is the one that goes out.
+- Many hosts going offline at once arrive as **one grouped notice** instead of one message each.
+
+**Sites** (Business)
+- Sites are full tenants: every list, search, report and background job is scoped to the sites a user may see, site
+  admins manage their own site, and company-wide module grants say who may use what.
+
+**Agents**
+- A self-update that fails to start **rolls back** to the previous build on Linux and macOS, and the outcome shows on
+  the host and under Settings → Agent Binary as **fleet versions**.
+- The Linux agent starts on glibc 2.34 again (RHEL and Rocky 9, Debian 12, Ubuntu 22.04 and newer). 2026.16 builds
+  needed glibc 2.38.
+- FreeBSD installs as an rc.d service. `vigil-agent measure` reports what the agent costs the host it runs on.
+
+**Install and operations**
+- `docker compose up` with no `.env` gives a working, secure instance: it generates every secret on first boot and keeps
+  them.
+- **Nightly backups**, optionally copied encrypted to any S3-compatible store, and a documented restore.
+- Request ids on every log line, JSON logs, a Prometheus `/metrics` endpoint behind a token, and instance health on the
+  About page.
+- Long chart ranges read hourly and daily rollups with min-max bands, and a 30-day range: a 90-day chart loads in about
+  115 ms. Measured at 5,000 and 10,000 hosts. Apache-licensed TimescaleDB is supported.
+
+**The dashboard**
+- Every list shows the same loading, empty and failed states; a failed load is never shown as an empty list, and offers
+  Try again.
+- Pages use the width of a wide screen: settings forms put short fields side by side, search results sit in columns.
+- Every string is ready for translation, and the page runs under a strict content security policy with no inline styles.
+- `vigil`, a command line for hosts, alerts, tasks and deploys, and an OpenAPI schema that documents every endpoint.
+
 ## 2026.16.0
 
 **Jackil integration** (every edition)
