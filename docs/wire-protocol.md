@@ -251,7 +251,7 @@ Each server release declares one minimum supported agent version —
 reports the window to every agent on every check-in as `agent_support`:
 
 ```json
-{"minimum": "2026.15.0", "current": "2026.17.0", "supported": true}
+{"minimum": "2026.15.0", "current": "2027.1.0", "supported": true}
 ```
 
 - **The minimum is inclusive.** `minimum <= vigil_version` is supported, and

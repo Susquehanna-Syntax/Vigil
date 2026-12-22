@@ -49,7 +49,7 @@ services:
   # creation, so this only ever has work to do on an upgrade. Re-running it is
   # cheap and safe: it only changes files not already owned by uid 1000.
   volume-init:
-    image: susquehannasyntax/vigil:2026.17.0
+    image: susquehannasyntax/vigil:2027.1.0
     user: "0:0"
     restart: "no"
     entrypoint: ["sh", "-c"]
@@ -81,7 +81,7 @@ services:
   # on a secrets volume an older release left owned by root. It runs after
   # volume-init, so that volume is already writable either way.
   secrets:
-    image: susquehannasyntax/vigil:2026.17.0
+    image: susquehannasyntax/vigil:2027.1.0
     user: "0:0"
     restart: "no"
     entrypoint: ["python", "-m", "vigil.bootsecrets", "/app/secrets"]
@@ -133,7 +133,7 @@ services:
       retries: 5
 
   web:
-    image: susquehannasyntax/vigil:2026.17.0
+    image: susquehannasyntax/vigil:2027.1.0
     restart: unless-stopped
     mem_limit: ${VIGIL_WEB_MEM:-2g}
     cpus: ${VIGIL_WEB_CPUS:-2}
@@ -226,7 +226,7 @@ services:
       - rdp-recordings:/recordings
 
   celery-worker:
-    image: susquehannasyntax/vigil:2026.17.0
+    image: susquehannasyntax/vigil:2027.1.0
     restart: unless-stopped
     mem_limit: ${VIGIL_WORKER_MEM:-2g}
     cpus: ${VIGIL_WORKER_CPUS:-2}
@@ -273,7 +273,7 @@ services:
       - secrets:/app/secrets:ro
 
   celery-beat:
-    image: susquehannasyntax/vigil:2026.17.0
+    image: susquehannasyntax/vigil:2027.1.0
     restart: unless-stopped
     mem_limit: ${VIGIL_BEAT_MEM:-256m}
     cpus: ${VIGIL_BEAT_CPUS:-0.5}
@@ -316,7 +316,7 @@ services:
 
   # Keeps the outbound link to each relay (Settings → Relays). Idle with none.
   link:
-    image: susquehannasyntax/vigil:2026.17.0
+    image: susquehannasyntax/vigil:2027.1.0
     restart: unless-stopped
     mem_limit: ${VIGIL_LINK_MEM:-256m}
     cpus: ${VIGIL_LINK_CPUS:-1}

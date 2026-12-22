@@ -949,7 +949,7 @@ VIGIL_DB_SIZE_CRIT_GB = float(os.environ.get("VIGIL_DB_SIZE_CRIT_GB", "40"))
 # Server build version — surfaced on the About page and the /api/v1/about/
 # endpoint. Bump this on every release; the Git tag (v2026.2.3, etc.) and
 # this constant should stay in lockstep.
-VIGIL_VERSION = "2026.17.0"
+VIGIL_VERSION = "2027.1.0"
 #: The release number alone, whatever the build. VIGIL_VERSION below becomes
 #: the full build version when a tag build stamped one: CI writes the tag
 #: (2026.17.0-rc1, 2026.17.0-ex2) to vigil/BUILD_VERSION, so About, the
