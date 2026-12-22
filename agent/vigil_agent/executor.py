@@ -544,6 +544,7 @@ from .actions.docker_resources import (  # noqa: E402,F401
     _volume_remove,
 )
 from .actions.escrow import recovery_keys_collect  # noqa: E402,F401
+from .actions.volumes import _volume_backup, _volume_restore  # noqa: E402,F401
 from .actions.edge import _edge_apply  # noqa: E402,F401
 from .actions.filetransfer import _fetch_file, _upload_file  # noqa: E402,F401
 from .actions.files import (  # noqa: E402,F401
@@ -798,6 +799,9 @@ _HANDLERS: dict[str, callable] = {
     # esc.1a: named as the server's task action names it, not with the module's
     # underscore-private convention — this handler is a public entry point.
     "recovery_keys_collect": recovery_keys_collect,
+    # Gated the same way, on allow_volume_backup and allow_volume_restore.
+    "volume_backup": _volume_backup,
+    "volume_restore": _volume_restore,
 }
 
 

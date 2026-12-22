@@ -587,7 +587,7 @@ function exportComplianceCsv() {
 }
 
 function openComplianceSummary() {
-  window.open('/api/v1/compliance/report.html', '_blank', 'noopener');
+  window.open('/api/v1/compliance/benchmarks.html', '_blank', 'noopener');
 }
 
 /* ── Wiring ───────────────────────────────────────────────────────────── */

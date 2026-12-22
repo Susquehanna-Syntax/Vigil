@@ -773,6 +773,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "stacks.container_auto_update_sweep",
         "schedule": 300.0,  # every 5 minutes — windowed auto-updates (upd.1)
     },
+    "volume-backup-sweep": {
+        "task": "stacks.volume_backup_sweep",
+        "schedule": 600.0,  # every 10 minutes: backups no agent will report any more
+    },
     "check-outdated-agents": {
         "task": "alerts.check_outdated_agents",
         "schedule": 3600.0,  # every hour
@@ -854,6 +858,10 @@ VIGIL_BACKUP_S3_REGION = os.environ.get("VIGIL_BACKUP_S3_REGION", "us-east-1")
 VIGIL_BACKUP_S3_ACCESS_KEY = os.environ.get("VIGIL_BACKUP_S3_ACCESS_KEY", "")
 VIGIL_BACKUP_S3_SECRET_KEY = os.environ.get("VIGIL_BACKUP_S3_SECRET_KEY", "")
 VIGIL_BACKUP_PASSPHRASE = os.environ.get("VIGIL_BACKUP_PASSPHRASE", "")
+#: Reads and writes stack volumes on the hosts. Only ever used by digest.
+VIGIL_VOLUME_BACKUP_HELPER_IMAGE = os.environ.get(
+    "VIGIL_VOLUME_BACKUP_HELPER_IMAGE",
+    "alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2")
 
 # Sign-in sessions (QA-14). Read at request time through apps.instance.config,
 # so Settings → Account & Security can change them without a restart.

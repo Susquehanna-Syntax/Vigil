@@ -63,6 +63,8 @@ from apps.stacks.models import (
     RegistryCredential,
     StackDomain,
     StackRevision,
+    VolumeBackup,
+    VolumeBackupPolicy,
 )
 from apps.statuspage.models import HostUptimeSample, StatusPage
 from apps.tasks.models import PatchRollout, PatchWave, Task, TaskDefinition, TaskRun
@@ -176,6 +178,10 @@ ALLOWLIST = {
     "api/v1/agent/log-tail/<uuid:session_id>/": "agent-token auth",
     "api/v1/agent/stack-env/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/edge-dns/<uuid:ticket_id>/": "agent-token auth",
+    "api/v1/agent/volume-backups/<uuid:backup_id>/parts/": "agent-token auth",
+    "api/v1/agent/volume-backups/<uuid:backup_id>/finish/": "agent-token auth",
+    "api/v1/agent/volume-restores/<uuid:restore_id>/source/": "agent-token auth",
+    "api/v1/agent/volume-restores/<uuid:restore_id>/finish/": "agent-token auth",
     "api/v1/agent/stack-source/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/file-ticket/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/file-upload/<uuid:ticket_id>/": "agent-token auth",
@@ -327,6 +333,14 @@ ROUTE_FILLERS = {
         "domain_id": lambda o: o["edge_domain"].id},
     "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/auth/<str:username>/": {
         "domain_id": lambda o: o["edge_domain"].id, "username": "ops"},
+    "api/v1/stacks/<uuid:stack_id>/backups/<uuid:policy_id>/": {
+        "policy_id": lambda o: o["backup"].policy_id},
+    "api/v1/stacks/<uuid:stack_id>/backups/<uuid:policy_id>/run/": {
+        "policy_id": lambda o: o["backup"].policy_id},
+    "api/v1/stacks/<uuid:stack_id>/backups/files/<uuid:backup_id>/restore/": {
+        "backup_id": lambda o: o["backup"].id},
+    "api/v1/stacks/<uuid:stack_id>/backups/files/<uuid:backup_id>/download/": {
+        "backup_id": lambda o: o["backup"].id},
     # Ship rules are not in the fixture; a definite-absent id keeps the walk
     # honest (404 vs 404 for a site-scoped detail that never existed here).
     "api/v1/logs/rules/<uuid:rule_id>/": {"rule_id": uuid.UUID(int=0)},
@@ -644,6 +658,9 @@ class SiteIsolationTests(TestCase):
             )
             o["logtail"] = LogTailSession.objects.create(
                 host=o["host"], container_name=f"{tag}-container", requested_by=member)
+            o["backup"] = VolumeBackup.objects.create(
+                policy=VolumeBackupPolicy.objects.create(stack=o["stack"]),
+                volume=f"{tag}-data", state="success", key_encrypted=b"x")
             o["edge_domain"] = StackDomain.objects.create(
                 stack=o["stack"], service="app", port=80,
                 hostname=f"{tag}-edge.example.com", path_prefix="")

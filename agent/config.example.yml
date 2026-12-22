@@ -114,6 +114,20 @@ allow_device_wipe: false
 allow_recovery_escrow: false
 
 
+# ── Stack volume backups (2027.1) ────────────────────────────────────────────
+#
+# allow_volume_backup lets Vigil copy the Docker volumes of the stacks it manages
+# here to S3 storage. They are encrypted on this host first, and the storage login
+# never comes here. allow_volume_restore lets it write a backup back, to a new
+# volume or in place of the current content.
+#
+# Neither is implied by full_control or grantable through the allowlist. Only an
+# unquoted true turns them on.
+
+allow_volume_backup: false
+allow_volume_restore: false
+
+
 # ── File actions and user-writable directories ───────────────────────────────
 #
 # write_file, create_directory, delete_path, copy_file, move_file and

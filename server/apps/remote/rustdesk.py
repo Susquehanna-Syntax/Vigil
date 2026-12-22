@@ -45,8 +45,6 @@ from typing import NamedTuple
 
 from django.db.models import Q
 from django.utils.timezone import now
-from nacl.public import SealedBox
-from nacl.signing import VerifyKey
 from drf_spectacular.utils import extend_schema
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -54,6 +52,7 @@ from rest_framework.response import Response
 
 from apps.accounts.permissions import can
 from apps.accounts.totp import require_totp_confirmation
+from apps.hosts.agent_keys import seal_for
 from apps.hosts.authentication import authenticate_agent
 from apps.hosts.models import Host
 from apps.instance.config import setting
@@ -177,13 +176,6 @@ def hashed(password: str) -> str:
     desktop credentials. Against a 12-character random draw that is enough —
     there is nothing to derive it from and nothing to brute force back into."""
     return hashlib.sha256(password.encode()).hexdigest()
-
-
-def sealed(password: str, agent_pubkey: str) -> str:
-    """*password* so that only the agent can read it. The ticket that carries it
-    is signed, not secret: every relay on the way sees it."""
-    key = VerifyKey(base64.b64decode(agent_pubkey)).to_curve25519_public_key()
-    return base64.b64encode(SealedBox(key).encrypt(password.encode())).decode()
 
 
 def _iso(moment) -> str | None:
@@ -374,7 +366,7 @@ def rustdesk_session_collection(request):
            action="remote.rustdesk_requested")
     bus.push_sync(bus.WAKE_KEY.format(host_id=host.id),
                   make_ticket(session, {"rd_id": session.session_id,
-                                        "rd_password_sealed": sealed(password, host.agent_pubkey),
+                                        "rd_password_sealed": seal_for(host, password),
                                         "rd_relay": where.host, "rd_key": where.key,
                                         "rd_by": request.user.get_username()}))
     return Response({"password": password, **_row(session)}, status=201)

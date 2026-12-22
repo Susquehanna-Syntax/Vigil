@@ -40,6 +40,7 @@ from .nonce_store import MAX_FUTURE_SECONDS, NonceStore
 from .poller import Poller
 from .runtime import TaskRuntime
 from .verify import KeyMismatchError
+from .volumes import worker as volume_worker
 
 logger = logging.getLogger("vigil")
 
@@ -979,6 +980,10 @@ def run_agent() -> None:
         Path(config.data_dir) / "logship" / "cursors.json"))
     if config.log_ship:
         shipper.start(lambda: _shutdown)
+
+    # A volume backup or restore that a stop of the agent cut short: containers it
+    # had stopped must not stay down until somebody notices.
+    volume_worker.start(config)
 
     # ── Main checkin loop ────────────────────────────────────────────────
     # Hardware inventory shifts at human timescales — refresh once per hour

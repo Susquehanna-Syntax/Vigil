@@ -1200,6 +1200,7 @@ function _sdomReset(editing) {
   if (!editing && domainsPane.classList.contains('active')) {
     /** @type {HTMLElement} */ (document.querySelector('.sted [data-tab="sted-pane-compose"]')).click();
   }
+  sbakReset(editing);
 }
 
 /* ── Wiring ──────────────────────────────────────────────────────────── */

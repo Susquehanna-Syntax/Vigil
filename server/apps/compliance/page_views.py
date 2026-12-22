@@ -95,7 +95,7 @@ def summary_json_view(request):
 
 @login_required(login_url="/login/")
 def report_html_view(request):
-    """``GET /api/v1/compliance/report.html`` — printable per-site summary."""
+    """``GET /api/v1/compliance/benchmarks.html`` — printable per-site summary."""
     from .reports import report_data
 
     return render(request, "cis_report.html", {"data": report_data(request.user)})

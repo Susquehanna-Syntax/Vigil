@@ -71,6 +71,17 @@ patch release fixes things. Business-only items say so; everything else is in ev
   check-ins of agents that no longer send a token.
 - A host rebuilt by Vigil enrols its new key by itself.
 
+**Backups of stack volumes** (off by default)
+- A stack's editor has a Backups tab: back up its Docker volumes on a schedule or right away, to the storage Vigil's own
+  backups go to or to S3 storage of their own. Files are encrypted on the host with a key per backup; the storage login
+  never leaves the server.
+- Restore to a new volume, or in place. In place, the backup is first unpacked and checked in full beside the volume in
+  use, and what was there comes back if anything goes wrong. A backup can also be downloaded as a `.tar.gz`.
+- A backup that fails, or that nobody made, raises an alert. A host allows it in its own `agent.yml`
+  (`allow_volume_backup`, `allow_volume_restore`). Setup: `docs/volume-backups.md`.
+- A host or stack that still has volume backups can no longer be deleted: the keys that open them would go with it.
+- Large downloads are now sent as they are read. The server used to put the whole file together in memory first.
+
 **Remote control with RustDesk** (issue #97, off by default)
 - See and use the screen of the person at a Windows, Linux or macOS computer, through a RustDesk relay you run
   yourself. That person is asked every time, sees a notice for as long as the session lasts, and can end it.

@@ -311,6 +311,7 @@ feature matrix.
 | [Agent privileges](docs/AGENT-PRIVILEGES.md) | What each agent mode can and cannot do |
 | [Remote access](docs/REMOTE-ACCESS.md) | Checking in from off the LAN, reverse proxy, Cloudflare Tunnel |
 | [RustDesk relay](docs/rustdesk.md) | Optional attended remote-control relay server — off by default |
+| [Volume backups](docs/volume-backups.md) | Encrypted backups of stack volumes to S3, and restoring them |
 | [Reprovisioning](docs/reprovisioning.md) | Rebuilding hosts from an image library |
 | [Roles and permissions](docs/rbac.md) | Who can do what |
 | [Security policy](.github/SECURITY.md) | Reporting a vulnerability |

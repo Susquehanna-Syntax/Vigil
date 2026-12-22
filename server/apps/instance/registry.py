@@ -197,6 +197,10 @@ KEYS: tuple[Key, ...] = (
     Key("VIGIL_BACKUP_PASSPHRASE", "backups", SECRET, "Encryption passphrase",
         "Each off-site copy is encrypted with this before it leaves the machine, and is never uploaded "
         "without it. Keep it somewhere other than this server: a restore needs it."),
+    Key("VIGIL_VOLUME_BACKUP_HELPER_IMAGE", "backups", STR,
+        "Volume backups: helper image, pinned by digest",
+        "Stack volumes are read and written through this image, which needs tar and sh. It must be "
+        "pinned as image@sha256:<digest>."),
 
     # ── Locale ───────────────────────────────────────────────────────────
     Key("VIGIL_TIMEZONE", "locale", TIMEZONE, "Server timezone",

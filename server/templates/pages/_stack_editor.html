@@ -24,6 +24,7 @@
       <div class="tab-bar" data-tab-group="stack-editor">
         <div class="tab t-lav active" data-tab="sted-pane-compose">{% translate "compose.yaml" %}</div>
         <div class="tab t-sky" data-tab="sted-pane-domains" id="sted-domains-tab" hidden>{% translate "Domains" %}</div>
+        <div class="tab t-mint" data-tab="sted-pane-backups" id="sted-backups-tab" hidden>{% translate "Backups" %}</div>
       </div>
 
       <div class="tab-content active" id="sted-pane-compose">
@@ -109,6 +110,9 @@
         </aside>
       </div>
       </div>
+
+      {# Logic: static/js/vigil-stack-backups.js | Data: client-side fetch /api/v1/stacks/<id>/backups/ and below (TOTP for every change) #}
+      <div class="tab-content" id="sted-pane-backups"><div class="sbak-panel" id="sbak-root"></div></div>
 
       <div class="tab-content" id="sted-pane-domains">
         <div class="sdom-panel">

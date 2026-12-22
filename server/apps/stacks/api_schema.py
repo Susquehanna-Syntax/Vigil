@@ -295,6 +295,140 @@ class StacksAgentEnvSerializer(serializers.Serializer):
     env = serializers.CharField(help_text="KEY=value lines.")
 
 
+# ── volume backups (vbk.1, vbk.2) ───────────────────────────────────────────
+
+
+class _VolumeJobSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    state = serializers.CharField(help_text="pending, running, success, failed or pruned.")
+    created_at = serializers.DateTimeField()
+    started_at = serializers.DateTimeField(allow_null=True)
+    finished_at = serializers.DateTimeField(allow_null=True)
+    error = serializers.CharField(allow_blank=True)
+    warning = serializers.CharField(allow_blank=True)
+
+
+class StacksBackupRowSerializer(_VolumeJobSerializer):
+    """One backup of one volume."""
+
+    policy = serializers.CharField()
+    volume = serializers.CharField()
+    size = serializers.IntegerField(allow_null=True)
+    sha256 = serializers.CharField(allow_blank=True)
+    object_key = serializers.CharField()
+
+
+class StacksBackupRestoreRowSerializer(_VolumeJobSerializer):
+    """One restore of one backup."""
+
+    backup = serializers.CharField()
+    volume = serializers.CharField()
+    in_place = serializers.BooleanField()
+    target = serializers.CharField(allow_blank=True)
+    requested_by = serializers.CharField(allow_blank=True)
+
+
+class StacksBackupHookSerializer(serializers.Serializer):
+    """One command inside one service of the stack. No shell."""
+
+    service = serializers.CharField()
+    argv = serializers.ListField(child=serializers.CharField())
+
+
+class _BackupPolicyFields(serializers.Serializer):
+    volumes = serializers.ListField(child=serializers.CharField(),
+                                    help_text="Empty: every volume the stack declares.")
+    cron = serializers.CharField()
+    retention = serializers.IntegerField(help_text="Good backups to keep of each volume.")
+    use_instance_target = serializers.BooleanField()
+    s3_url = serializers.CharField(allow_blank=True)
+    s3_bucket = serializers.CharField(allow_blank=True)
+    s3_region = serializers.CharField(allow_blank=True)
+    s3_access_key = serializers.CharField(allow_blank=True)
+    pre_hook = StacksBackupHookSerializer(allow_null=True)
+    post_hook = StacksBackupHookSerializer(allow_null=True)
+    stop_services = serializers.BooleanField()
+    enabled = serializers.BooleanField()
+
+
+class StacksBackupPolicySerializer(_BackupPolicyFields):
+    """A backup policy. The storage secret is never shown, only that there is one."""
+
+    id = serializers.CharField()
+    s3_secret_set = serializers.BooleanField()
+    last_run = StacksBackupRowSerializer(allow_null=True)
+
+
+class StacksBackupPolicyWriteSerializer(_BackupPolicyFields):
+    """The fields to set; the others keep their value."""
+
+    def get_fields(self):
+        fields = super().get_fields()
+        for field in fields.values():
+            field.required = False
+        return fields
+
+    s3_secret = serializers.CharField(required=False, allow_blank=True)
+    totp = serializers.CharField(required=False)
+
+
+class StacksBackupDeleteSerializer(serializers.Serializer):
+    totp = serializers.CharField(required=False)
+    keep_files = serializers.BooleanField(
+        required=False, help_text="Leave the files in the storage. Nothing can open them.")
+
+
+class StacksBackupsIndexSerializer(serializers.Serializer):
+    """The Backups tab."""
+
+    policies = StacksBackupPolicySerializer(many=True)
+    backups = StacksBackupRowSerializer(many=True)
+    restores = StacksBackupRestoreRowSerializer(many=True)
+    volumes = serializers.ListField(child=serializers.CharField())
+    services = serializers.ListField(child=serializers.CharField())
+    can_back_up = serializers.BooleanField(help_text="The host's agent.yml allows it.")
+    can_restore = serializers.BooleanField()
+
+
+class StacksBackupRestoreAskSerializer(serializers.Serializer):
+    in_place = serializers.BooleanField(required=False)
+    confirm_name = serializers.CharField(required=False)
+    totp = serializers.CharField(required=False)
+
+
+class StacksBackupDownloadSerializer(serializers.Serializer):
+    url = serializers.CharField()
+
+
+class StacksBackupPartsAskSerializer(serializers.Serializer):
+    from_part = serializers.IntegerField()
+    count = serializers.IntegerField()
+
+
+class StacksBackupPartSerializer(serializers.Serializer):
+    part = serializers.IntegerField()
+    url = serializers.CharField()
+
+
+class StacksBackupPartsSerializer(serializers.Serializer):
+    parts = StacksBackupPartSerializer(many=True)
+
+
+class StacksBackupSourceSerializer(serializers.Serializer):
+    url = serializers.CharField()
+
+
+class StacksBackupReportSerializer(serializers.Serializer):
+    """The agent's last word on a backup or restore: ``error``, or the result."""
+
+    error = serializers.CharField(required=False)
+    warning = serializers.CharField(required=False)
+    size = serializers.IntegerField(required=False)
+    sha256 = serializers.CharField(required=False)
+    etags = serializers.ListField(child=serializers.CharField(), required=False)
+    volume = serializers.CharField(required=False)
+
+
 class StacksErrorSerializer(serializers.Serializer):
     """The hand-built refusal these views speak: ``detail`` with one sentence,
     plus the 401 an unconfirmed request gets — both optional, since validation
