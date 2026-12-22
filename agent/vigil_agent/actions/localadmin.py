@@ -83,7 +83,7 @@ def _local_admin_rotate(params: dict, config: AgentConfig) -> str:
         said = _linux(account, password, create)
     else:
         raise ValueError("local admin passwords are managed on Windows and Linux only")
-    logger.info("local admin %s: password %s", account, said)
+    logger.info("local admin %s: %s", account, said)
     return ActionOutput(f"{account}: password {said}", {"account": account, "result": said})
 
 
