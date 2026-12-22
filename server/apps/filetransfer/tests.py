@@ -424,10 +424,18 @@ class UploadRedemptionTests(TestCase):
         extra = {"HTTP_AUTHORIZATION": f"Bearer {host.raw_agent_token}",
                  "HTTP_CONTENT_RANGE": f"bytes {start}-{end}/{total}"}
         if sha is not None:
-            extra["HTTP_X_VIGIL_SHA256"] = sha
-        return self.client.put(f"/api/v1/agent/file-upload/{ticket.id}/",
+            extra["HTTP_VIGIL_FILE_SHA256"] = sha
+        return self.client.post(f"/api/v1/agent/file-upload/{ticket.id}/",
                                data=data, content_type="application/octet-stream",
                                **extra)
+
+    def test_a_chunk_survives_a_relay(self):
+        """The method and the hash header are ones the relay link forwards."""
+        from apps.relays.link import forward_headers, forwardable
+
+        self.assertTrue(forwardable("POST", f"/api/v1/agent/file-upload/{self.ticket.id}/"))
+        sent = {"Content-Range": "bytes 0-0/1", "Vigil-File-Sha256": SHA}
+        self.assertEqual(sent, {k: v for k, v in forward_headers(sent, "r1", "").items() if k in sent})
 
     def test_in_order_chunks_complete_an_upload(self):
         body = DATA + DATA[:800]  # 2800 bytes, three 800-900 byte pieces
@@ -493,7 +501,7 @@ class UploadRedemptionTests(TestCase):
         self.assertEqual(self._put(0, 899, len(DATA), b"x" * 500).status_code, 400)
 
     def test_a_missing_content_range_is_400(self):
-        resp = self.client.put(
+        resp = self.client.post(
             f"/api/v1/agent/file-upload/{self.ticket.id}/", data=b"x",
             content_type="application/octet-stream",
             HTTP_AUTHORIZATION=f"Bearer {self.host.raw_agent_token}")
@@ -545,7 +553,7 @@ class UploadRedemptionTests(TestCase):
         self.assertEqual(self._put(0, 9, len(DATA), b"x" * 10).status_code, 404)
 
     def test_an_unknown_ticket_gets_404(self):
-        resp = self.client.put(f"/api/v1/agent/file-upload/{uuid.uuid4()}/",
+        resp = self.client.post(f"/api/v1/agent/file-upload/{uuid.uuid4()}/",
                                data=b"x", content_type="application/octet-stream",
                                HTTP_AUTHORIZATION=f"Bearer {self.host.raw_agent_token}",
                                HTTP_CONTENT_RANGE="bytes 0-0/1")

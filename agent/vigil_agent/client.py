@@ -173,6 +173,21 @@ def learn_agent_key(config: AgentConfig, response, verify_key, pq_key=None) -> N
         logger.exception("Could not store the server's word on this agent's key")
 
 
+def _learn_from_refusal(config: AgentConfig, resp, verify_key, pq_key) -> None:
+    """A refusal can say which key the server holds instead of ours."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return
+    learn_agent_key(config, body, verify_key, pq_key)
+
+
+def forget_confirmation(config: AgentConfig) -> None:
+    """For an agent with no pinned server key: it cannot check the server's word
+    on its own key, so it introduces itself with its token."""
+    agentkey.identity(Path(config.data_dir)).forget_confirmation()
+
+
 def register(config: AgentConfig) -> dict:
     """Register this agent with the Vigil server. Returns {"id", "status"}."""
     payload = {
@@ -226,6 +241,8 @@ def checkin(
     check_results: list[dict] | None = None,
     scan_result: dict | None = None,
     security_posture: dict | None = None,
+    verify_key=None,
+    pq_key=None,
 ) -> dict:
     """Send metrics and receive tasks. Returns the full server response."""
     payload = {
@@ -332,7 +349,7 @@ def checkin(
         resp.raise_for_status()
     except requests.HTTPError:
         if resp.status_code == 401:
-            agentkey.identity(Path(config.data_dir)).refused()
+            _learn_from_refusal(config, resp, verify_key, pq_key)
         raise
     return resp.json()
 
@@ -485,18 +502,19 @@ def fetch_file_chunk(config: AgentConfig, ticket: str, start: int, end: int) -> 
 
 def upload_file_chunk(config: AgentConfig, ticket: str, start: int, end: int,
                       total: int, data: bytes, sha256: str | None = None) -> dict:
-    """One piece of a pulled file (issue #98 phase 2): a Content-Range PUT
-    against a one-time pull ticket. The server appends in order, and only the
+    """One piece of a pulled file (issue #98 phase 2): a Content-Range POST
+    against a one-time pull ticket. (Relays forward no PUT.) The server appends in order, and only the
     piece that carries the last byte — the one bearing the whole file's
     sha256 — becomes the upload."""
     url = f"{config.server_url}/api/v1/agent/file-upload/{ticket}/"
-    path, body = _wire(config, requests.Request("PUT", url, data=data))
-    headers = {**_auth_headers(config, "PUT", path, body),
+    path, body = _wire(config, requests.Request("POST", url, data=data))
+    headers = {**_auth_headers(config, "POST", path, body),
                "Content-Range": f"bytes {start}-{end}/{total}",
                "Content-Type": "application/octet-stream"}
     if sha256:
-        headers["X-Vigil-Sha256"] = sha256
-    resp = requests.put(url, data=data, headers=headers, timeout=_TIMEOUT)
+        # Not X-Vigil-*: relays drop every header with that prefix.
+        headers["Vigil-File-Sha256"] = sha256
+    resp = requests.post(url, data=data, headers=headers, timeout=_TIMEOUT)
     if resp.status_code not in (200, 201, 202):
         raise RuntimeError(f"the server refused this upload chunk "
                            f"({resp.status_code}) — the ticket is used or expired, "

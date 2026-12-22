@@ -11,7 +11,7 @@ blob, completed only by the piece that carries the last byte.
 
 A pull (phase 2) is the same walk in the other direction: ``POST
 /api/v1/files/pull/`` confirms with TOTP and queues one ``upload_file``
-task; ``PUT /api/v1/agent/file-upload/<id>/`` appends each Content-Range
+task; ``POST /api/v1/agent/file-upload/<id>/`` appends each Content-Range
 piece to a part file and only the piece bearing the whole file's sha256
 turns it into a ``FileUpload``; ``GET /api/v1/files/uploads/<id>/download/``
 hands those bytes back to an admin. Every chunk redeemed — either
@@ -443,7 +443,7 @@ def pull_file(request):
                409: FiletransferErrorSerializer, 413: FiletransferErrorSerializer,
                422: FiletransferErrorSerializer},
 )
-@api_view(["PUT", "POST"])
+@api_view(["POST"])
 @permission_classes([AllowAny])
 def agent_file_upload(request, ticket_id):
     """The agent walks a pull ticket back to us, one Content-Range piece at
@@ -470,9 +470,9 @@ def agent_file_upload(request, ticket_id):
                        f"is over the pull cap of {_pull_cap()} bytes"},
             status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
 
-    sha256 = (request.headers.get("X-Vigil-Sha256") or "").strip().lower()
+    sha256 = (request.headers.get("Vigil-File-Sha256") or "").strip().lower()
     if sha256 and not _SHA256.match(sha256):
-        return _bad("X-Vigil-Sha256 must be 64 hex characters")
+        return _bad("Vigil-File-Sha256 must be 64 hex characters")
 
     # The header arithmetic above ran without touching the body; only now
     # does a request earn its read into memory (width ≤ one chunk, and the
@@ -517,7 +517,7 @@ def agent_file_upload(request, ticket_id):
                             status=status.HTTP_202_ACCEPTED)
 
         if not sha256:
-            return _bad("the chunk carrying the last byte must name X-Vigil-Sha256")
+            return _bad("the chunk carrying the last byte must name Vigil-File-Sha256")
         digest = hashlib.sha256()
         with default_storage.open(part, "rb") as fh:
             for piece in iter(lambda: fh.read(CHUNK_BYTES), b""):

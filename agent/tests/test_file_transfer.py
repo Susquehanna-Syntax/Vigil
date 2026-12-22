@@ -388,8 +388,8 @@ class UploadFileTests(unittest.TestCase):
 
 
 class UploadClientTests(unittest.TestCase):
-    """The wire format itself: PUT, Content-Range on every chunk,
-    X-Vigil-Sha256 only when asked for, and non-success raising."""
+    """The wire format itself: POST, Content-Range on every chunk,
+    Vigil-File-Sha256 only when asked for, and non-success raising."""
 
     def _put(self):
         calls = []
@@ -402,25 +402,25 @@ class UploadClientTests(unittest.TestCase):
 
     def test_content_range_and_auth_on_every_chunk(self):
         calls, put = self._put()
-        with patch.object(client.requests, "put", side_effect=put):
+        with patch.object(client.requests, "post", side_effect=put):
             client.upload_file_chunk(UPLOAD_CONFIG, TICKET, 400, 799, 1024, DATA[400:800])
         self.assertEqual(calls[0]["url"],
                          f"http://127.0.0.1:1/api/v1/agent/file-upload/{TICKET}/")
         self.assertEqual(calls[0]["headers"]["Content-Range"], "bytes 400-799/1024")
         self.assertEqual(calls[0]["headers"]["Authorization"], "Bearer " + "t" * 40)
         self.assertEqual(calls[0]["data"], DATA[400:800])
-        self.assertNotIn("X-Vigil-Sha256", calls[0]["headers"])
+        self.assertNotIn("Vigil-File-Sha256", calls[0]["headers"])
 
     def test_final_chunk_adds_the_sha(self):
         calls, put = self._put()
-        with patch.object(client.requests, "put", side_effect=put):
+        with patch.object(client.requests, "post", side_effect=put):
             client.upload_file_chunk(UPLOAD_CONFIG, TICKET, 0, 1023, 1024, DATA,
                                      sha256=_sha(DATA))
-        self.assertEqual(calls[0]["headers"]["X-Vigil-Sha256"], _sha(DATA))
+        self.assertEqual(calls[0]["headers"]["Vigil-File-Sha256"], _sha(DATA))
 
     def test_a_refused_upload_raises(self):
         resp = type("R", (), {"status_code": 409, "json": lambda self: {}})()
-        with patch.object(client.requests, "put", return_value=resp):
+        with patch.object(client.requests, "post", return_value=resp):
             with self.assertRaisesRegex(RuntimeError, "409"):
                 client.upload_file_chunk(UPLOAD_CONFIG, TICKET, 900, 1799, 1800, b"x" * 900)
 
