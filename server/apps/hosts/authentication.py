@@ -88,6 +88,15 @@ def _token_alone(host, *, checkin: bool, tried_to_sign: bool) -> str:
     return ""
 
 
+def _refusal(error: str, agent_id: str) -> Response:
+    """A 401. With *agent_id*, the SHA-256 an agent named itself by, it also says
+    which key the server holds for that agent."""
+    from .agent_keys import refusal_statement
+
+    told = refusal_statement(agent_id) if _FINGERPRINT.fullmatch(agent_id) else {}
+    return Response({"error": error, **told}, status=401)
+
+
 def authenticate_agent(request, allow_unapproved: bool = False,
                        allow_late: bool = False, checkin: bool = False):
     """The host behind an agent request: ``(Host, None)`` or
@@ -116,16 +125,17 @@ def authenticate_agent(request, allow_unapproved: bool = False,
     request.vigil_limited = False
     tried_to_sign = request.META.get(HEADER_META) is not None
     authorization = request.META.get("HTTP_AUTHORIZATION", "")
-    host, error = _find_host(authorization, request.META.get(AGENT_ID_META, ""), tried_to_sign)
+    agent_id = request.META.get(AGENT_ID_META, "")
+    host, error = _find_host(authorization, agent_id, tried_to_sign)
     if host is None:
-        return None, Response({"error": error}, status=401)
+        return None, _refusal(error, agent_id if checkin and error == UNKNOWN_AGENT else "")
 
     if tried_to_sign:
         ok, detail = verify_request(request, host, allow_late=allow_late, may_enrol=checkin)
         if ok:
             request.vigil_signed_kid = detail
         elif not _falls_back_to_token(detail, authorization):
-            return None, Response({"error": detail}, status=401)
+            return None, _refusal(detail, agent_id if checkin and detail == REASON_UNKNOWN_KID else "")
 
     if not request.vigil_signed_kid:
         allowed = _token_alone(host, checkin=checkin, tried_to_sign=tried_to_sign)

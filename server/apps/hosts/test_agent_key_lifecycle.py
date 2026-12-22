@@ -2,6 +2,7 @@
 code on the other end (issue #66)."""
 
 import json
+import time
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
@@ -125,11 +126,29 @@ class NoTokenTests(_Case):
         old.register()
         self.assertNotIn("agent_key", old.checkin().json())
 
+    def test_a_server_that_lost_the_host_gets_the_token_again(self):
+        self.enrol()
+        Host.objects.all().delete()
+        self.agent.checkin()
+        self.assertTrue(self.agent.sends_token)
+
+    def test_a_refusal_the_server_did_not_sign_changes_nothing(self):
+        """A relay can answer 401 as often as it likes, or repeat an old answer."""
+        old = self.agent.checkin(token=False, answer_lost=True).json()
+        self.assertEqual(old["agent_key"]["key_id"], "")
+        with mock.patch("apps.hosts.agent_keys.time.time", return_value=time.time() + 5):
+            self.enrol()
+        for answer in ({"error": "Invalid agent token"}, old,
+                       {"agent_key": {**old["agent_key"], "issued": 2 ** 40}}):
+            for _ in range(5):
+                self.agent.learn(answer)
+            self.assertFalse(self.agent.sends_token)
+
     def test_a_server_that_forgot_the_key_gets_the_token_again(self):
         self.enrol()
         self.set(agent_pubkey="", agent_key_id="", agent_key_enrol_open=True)
-        codes = [self.agent.checkin().status_code for _ in range(4)]
-        self.assertEqual(codes, [401, 401, 401, 200])
+        codes = [self.agent.checkin().status_code for _ in range(2)]
+        self.assertEqual(codes, [401, 200])
         self.assertEqual(self.fresh().agent_key_id, self.agent.kid)
         self.assertFalse(self.agent.sends_token)
 
@@ -272,6 +291,20 @@ class RevokeTests(_AdminCase):
         thief.dir.joinpath("agent_key.next").write_bytes(kept)
         thief.checkin(public_key="", answer_lost=True)
         self.assertEqual(self.fresh().agent_pubkey, "")
+
+    def test_a_replayed_token_only_check_in_stores_nothing_either(self):
+        self.act("revoke")
+        self.act("allow")
+        self.set(status=Host.Status.ONLINE)
+        with self.settings(VIGIL_AGENT_LEGACY_BEARER="checkin"), \
+                mock.patch("apps.relays.middleware.from_link", return_value=True), \
+                mock.patch("apps.relays.middleware.RelayGateMiddleware._relay_id", return_value="r"):
+            resp = self.agent.http.post(
+                "/api/v1/checkin", data=json.dumps({"metrics": METRICS}),
+                content_type="application/json", HTTP_X_VIGIL_REPLAYED="1",
+                HTTP_AUTHORIZATION=f"Bearer {self.agent.token}")
+        self.assertEqual(resp.json(), {"status": "ok", "tasks": []})
+        self.assertEqual(MetricPoint.objects.count(), 0)
 
     def test_a_revoked_keys_signature_counts_for_nothing(self):
         self.act("revoke")

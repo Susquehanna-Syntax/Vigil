@@ -926,6 +926,9 @@ def run_agent() -> None:
     outbox.configure(config.data_dir)
     endpoints = failover.Endpoints(config)
 
+    if verify.get_pinned_key(config.data_dir, config.server_public_key) is None:
+        client.forget_confirmation(config)
+
     # Register with the server
     if not client.server_holds_our_key(config):
         try:
@@ -1117,6 +1120,8 @@ def run_agent() -> None:
                         check_results=check_results,
                         scan_result=scan_result,
                         security_posture=posture,
+                        verify_key=verify_key,
+                        pq_key=verify.get_pq_key(config.data_dir, config.server_public_key),
                     ),
                 )
             except Exception:

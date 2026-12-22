@@ -82,9 +82,7 @@ class HarnessAgent:
         resp = self.post("/api/v1/checkin", self.body(**extra), sign=sign, token=token)
         if answer_lost:
             return resp
-        if resp.status_code == 401:
-            self.keys.refused()
-        elif resp.status_code == 200:
+        if resp.status_code in (200, 401):
             self.learn(resp.json())
         return resp
 

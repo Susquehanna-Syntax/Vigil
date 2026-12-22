@@ -127,8 +127,9 @@ This key is the agent's. It has nothing to do with the server's task-signing key
 `{"v": 1, "type": "agent-key", "agent": <hex SHA-256 of the token>, "issued", "key_id", "renew"}`;
 `sig_pq` is the ML-DSA half for a `signed_pq` agent, under context `vigil-agent-key-v1`.
 The agent ignores one that does not verify or is older than the newest it took. Once
-`key_id` names its key it stops sending its token. After three refused check-ins in a row
-it sends the token again, which is how a revoked host finds its way back.
+`key_id` names its key it stops sending its token. A 401 to a check-in signed by a key the
+server does not hold carries `agent_key` too, and only that makes the agent send its token
+again. A plain 401 never does, because any relay could answer one.
 
 **First key.** Stored from the first check-in or registration *signed by that key*, once.
 
@@ -137,7 +138,7 @@ key, keeps the old one, and sends `next_key` in its check-ins, still signed with
 `{"public_key", "proof"}`, where `proof` is the new key's signature over
 `VIGIL-AGENT-KEY-v1`, the hex SHA-256 of the token and the new public key, joined with LF. The
 server swaps the keys and the agent does the same when `key_id` names the new one. If that
-answer is lost, its next check-in is refused and the one after tries the new key.
+answer is lost, the refusal of its next check-in says it again.
 
 **Revoking a key.** The key stops working at once and is never accepted for that host again. Its
 sessions close and the host goes back to pending. `renew` tells the agent to make a new key;

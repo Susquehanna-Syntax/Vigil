@@ -115,23 +115,32 @@ def update_from_checkin(host, body, signed_kid: str) -> None:
 
 def statement(host, *, signed_pq: bool = False) -> dict:
     """``{"agent_key": …}`` for a check-in response, or {} for an agent that
-    does not read it.
-
-    Signed for this agent like the relay list, because a relay carries this
-    response too: one that could forge it could tell an agent to stop using a
-    good key. ``key_id`` is the key on file ("" for none). ``renew`` asks the
-    agent to make a new key and offer it.
-    """
+    does not read it. ``key_id`` is the key on file ("" for none). ``renew`` asks
+    the agent to make a new key and offer it."""
     if FEATURE not in (host.agent_features or []):
         return {}
+    return _signed_statement(host.token_fingerprint, host, signed_pq)
+
+
+def refusal_statement(fingerprint: str) -> dict:
+    """The same for a check-in that is turned away, whoever sent it: an agent that
+    stopped sending its token starts again only when the server itself says it does
+    not hold the agent's key."""
+    return _signed_statement(fingerprint, Host.objects.by_fingerprint(fingerprint).first(), True)
+
+
+def _signed_statement(fingerprint: str, host, signed_pq: bool) -> dict:
+    """Signed for one agent like the relay list, because a relay carries this
+    response too: one that could forge it could tell an agent to stop using a
+    good key."""
     payload = {
         "v": 1,
         "type": "agent-key",
-        "agent": host.token_fingerprint,
+        "agent": fingerprint,
         "issued": int(time.time()),
-        "key_id": host.agent_key_id,
-        "renew": bool(host.agent_key_rotation_due
-                      or (not host.agent_pubkey and host.agent_keys_revoked)),
+        "key_id": host.agent_key_id if host else "",
+        "renew": bool(host and (host.agent_key_rotation_due
+                                or (not host.agent_pubkey and host.agent_keys_revoked))),
     }
     canonical = json.dumps(payload, sort_keys=True).encode()
     body = {

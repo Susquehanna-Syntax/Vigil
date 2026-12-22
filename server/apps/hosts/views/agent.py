@@ -561,7 +561,8 @@ def checkin(request):
         # A host still awaiting approval stores no metrics live, so none here.
         if host.status == Host.Status.PENDING:
             return Response({"status": "pending", "tasks": []})
-        _ingest_metrics(host, data)
+        if not request.vigil_limited:
+            _ingest_metrics(host, data)
         return Response({"status": "ok", "tasks": []})
 
     if request.vigil_limited:

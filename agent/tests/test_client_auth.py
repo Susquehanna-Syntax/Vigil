@@ -158,15 +158,24 @@ class ConfirmedKeyTests(_Keyed):
         self.own._confirmed = ""
         self.assertFalse(client.server_holds_our_key(self.config))
 
-    def test_the_token_comes_back_after_three_refusals_not_one(self):
-        for want in (False, False, False, True):
-            self.assertEqual("Authorization" in self._checkin(self._refusal(401)).kwargs["headers"],
-                             want)
-
-    def test_only_a_401_counts_as_a_refusal(self):
-        for code in (400, 403, 500, 502, 503) * 2:
-            self._checkin(self._refusal(code))
+    def test_no_refusal_brings_the_token_back_without_the_servers_word(self):
+        for code in (401, 401, 401, 401, 403, 500, 503):
+            self.assertNotIn(TOKEN, repr(self._checkin(self._refusal(code))))
         self.assertTrue(client.server_holds_our_key(self.config))
+
+    def test_a_refusal_is_read_for_the_servers_word(self):
+        refusal = self._refusal(401)
+        refusal.json.return_value = {"agent_key": {"key_id": ""}}
+        with patch.object(agentkey.Identity, "learn") as learn:
+            self._checkin(refusal)
+        self.assertEqual(learn.call_args.args[0], refusal.json.return_value)
+        refusal.json.side_effect = ValueError
+        self._checkin(refusal)      # an HTML error page from a proxy
+
+    def test_an_agent_without_the_server_key_introduces_itself_again(self):
+        client.forget_confirmation(self.config)
+        self.assertFalse(client.server_holds_our_key(self.config))
+        self.assertFalse(agentkey.Identity(self.dir)._confirmed)
 
     def test_an_unusable_key_file_means_the_token_again(self):
         (self.dir / agentkey.AGENT_KEY_FILENAME).write_bytes(b"short")

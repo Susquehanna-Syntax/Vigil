@@ -23,6 +23,8 @@ from pathlib import Path
 from nacl.signing import SigningKey
 
 logger = logging.getLogger("vigil.agentkey")
+#: The id an agent names its key by: first 16 hex of the public key's SHA-256.
+KEY_ID_LENGTH = 16
 
 #: The file's name inside data_dir. Raw 32-byte seed, mode 0600.
 AGENT_KEY_FILENAME = "agent_key.ed25519"
@@ -30,10 +32,6 @@ AGENT_KEY_FILENAME = "agent_key.ed25519"
 NEXT_KEY_FILENAME = "agent_key.next"
 #: The id of the key the server confirmed, and when it said so.
 STATE_FILENAME = "agent_key.json"
-#: Check-ins refused in a row before the bearer token is sent again.
-REFUSALS_BEFORE_TOKEN = 3
-#: The id an agent names its key by: first 16 hex of the public key's SHA-256.
-KEY_ID_LENGTH = 16
 
 
 def key_path(data_dir: Path) -> Path:
@@ -132,8 +130,6 @@ class Identity:
     def __init__(self, data_dir: Path):
         self._dir = Path(data_dir)
         self._lock = threading.RLock()
-        self._refusals = 0
-        self._try_next = False
         state = self._read_state()
         self._confirmed = state["confirmed"]
         self._issued = state["issued"]
@@ -142,8 +138,6 @@ class Identity:
 
     def signing_key(self) -> SigningKey:
         with self._lock:
-            if self._try_next and (new := self._next_key()) is not None:
-                return new
             return load_or_create(self._dir)
 
     def is_confirmed(self, key: SigningKey) -> bool:
@@ -166,8 +160,12 @@ class Identity:
     # ── what the server says ─────────────────────────────────────────────
 
     def learn(self, response, agent_token: str, verify_key, pq_key=None) -> None:
-        """Act on the ``agent_key`` statement of a check-in response. One that
-        does not verify, or is older than one already taken, changes nothing."""
+        """Act on the ``agent_key`` statement of a check-in response, or of a
+        refusal. One that does not verify, or is older than one already taken,
+        changes nothing.
+
+        A refusal without one is never a reason to send the token again: any
+        relay can answer 401, and would then be shown the token."""
         from . import verify
 
         statement = response.get("agent_key") if isinstance(response, dict) else None
@@ -204,28 +202,21 @@ class Identity:
         elif renew and new is None:
             _write_seed(self._dir / NEXT_KEY_FILENAME)
             logger.info("Made a new signing key at the server's request")
-        self._try_next = False
-        self._refusals = 0
         current = key_id(bytes(load_or_create(self._dir).verify_key))
         confirmed = kid if kid == current else ""
         if (confirmed, issued) != (self._confirmed, self._issued):
+            if self._confirmed and not confirmed:
+                logger.warning("The server does not hold this agent's signing key; "
+                               "sending its token again")
             self._confirmed, self._issued = confirmed, issued
             self._save_state()
 
-    def refused(self) -> None:
-        """The server turned a check-in away with a 401.
-
-        It may already hold the new key while the answer that said so was lost,
-        so the two take turns. After a few refusals the token goes along again:
-        it is the only way back for a host whose key was revoked.
-        """
+    def forget_confirmation(self) -> None:
+        """Send the token along again. For an agent that no longer has the
+        server key it could check the server's word against."""
         with self._lock:
-            self._refusals += 1
-            self._try_next = not self._try_next and self._next_key() is not None
-            if self._confirmed and self._refusals >= REFUSALS_BEFORE_TOKEN:
-                logger.warning("The server no longer accepts this agent's signing key; "
-                               "sending its token again")
-                self._confirmed = ""
+            if self._confirmed:
+                self._confirmed, self._issued = "", 0
                 self._save_state()
 
     # ── files ────────────────────────────────────────────────────────────
