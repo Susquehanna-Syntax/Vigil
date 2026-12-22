@@ -117,6 +117,7 @@ AGENT_ACTIONS = frozenset({
     "stop_container",
     "stop_service",
     "trivy_db_update",
+    "ssh_keys_apply",
     "update_agent",
     "update_container",
     "update_package",

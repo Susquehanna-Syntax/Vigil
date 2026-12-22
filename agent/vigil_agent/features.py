@@ -99,6 +99,9 @@ DOCKER_LIVE = "docker_live"
 #: Whether it will is its own allow_local_admin, reported beside it.
 LOCAL_ADMIN = "local_admin"
 
+#: This agent keeps Vigil's keys in a user's authorized_keys (not on Windows).
+SSH_KEYS = "ssh_keys"
+
 # After the constants: a probe module that grows to ask about features must not
 # find this one half-initialised.
 from . import engine_probe, rustdesk
@@ -142,6 +145,8 @@ def advertised(config=None) -> tuple[str, ...]:
         names += (DOCKER_LIVE,)
     if config is not None and sys.platform in ("win32", "linux"):
         names += (LOCAL_ADMIN,)
+    if config is not None and sys.platform != "win32":
+        names += (SSH_KEYS,)
     names += tuple(action for action, flag in VOLUME_ACTIONS.items()
                    if getattr(config, flag, False) and config.task_allowed(action)
                    and engine_probe.available())

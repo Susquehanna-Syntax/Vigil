@@ -116,6 +116,7 @@ INSTALLED_APPS = [
     "apps.stacks",
     "apps.escrow",
     "apps.localadmin",
+    "apps.sshkeys",
     "apps.reports",
     "apps.relays",
     "apps.remote",
@@ -826,6 +827,10 @@ CELERY_BEAT_SCHEDULE = {
         # Weekly (esc.1b). Hosts whose agent never advertised recovery_escrow
         # or never set allow_recovery_escrow are skipped inside the task.
         "schedule": 7 * 86400.0,
+    },
+    "place-ssh-keys": {
+        "task": "sshkeys.reconcile",
+        "schedule": 900.0,
     },
     "rotate-local-admin-passwords": {
         "task": "localadmin.rotate_due",

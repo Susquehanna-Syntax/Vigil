@@ -123,7 +123,7 @@ _ALL_ACTIONS = {
     "app_inventory", "app_install", "app_upgrade", "app_uninstall", "app_pin",
     "app_install_custom", "app_ensure",
     # User management
-    "create_user", "delete_user", "add_user_to_group",
+    "create_user", "delete_user", "add_user_to_group", "ssh_keys_apply",
     # Cron
     "create_cron_job", "delete_cron_job",
     # Host tagging — server-side metadata, so these do no work here. The

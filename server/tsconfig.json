@@ -32,6 +32,7 @@
     "static/js/vigil-services.js",
     "static/js/vigil-escrow.js",
     "static/js/vigil-local-admin.js",
+    "static/js/vigil-ssh-keys.js",
     "static/js/vigil-upgrade-wizard.js",
     "static/js/vigil-enrollment-keys.js",
     "static/js/vigil-charts.js",

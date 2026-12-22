@@ -17,6 +17,7 @@ const LOCAL_ADMIN_API = '/api/v1/local-admin';
 
 /** Fill (or hide) the drawer's Local admin section for one host. */
 async function loadLocalAdmin(hostId) {
+  if (!hostId) return;  // the policies were opened from the Policies page
   const section = document.getElementById('detail-local-admin-section');
   const body = document.getElementById('detail-local-admin-body');
   if (!section || !body) return;
@@ -80,7 +81,7 @@ async function localAdminReveal(hostId, passwordId) {
     showToast(t('Reveal failed: {message}', { message: e.message }), 'error');
     return;
   }
-  const m = _localAdminDialog('local-admin-password', shown.account, `
+  const m = smallDialog('local-admin-password', shown.account, `
     <div class="form-group"><input type="text" class="form-control mono" data-la-password readonly aria-label="${escAttr(t('Password'))}"></div>
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" type="button" data-la-copy>${escHtml(t('Copy'))}</button>
@@ -107,7 +108,7 @@ async function localAdminRotate(hostId) {
 }
 
 /** A small dialog with a title and a close button. Closing it empties it. */
-function _localAdminDialog(id, title, html, onClose) {
+function smallDialog(id, title, html, onClose = () => {}) {
   const m = mountModal(id, { variant: 'm-pop' });
   m.setBody(`<div class="modal-title"><span></span>
       <button class="modal-close" type="button" data-la-close aria-label="${escAttr(t('Close'))}">
@@ -136,7 +137,7 @@ async function openLocalAdminPolicies(hostId) {
         ? t('hosts tagged {tag}, every {days} day(s)', { tag: p.tag, days: p.rotate_days }) : t('off'))}</span>
       <button class="btn btn-sm btn-outline" type="button" data-la-edit="${escAttr(String(p.id))}">${escHtml(t('Edit'))}</button>
     </div>`).join('');
-  const m = _localAdminDialog('local-admin-policies', t('Local admin policies'), `
+  const m = smallDialog('local-admin-policies', t('Local admin policies'), `
     ${rows || `<div class="detail-sub-line">${escHtml(t('No policies yet. A policy picks hosts by tag and gives each one its own admin password.'))}</div>`}
     <div class="confirm-actions"><button class="btn btn-mint btn-sm" type="button" data-la-edit="">${escHtml(t('New policy'))}</button></div>`,
   () => loadLocalAdmin(hostId));
@@ -152,7 +153,7 @@ function _editLocalAdminPolicy(hostId, p) {
   const field = (name, label, type = 'text', extra = '') => `<label class="form-group"><span class="form-label">${escHtml(label)}</span>
       <input class="form-control" name="${name}" type="${type}" value="${escAttr(String(p[name]))}" required ${extra}></label>`;
   const check = (name, label) => `<div class="form-group"><label class="form-check"><input type="checkbox" name="${name}" ${p[name] ? 'checked' : ''}> ${escHtml(label)}</label></div>`;
-  const m = _localAdminDialog('local-admin-policies', p.id ? p.name : t('New policy'), `<form>
+  const m = smallDialog('local-admin-policies', p.id ? p.name : t('New policy'), `<form>
     ${field('name', t('Name'))}${field('tag', t('Hosts with this tag'))}
     ${field('windows_account', t('Account on Windows'))}${field('linux_account', t('Account on Linux'))}
     ${field('rotate_days', t('Change every (days)'), 'number', 'min="1" max="365"')}

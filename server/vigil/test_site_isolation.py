@@ -150,6 +150,7 @@ WIZARDS = ("one library for the whole install; a wizard holds no site's data, an
            "target editor decides where its runner may create")
 
 ALLOWLIST = {
+    "api/v1/ssh-keys/<uuid:set_id>/": "a key set reaches hosts by tag on every site; install admins only",
     "api/v1/health/": "unauthenticated liveness probe; carries no rows",
     "api/v1/playbooks/library/<str:template_id>/use/": "a bundled template, identical for every site",
     "api/v1/sites/grants/<int:grant_id>/": "instance admins only; a module grant belongs to no site",

@@ -1,15 +1,18 @@
 """local_admin_rotate: only with consent, only an admin, never on a command line."""
 
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import tests._safety_net  # noqa: F401
-from vigil_agent.actions import localadmin
-from vigil_agent.config import AgentConfig
+from vigil_agent.config import _NEVER_ALLOWLISTABLE, AgentConfig, load_config
 from vigil_agent.executor import execute_action
 from vigil_agent.features import advertised
+
+from vigil_agent.actions import localadmin  # isort: skip  (executor first: it imports this one)
 
 PASSWORD = "Abc4%efghJKmnp7="
 
@@ -22,7 +25,7 @@ def config(**extra):
 class LocalAdminTests(unittest.TestCase):
     def setUp(self):
         self.users = {"root": (0, 0), "helpdesk": (1001, 1001), "sam": (1002, 1002), "ops": (1003, 27)}
-        self.groups = {"sudo": SimpleNamespace(gr_mem=["helpdesk"], gr_gid=27)}
+        self.groups = {"sudo": SimpleNamespace(gr_mem=["helpdesk", "root"], gr_gid=27)}
         self.code, self.stderr, self.platform = 0, "", "linux"
         self.calls = []
 
@@ -53,6 +56,20 @@ class LocalAdminTests(unittest.TestCase):
                 self.rotate(conf=conf)
         self.assertEqual(self.calls, [])
 
+    def test_the_switch_is_checked_twice_and_only_true_turns_it_on(self):
+        off = config(allow_local_admin=False, mode="full_control")
+        self.assertFalse(off.task_allowed("local_admin_rotate"))
+        with self.assertRaisesRegex(ValueError, "allow_local_admin"):
+            localadmin._local_admin_rotate({"account": "helpdesk", "password": PASSWORD}, off)
+        self.assertIn("local_admin_rotate", _NEVER_ALLOWLISTABLE)
+        for text, wanted in (("true", True), ("'true'", False), ("1", False)):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "agent.yml"
+                path.write_text("server_url: https://v.test\nagent_token: " + "a" * 64
+                                + f"\nallow_local_admin: {text}\n")
+                path.chmod(0o600)
+                self.assertIs(load_config(path).allow_local_admin, wanted, text)
+
     def test_only_an_admin_that_is_not_root(self):
         self.rotate("ops")      # an admin by primary group
         self.calls.clear()
@@ -80,7 +97,7 @@ class LocalAdminTests(unittest.TestCase):
             raise subprocess.TimeoutExpired(cmd, 1, output=PASSWORD)
         with patch.object(subprocess, "run", slow), self.assertRaises(RuntimeError) as caught:
             localadmin._feed(["chpasswd"], "x", PASSWORD)
-        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__, "a traceback would print the output")
         self.assertNotIn(PASSWORD, str(caught.exception))
 
     def test_a_password_that_could_mean_something_else_is_refused(self):
