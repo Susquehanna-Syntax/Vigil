@@ -47,6 +47,15 @@ function ctrWithLive(body) {
   return merged;
 }
 
+/** *row* with its figures as numbers. A live answer comes from the host as it
+ *  is, unlike a snapshot, and a figure goes into the page as markup. */
+function ctrFigures(row, names) {
+  const figures = names.map(name => [name, Number.isFinite(row[name]) ? row[name] : null]);
+  return { ...row, ...Object.fromEntries(figures) };
+}
+const CTR_USAGE_FIGURES = ['images_size', 'images_reclaimable', 'containers_size', 'volumes_size', 'volumes_reclaimable',
+  'build_cache_size', 'build_cache_reclaimable', 'build_cache_count'];
+
 /** Something changed on the host: read the lists again, now if they are on
  *  screen and otherwise when somebody opens them. */
 function ctrResourcesChanged(live) {
@@ -65,7 +74,7 @@ async function ctrReadResources(live) {
   live.resourcesReading = true;
   await Promise.all(Object.keys(CTR_REMOVE).map(async (kind) => {
     try {
-      live.resources[kind] = await live.channel.request(kind, {});
+      live.resources[kind] = (await live.channel.request(kind, {})).map(row => ctrFigures(row, ['size', 'shared_size']));
       if (_ctrLive === live) ctrShowDocker(ctrState.docker);
     } catch (e) {
       // The snapshot stays up, so say once that it is not live.
@@ -84,7 +93,8 @@ async function _ctrMeasure(live) {
   live.measuring = true;
   _renderStorageStrip();
   try {
-    live.usage = { ...await live.channel.request('df', {}), read_at: new Date().toISOString() };
+    const answer = ctrFigures(await live.channel.request('df', {}), CTR_USAGE_FIGURES);
+    live.usage = { ...answer, volumes: (answer.volumes || []).map(v => ctrFigures(v, ['size'])), read_at: new Date().toISOString() };
   } catch (e) {
     showToast(t('Could not measure storage: {message}', { message: e.message }), 'error');
   }
@@ -206,7 +216,7 @@ function _ctrPreviewHtml(choice, preview) {
     const more = part.names.length - CTR_PRUNE_NAMES;
     const names = part.names.slice(0, CTR_PRUNE_NAMES).join(', ') + (more > 0 ? ` ${t('and {n} more', { n: more })}` : '');
     return `<li><span class="ctr-prune-kind">${escHtml(label)}</span>
-      <span class="ctr-prune-size">${part.count}${part.size ? ` · ${escHtml(_bytes(part.size))}` : ''}</span>
+      <span class="ctr-prune-size">${escHtml(String(part.count))}${part.size ? ` · ${escHtml(_bytes(part.size))}` : ''}</span>
       ${names ? `<span class="ctr-prune-names">${escHtml(names)}</span>` : ''}${note ? `<span class="ctr-prune-names">${escHtml(note)}</span>` : ''}</li>`;
   };
   const lines = [

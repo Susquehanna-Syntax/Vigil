@@ -110,6 +110,20 @@ test('live lists never measure; sizes last measured stay', async () => {
   p.end();
 });
 
+test('a figure that is not a number never reaches the page', async () => {
+  const p = await resources('containers', { live: true });
+  const bad = '<img src=x onerror=alert(1)>';
+  p.lists.images = [image('e', { tags: ['new:1'], size: bad, shared_size: bad })];
+  p.answers.df = { ...USAGE, images_size: bad, build_cache_count: bad, volumes: [{ name: 'old', size: bad }] };
+  p.ctx.$("setCtrTab('images')");
+  await tick();
+  await p.ctx.$('_ctrMeasure(_ctrLive)');
+  const preview = p.ctx.$("_ctrPreviewHtml({ images: 'unused', build_cache: true }, ctrPrunePreview({ images: 'unused', build_cache: true }))");
+  for (const html of [p.html('ctr-images'), p.html('ctr-storage'), preview]) assert.doesNotMatch(html, /<img/);
+  assert.match(p.html('ctr-images'), /new:1/);
+  p.end();
+});
+
 test('every picked row is removed, however many there are', async () => {
   const p = await resources('images', { live: true });
   const names = Array.from({ length: 11 }, (_, n) => `app:${n}`);
