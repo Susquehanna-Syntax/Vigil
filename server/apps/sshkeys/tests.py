@@ -109,6 +109,23 @@ class PlacingTests(_Case):
         reconcile()
         self.assertEqual(self.finish(), [("web-1", "deploy", [KEY, KEY2])])
 
+    def test_a_change_made_while_a_task_is_out_waits_for_it(self):
+        reconcile()
+        SshKeySet.objects.update(keys=[KEY2])
+        self.assertEqual(reconcile(), 0)
+        self.assertEqual(SshKeyPlacement.objects.get().error, "")
+        self.finish()
+        reconcile()
+        self.assertEqual(self.finish(), [("web-1", "deploy", [KEY2])])
+
+    def test_a_host_that_needs_approval_again_is_sent_nothing(self):
+        reconcile()
+        self.finish()
+        Host.objects.update(status=Host.Status.PENDING)
+        self.assertEqual(reconcile(), 0)
+        Host.objects.update(status=Host.Status.ONLINE)
+        self.assertEqual(reconcile(), 0, "its keys are still in place")
+
     def test_keys_leave_when_they_should(self):
         def deleted(s):
             s.delete()
