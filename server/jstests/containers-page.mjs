@@ -11,7 +11,10 @@ export const REPORTED = [
 ];
 export const row = (id, more) => ({ id, name: id, image: 'img', state: 'running', status: 'Up', health: '', stack: '', service: '', ...more });
 export const LIST = [row('web', { image: 'sha256:abc', stack: 'shop' }), row('db', { stack: 'shop' }), row('solo')];
-export const tick = (ms = 5) => new Promise((r) => { setTimeout(r, ms); });
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+/** Let the page finish what it is doing. Several short waits, not one: on a busy
+ *  machine a single timer can fire before the page's own, which were set later. */
+export async function tick(ms = 5) { for (let i = 0; i < 6; i += 1) await sleep(ms); }
 
 /** The page on host h1, with a channel the test drives. */
 export async function open({ probe = { live: true, reason: '', can_change: true }, list = LIST, saved = null, stacks = [] } = {}) {

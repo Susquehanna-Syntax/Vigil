@@ -137,7 +137,8 @@ class RefusedActionsTests(TestCase):
         # in config._ALL_ACTIONS, so they are absent from that copy too.
         self.assertEqual(AGENT_ACTIONS - {"run_command", "reprovision_stage", "reprovision_commit",
                                           "reprovision_cleanup",
-                                          "device_lock", "device_unlock", "device_wipe", "recovery_keys_collect"}, agent)
+                                          "device_lock", "device_unlock", "device_wipe", "recovery_keys_collect",
+                                          "local_admin_rotate"}, agent)
 
 
 class DeploySkipsRefusingHostsTests(TestCase):

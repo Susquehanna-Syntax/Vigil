@@ -95,6 +95,10 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
 #: serves one is its own config's decision, made again per ticket.
 DOCKER_LIVE = "docker_live"
 
+#: This agent can set the local admin's password (Windows and Linux only).
+#: Whether it will is its own allow_local_admin, reported beside it.
+LOCAL_ADMIN = "local_admin"
+
 # After the constants: a probe module that grows to ask about features must not
 # find this one half-initialised.
 from . import engine_probe, rustdesk
@@ -136,6 +140,8 @@ def advertised(config=None) -> tuple[str, ...]:
         names = tuple(name for name in names if name != "service_watch")
     if _live_docker_configured(config) and engine_probe.available():
         names += (DOCKER_LIVE,)
+    if config is not None and sys.platform in ("win32", "linux"):
+        names += (LOCAL_ADMIN,)
     names += tuple(action for action, flag in VOLUME_ACTIONS.items()
                    if getattr(config, flag, False) and config.task_allowed(action)
                    and engine_probe.available())

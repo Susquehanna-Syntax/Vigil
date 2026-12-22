@@ -323,7 +323,7 @@ class BranchFeaturesTests(unittest.TestCase):
              patch("vigil_agent.features._systemd_running", return_value=True):
             client.checkin(self.config, {})
         payload = post.call_args.kwargs["json"]
-        self.assertEqual(payload["features"] + payload.get("features_more", []), ["relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks", "wol_sender", "device_lock", "device_wipe_windows", "recovery_escrow", "service_watch", "security_posture", "edge_proxy", "edge_dns", "file_transfer", "file_pull", "container_update", "log_ship", "log_tail", "macos_updates", "file_browse", "event_watch", "agent_key", "storage_health"] + (["signed_pq"] if verify.pq_available() else []))
+        self.assertEqual(payload["features"] + payload.get("features_more", []), ["relevant", "branches", "boost", "signed_v2", "stack_source", "remote_sessions", "stack_build", "update_guard", "device_checks", "wol_sender", "device_lock", "device_wipe_windows", "recovery_escrow", "service_watch", "security_posture", "edge_proxy", "edge_dns", "file_transfer", "file_pull", "container_update", "log_ship", "log_tail", "macos_updates", "file_browse", "event_watch", "agent_key", "storage_health", "local_admin"] + (["signed_pq"] if verify.pq_available() else []))
 
     def test_an_older_server_is_never_sent_more_features_than_it_takes(self):
         names = tuple(f"feature-{n}" for n in range(23))

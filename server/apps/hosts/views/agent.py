@@ -422,11 +422,13 @@ def _hand_over_tasks(host, *, signed_pq: bool, action: str | None = None) -> lis
         dispatch_ts = now()
         dispatch_iso = dispatch_ts.isoformat()
         from apps.escrow.tasks import wire_params
+        from apps.localadmin import rotation
 
         for task in eligible:
             # A sealed credential opens only here, into the in-memory params
             # that are signed and sent; the row keeps the sealed form.
-            task.params = wire_params(task, host)
+            task.params = (rotation.wire_params(task, host) if task.action == rotation.ACTION
+                           else wire_params(task, host))
             if signed_v2:
                 signature = sign_task_v2(task, dispatch_iso, host.token_fingerprint)
             else:
@@ -655,6 +657,8 @@ def checkin(request):
         host.agent_allow_device_wipe = data["allow_device_wipe"]
     if isinstance(data.get("allow_recovery_escrow"), bool):
         host.agent_allow_recovery_escrow = data["allow_recovery_escrow"]
+    if isinstance(data.get("allow_local_admin"), bool):
+        host.agent_allow_local_admin = data["allow_local_admin"]
     # Absent means an agent too old to report it (or Windows) — keep what we knew.
     if isinstance(data.get("runs_as_root"), bool):
         host.agent_runs_as_root = data["runs_as_root"]

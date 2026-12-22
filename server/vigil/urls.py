@@ -312,6 +312,7 @@ urlpatterns = [
     path("api/v1/enrollment-keys/", include("apps.agentprofiles.enrollment_urls")),
     path("api/v1/reprovision/", include("apps.reprovision.urls")),
     path("api/v1/escrow/", include("apps.escrow.urls")),
+    path("api/v1/local-admin/", include("apps.localadmin.urls")),
     # Staged file transfer (issue #98 phase 1): upload once, push the same
     # bytes to many hosts through per-host tickets.
     path("api/v1/files/staged/", stage_file, name="stage-file"),

@@ -115,6 +115,7 @@ INSTALLED_APPS = [
     "apps.services",
     "apps.stacks",
     "apps.escrow",
+    "apps.localadmin",
     "apps.reports",
     "apps.relays",
     "apps.remote",
@@ -825,6 +826,10 @@ CELERY_BEAT_SCHEDULE = {
         # Weekly (esc.1b). Hosts whose agent never advertised recovery_escrow
         # or never set allow_recovery_escrow are skipped inside the task.
         "schedule": 7 * 86400.0,
+    },
+    "rotate-local-admin-passwords": {
+        "task": "localadmin.rotate_due",
+        "schedule": 3600.0,
     },
 }
 

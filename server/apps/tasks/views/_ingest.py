@@ -654,7 +654,10 @@ def _maybe_ingest_recovery_keys(task: Task, output: str, steps):
     what a key looks like and how it is sealed.
     """
     from apps.escrow.ingest import maybe_ingest
+    from apps.localadmin import rotation
 
+    if task.action == rotation.ACTION:
+        return rotation.scrub(task, output, steps)
     return maybe_ingest(task, output, steps)
 
 

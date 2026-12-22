@@ -114,6 +114,18 @@ allow_device_wipe: false
 allow_recovery_escrow: false
 
 
+# ── Local admin password (2027.1) ────────────────────────────────────────────
+#
+# allow_local_admin lets Vigil set the password of this host's local admin
+# account and change it on a schedule. The server keeps the password sealed and
+# shows it only to an admin who passes 2FA. Windows and Linux.
+#
+# Not implied by full_control and not grantable through the allowlist. Only an
+# unquoted true turns it on.
+
+allow_local_admin: false
+
+
 # ── Stack volume backups (2027.1) ────────────────────────────────────────────
 #
 # allow_volume_backup lets Vigil copy the Docker volumes of the stacks it manages

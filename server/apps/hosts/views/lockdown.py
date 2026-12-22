@@ -107,6 +107,15 @@ def _is_admin(request, host) -> bool:
     return role_of(request.user, scoping.scope_of(host)) in (Role.ADMIN, OWNER)
 
 
+def _lock_params(host, message) -> dict:
+    """The lock message, and the account Vigil holds the password of: locking
+    that one too would leave nobody a way in."""
+    params = {"message": message[:MAX_MESSAGE_LEN]}
+    if managed := host.local_admin_secrets.exclude(state="previous").first():
+        params["managed_admin"] = managed.account
+    return params
+
+
 def _host_action(request, host, action):
     """lock/unlock share everything but the action name, the audit verb and
     the message; *action* is the task action either way."""
@@ -133,7 +142,7 @@ def _host_action(request, host, action):
         host=host,
         requested_by=request.user,
         action=action,
-        params={"message": message[:MAX_MESSAGE_LEN]} if action == "device_lock" else {},
+        params=_lock_params(host, message) if action == "device_lock" else {},
         risk_level=Task.RiskLevel.HIGH,
         state=Task.State.PENDING,
         nonce=secrets.token_hex(32),

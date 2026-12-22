@@ -153,6 +153,8 @@ class Host(models.Model):
     # esc.1b: the same local opt-in for recovery-key escrow (agent.yml
     # allow_recovery_escrow). Written only from the agent's check-in.
     agent_allow_recovery_escrow = models.BooleanField(default=False)
+    #: agent.yml's allow_local_admin, written only from the agent's check-in.
+    agent_allow_local_admin = models.BooleanField(default=False)
     # Whether the agent's process runs as root, as it last reported it (QA-08):
     # None until an agent new enough to report it checks in.
     agent_runs_as_root = models.BooleanField(null=True, blank=True)

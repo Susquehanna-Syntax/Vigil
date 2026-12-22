@@ -160,6 +160,11 @@ patch release fixes things. Business-only items say so; everything else is in ev
   events to count (log, levels, event ids, provider, window), and each count comes back as an `eventlog / count` metric
   labelled with the rule's name. An alert rule's new `labels` field picks one series. The Security log is read only where
   the host's own `agent.yml` sets `allow_security_log: true`. Needs agent 2027.1 (`event_watch`).
+- **Local admin passwords:** Vigil can give the admin account of each Windows and Linux host its own random password and
+  change it on a schedule. A policy picks hosts by tag. An admin reads a password in the host drawer with a two-factor code,
+  and a password that has been shown is replaced within 8 hours. A password the host did not confirm is kept next to the
+  last one known to work. Off until the host's own `agent.yml` sets `allow_local_admin: true`. Needs agent 2027.1
+  (`local_admin`). Macs are not supported.
 - **Live Containers page:** on a host whose agent offers it, containers appear, stop and change on the page as they do on
   the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is
   showing and why. The list can be sorted, shown without its stacks, and filtered by state.

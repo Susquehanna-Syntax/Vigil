@@ -418,7 +418,7 @@ window.addEventListener('resize', () => {
    The module that owns a dialog never learns any of this: it still adds and
    removes `open`, and closing a window by any route puts it back to normal. */
 
-const _WINDOW_Z = 150;          // under every modal scrim (MODAL_BASE_Z = 200)
+const _WINDOW_Z = 150;          // under every modal scrim (MODAL_BASE_Z)
 let _windowOrder = [];          // floating windows, back to front
 
 function _windowTitleText(el) {
