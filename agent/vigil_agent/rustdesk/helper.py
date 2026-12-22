@@ -110,7 +110,8 @@ def run(job: dict, say, stop: threading.Event) -> None:
         say("refused", "the person at the computer did not allow it")
         return
     say("consented")
-    with Workspace() as space:
+    space = Workspace()
+    with space:
         space.configure(job)
         client = subprocess.Popen(
             [job["client"], "--server"], env=space.env, stdin=subprocess.DEVNULL,
@@ -119,12 +120,14 @@ def run(job: dict, say, stop: threading.Event) -> None:
         try:
             tie = _end_with_us(client)      # noqa: F841 — held open until the end
             notice = dialogs.Notice(f"{who} can see and control this screen.")
-            say("ended", watch(client, notice, LogReader(space.logs), say, stop))
+            why = watch(client, notice, LogReader(space.logs), say, stop)
         finally:
             if notice is not None:
                 notice.close()
             kill_tree(client)
             tie = None      # noqa: F841 — on Windows this ends whatever is left
+    say("ended", why if space.clean else f"{why}; RustDesk's settings on this computer "
+                                         "are put back at the next sign-in")
 
 
 def watch(client, notice, log, say, stop) -> str:
@@ -187,6 +190,7 @@ class Workspace:
     """
 
     def __enter__(self):
+        self.clean = False
         self._root = Path(tempfile.mkdtemp(prefix="vigil-rustdesk-"))      # 0700
         self.env = clean_env()
         if sys.platform == "win32":
@@ -223,7 +227,8 @@ class Workspace:
             fh.write(text)
 
     def __exit__(self, *exc):
-        if sys.platform == "win32" and restore_windows():
+        self.clean = sys.platform != "win32" or restore_windows()
+        if sys.platform == "win32" and self.clean:
             _restore_at_logon(False)
         shutil.rmtree(self._root, ignore_errors=True)
 
@@ -239,6 +244,10 @@ def restore_windows() -> bool:
     base, saved = _windows_folders()
     if not saved.exists():
         return True
+    # First what would let someone in, in case the rest does not work out.
+    for name in ("RustDesk.toml", "RustDesk2.toml"):
+        with contextlib.suppress(OSError):
+            os.truncate(base / "config" / name, 0)
     for _ in range(10):         # Windows keeps a program's files for a moment after it ends
         shutil.rmtree(base, ignore_errors=True)
         with contextlib.suppress(OSError):

@@ -145,6 +145,37 @@ class RequestTests(unittest.TestCase):
                 helper.check({**JOB, name: value})
 
 
+class WindowsSettingsTests(unittest.TestCase):
+    """Windows gives RustDesk no other folder, so the person's own steps aside."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name) / "RustDesk"
+        self.saved = Path(tmp.name) / "RustDesk.before-vigil"
+        for folder, text in ((self.saved, "theirs"), (self.base, PASSWORD)):
+            (folder / "config").mkdir(parents=True)
+            (folder / "config/RustDesk.toml").write_text(text)
+        patcher = mock.patch.dict(os.environ, {"APPDATA": tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_persons_own_settings_come_back(self):
+        self.assertTrue(helper.restore_windows())
+        self.assertEqual((self.base / "config/RustDesk.toml").read_text(), "theirs")
+        self.assertFalse(self.saved.exists())
+        self.assertTrue(helper.restore_windows())       # nothing to do is fine
+        self.assertEqual((self.base / "config/RustDesk.toml").read_text(), "theirs")
+
+    def test_the_password_is_gone_even_when_the_files_are_held(self):
+        with mock.patch.object(helper.os, "replace", side_effect=PermissionError), \
+                mock.patch.object(helper.shutil, "rmtree"), \
+                mock.patch.object(helper.time, "sleep"):
+            self.assertFalse(helper.restore_windows())
+        self.assertEqual((self.base / "config/RustDesk.toml").read_text(), "")
+        self.assertEqual((self.saved / "config/RustDesk.toml").read_text(), "theirs")
+
+
 class LogTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
