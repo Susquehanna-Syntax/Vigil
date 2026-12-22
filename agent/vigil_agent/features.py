@@ -81,6 +81,8 @@ import sys
 # the pushed Event Log rules with Get-WinEvent.
 # log_watch (issue #100, phase 2): this agent takes journald/syslog rules and
 # reports ``logwatch/matches`` points on Linux and FreeBSD.
+# baselines (cfg.1): baseline_check evaluates signed desired-state rules
+# read-only and reports compliant, drift, error or n/a for each one.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
@@ -92,7 +94,7 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "container_update",
             "log_ship", "log_tail", "macos_updates",
             "file_browse", "event_watch", "log_watch",
-            "agent_key", "storage_health", "backup_watch")
+            "agent_key", "storage_health", "backup_watch", "baselines")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose

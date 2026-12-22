@@ -41,6 +41,7 @@ AGENT_ACTIONS = frozenset({
     # a managed host that has `cis_scan` in its allowlist runs it, one that has
     # not refuses, which is what makes this refusal path worth having.
     "cis_scan",
+    "baseline_check",
     "check_service",
     "clear_docker_logs",
     "clear_temp_files",

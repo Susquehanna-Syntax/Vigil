@@ -15,6 +15,7 @@ SERVER = Path(__file__).resolve().parent.parent
 
 #: "relative/path.py" -> sorted reasons of the crossings in that file.
 CROSSINGS: dict[str, list[str]] = {
+    'apps/baselines/tasks.py': ['background job: configuration baseline audits are read-only'],
     'apps/backups/views.py': ["backup report: the job's own token is the access control"],
     'apps/agentprofiles/redeem_views.py': ['agent install: a one-time profile token is the access control'],
     'apps/agentprofiles/views.py': ['agent profile names are unique across the install'],

@@ -298,6 +298,8 @@ urlpatterns = [
     path("api/v1/search/", hosts_search.search, name="search"),
     path("api/v1/catalog/", include("apps.catalog.urls")),
     path("api/v1/dashboards/", include("apps.dashboards.urls")),
+    # Not /baselines/: that is still the old address of playbooks, below.
+    path("api/v1/config-baselines/", include("apps.baselines.urls")),
     # Playbooks were called baselines until 2026.11.0. Anything an operator
     # already scripted against the old path keeps working; nothing in Vigil
     # emits it any more.

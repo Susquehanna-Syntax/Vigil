@@ -1,0 +1,121 @@
+"""Desired-state configuration rules and their latest audit results."""
+
+import json
+import re
+import uuid
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+from vigil.scoping import SiteScopedManager
+
+OBSERVED_MAX_BYTES = 4096
+
+
+def _observed_size(value) -> int:
+    # Use Django's/default JSON spelling for the limit: callers commonly
+    # measure ``json.dumps(observed)``, whose spaces and ASCII escapes are
+    # larger than the compact representation.
+    return len(json.dumps(value, allow_nan=False).encode("utf-8"))
+
+
+def cap_observed(value) -> dict:
+    """Return JSON-safe observed data no larger than four KiB.
+
+    Agent output is untrusted.  Small observations retain their shape; an
+    oversized one is reduced to an explicit marker rather than being allowed
+    to grow the result table without bound.
+    """
+    if not isinstance(value, dict):
+        value = {"value": value}
+    try:
+        # PostgreSQL stores neither NUL nor half a surrogate pair.
+        value = json.loads(re.sub(r"\\u(0000|d[89a-f]..)", "?", json.dumps(value, allow_nan=False)))
+        if _observed_size(value) <= OBSERVED_MAX_BYTES:
+            return value
+    except (TypeError, ValueError):
+        return {"error": "observed value was not JSON serialisable"}
+    return {"truncated": True}
+
+
+class Baseline(models.Model):
+    objects = SiteScopedManager(field="site_id", app="policies")
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120)
+    description = models.TextField(blank=True, default="")
+    enabled = models.BooleanField(default=True)
+    #: Empty means every managed host; tags are matched case-insensitively.
+    target_tags = models.JSONField(default=list, blank=True)
+    site_id = models.UUIDField(null=True, blank=True)
+    cron_minute = models.CharField(max_length=64, default="0")
+    cron_hour = models.CharField(max_length=64, default="2")
+    cron_dow = models.CharField(max_length=64, default="*")
+    #: The schedule has been followed up to here.
+    last_run_at = models.DateTimeField(default=timezone.now)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
+        related_name="configuration_baselines")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name",)
+
+    def __str__(self) -> str:
+        return f"baseline:{self.name}"
+
+
+class BaselineRule(models.Model):
+    class OS(models.TextChoices):
+        LINUX = "linux", "Linux"
+        WINDOWS = "windows", "Windows"
+        MACOS = "macos", "macOS"
+        ANY = "any", "Any"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    baseline = models.ForeignKey(Baseline, on_delete=models.CASCADE,
+                                 related_name="rules")
+    order = models.PositiveIntegerField(default=0)
+    kind = models.CharField(max_length=40)
+    params = models.JSONField(default=dict, blank=True)
+    os = models.CharField(max_length=10, choices=OS.choices, default=OS.ANY)
+
+    class Meta:
+        ordering = ("order", "id")
+
+    def __str__(self) -> str:
+        return f"{self.baseline.name}: {self.kind}"
+
+
+class BaselineResult(models.Model):
+    objects = SiteScopedManager(path="host__", app="policies")
+
+    class State(models.TextChoices):
+        COMPLIANT = "compliant", "Compliant"
+        DRIFT = "drift", "Drift"
+        ERROR = "error", "Error"
+        NA = "n/a", "Not applicable"
+
+    host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE,
+                             related_name="baseline_results")
+    rule = models.ForeignKey(BaselineRule, on_delete=models.CASCADE,
+                             related_name="results")
+    state = models.CharField(max_length=10, choices=State.choices)
+    observed = models.JSONField(default=dict, blank=True)
+    checked_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ("-checked_at",)
+        constraints = [
+            models.UniqueConstraint(fields=("host", "rule"),
+                                    name="uniq_baseline_result_host_rule"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.observed = cap_observed(self.observed)
+        return super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.host.hostname}: {self.rule.kind} {self.state}"

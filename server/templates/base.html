@@ -196,6 +196,14 @@
       <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><polyline points="8.5 12 11 14.5 15.5 9.5"/></svg>
           </button>
         </div>
+        {% if is_admin %}
+        <div class="sb-item" data-sb-item="baselines">
+          <button type="button" class="sidebar-icon" data-page="baselines"
+            data-tip="{% translate "Baselines" %}" aria-label="{% translate "Baselines" %}">
+      <svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/><circle cx="8" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="19" r="2"/></svg>
+          </button>
+        </div>
+        {% endif %}
       </div>
     </div>
     <div class="sb-group" data-group="insights">
@@ -1289,6 +1297,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-apps.js' %}"></script>
 <!-- vigil-policies.js — Policies page (app + patch policies, drift preview, approvals) (wraps navigateTo) -->
 <script src="{% static 'js/vigil-policies.js' %}"></script>
+<!-- vigil-baselines.js — Baselines page: rules for a group of hosts, and which hosts drifted -->
+<script src="{% static 'js/vigil-baselines.js' %}"></script>
 <!-- vigil-stacks.js — Vigil-managed compose stacks on a host: editor, masked .env, revisions, deploy (M11) -->
 <script src="{% static 'js/vigil-stacks.js' %}"></script>
 <!-- vigil-stack-backups.js — The stack editor's Backups tab: policies, backups, restores, downloads (vbk) -->

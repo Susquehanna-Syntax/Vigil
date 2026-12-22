@@ -37,6 +37,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from apps.accounts.models import Role
+from apps.baselines.models import Baseline
 from apps.agentprofiles.models import AgentProfile, EnrollmentKey
 from apps.backups.models import BackupJob
 from apps.alerts.models import (Alert, AlertRule, DeviceAlert, LogWatchRule,
@@ -112,6 +113,7 @@ FILLERS = {
     "site_id": lambda o: o["site"].id,
     "role_id": lambda o: o["role"].id,
     "policy_id": lambda o: o["policy"].id,
+    "baseline_id": lambda o: o["baseline"].id,
     "requirement_id": lambda o: o["requirement"].id,
     "playbook_id": lambda o: o["playbook"].id,
     "channel_id": lambda o: o["channel"].id,
@@ -739,6 +741,7 @@ class SiteIsolationTests(TestCase):
             policy = UpdatePolicy.objects.create(name=f"{tag}-policy", site_id=site.pk)
             policy.save()
             o["policy"] = policy
+            o["baseline"] = Baseline.objects.create(name=f"{tag}-baseline", site_id=site.pk)
             # #101 service requirements: site-scoped like a policy, and tagged
             # for this site's host so the admin view's per-host rows resolve.
             o["requirement"] = ServiceRequirement.objects.create(

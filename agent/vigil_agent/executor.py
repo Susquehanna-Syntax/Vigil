@@ -480,6 +480,7 @@ def _container_running(name: str) -> bool:
 
 
 # Handlers split into modules (re-exported so executor.<name> keeps working).
+from .actions.baselines import _baseline_check  # noqa: E402,F401
 from .actions.accounts import (  # noqa: E402,F401
     _add_user_to_group,
     _create_cron_job,
@@ -706,6 +707,8 @@ _HANDLERS: dict[str, callable] = {
     "hunt_service": _hunt_service,
     "hunt_registry": _hunt_registry,
     "hunt_content": _hunt_content,
+    # Read-only desired-state configuration checks (cfg.1)
+    "baseline_check": _baseline_check,
     "remove_container": _remove_container,
     "docker_compose_up": _docker_compose_up,
     "docker_compose_down": _docker_compose_down,

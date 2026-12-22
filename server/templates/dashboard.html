@@ -71,7 +71,8 @@
   {% include "pages/_accounts.html" %}
 
   {% if is_admin %}
-  {# Credentials, Backups and Files: admins only, as their APIs are #}
+  {# Credentials, Backups, Files and Baselines: admins only, as their APIs are #}
+  {% include "pages/_baselines.html" %}
   {% include "pages/_access.html" %}
   {% include "pages/_backups.html" %}
   {% include "pages/_files.html" %}

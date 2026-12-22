@@ -610,3 +610,15 @@ button.files-name:hover { text-decoration: underline; }
 #accounts-table tr > :last-child { text-align: left; }
 .accounts-open .stack-card + .stack-card { margin-top: 16px; }
 .accounts-open .stack-card-name .state-chip { margin-left: 8px; }
+.baseline-actions { display: flex; align-items: center; gap: 10px; }
+.baseline-form { max-width: 920px; }
+.baseline-form > .section-label { margin: 32px 0 14px; }
+.baseline-form .card-stack { margin-bottom: 16px; }
+.baseline-form > .page-title { margin-bottom: 24px; }
+.baseline-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 20px; }
+.baseline-fields .is-long { grid-column: 1 / -1; }
+.baseline-rule-what { display: flex; flex-wrap: wrap; gap: 10px; }
+.baseline-rule-what .form-control { width: auto; }
+.table-roomy .baseline-open > td:last-child { padding: 0 14px 20px 40px; text-align: left; white-space: normal; }
+.table-baseline tr > :last-child { text-align: left; }
+[data-rule] .baseline-fields { margin-top: 18px; }

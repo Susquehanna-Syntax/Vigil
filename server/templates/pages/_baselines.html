@@ -1,0 +1,19 @@
+{% load i18n %}
+{# Baselines page: what a group of hosts should look like, and how far each one is from it. Admins only. #}
+{# Logic: static/js/vigil-baselines.js | API: /api/v1/config-baselines/ #}
+<section id="page-baselines" class="page">
+  <div id="baselines-list-view">
+    <div class="page-header">
+      <div>
+        <div class="page-title">{% translate "Baselines" %}<span>.</span></div>
+        <div class="page-sub">{% translate "What your hosts should look like, and which ones have drifted from it" %}</div>
+      </div>
+    </div>
+    <div class="view-head">
+      <p>{% translate "A baseline is a list of rules for a group of hosts: files, services, packages, settings and accounts. Vigil checks them on a schedule. It only looks, and never changes a host." %}</p>
+      <button class="btn btn-accent btn-sm" type="button" data-act="editBaseline">{% translate "New baseline" %}</button>
+    </div>
+    <div class="card-stack" id="baselines-list"></div>
+  </div>
+  <div id="baseline-view" hidden></div>
+</section>

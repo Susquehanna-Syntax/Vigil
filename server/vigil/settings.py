@@ -101,6 +101,7 @@ INSTALLED_APPS = [
     "apps.agent_dist",
     "apps.licensing",
     "apps.playbooks",
+    "apps.baselines",
     "apps.dashboards",
     "apps.aisuggest",
     "apps.statuspage",
@@ -676,6 +677,11 @@ CELERY_BEAT_SCHEDULE = {
         # Every 5 minutes. A host that gains a targeted tag should pick the
         # playbook up soon after, without a reconcile pass running constantly
         # against the whole fleet.
+        "schedule": 300.0,
+    },
+    "run-configuration-baselines": {
+        "task": "baselines.run_due_baselines",
+        # Every 5 minutes; each baseline's own cron decides whether it is due.
         "schedule": 300.0,
     },
     "evaluate-alert-rules": {

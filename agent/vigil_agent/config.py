@@ -147,9 +147,9 @@ _ALL_ACTIONS = {
     # scan runs the distro's own SCAP content and reports results; nothing on
     # the host is changed, which is why it needs no opt-in flag of its own.
     "cis_scan",
-    # Hunts (read-only)
+    # Hunts and configuration baselines (read-only)
     "hunt_file", "hunt_package", "hunt_process", "hunt_port", "hunt_service",
-    "hunt_registry", "hunt_content",
+    "hunt_registry", "hunt_content", "baseline_check",
     # Agent lifecycle — allowlisting this lets a managed-mode agent
     # accept signed self-update tasks (the binary digest rides inside
     # the Ed25519-signed payload).
