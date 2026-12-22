@@ -193,106 +193,155 @@ def check_value(field, value):
     return _validate_field(field, value, None)[1]
 
 
+def _validate_text_answer(field, value, user):
+    if not isinstance(value, str):
+        return None, "must be text"
+    if "\x00" in value:
+        return None, "must not contain a NUL character"
+    if len(value) > MAX_TEXT:
+        return None, f"too long (maximum {MAX_TEXT})"
+    min_length = field.get("min_length")
+    if min_length is not None and len(value) < min_length:
+        return None, f"too short (minimum {min_length})"
+    max_length = field.get("max_length")
+    if max_length is not None and len(value) > max_length:
+        return None, f"too long (maximum {max_length})"
+    pattern = field.get("regex")
+    if pattern is not None and len(value) > MAX_PATTERN_TEXT:
+        return None, f"too long (maximum {MAX_PATTERN_TEXT})"
+    if pattern is not None and not re.search(pattern, value):
+        return None, "does not match the required pattern"
+    return value, None
+
+
+def _validate_number_answer(field, value, user):
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value)):
+        return None, "must be a number"
+    minimum = field.get("min")
+    if minimum is not None and value < minimum:
+        return None, f"below minimum ({minimum})"
+    maximum = field.get("max")
+    if maximum is not None and value > maximum:
+        return None, f"above maximum ({maximum})"
+    return value, None
+
+
+def _validate_bool_answer(field, value, user):
+    if not isinstance(value, bool):
+        return None, "must be true or false"
+    return value, None
+
+
+def _validate_choice_answer(field, value, user):
+    if value not in (field.get("options") or []):
+        return None, "must be one of the options"
+    return value, None
+
+
+def _validate_multi_choice_answer(field, value, user):
+    options = field.get("options") or []
+    if not isinstance(value, list):
+        return None, "must be a list of options"
+    if any(not isinstance(item, str) for item in value):
+        return None, "every option must be text"
+    if len(set(value)) != len(value):
+        return None, "must not repeat an option"
+    if any(item not in options for item in value):
+        return None, "must be one of the options"
+    return list(value), None
+
+
+def _validate_host_answer(field, value, user):
+    return _resolve_host(value, user)
+
+
+def _validate_hosts_answer(field, value, user):
+    if not isinstance(value, list):
+        return None, "must be a list of hosts"
+    if len(value) > MAX_HOSTS:
+        return None, f"too many hosts (maximum {MAX_HOSTS})"
+    out = []
+    for item in value:
+        host, message = _resolve_host(item, user)
+        if message is not None:
+            return None, message
+        if host in out:
+            return None, "must not repeat a host"
+        out.append(host)
+    return out, None
+
+
+def _validate_site_answer(field, value, user):
+    return _resolve_site(value, user)
+
+
+def _validate_tag_answer(field, value, user):
+    return _resolve_tag(value, user)
+
+
+def _validate_credential_answer(field, value, user):
+    return _resolve_credential(value, user)
+
+
+def _validate_task_answer(field, value, user):
+    return _resolve_task(value, user)
+
+
+def _validate_policy_answer(field, value, user):
+    return _resolve_policy(value, user)
+
+
+def _validate_schedule_answer(field, value, user):
+    if not isinstance(value, dict) or not value:
+        return None, "must be a schedule"
+    if not set(value) <= _SCHEDULE_KEYS:
+        return None, "unknown schedule key"
+    for part in value.values():
+        if not isinstance(part, str) or not _SCHEDULE_VALUE.fullmatch(part):
+            return None, "schedule parts must be cron fields"
+    return dict(value), None
+
+
+def _validate_duration_answer(field, value, user):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None, "must be a whole number of seconds"
+    if value < 0:
+        return None, "must be 0 seconds or more"
+    minimum = field.get("min")
+    if minimum is not None and value < minimum:
+        return None, f"below minimum ({minimum})"
+    maximum = field.get("max")
+    if maximum is not None and value > maximum:
+        return None, f"above maximum ({maximum})"
+    return value, None
+
+
+# How to check an answer to each type of field. The field's own definition is
+# checked in steps.py.
+_ANSWER_FIELD_CHECKERS = {
+    "text": _validate_text_answer,
+    "number": _validate_number_answer,
+    "bool": _validate_bool_answer,
+    "choice": _validate_choice_answer,
+    "multi_choice": _validate_multi_choice_answer,
+    "host": _validate_host_answer,
+    "hosts": _validate_hosts_answer,
+    "site": _validate_site_answer,
+    "tag": _validate_tag_answer,
+    "credential": _validate_credential_answer,
+    "task": _validate_task_answer,
+    "policy": _validate_policy_answer,
+    "schedule": _validate_schedule_answer,
+    "duration": _validate_duration_answer,
+}
+
+
 def _validate_field(field, value, user):
     """(resolved value, None) or (None, message) for one active field."""
-    ftype = field.get("type")
-    if ftype == "text":
-        if not isinstance(value, str):
-            return None, "must be text"
-        if "\x00" in value:
-            return None, "must not contain a NUL character"
-        if len(value) > MAX_TEXT:
-            return None, f"too long (maximum {MAX_TEXT})"
-        min_length = field.get("min_length")
-        if min_length is not None and len(value) < min_length:
-            return None, f"too short (minimum {min_length})"
-        max_length = field.get("max_length")
-        if max_length is not None and len(value) > max_length:
-            return None, f"too long (maximum {max_length})"
-        pattern = field.get("regex")
-        if pattern is not None and len(value) > MAX_PATTERN_TEXT:
-            return None, f"too long (maximum {MAX_PATTERN_TEXT})"
-        if pattern is not None and not re.search(pattern, value):
-            return None, "does not match the required pattern"
-        return value, None
-    if ftype == "number":
-        if (isinstance(value, bool) or not isinstance(value, (int, float))
-                or not math.isfinite(value)):
-            return None, "must be a number"
-        minimum = field.get("min")
-        if minimum is not None and value < minimum:
-            return None, f"below minimum ({minimum})"
-        maximum = field.get("max")
-        if maximum is not None and value > maximum:
-            return None, f"above maximum ({maximum})"
-        return value, None
-    if ftype == "bool":
-        if not isinstance(value, bool):
-            return None, "must be true or false"
-        return value, None
-    if ftype == "choice":
-        if value not in (field.get("options") or []):
-            return None, "must be one of the options"
-        return value, None
-    if ftype == "multi_choice":
-        options = field.get("options") or []
-        if not isinstance(value, list):
-            return None, "must be a list of options"
-        if any(not isinstance(item, str) for item in value):
-            return None, "every option must be text"
-        if len(set(value)) != len(value):
-            return None, "must not repeat an option"
-        if any(item not in options for item in value):
-            return None, "must be one of the options"
-        return list(value), None
-    if ftype == "host":
-        return _resolve_host(value, user)
-    if ftype == "hosts":
-        if not isinstance(value, list):
-            return None, "must be a list of hosts"
-        if len(value) > MAX_HOSTS:
-            return None, f"too many hosts (maximum {MAX_HOSTS})"
-        out = []
-        for item in value:
-            host, message = _resolve_host(item, user)
-            if message is not None:
-                return None, message
-            if host in out:
-                return None, "must not repeat a host"
-            out.append(host)
-        return out, None
-    if ftype == "site":
-        return _resolve_site(value, user)
-    if ftype == "tag":
-        return _resolve_tag(value, user)
-    if ftype == "credential":
-        return _resolve_credential(value, user)
-    if ftype == "task":
-        return _resolve_task(value, user)
-    if ftype == "policy":
-        return _resolve_policy(value, user)
-    if ftype == "schedule":
-        if not isinstance(value, dict) or not value:
-            return None, "must be a schedule"
-        if not set(value) <= _SCHEDULE_KEYS:
-            return None, "unknown schedule key"
-        for part in value.values():
-            if not isinstance(part, str) or not _SCHEDULE_VALUE.fullmatch(part):
-                return None, "schedule parts must be cron fields"
-        return dict(value), None
-    if ftype == "duration":
-        if isinstance(value, bool) or not isinstance(value, int):
-            return None, "must be a whole number of seconds"
-        if value < 0:
-            return None, "must be 0 seconds or more"
-        minimum = field.get("min")
-        if minimum is not None and value < minimum:
-            return None, f"below minimum ({minimum})"
-        maximum = field.get("max")
-        if maximum is not None and value > maximum:
-            return None, f"above maximum ({maximum})"
-        return value, None
-    return value, None
+    field_type = field.get("type")
+    checker = _ANSWER_FIELD_CHECKERS.get(field_type) if isinstance(field_type, str) else None
+    return checker(field, value, user) if checker else (value, None)
 
 
 class Resolved(dict):
