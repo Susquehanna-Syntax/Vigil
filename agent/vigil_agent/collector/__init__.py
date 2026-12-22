@@ -47,6 +47,7 @@ from .gpu import (
 from .zfs import collect_zfs
 from .services import collect_service_state
 from .eventlog import collect_event_log, validate_log_watch_rules
+from .logwatch import collect_log_watch
 from .aggregate import collect_all
 from .identity import (
     _machine_fingerprint_macos,

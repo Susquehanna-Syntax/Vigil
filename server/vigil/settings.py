@@ -540,6 +540,8 @@ SPECTACULAR_SETTINGS = {
     "COMPONENT_SPLIT_REQUEST": True,
     "REDOC_DIST": "SIDECAR",
     "PREPROCESSING_HOOKS": ["vigil.schema.drop_legacy_routes"],
+    # Both log-watch serializers expose the same two-kind choice set.
+    "ENUM_NAME_OVERRIDES": {"LogWatchKind": ["eventlog", "logwatch"]},
 }
 
 # ---------------------------------------------------------------------------

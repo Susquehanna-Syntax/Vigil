@@ -322,11 +322,20 @@ class LogWatchApiTests(TestCase):
             "log": "System", "levels": [3], "event_ids": [700, 701],
             "provider": "disk", "window_minutes": 1440})
 
-    def test_only_the_eventlog_kind_is_created_this_phase(self):
-        for kind in ("logwatch", "bogus", "", None, 7):
+    def test_only_known_kinds_are_created(self):
+        for kind in ("bogus", "", None, 7):
             answer = self._post(name="kinded", kind=kind, params={"log": "System"})
             self.assertEqual(answer.status_code, 400, kind)
             self.assertIn("kind", answer.json()["error"])
+        _host("journal-box", agent_features=["log_watch"])
+        answer = self._post(name="journal", kind="logwatch", params={"pattern": "error"})
+        self.assertEqual(answer.status_code, 201, answer.content)
+
+    def test_a_bad_logwatch_regex_is_refused_at_save(self):
+        _host("journal-box", agent_features=["log_watch"])
+        answer = self._post(name="bad-regex", kind="logwatch", params={"pattern": "["})
+        self.assertEqual(answer.status_code, 400, answer.content)
+        self.assertIn("pattern", answer.json()["error"])
 
     def test_target_tags_must_be_short_strings(self):
         for tags in ("sql", ["x" * 101], [7], {"a": 1}):

@@ -33,7 +33,7 @@ urlpatterns = [
     path("escalations/", escalation_views.policy_index, name="alert-escalation-index"),
     path("escalations/<uuid:policy_id>/", escalation_views.policy_detail,
          name="alert-escalation-detail"),
-    # Log watch rules pushed to event_watch agents (issue #100).
+    # Log watch rules pushed to agents with the feature for each kind.
     path("log-watch/", logwatch_views.logwatch_rule_index, name="logwatch-rule-index"),
     path("log-watch/watchers/", logwatch_views.logwatch_rule_watchers, name="logwatch-rule-watchers"),
     path("log-watch/<uuid:rule_id>/", logwatch_views.logwatch_rule_detail, name="logwatch-rule-detail"),

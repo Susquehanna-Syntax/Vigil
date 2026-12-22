@@ -100,7 +100,7 @@ class AlertRule(models.Model):
     threshold = models.FloatField()
     severity = models.CharField(max_length=10, choices=Severity.choices)
     #: Restrict the evaluated series to those carrying every one of these
-    #: label key/values (issue #100: one `eventlog/count` series per rule,
+    #: label key/values (issue #100: one count series per log watch rule,
     #: labelled `{"rule": name}`). Empty means no filter.
     labels = models.JSONField(default=dict, blank=True)
     duration_seconds = models.IntegerField(default=0)  # sustained for N seconds
@@ -315,15 +315,13 @@ class MaintenanceWindow(models.Model):
 
 
 class LogWatchRule(models.Model):
-    """A server-pushed log counting rule (issue #100), delivered in the
-    check-in response to hosts that advertise the ``event_watch`` feature.
-    The agent counts matching events and reports each rule as an
-    ``eventlog/count`` metric point labelled ``{"rule": name}``, which an
-    AlertRule with a matching ``labels`` filter alerts on.
+    """A server-pushed log counting rule (issue #100).
 
-    The agent re-validates what it is handed (see
-    agent/vigil_agent/collector/eventlog.py); the serializer here normalizes
-    params into exactly the shape that validator accepts."""
+    ``eventlog`` rules go to ``event_watch`` hosts and produce
+    ``eventlog/count``; ``logwatch`` rules go to ``log_watch`` hosts and produce
+    ``logwatch/matches``. Both are labelled ``{"rule": name}`` for AlertRule
+    label filters. The agent re-validates each kind and the serializer
+    normalizes params into the shape that validator accepts."""
 
     class Kind(models.TextChoices):
         EVENTLOG = "eventlog", "Windows Event Log"

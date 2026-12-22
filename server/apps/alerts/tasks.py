@@ -178,7 +178,7 @@ def _check_rule(rule, host, current_time, effective=None):
     ).order_by("-time")
 
     # Issue #100: a rule with labels reads only the series that carry every
-    # one of them (eventlog/count is one series per log watch rule). Compared
+    # one of them (each log watch kind is one series per rule). Compared
     # here, never turned into ORM lookups, so a key is only ever a key.
     wanted = dict(rule.labels or {})
     groups: dict[str, list] = {}

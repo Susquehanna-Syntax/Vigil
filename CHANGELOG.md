@@ -173,6 +173,8 @@ patch release fixes things. Business-only items say so; everything else is in ev
   events to count (log, levels, event ids, provider, window), and each count comes back as an `eventlog / count` metric
   labelled with the rule's name. An alert rule's new `labels` field picks one series. The Security log is read only where
   the host's own `agent.yml` sets `allow_security_log: true`. Needs agent 2027.1 (`event_watch`).
+- **Count error lines in Linux and FreeBSD logs** (issue #100): a log watch rule can also count journal or syslog errors that
+  match a pattern, for one service or all of them. **Alert on it** next to a rule makes the alert for its count.
 - **Backup jobs that report in:** any backup tool that can call a URL reports each run to Vigil (Backups page).
   A reported failure alerts at once, and so does a backup that has not succeeded in time. Each job has its own token,
   shown once and stored as a hash; a new token ends the old one.

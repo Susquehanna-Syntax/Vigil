@@ -1024,8 +1024,8 @@ def run_agent() -> None:
     last_inventory: dict | None = None
     _cached_docker_metrics: list[dict] = []
     docker_payload_pending = False  # fresh results awaiting a successful checkin
-    # Windows Event Log rules (issue #100) pushed by the server on the last
-    # check-in. Held here only, never merged into config or written to agent.yml.
+    # Log watch rules (issue #100) pushed by the server on the last check-in.
+    # Held here only, never merged into config or written to agent.yml.
     log_watch_rules: list[dict] = []
     while not _shutdown:
         try:
@@ -1195,7 +1195,7 @@ def run_agent() -> None:
             # Names for next loop's service points; validated when used, never
             # persisted, so a host that drops the list stops reporting them.
             server_service_watch = response.get("service_watch")
-            # Event Log rules for the next collection (issue #100): validated
+            # Log watch rules for the next collection (issue #100): validated
             # here (cap, regex, bad entries dropped with a log line) and kept
             # only in this loop variable, never in config or agent.yml.
             log_watch_rules = collector.validate_log_watch_rules(

@@ -1,7 +1,8 @@
 """Log watch rules API (issue #100).
 
-Admins edit here the rules the server pushes to `event_watch` agents in the
-check-in response (apps/alerts/logwatch.py). Site rules are the maintenance
+Admins edit here the rules the server pushes to agents advertising the
+feature for each kind in the check-in response (apps/alerts/logwatch.py).
+Site rules are the maintenance
 windows' pattern — a plain ``site_id`` column, null meaning global.
 """
 from django.shortcuts import get_object_or_404
@@ -22,7 +23,7 @@ from .api_schema import (
     LogWatchRuleWriteSerializer,
     LogWatchWatchersSerializer,
 )
-from .logwatch import has_event_watch
+from .logwatch import feature_for_kind, has_rule_feature
 from .models import LogWatchRule
 from .serializers import MAX_RULES_PER_SCOPE, LogWatchRuleSerializer
 
@@ -74,17 +75,21 @@ def _serializer_errors(serializer) -> Response:
     return _err("; ".join(parts))
 
 
-def _watchers(user, site_id, tags) -> list:
-    """Hostnames of the hosts *user* can see that a rule with this targeting
-    could reach and that advertise ``event_watch``. Tags match whole values,
-    never substrings, as in logwatch.matches_host."""
+def _watchers(user, site_id, tags, kind=LogWatchRule.Kind.EVENTLOG) -> list:
+    """Hosts visible to *user* that can run a rule of *kind*.
+
+    Tags match whole values, never substrings, as in logwatch.matches_host.
+    """
+    feature = feature_for_kind(kind)
+    if feature is None:
+        return []
     hosts = list(scoping.filter_by_site(Host.objects.all(), user))
     if hosts:
         scoping.prime_site_ids(hosts)
     wanted = [str(tag).lower() for tag in (tags or [])]
     out = []
     for host in hosts:
-        if not has_event_watch(host):
+        if not has_rule_feature(host, kind):
             continue
         if site_id is not None and scoping.site_id_of(host) != site_id:
             continue
@@ -140,9 +145,9 @@ def logwatch_rule_index(request):
     if _name_taken(values["name"], site_id):
         return _err("A log watch rule with this name already reaches these hosts; "
                     "each needs its own name, because the count is reported by name.")
-    if not _watchers(request.user, site_id, values.get("target_tags")):
-        return _err("No host this rule targets reports the event_watch feature; "
-                    "no rule would ever run.")
+    if not _watchers(request.user, site_id, values.get("target_tags"), values["kind"]):
+        return _err(f"No host this rule targets reports the "
+                    f"{feature_for_kind(values['kind'])} feature; no rule would ever run.")
     rule = LogWatchRule(site_id=site_id, **values)
     rule.save()
     return Response(_row(rule), status=status.HTTP_201_CREATED)
@@ -152,15 +157,22 @@ def logwatch_rule_index(request):
     OpenApiParameter("tags", str, required=False,
                      description="Comma-separated host tags; a host matches when it "
                                  "carries one of them as a whole tag value."),
+    OpenApiParameter("kind", str, required=False,
+                     description="Rule kind: eventlog (default) or logwatch."),
 ], responses=LogWatchWatchersSerializer)
 @api_view(["GET"])
 @permission_classes([IsAuthenticated, IsAdmin])
 def logwatch_rule_watchers(request):
-    """The hosts an eventlog rule could currently reach — the editor offers
-    the category only when this list is not empty. Optional ``?tags=a,b``."""
+    """Hosts that can run the requested kind; optional ``?tags=a,b``.
+
+    The default remains eventlog for compatibility with the phase 1 editor.
+    """
+    kind = request.query_params.get("kind", LogWatchRule.Kind.EVENTLOG)
+    if feature_for_kind(kind) is None:
+        return _err("kind must be 'eventlog' or 'logwatch'.")
     tags = [tag for tag in (request.query_params.get("tags") or "").split(",")
             if tag.strip()]
-    hosts = _watchers(request.user, None, tags)
+    hosts = _watchers(request.user, None, tags, kind)
     return Response({"hosts": hosts, "count": len(hosts)})
 
 
@@ -201,9 +213,9 @@ def logwatch_rule_detail(request, rule_id):
         return _err("A log watch rule with this name already reaches these hosts; "
                     "each needs its own name, because the count is reported by name.")
     if moved or _RETARGETING & set(data):
-        if not _watchers(request.user, site_id, values.get("target_tags")):
-            return _err("No host this rule targets reports the event_watch feature; "
-                        "no rule would ever run.")
+        if not _watchers(request.user, site_id, values.get("target_tags"), values["kind"]):
+            return _err(f"No host this rule targets reports the "
+                        f"{feature_for_kind(values['kind'])} feature; no rule would ever run.")
 
     for field, value in values.items():
         setattr(rule, field, value)
