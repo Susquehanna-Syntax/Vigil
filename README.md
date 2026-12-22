@@ -314,6 +314,7 @@ feature matrix.
 | [Volume backups](docs/volume-backups.md) | Encrypted backups of stack volumes to S3, and restoring them |
 | [Reprovisioning](docs/reprovisioning.md) | Rebuilding hosts from an image library |
 | [Roles and permissions](docs/rbac.md) | Who can do what |
+| [Code map](docs/CODE-MAP.md) | Where to start reading when you want to change something |
 | [Security policy](.github/SECURITY.md) | Reporting a vulnerability |
 | [Contributing](.github/CONTRIBUTING.md) | Inbound license, sign-off, and how to send a change |
 
