@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from nacl.signing import SigningKey
 from vigil_agent import __main__ as agent_main
+from vigil_agent import readings
 from vigil_agent import discovery as agent_discovery
 from vigil_agent import failover as agent_failover
 from vigil_agent import poller as agent_poller
@@ -520,14 +521,14 @@ class LoopWiringTests(_Base):
                          "collect_docker_containers", "collect_docker_resources",
                          "consume_docker_recheck", "reboot_required"):
                 patch(mock.patch.object(agent_main.collector, name, return_value=[]))
-            patch(mock.patch.object(agent_main.software, "collect_now"))
-            patch(mock.patch.object(agent_main.software, "take_pending",
+            patch(mock.patch.object(readings.software, "collect_now"))
+            patch(mock.patch.object(readings.software, "take_pending",
                                     return_value=None))
-            patch(mock.patch.object(agent_main.netmap, "collect_network",
+            patch(mock.patch.object(readings.netmap, "collect_network",
                                     return_value=None))
-            patch(mock.patch.object(agent_main.windows_update, "summary",
+            patch(mock.patch.object(readings.windows_update, "summary",
                                     return_value=None))
-            patch(mock.patch.object(agent_main.windows_update, "take_update_list",
+            patch(mock.patch.object(readings.windows_update, "take_update_list",
                                     return_value=None))
             patch(mock.patch.object(agent_main, "_container_engines",
                                     return_value=None))

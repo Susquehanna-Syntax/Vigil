@@ -1076,6 +1076,7 @@ class DockerLive:
 
     def _start_stream(self, request_id: int, op: str, request: dict) -> None:
         if op == "events":
+            # As above: opened by the thread that reads it.
             self._open_stream(request_id, lambda stop: self._follow_events(
                 request.get("since"), request.get("kinds")))
             return
@@ -1087,6 +1088,7 @@ class DockerLive:
             self._open_stream(request_id, self._follow_stats_fleet)
             return
         target = _ref(target, "container name")
+        # As above: opened by the thread that reads it.
         self._open_stream(request_id, lambda stop: self._follow_stats(target))
 
     def _open_stream(self, request_id: int, reader) -> None:

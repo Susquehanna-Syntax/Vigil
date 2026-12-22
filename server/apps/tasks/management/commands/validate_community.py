@@ -76,6 +76,7 @@ class Command(BaseCommand):
             directory = root / kind
             if not directory.is_dir():
                 continue
+            # Folders before files, each by name.
             for entry in sorted(directory.iterdir(),
                                 key=lambda item: (item.is_file(), item.name)):
                 if entry.is_dir():

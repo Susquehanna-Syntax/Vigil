@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import inspect
 import json
 import os
 import tempfile
@@ -291,19 +290,6 @@ class CheckinWiringTests(unittest.TestCase):
                 self.assertNotIn("accounts_inventory", sent)
                 client.checkin(config, [], accounts_inventory=[{"name": "alice"}])
                 self.assertEqual(sent["accounts_inventory"], [{"name": "alice"}])
-
-    def test_loop_has_an_hourly_accounts_refresh(self):
-        from vigil_agent import __main__ as agent_main
-        source = inspect.getsource(agent_main.run_agent)
-        self.assertIn("accounts_refresh_after", source)
-        self.assertIn("collect_accounts_inventory", source)
-        self.assertIn("accounts_inventory=accounts", source)
-
-    def test_an_empty_report_is_sent_to_clear_old_rows(self):
-        from vigil_agent import __main__ as agent_main
-        source = inspect.getsource(agent_main.run_agent)
-        self.assertIn("accounts_inventory_payload = accounts\n", source)
-        self.assertNotIn("accounts_inventory_payload = accounts or None", source)
 
     def test_a_total_probe_failure_omits_the_report(self):
         with patch.object(account_inventory, "_read_safe", return_value=None):

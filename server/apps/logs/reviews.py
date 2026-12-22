@@ -203,6 +203,7 @@ def _ask(review, entries) -> dict:
             "findings": sorted(findings.values(), key=lambda f: -_RANK[f["severity"]])[:100],
             "alert_rule": first(lambda p: p["analysis"]["alert_rule"]),
             "task_yaml": first(lambda p: p["analysis"]["task_yaml"])},
+        # kind=kind keeps this round's kind, not the last one's.
         "rejected": {kind: first(lambda p, kind=kind: p["rejected"][kind])
                      for kind in ("task", "rule")},
         "lines": {ref: line for part in parts for ref, line in part["lines"].items()},

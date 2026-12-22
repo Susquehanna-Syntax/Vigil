@@ -332,7 +332,7 @@ class Scanner:
             if self._running is not None:
                 return
             self._running = scan_id
-        self._start_thread(lambda: self._run(entry))
+        self._start_thread(lambda: self._run(entry))  # runs on the new thread
 
     def _answer_id(self) -> str | None:
         """The id of the answer waiting to be sent, callers holding the lock."""

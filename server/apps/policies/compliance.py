@@ -110,6 +110,7 @@ def _by_site(hosts, per_host) -> list[dict]:
         g["hosts"] += 1
         if per_host[host.pk]["overdue"]:
             g["overdue_hosts"] += 1
+    # Hosts without a site ("Global") first, then the sites by name.
     out = sorted(grouped.values(), key=lambda g: (g["site"] != "Global", g["site"]))
     for g in out:
         g["pass"] = g["overdue_hosts"] == 0

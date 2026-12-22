@@ -102,6 +102,7 @@ def in_service() -> list["Relay"]:
     """
     from vigil.licensing import relays_allowed
 
+    # The dashboard's own relay first, then by priority. The name and ID settle ties.
     enabled = sorted(
         Relay.objects.filter(enabled=True),
         key=lambda r: (r.kind != Relay.Kind.BUILTIN, r.priority, r.name, str(r.id)),

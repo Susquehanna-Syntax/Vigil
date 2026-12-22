@@ -247,6 +247,7 @@ def _notices(page, host_objs, labels):
             continue
         notices.append({"start": start, "end": end,
                         "hosts": covered})
+    # Those under way first, then the soonest.
     notices.sort(key=lambda n: (not (n["start"] <= moment), n["start"]))
     out = []
     for n in notices[:MAX_NOTICES]:

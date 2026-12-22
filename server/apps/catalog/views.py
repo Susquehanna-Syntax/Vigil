@@ -220,6 +220,7 @@ def categories(request):
     for cats in qs.exclude(source__in=skip).values_list("categories", flat=True)[:20000]:
         for c in cats or []:
             tally[c] = tally.get(c, 0) + 1
+    # The 16 categories with the most packages.
     top = sorted(tally.items(), key=lambda kv: -kv[1])[:16]
     return Response({"results": [{"name": k, "count": v} for k, v in top]})
 

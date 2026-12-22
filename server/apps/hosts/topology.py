@@ -172,6 +172,7 @@ def _tag_names(hosts):
         for tag in host.tags or []:
             if isinstance(tag, str) and tag.strip():
                 spellings[tag.strip().casefold()][tag.strip()] += 1
+    # The spelling most hosts use; between two as common, the first by alphabet.
     return {key: sorted(forms.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
             for key, forms in spellings.items()}
 
@@ -191,6 +192,7 @@ def _tags(hosts, tag_names):
     for host in hosts:
         for tag in _host_tags(host, tag_names):
             counts[tag] += 1
+    # The most used first, then by name.
     return [{"name": name, "count": count}
             for name, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
@@ -346,6 +348,7 @@ def _stacks(containers):
         })
     for members in groups.values():
         members.sort(key=lambda c: c["name"].lower())
+    # By name; containers outside any stack come last.
     names = sorted(groups, key=lambda name: (name == "", name.lower()))
     return [{"name": name, "containers": groups[name]} for name in names]
 
@@ -448,6 +451,7 @@ def _edges(host, owners):
     externals = [{"ip": ip, "count": row["count"],
                   "ports": sorted(row["ports"])[:MAX_EXTERNAL_PORTS]}
                  for ip, row in external.items()]
+    # The most used address first: the cap below drops the rest.
     externals.sort(key=lambda e: (-e["count"], e["ip"]))
     return links, externals[:MAX_EXTERNAL]
 

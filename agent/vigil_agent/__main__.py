@@ -24,14 +24,11 @@ from . import (
     discovery,
     failover,
     features,
-    netmap,
     outbox,
     procenv,
     sessions,
-    software,
     update_guard,
     verify,
-    windows_update,
 )
 from .config import load_config
 from .executor import execute_action
@@ -39,6 +36,7 @@ from .logship import Shipper
 from .logship.state import CursorStore
 from .nonce_store import MAX_FUTURE_SECONDS, NonceStore
 from .poller import Poller
+from .readings import Readings
 from .runtime import TaskRuntime
 from .verify import KeyMismatchError
 from .volumes import worker as volume_worker
@@ -931,23 +929,10 @@ def run_agent() -> None:
         config.mode,
         config.checkin_interval,
     )
-
-    # Ensure data directory exists
     config.data_dir.mkdir(parents=True, exist_ok=True)
-
-    nonce_store = NonceStore(config.data_dir)
     outbox.configure(config.data_dir)
-    endpoints = failover.Endpoints(config)
-
-    if verify.get_pinned_key(config.data_dir, config.server_public_key) is None:
-        client.forget_confirmation(config)
-
-    # Register with the server
-    if not client.server_holds_our_key(config):
-        try:
-            client.register(config)
-        except Exception:
-            logger.exception("Registration failed — will retry on first checkin")
+    loop = CheckinLoop(config)
+    loop.introduce()
 
     # Only the main thread may install signal handlers. Under the Windows
     # service host this runs on a worker thread, where signal.signal() raises
@@ -956,335 +941,212 @@ def run_agent() -> None:
         signal.signal(signal.SIGTERM, _handle_signal)
         signal.signal(signal.SIGINT, _handle_signal)
 
-    verify_key = verify.get_pinned_key(config.data_dir, config.server_public_key)
-
-    # Live sessions (QA-57). The thread itself does nothing until this host's
-    # own agent.yml enables one, so starting it unconditionally is safe.
-    sessions.start(config,
-                   lambda: verify.get_pinned_key(config.data_dir, config.server_public_key),
-                   lambda: _shutdown)
-
-    # Device checks (S9). The thread runs only on a host whose own agent.yml
-    # says poller: true; learn() ignores every list otherwise.
-    poller = Poller(config)
-    if config.poller:
-        poller.start(lambda: _shutdown)
-
-    # Discovery scans (S9). One scan at a time on its own thread; learn()
-    # ignores every scan this agent is not configured or unable to verify.
-    scanner = discovery.Scanner(config)
-
-    # Log shipping (logs.2). The read-side thread only moves once the server's
-    # check-in hands it rules, so the thread is harmless while config.log_ship
-    # is on and nothing ships; the kill switch off means no thread at all.
-    shipper = Shipper(config, store=CursorStore(
-        Path(config.data_dir) / "logship" / "cursors.json"))
-    if config.log_ship:
-        shipper.start(lambda: _shutdown)
-
-    # A volume backup or restore that a stop of the agent cut short: containers it
-    # had stopped must not stay down until somebody notices.
-    volume_worker.start(config)
-
-    # Native backup status has its own daemon loop.  PowerShell and restic can
-    # be slow, so they never sit between collection and the check-in request.
-    backup_watcher = backup_watch.BackupWatch(config)
-    backup_watcher.start(lambda: _shutdown)
-
-    # ── Main checkin loop ────────────────────────────────────────────────
-    # Hardware inventory shifts at human timescales — refresh once per hour
-    # rather than on every checkin to avoid wasting cycles on dmidecode.
-    # Docker image update checks hit the Docker Hub registry, which rate-
-    # limits anonymous clients. Even with HEAD requests (which don't count
-    # against the pull budget) there's no reason to re-check often — a
-    # published image moving is a once-in-days event. The interval comes
-    # from `docker_check_interval` in agent.yml (default 6 hours, floor 5
-    # minutes); a docker-mutating task or a check_docker_updates task sets
-    # the collector's recheck flag, which forces a refresh on the next pass
-    # so alerts fire/resolve promptly after remediation. Results are shipped
-    # once per refresh — re-sending them on every checkin would only insert
-    # duplicate points with stale timestamps the alert engine ignores.
-    # An update in flight (update_guard): confirmed by the first check-in
-    # that works, rolled back if they keep failing.
-    probation = update_guard.Probation(config.data_dir,
-                                       restart=update_guard.restart_service)
-    consecutive_failures = 0
-    inventory_refresh_after = 0.0  # monotonic deadline; 0 → refresh now
-    docker_refresh_after = 0.0    # monotonic deadline; 0 → check now
-    software_refresh_after = 0.0  # monotonic deadline; 0 → collect now
-    network_refresh_after = 0.0   # monotonic deadline; 0 → collect now
-    posture_refresh_after = 0.0   # monotonic deadline; 0 → probe now
-    accounts_refresh_after = 0.0  # monotonic deadline; 0 → inventory now
-    storage_refresh_after = 0.0   # monotonic deadline; 0 → read the disks now
-    storage_health: dict | None = None     # the last reading
-    storage_unsent = False                 # the server does not have it yet
-    server_software_digest: str | None = None  # the digest the server holds
-    server_service_watch = None  # last check-in's pushed service names (#101)
-    last_software_sent = 0.0      # monotonic; underpins the resend-every-24h rule
-    last_inventory: dict | None = None
-    _cached_docker_metrics: list[dict] = []
-    docker_payload_pending = False  # fresh results awaiting a successful checkin
-    # Log watch rules (issue #100) pushed by the server on the last check-in.
-    # Held here only, never merged into config or written to agent.yml.
-    log_watch_rules: list[dict] = []
-    while not _shutdown:
-        try:
-            metrics = collector.collect_all(
-                config,
-                service_names=_service_watch_names(server_service_watch, config),
-                log_watch_rules=log_watch_rules,
-            )
-            inventory_payload = None
-            if time.monotonic() >= inventory_refresh_after:
-                try:
-                    last_inventory = collector.collect_inventory(config.data_dir)
-                except Exception:
-                    logger.exception("Inventory collection failed")
-                    last_inventory = None
-                # Always send on the first refresh; otherwise hourly.
-                inventory_refresh_after = time.monotonic() + 3600
-                inventory_payload = last_inventory
-            # Security posture (103.1): AV, disk encryption and local admins
-            # move on patch-tuesday timescales — an hourly probe is plenty,
-            # and like the inventory the fresh snapshot rides exactly one
-            # check-in. The collector never raises, but a broken probe module
-            # must not end the loop either.
-            security_posture_payload = None
-            if time.monotonic() >= posture_refresh_after:
-                try:
-                    posture = collector.collect_security_posture()
-                except Exception:
-                    logger.exception("Security posture collection failed")
-                    posture = None
-                posture_refresh_after = time.monotonic() + 3600
-                security_posture_payload = posture or None
-            # Local accounts and key fingerprints are a slow snapshot too.
-            # None means the probe could not answer and keeps the old report;
-            # an empty list is a real report and clears the server's rows.
-            accounts_inventory_payload = None
-            if time.monotonic() >= accounts_refresh_after:
-                try:
-                    accounts = collector.collect_accounts_inventory()
-                except Exception:
-                    logger.exception("Account inventory collection failed")
-                    accounts = None
-                accounts_refresh_after = time.monotonic() + 3600
-                accounts_inventory_payload = accounts
-            if time.monotonic() >= storage_refresh_after:
-                try:
-                    storage_health = collector.collect_storage_health(storage_health)
-                    storage_unsent = storage_health is not None
-                except Exception:
-                    logger.exception("Disk health collection failed")
-                storage_refresh_after = time.monotonic() + config.storage_health_interval
-            if collector.consume_docker_recheck():
-                docker_refresh_after = 0.0
-            if time.monotonic() >= docker_refresh_after:
-                try:
-                    _cached_docker_metrics = collector.collect_docker_updates()
-                    docker_payload_pending = True
-                except Exception:
-                    logger.exception("Docker update check failed")
-                docker_refresh_after = time.monotonic() + config.docker_check_interval
-            if docker_payload_pending:
-                metrics.extend(_cached_docker_metrics)
-            # Container snapshot is local-only (Docker socket) and cheap enough
-            # to refresh every checkin so the monitor shows live stats. None
-            # when Docker is unavailable — the server then keeps the last set.
-            try:
-                docker_containers = collector.collect_docker_containers()
-            except Exception:
-                logger.exception("Docker container collection failed")
-                docker_containers = None
-            try:
-                docker_resources = (collector.collect_docker_resources()
-                                    if docker_containers is not None else None)
-            except Exception:
-                logger.exception("Docker image/volume/network collection failed")
-                docker_resources = None
-            # Installed software: collect on schedule (and on demand through
-            # app_inventory, which fills the pending payload directly). Send
-            # the pending list only when the server doesn't already hold this
-            # digest — unless it's been a day, which re-proves the inventory
-            # after a server-side reset.
-            if time.monotonic() >= software_refresh_after:
-                try:
-                    software.collect_now()
-                except Exception:
-                    logger.exception("Software inventory collection failed")
-                software_refresh_after = time.monotonic() + config.software_interval
-            software_payload = software.take_pending()
-            if (
-                software_payload is not None
-                and software_payload.get("digest") == server_software_digest
-                and time.monotonic() - last_software_sent < 86400
-            ):
-                software_payload = None
-            windows_updates = windows_update.summary()
-            update_list = windows_update.take_update_list()
-            engines = _container_engines()
-            # Network map: sockets and addresses move faster than the rest of
-            # the inventory but not faster than 5 minutes, and the snapshot is
-            # one row on the server — sending it every check-in would only
-            # rewrite it with what it already holds.
-            network_payload = None
-            if time.monotonic() >= network_refresh_after:
-                try:
-                    network_payload = netmap.collect_network()
-                except Exception:
-                    logger.exception("Network map collection failed")
-                network_refresh_after = time.monotonic() + 300
-            # Bound as defaults so each attempt sends this iteration's
-            # payloads. A plain closure would also do — failover.checkin calls
-            # it before the loop re-binds — but defaults say it out loud.
-            update_report = probation.report()
-            check_results = poller.take_results()
-            scan_result = scanner.take_result()
-            try:
-                response = failover.checkin(
-                    endpoints,
-                    lambda metrics=metrics, inventory=inventory_payload,
-                           containers=docker_containers, resources=docker_resources,
-                           updates=windows_updates, software=software_payload,
-                           update_list=update_list, engines=engines,
-                           network=network_payload, agent_update=update_report,
-                           check_results=check_results,
-                           scan_result=scan_result,
-                           posture=security_posture_payload,
-                           accounts=accounts_inventory_payload,
-                           storage=({**storage_health,
-                                     "refresh_interval": config.storage_health_interval}
-                                    if storage_unsent else None): client.checkin(
-                        config, metrics,
-                        inventory=inventory,
-                        docker_containers=containers,
-                        docker_resources=resources,
-                        reboot_required=collector.reboot_required(),
-                        windows_updates=updates,
-                        software=software,
-                        windows_update_list=update_list,
-                        container_engines=engines,
-                        network=network,
-                        agent_update=agent_update,
-                        check_results=check_results,
-                        scan_result=scan_result,
-                        security_posture=posture,
-                        accounts_inventory=accounts,
-                        storage_health=storage,
-                        verify_key=verify_key,
-                        pq_key=verify.get_pq_key(config.data_dir, config.server_public_key),
-                    ),
-                )
-            except Exception:
-                poller.restore_results(check_results)
-                if scan_result is not None:
-                    scanner.restore_result(scan_result)
-                windows_update.restore_update_list(update_list)
-                # The list never reached the server. Put it back so the next
-                # pass retries it — unless a newer collection already landed
-                # in the meantime, which supersedes it.
-                with software._pending_lock:
-                    if software_payload is not None and software._pending is None:
-                        software._pending = software_payload
-                raise
-            consecutive_failures = 0
-            probation.checkin_succeeded(reported=update_report is not None)
-            docker_payload_pending = False
-            storage_unsent = False
-            server_software_digest = response.get("software_digest")
-            # Names for next loop's service points; validated when used, never
-            # persisted, so a host that drops the list stops reporting them.
-            server_service_watch = response.get("service_watch")
-            # Log watch rules for the next collection (issue #100): validated
-            # here (cap, regex, bad entries dropped with a log line) and kept
-            # only in this loop variable, never in config or agent.yml.
-            log_watch_rules = collector.validate_log_watch_rules(
-                response.get("log_watch_rules"))
-            if software_payload is not None:
-                last_software_sent = time.monotonic()
-
-            # Handle public key (TOFU pinning)
-            pub_key_b64 = response.get("public_key")
-            if pub_key_b64:
-                try:
-                    verify_key = verify.pin_public_key(config.data_dir, pub_key_b64,
-                                                       config.server_public_key)
-                except KeyMismatchError:
-                    logger.critical(
-                        "SERVER PUBLIC KEY HAS CHANGED. This could indicate a compromised server. "
-                        "All tasks will be rejected until the key pin is manually reset. "
-                        "If this is a legitimate key rotation, delete %s/server_public_key.pin",
-                        config.data_dir,
-                    )
-                    verify_key = None  # Reject all tasks from now on
-
-            # A next signing key on offer (sprint M3 phase 3): held only when
-            # the key trusted above signed it, then acknowledged next check-in.
-            if response.get("key_rotation") and verify_key is not None:
-                if verify.learn_rotation(config.data_dir, response["key_rotation"],
-                                         config.server_public_key):
-                    verify_key = verify.get_pinned_key(config.data_dir, config.server_public_key)
-
-            # The server's post-quantum key, introduced by the Ed25519 key above.
-            # Learned before anything else is checked: once pinned, every task,
-            # every signed list and every session ticket needs an ML-DSA
-            # signature too.
-            if response.get("public_key_pq") and verify_key is not None:
-                verify.learn_pq_key(config.data_dir, response["public_key_pq"],
-                                    config.server_public_key)
-
-            # One lookup for the whole pass: what each learner and each task
-            # below verifies with. pq.3 moved it up here so the three lists get
-            # the same key the tasks do.
-            pq_key = verify.get_pq_key(config.data_dir, config.server_public_key)
-
-            # Fallback addresses, accepted only if signed for this agent
-            endpoints.learn(response, verify_key, pq_key)
-            client.learn_agent_key(config, response, verify_key, pq_key)
-            poller.learn(response, verify_key, pq_key)
-            scanner.learn(response, verify_key, pq_key)
-            shipper.learn(response, verify_key, pq_key)
-
-            # Results that could not be delivered earlier go first: the server
-            # answered this check-in, so it is likely to take them now.
-            outbox.flush(lambda tid, st, out, steps: client.report_result(
-                config, tid, st, out, steps=steps))
-
-            # Process tasks
-            tasks = response.get("tasks", [])
-            if tasks and pq_key is verify.PQ_UNUSABLE:
-                logger.critical(
-                    "The server's post-quantum key is pinned but cannot be used (this "
-                    "agent's cryptography cannot check ML-DSA, or a key rotation lacked "
-                    "its post-quantum half). Rejecting all tasks. To go back to Ed25519 "
-                    "alone on purpose, delete %s",
-                    config.data_dir / verify.PQ_PIN_FILENAME,
-                )
-            if tasks:
-                _process_tasks(tasks, config, nonce_store, verify_key, pq_key)
-
-            status = response.get("status", "unknown")
-            logger.debug("Checkin complete — status=%s tasks=%d", status, len(tasks))
-
-        except Exception as exc:
-            consecutive_failures += 1
-            if probation.checkin_failed(exc):
-                # The previous agent is back on disk and a restart is coming.
-                logger.error("Stopping: the update was rolled back")
-                break
-            # Back off on repeated failures, cap at 5 minutes
-            backoff = min(consecutive_failures * config.checkin_interval, 300)
-            logger.exception(
-                "Checkin failed (attempt %d), next retry in %ds",
-                consecutive_failures,
-                backoff,
-            )
-            _sleep_interruptible(backoff)
-            continue
-
-        _sleep_interruptible(config.checkin_interval)
-
+    loop.start_threads()
+    loop.run()
     logger.info("Agent shut down")
+
+
+def _is_shutting_down() -> bool:
+    return _shutdown
+
+
+class CheckinLoop:
+    """Reads the machine, reports to the server and runs what it sends back.
+
+    run() goes round until the agent is told to stop. One round is check_in(),
+    then learn() what the server says about keys and duties, then do_tasks().
+    """
+
+    def __init__(self, config):
+        self.config = config
+        self.nonce_store = NonceStore(config.data_dir)
+        self.endpoints = failover.Endpoints(config)
+        self.readings = Readings(config)
+        self.verify_key = None  # the server's pinned key; None: refuse all tasks
+        self.failures = 0       # check-ins that failed in a row
+
+        # Each of these does its work on its own thread, and only what this host's
+        # agent.yml allows: learn() ignores what it is not configured or unable
+        # to verify.
+        self.poller = Poller(config)
+        self.scanner = discovery.Scanner(config)
+        self.shipper = Shipper(config, store=CursorStore(
+            Path(config.data_dir) / "logship" / "cursors.json"))
+        # An update in flight: confirmed by the first check-in that works, rolled
+        # back if they keep failing.
+        self.probation = update_guard.Probation(config.data_dir,
+                                                restart=update_guard.restart_service)
+
+        # What the server asked this host to watch at the last check-in. Kept only
+        # here, never in config or agent.yml, so a host it drops stops reporting.
+        self.service_watch = None
+        self.log_watch_rules: list[dict] = []
+
+    def _pinned_key(self):
+        return verify.get_pinned_key(self.config.data_dir, self.config.server_public_key)
+
+    def _pinned_pq_key(self):
+        return verify.get_pq_key(self.config.data_dir, self.config.server_public_key)
+
+    def introduce(self) -> None:
+        """Register with the server, unless it knows this agent already."""
+        self.verify_key = self._pinned_key()
+        if self.verify_key is None:
+            client.forget_confirmation(self.config)
+        if client.server_holds_our_key(self.config):
+            return
+        try:
+            client.register(self.config)
+        except Exception:
+            logger.exception("Registration failed — will retry on first checkin")
+        self.verify_key = self._pinned_key()
+
+    def start_threads(self) -> None:
+        # Live sessions (QA-57). The thread does nothing until this host's own
+        # agent.yml enables one, so starting it unconditionally is safe.
+        sessions.start(self.config, self._pinned_key, _is_shutting_down)
+        if self.config.poller:
+            self.poller.start(_is_shutting_down)
+        if self.config.log_ship:
+            self.shipper.start(_is_shutting_down)
+        # A volume backup or restore that a stop of the agent cut short: containers
+        # it had stopped must not stay down until somebody notices.
+        volume_worker.start(self.config)
+        # Backup status has its own thread: PowerShell and restic can be slow, so
+        # they never sit between a reading and its check-in.
+        backup_watch.BackupWatch(self.config).start(_is_shutting_down)
+
+    def run(self) -> None:
+        while not _shutdown:
+            try:
+                response = self.check_in()
+                pq_key = self.learn(response)
+                self.do_tasks(response, pq_key)
+            except Exception as exc:
+                self.failures += 1
+                if self.probation.checkin_failed(exc):
+                    # The previous agent is back on disk and a restart is coming.
+                    logger.error("Stopping: the update was rolled back")
+                    return
+                # Back off on repeated failures, cap at 5 minutes
+                backoff = min(self.failures * self.config.checkin_interval, 300)
+                logger.exception(
+                    "Checkin failed (attempt %d), next retry in %ds",
+                    self.failures,
+                    backoff,
+                )
+                _sleep_interruptible(backoff)
+                continue
+            _sleep_interruptible(self.config.checkin_interval)
+
+    def check_in(self) -> dict:
+        """Read the machine and report it. Returns the server's answer."""
+        reading = self.readings.gather(
+            _service_watch_names(self.service_watch, self.config), self.log_watch_rules)
+        engines = _container_engines()
+        update_report = self.probation.report()
+        check_results = self.poller.take_results()
+        scan_result = self.scanner.take_result()
+
+        def send() -> dict:
+            # Called once for each address that is tried.
+            return client.checkin(
+                self.config,
+                **reading,
+                reboot_required=collector.reboot_required(),
+                container_engines=engines,
+                agent_update=update_report,
+                check_results=check_results,
+                scan_result=scan_result,
+                verify_key=self.verify_key,
+                pq_key=self._pinned_pq_key(),
+            )
+
+        try:
+            response = failover.checkin(self.endpoints, send)
+        except Exception:
+            self.poller.restore_results(check_results)
+            if scan_result is not None:
+                self.scanner.restore_result(scan_result)
+            self.readings.not_delivered()
+            raise
+        self.failures = 0
+        self.probation.checkin_succeeded(reported=update_report is not None)
+        self.readings.arrived(response)
+        return response
+
+    def learn(self, response: dict):
+        """Take in what the server says about its keys, and then, checked with
+        those keys, what it asks of this host. Returns the post-quantum key."""
+        # Neither is trusted: the names are checked when used, the rules here.
+        self.service_watch = response.get("service_watch")
+        self.log_watch_rules = collector.validate_log_watch_rules(
+            response.get("log_watch_rules"))
+
+        # The order matters: each key is trusted because the one before it is.
+        self._pin_server_key(response)
+        if self.verify_key is not None:
+            self._learn_next_key(response)
+        if self.verify_key is not None and response.get("public_key_pq"):
+            # Introduced by the Ed25519 key above. Once pinned, every task, signed
+            # list and session ticket needs an ML-DSA signature too.
+            verify.learn_pq_key(self.config.data_dir, response["public_key_pq"],
+                                self.config.server_public_key)
+        pq_key = self._pinned_pq_key()
+
+        self.endpoints.learn(response, self.verify_key, pq_key)
+        client.learn_agent_key(self.config, response, self.verify_key, pq_key)
+        self.poller.learn(response, self.verify_key, pq_key)
+        self.scanner.learn(response, self.verify_key, pq_key)
+        self.shipper.learn(response, self.verify_key, pq_key)
+        return pq_key
+
+    def _pin_server_key(self, response: dict) -> None:
+        """Trust the first key the server shows, and only that one from then on."""
+        offered = response.get("public_key")
+        if not offered:
+            return
+        try:
+            self.verify_key = verify.pin_public_key(self.config.data_dir, offered,
+                                                    self.config.server_public_key)
+        except KeyMismatchError:
+            logger.critical(
+                "SERVER PUBLIC KEY HAS CHANGED. This could indicate a compromised server. "
+                "All tasks will be rejected until the key pin is manually reset. "
+                "If this is a legitimate key rotation, delete %s/server_public_key.pin",
+                self.config.data_dir,
+            )
+            self.verify_key = None  # Reject all tasks from now on
+
+    def _learn_next_key(self, response: dict) -> None:
+        """The key the server will change to (sprint M3 phase 3): held only when
+        the key trusted now signed it, then acknowledged at the next check-in."""
+        offered = response.get("key_rotation")
+        if offered and verify.learn_rotation(self.config.data_dir, offered,
+                                             self.config.server_public_key):
+            self.verify_key = self._pinned_key()
+
+    def do_tasks(self, response: dict, pq_key) -> None:
+        # Results that could not be delivered earlier go first: the server
+        # answered this check-in, so it is likely to take them now.
+        outbox.flush(self._report_result)
+
+        tasks = response.get("tasks", [])
+        if tasks and pq_key is verify.PQ_UNUSABLE:
+            logger.critical(
+                "The server's post-quantum key is pinned but cannot be used (this "
+                "agent's cryptography cannot check ML-DSA, or a key rotation lacked "
+                "its post-quantum half). Rejecting all tasks. To go back to Ed25519 "
+                "alone on purpose, delete %s",
+                self.config.data_dir / verify.PQ_PIN_FILENAME,
+            )
+        if tasks:
+            _process_tasks(tasks, self.config, self.nonce_store, self.verify_key, pq_key)
+        logger.debug("Checkin complete — status=%s tasks=%d",
+                     response.get("status", "unknown"), len(tasks))
+
+    def _report_result(self, task_id, state, output, steps):
+        return client.report_result(self.config, task_id, state, output, steps=steps)
 
 
 def _sleep_interruptible(seconds: float) -> None:

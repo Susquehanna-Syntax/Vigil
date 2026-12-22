@@ -374,7 +374,8 @@ def _list_exceptions(request):
         elif not scoping.is_instance_admin(request.user):
             continue
         rows.append(_exception_row(exc))
-    return Response({"exceptions": sorted(rows, key=lambda r: (not r["active"],))})
+    # Those in force first.
+    return Response({"exceptions": sorted(rows, key=lambda r: not r["active"])})
 
 
 def _create_exception(request):
