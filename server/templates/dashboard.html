@@ -69,6 +69,7 @@
 
   {# Local accounts are visible to every signed-in user; only their actions are admin-gated. #}
   {% include "pages/_accounts.html" %}
+  {% include "pages/_host.html" %}
 
   {% if is_admin %}
   {# Credentials, Backups, Files and Baselines: admins only, as their APIs are #}

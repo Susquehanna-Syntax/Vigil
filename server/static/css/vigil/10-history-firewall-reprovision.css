@@ -627,3 +627,19 @@ button.files-name:hover { text-decoration: underline; }
 .rustdesk-secret { display: flex; align-items: center; gap: 14px; font-size: 22px; letter-spacing: .04em; color: var(--text-1); }
 #rustdesk-now .files-actions { margin-top: 18px; }
 .baseline-form > .muted { margin: 0 0 16px; }
+
+/* One host. */
+.host-head { align-items: flex-end; gap: 20px 32px; flex-wrap: wrap; margin-top: 12px; }
+.host-head .page-title { overflow-wrap: anywhere; outline: none; }
+.host-head .detail-meta { margin: 8px 0 14px; font-size: 14px; }
+.host-head .detail-status-row { margin: 0; }
+.host-head .detail-status-row .mode-badge { margin-left: 4px; }
+#page-host .tab-bar { margin-bottom: 28px; }
+#page-host .metric-grid { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 16px; }
+#page-host .metric-card { padding: 22px 24px; }
+.host-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 16px; align-items: start; }
+.host-box > .section-label { margin: 0 0 16px; }
+.host-box .detail-sub-line { font-size: 13px; line-height: 1.6; }
+.host-box .detail-chart-box { padding: 0; height: 220px; }
+.host-box-tall { grid-row: span 4; }
+.detail-agent-btn[hidden] { display: none; }

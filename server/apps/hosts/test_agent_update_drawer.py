@@ -23,7 +23,7 @@ def _read(path: Path) -> str:
 class AgentUpdateDrawerTemplateTests(SimpleTestCase):
 
     def test_drawer_hides_the_update_line_below_the_version_line(self):
-        html = _read(TEMPLATES / "base.html")
+        html = _read(TEMPLATES / "pages" / "_host.html")
         version_at = html.index('id="detail-agent-version"')
         update_at = html.index('id="detail-agent-update"')
         self.assertGreater(update_at, version_at)

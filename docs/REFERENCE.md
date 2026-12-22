@@ -1083,7 +1083,7 @@ Vigil server cannot order a fleet to rebuild itself.
 ## Remote Reprovisioning
 
 Start one from **Reprovision → Rebuild jobs → Rebuild a host…**, or from the
-host's detail drawer. Both open the same ceremony — picking the host up front
+host's page. Both open the same ceremony — picking the host up front
 only saves finding its card first, it does not shorten the confirmation.
 
 Rebuild a host's operating system from the console: pick an image and a

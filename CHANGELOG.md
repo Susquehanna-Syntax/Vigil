@@ -62,7 +62,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **Older agents keep working.** `VIGIL_AGENT_LEGACY_BEARER` decides what a token without a signature may do. It is `all` in
   2027.1. Set it to `unkeyed` when your agents are upgraded, so a copied token is worthless for a host that signs. `checkin`
   gives older agents only their upgrade, and `off` refuses them. A later release tightens the default.
-- The host drawer shows the key. An admin can replace it, revoke it (the host's sessions close and it waits for approval) or
+- The host page shows the key. An admin can replace it, revoke it (the host's sessions close and it waits for approval) or
   allow a new one, each with a 2FA code.
 - **Changed: a host that reports a different machine ID waits for approval again**, with an alert. Before, its record moved to the
   other machine without a word. Expect this after you reinstall a system and keep its `agent.yml`, and for a machine that makes
@@ -186,6 +186,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
   registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a
   schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (`baselines`), and `baseline_check` in the
   allowlist of a host in managed mode.
+- **Host page:** a host now opens on a page of its own instead of the panel at the side, with tabs for its overview,
+  security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share.
+  Links from Jackil open this page rather than Monitor.
 - **Baselines that fix drift** (off by default): a baseline can put back what its scheduled check finds changed. A host
   allows it in its own `agent.yml` (`allow_baseline_enforce: true`), and every save of such a baseline takes a two-factor
   code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil
@@ -218,7 +221,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
     went some other way, and a stack that is down can be deleted with its compose file, `.env` and every revision. Named
     volumes are never touched.
 - **Disk health** (issue #102): agents read SMART state (through `smartctl`, if smartmontools is installed), Linux
-  software RAID and Windows disks and storage pools about once an hour. The host drawer shows each disk, and Vigil raises
+  software RAID and Windows disks and storage pools about once an hour. The host page shows each disk, and Vigil raises
   a critical alert for a failing disk or a degraded array and a warning for lost sectors. A disk that can't be read says
   "unknown", never "healthy"; asking disks needs root, so on monitor-mode hosts they stay unknown. Sleeping disks are not
   woken. Needs agent 2027.1 (`storage_health`).
@@ -263,7 +266,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - A key changes nothing in Vigil unless an admin ticks **Can change devices** on it. Then, if the admin who made the key
   is still an admin, Jackil can create, edit and delete unmanaged devices: Vigil keeps the only copy of every device,
   and Jackil moves its own device items into Vigil with their links.
-- A host's drawer, the Monitor page and a run's details show **Related in Jackil**: the tickets, issues, pages and items
+- A host's page, the Monitor page and a run's details show **Related in Jackil**: the tickets, issues, pages and items
   that link to it.
 - Dashboards can hold Jackil's widgets (open tickets, SLA, ticket volume, my issues and more), drawn the same way Jackil
   draws them.

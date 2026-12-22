@@ -234,7 +234,7 @@ class LifecycleCrossSiteTests(TestCase):
 class LifecycleCardTests(SimpleTestCase):
     """The drawer card exists and is wired the way every other drawer section is."""
     def test_the_drawer_has_a_lifecycle_section(self):
-        base = (ROOT / "templates/base.html").read_text(encoding="utf-8")
+        base = (ROOT / "templates/pages/_host.html").read_text(encoding="utf-8")
         self.assertIn('{% translate "Lifecycle" %}', base)
         self.assertIn('id="detail-lifecycle"', base)
 
@@ -246,7 +246,7 @@ class LifecycleCardTests(SimpleTestCase):
         # Bound the way the rest of the drawer binds: the handler lives in the
         # script, never in the markup.
         self.assertIn("addEventListener('click', () => saveDetailLifecycle())", js)
-        base = (ROOT / "templates/base.html").read_text(encoding="utf-8")
-        card = base.split('id="detail-lifecycle">')[1].split('{% translate "Quick Actions" %}')[0]
+        base = (ROOT / "templates/pages/_host.html").read_text(encoding="utf-8")
+        card = base.split('id="detail-lifecycle">')[1].split('</section>')[0]
         for handler in ("onclick=", "onchange="):
             self.assertNotIn(handler, card)

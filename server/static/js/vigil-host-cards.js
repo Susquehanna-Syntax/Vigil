@@ -1,9 +1,9 @@
 // @ts-check
 // vigil-host-cards.js
-// Owns: Dashboard host cards, host detail drawer, host CRUD actions,
+// Owns: Dashboard host cards, host page, host CRUD actions,
 //   pin bar (Monitor page), and the host dropdown selector.
 // HTML: templates/pages/_dashboard.html (host cards), templates/pages/_monitor.html
-//   (pin bar + dropdown), and the host detail drawer in templates/base.html.
+//   (pin bar + dropdown), and the host page in templates/pages/_host.html.
 // Depends on: vigil-utils.js (apiPost, apiJson, showToast, escHtml,
 //   formatBytes, _formatBytesPerSec, groupByLabel, computeRates),
 //   vigil-deploy.js (_deployHostCache invalidated on delete).
@@ -17,13 +17,13 @@
  *  agentSupported: string, agentOutdated: string, tags: string, siteName: string,
  *  siteId: string}} HostCardDataset */
 
-/* ── Host detail panel ───────────────────────────────────────────────── */
+/* ── Host page ─────────────────────────────────────────────────── */
 /** @type {HTMLElement} */
-const overlay = document.getElementById('detail-overlay');
-/** @type {HTMLElement} */
-const panel = document.getElementById('detail-panel');
+const panel = document.getElementById('page-host');
+//: The page the host was opened from: where Back goes, and what the sidebar marks.
+let _hostFrom = 'dashboard';
 
-/** @param {HTMLElement & {dataset: HostCardDataset}} card @returns {void} */
+/** @param {{dataset: {[k: string]: string | undefined}}} card @returns {void} */
 function openHostDetail(card) {
   const d = card.dataset;
   /** @type {HTMLElement} */ (document.getElementById('detail-hostname')).textContent = d.hostname;
@@ -47,7 +47,7 @@ function openHostDetail(card) {
   badge.className = 'mode-badge mode-' + d.mode;
 
   // The supported-agent window's state (issue #67): painted from the card's own
-  // data so it appears with the rest of the drawer, and settled again by
+  // data so it appears with the rest of the host page, and settled again by
   // _refreshDetailAgentVersion from the API. An element that never had this
   // state at all — the inventory page's synthesized row, say — carries neither
   // datum, and "unknown" there means "I was not told", which shows no pill.
@@ -76,7 +76,7 @@ function openHostDetail(card) {
   // Force-update control: only meaningful when the host actually runs
   // tasks (monitor-mode agents never will).
   const updateBtn = /** @type {HTMLElement} */ (document.getElementById('detail-update-agent-btn'));
-  if (updateBtn) updateBtn.style.display = (d.mode === 'monitor') ? 'none' : '';
+  if (updateBtn) updateBtn.hidden = d.mode === 'monitor';
 
   // Quick actions for this host's mode and state, wired here.
   _renderDetailActions(d);
@@ -85,8 +85,14 @@ function openHostDetail(card) {
   panel.dataset.hostId = d.id;
   panel.dataset.hostname = d.hostname;
 
-  overlay.classList.add('open');
-  panel.classList.add('open');
+  const from = document.querySelector('.page.active')?.id.replace(/^page-/, '') || 'dashboard';
+  if (from !== 'host') _hostFrom = from;
+  navigateTo('host');
+  const icon = /** @type {HTMLElement|null} */ (document.querySelector(`.sidebar-icon[data-page="${_hostFrom}"]`));
+  icon?.classList.add('active');
+  _sbFollowPage(_hostFrom, icon);
+  /** @type {HTMLElement|null} */ (document.querySelector('.tab[data-tab="host-overview"]'))?.click();
+  document.getElementById('detail-hostname').focus({ preventScroll: true });
 
   // Tags — initial render from card data, then refresh from API.
   _renderDetailTags(d.id, (d.tags || '').split(',').filter(Boolean));
@@ -112,14 +118,34 @@ function openHostDetail(card) {
   loadJackilRelated('host', d.id);
 }
 
-/* ── "Related in Jackil" (the drawer) ─────────────────────────────────── */
+/** Opens a host by id, from a link or a page that holds no card of it.
+ *  @param {string} hostId @returns {Promise<void>} */
+async function openHostPage(hostId) {
+  let h;
+  try {
+    h = await apiJson(`/api/v1/hosts/${encodeURIComponent(hostId)}/`);
+  } catch (e) {
+    showToast(e.message, 'error');
+    return;
+  }
+  const flag = (value) => (value === undefined ? '' : (value ? '1' : '0'));
+  const modes = { monitor: t('Monitor'), managed: t('Managed'), full_control: t('Full Control') };
+  openHostDetail({ dataset: {
+    id: h.id, hostname: h.hostname, os: h.os || t('Unknown OS'), ip: h.ip_address || '—', kernel: h.kernel || '',
+    status: h.status, mode: h.mode, modeDisplay: modes[h.mode] || h.mode, lastCheckin: h.last_checkin || '',
+    agentVersion: h.agent_version || '', agentSupported: flag(h.agent_supported),
+    agentOutdated: flag(h.agent_outdated), tags: (h.tags || []).join(','),
+  } });
+}
+
+/* ── "Related in Jackil" (the host page) ─────────────────────────────────── */
 
 // A helpdesk outage, a missing key or an old Jackil are all normal states of
 // this section: the view shows the reason or gets out of the way, and never
 // fails because another server did.
 //
 // `stillCurrent()` is the caller's staleness check — it returns true while the
-// view still shows `id`, since in flight the drawer, the Monitor page or the
+// view still shows `id`, since in flight the host page, the Monitor page or the
 // run modal may have moved on to something else.
 async function renderJackilRelated(section, body, kind, id, stillCurrent) {
   if (!section || !body) return;
@@ -131,9 +157,9 @@ async function renderJackilRelated(section, body, kind, id, stillCurrent) {
   } catch { /* state-ok: no answer at all is the same as an unreachable Jackil — the section hides itself */ }
 
   if (!stillCurrent()) return;
-  if (!data || data.configured === false) { section.style.display = 'none'; return; }
+  if (!data || data.configured === false) { section.hidden = true; return; }
 
-  section.style.display = '';
+  section.hidden = false;
   if (!data.available) {
     body.innerHTML = `<div class="muted-span">${escHtml(data.message || '')}</div>`;
     return;
@@ -162,7 +188,7 @@ async function renderJackilRelated(section, body, kind, id, stillCurrent) {
   body.innerHTML = html;
 }
 
-// Two-line wrapper for the host drawer.
+// Two-line wrapper for the host page.
 function loadJackilRelated(kind, id) {
   renderJackilRelated(document.getElementById('detail-jackil-section'), document.getElementById('detail-jackil-body'),
     kind, id, () => panel.dataset.hostId === String(id));
@@ -186,29 +212,34 @@ function _jackilLink(url, label) {
     : text;
 }
 
-/** @param {{id: string, hostname: string, mode: string, status: string}} d @returns {void} */
+/** The host's own page among those that show one host at a time.
+ *  @param {string} page @param {string} hostId */
+function goToHostOn(page, hostId) {
+  navigateTo(page);
+  if (page === 'monitor') selectMonitorHost(hostId); else selectContainersHost(hostId);
+}
+
+/** @param {{[k: string]: string | undefined}} d @returns {void} */
 function _renderDetailActions(d) {
   const actions = /** @type {HTMLElement} */ (document.getElementById('detail-actions'));
   if (!actions) return;
-  if (d.mode === 'monitor') {
-    actions.innerHTML = `<div class="detail-actions-note">${escHtml(t('This host is in monitor mode — no task execution.'))}</div>`;
-  } else {
-    actions.innerHTML = `
-      <button class="btn btn-sm btn-lemon" disabled>
-        <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
-        ${escHtml(t('Restart Service'))}
-      </button>
-      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Clear Temp Files'))}</button>
-      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Run Updates'))}</button>
-      ${d.mode === 'full_control' ? `<button class="btn btn-sm btn-lemon" disabled>${escHtml(t('Reboot'))}</button>` : ''}
-      <button class="btn btn-sm btn-rose" id="detail-rebuild-btn">${escHtml(t('Rebuild OS…'))}</button>
-    `;
-  }
+  const id = escAttr(d.id);
+  const button = (label, act) => `<button type="button" class="btn btn-sm btn-outline" ${act}>${escHtml(label)}</button>`;
+  const runsTasks = d.mode !== 'monitor';
   // A sleeping host cannot run any task yet, but it can be woken: the packet is
   // sent by an online neighbour, so "offline" is exactly when Wake is offered.
-  if (d.status === 'offline') {
-    actions.innerHTML += `\n      <button class="btn btn-sm btn-outline" id="detail-wake-btn">${escHtml(t('Wake'))}</button>`;
-  }
+  actions.innerHTML = [
+    runsTasks ? '' : `<div class="detail-actions-note">${escHtml(t('This host is in monitor mode — no task execution.'))}</div>`,
+    d.status === 'offline' ? button(t('Wake'), 'id="detail-wake-btn"') : '',
+    button(t('Connect'), `data-act="openConnectMenu" data-a1="${id}" data-a2="${escAttr(d.hostname)}" data-a3="$el"`),
+    runsTasks ? button(t('Deploy'), `data-act="openDeployForHost" data-a1="${id}"`) : '',
+    button(t('Metrics'), `data-act="goToHostOn" data-a1="monitor" data-a2="${id}"`),
+    button(t('Containers'), `data-act="goToHostOn" data-a1="containers" data-a2="${id}"`),
+    button(t('Copy link'), 'id="detail-copy-link"'),
+    runsTasks ? button(t('Rebuild OS…'), 'id="detail-rebuild-btn"') : '',
+  ].join('');
+  const copyBtn = document.getElementById('detail-copy-link');
+  if (copyBtn) copyBtn.onclick = () => copyText(`${location.origin}${location.pathname}#open/host/${d.id}`);
   // Rebuild is offered wherever tasks run. Whether this particular agent will
   // accept it depends on allow_reprovision in its own agent.yml, and whether
   // this user may ask depends on the reprovision capability — the server
@@ -296,9 +327,9 @@ async function _getExpectedAgentVersion() {
   return _expectedAgentVersion;
 }
 
-//: One host's detail row, and nothing else: the drawer reads it for the agent
+//: One host's detail row, and nothing else: the host page reads it for the agent
 //: version line and for the window pill beside the mode badge. `undefined` is
-//: the answer that says "stop" — no reply, or one for a host the drawer has
+//: the answer that says "stop" — no reply, or one for a host the host page has
 //: already left — so neither caller paints a stale verdict over the current one.
 async function _fetchDetailAgent(hostId) {
   try {
@@ -316,7 +347,8 @@ async function _refreshDetailAgentVersion(hostId) {
   if (data === undefined) return;
   try {
     _renderDetailAgentVersion(data.agent_version || '');
-    // The pill too: an agent that self-updated while the drawer was open stops
+    if (data.last_checkin) document.getElementById('detail-last-checkin').textContent = timeAgo(data.last_checkin);
+    // The pill too: an agent that self-updated while the host page was open stops
     // being flagged without needing a reload, and the drift line's own compare
     // waits on /about/, which this does not.
     _renderDetailAgentSupport(data.agent_version || '', data.agent_supported,
@@ -411,7 +443,7 @@ function _lostExpiresText(iso) {
   return d && !isNaN(d.getTime()) ? d.toLocaleString() : '';
 }
 
-/** The drawer's Lock / Unlock / Wipe controls (lock.1c), in their own
+/** The host page's Lock / Unlock / Wipe controls (lock.1c), in their own
  * section: only for a host whose agent can be driven at all (the check
  * behind "Update"), and only as far as the agent's own check-in flags say
  * it accepts the action. The server re-checks every precondition; a
@@ -725,7 +757,7 @@ function _reconcileAgentSupportPills(root) {
     });
 }
 
-/** The drawer's own copy of that state, in the mode badge's slot (issue #67).
+/** The host page's own copy of that state, in the mode badge's slot (issue #67).
  *  Reuses `mode-badge` for the shape and picks its words with
  *  agentSupportState(), which is what the cards use too — so a host cannot say
  *  two different things depending on where you looked at it. Below the window an
@@ -803,11 +835,11 @@ async function _loadDetailScore(hostId) {
   if (!section) return;
   try {
     const resp = await fetch(`/api/v1/vulns/?host=${hostId}`, { credentials: 'same-origin' });
-    if (!resp.ok) { section.style.display = 'none'; return; }
+    if (!resp.ok) { section.hidden = true; return; }
     const rows = await resp.json();
-    if (!rows.length) { section.style.display = 'none'; return; }
+    if (!rows.length) { section.hidden = true; return; }
     const s = rows[0];
-    section.style.display = '';
+    section.hidden = false;
     const scoreEl = document.getElementById('detail-score');
     const scanEl = document.getElementById('detail-last-scan');
     if (scoreEl) {
@@ -817,7 +849,7 @@ async function _loadDetailScore(hostId) {
     if (scanEl) scanEl.textContent = s.last_scan_at
       ? new Date(s.last_scan_at).toLocaleString()
       : 'never';
-  } catch { /* state-ok: a score is an optional extra on the drawer; with no answer it stays hidden */ }
+  } catch { /* state-ok: a score is an optional extra on the host page; with no answer it stays hidden */ }
 }
 
 // Shared with vigil-vulns.js — same color tiers as the SVG face.
@@ -1046,12 +1078,12 @@ async function _refreshDetailTags(hostId) {
   try {
     const host = await apiJson(`/api/v1/hosts/${hostId}/`);
     _renderDetailTags(hostId, host.tags || []);
-  } catch (e) { /* state-ok: the card's own tags are already drawn in the drawer */ }
+  } catch (e) { /* state-ok: the card's own tags are already drawn in the host page */ }
 }
 
-/* ── Depends on (the drawer) ──────────────────────────────────────────── */
+/* ── Depends on (the host page) ──────────────────────────────────────────── */
 
-// Which host the drawer is showing, so a slow answer for a host the user has
+// Which host the host page is showing, so a slow answer for a host the user has
 // already left is dropped instead of painted over the current one.
 const _detailDependsState = { hostId: null, value: '' };
 
@@ -1127,10 +1159,10 @@ async function saveDetailDependsOn(select) {
   }
 }
 
-/* ── Lifecycle (the drawer) ───────────────────────────────────────────── */
+/* ── Lifecycle (the host page) ───────────────────────────────────────────── */
 
 // The record itself is not the agent's to report, so nothing about it arrives
-// with the card data: the drawer asks for it, and the fields stay hidden until
+// with the card data: the host page asks for it, and the fields stay hidden until
 // the answer is in hand.
 const _detailLifecycleState = { hostId: null };
 
@@ -1185,7 +1217,7 @@ async function _loadDetailLifecycle(hostId) {
   const save = /** @type {HTMLButtonElement|null} */ (document.getElementById('detail-lifecycle-save'));
   if (!fields) return;
   // The previous host's serial and notes never stay on screen while this one
-  // loads, and a save cannot be aimed at the host the drawer left.
+  // loads, and a save cannot be aimed at the host the host page left.
   _renderDetailLifecycleSerial('');
   _renderDetailLifecycleUpdated(null);
   fields.hidden = true;
@@ -1261,7 +1293,7 @@ function _removeDetailTag(tag) {
   _saveDetailTags(next);
 }
 
-/** Add one tag to the open host and save (the drawer's tag combobox, vigil-tags.js). */
+/** Add one tag to the open host and save (the host page's tag combobox, vigil-tags.js). */
 async function addDetailTag(name) {
   const v = String(name || '').trim().toLowerCase();
   if (!v || _detailTagState.tags.includes(v)) return;
@@ -1385,15 +1417,10 @@ async function loadDetailMetrics(hostId) {
 }
 
 function closeHostDetail() {
-  overlay.classList.remove('open');
-  panel.classList.remove('open');
+  if (panel.classList.contains('active')) navigateTo(_hostFrom);
   if (detailChartCpu) { detailChartCpu.destroy(); detailChartCpu = null; }
   if (detailChartNet) { detailChartNet.destroy(); detailChartNet = null; }
 }
-
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') closeHostDetail();
-});
 
 /* ── Approve / reject / delete actions ───────────────────────────────── */
 async function approveHost(hostId, btn) {
@@ -1607,7 +1634,7 @@ async function loadPins() {
    when it parses the attribute — so the autoescaping produced the injection
    rather than preventing it. The button now carries no handler at all and the
    values come from the dropdown item's existing data-* attributes, which is
-   the pattern base.html already uses for the detail-panel delete button. */
+   the pattern base.html already uses for the host page delete button. */
 document.addEventListener('click', (/** @type {MouseEvent} */ ev) => {
   const target = /** @type {HTMLElement} */ (ev.target);
   const btn = /** @type {HTMLElement} */ (target.closest && target.closest('.hdi-pin'));
@@ -2026,11 +2053,9 @@ async function openConnectMenu(hostId, hostname, anchorEl) {
 }
 
 
-/* The detail-panel delete button used to reach into the DOM from inside its
+/* The host page's delete button used to reach into the DOM from inside its
    own onclick attribute. Named here so the attribute is just a name. */
 function deleteHostFromDetailPanel(btn) {
-  const panel = document.getElementById('detail-panel');
-  if (!panel) return;
   deleteHost(panel.dataset.hostId, panel.dataset.hostname, btn);
 }
 

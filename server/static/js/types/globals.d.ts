@@ -65,6 +65,7 @@ declare function addDetailTag(name: string): Promise<void>;
 /** Defined in server/static/js/vigil-host-cards.js (the host detail drawer).
  *  Callers pass a rendered `.host-card`, or a detached element carrying the
  *  same dataset; only `dataset` is read. */
+declare function openHostPage(hostId: string): Promise<void>;
 declare function openHostDetail(card: {dataset: {[k: string]: string | undefined}}): void;
 
 /** Defined in server/static/js/vigil-pickers.js. `type: 'tag'` is a caller-side

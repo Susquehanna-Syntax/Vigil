@@ -132,12 +132,9 @@
 .detail-score { font-size: 28px; font-weight: 600; line-height: 1; }
 .detail-sub-line-below { margin-top: 6px; }
 .detail-chart-box { height: 180px; background: var(--s1); border-radius: var(--r-md); padding: 12px; }
-.detail-containers-empty { background: var(--s1); border-radius: var(--r-md); padding: 20px; text-align: center; color: var(--text-3); font-size: 13px; }
 .host-tag-row.detail-tags-gap { margin-bottom: 8px; }
 .form-control.detail-tag-input { font-size: 12px; padding: 7px 10px; }
 .confirm-hint.detail-hint-below { margin-top: 6px; }
-.detail-section.detail-section-last { margin-top: auto; padding-top: 24px; border-top: 1px solid var(--s3); }
-.btn.detail-delete-btn { width: 100%; }
 
 .detail-actions {
   display: flex; flex-wrap: wrap; gap: 8px;

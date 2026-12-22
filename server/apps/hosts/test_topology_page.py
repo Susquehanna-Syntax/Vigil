@@ -48,7 +48,7 @@ class TopologyPageTests(SimpleTestCase):
         for needle in ("/api/v1/hosts/topology/", "function layoutTopology(data, sitesIn, chosenSite)",
                        "function renderTopology(", "function fitTopology(", "function openTopoHost(",
                        "localStorage", "delegateClick(", "vigil-topo-tags", "vigil-topo-views", "pageName !== 'topology'",
-                       "selectContainersHost(", "openHostDetail(", "2026.14.4 agent"):
+                       "selectContainersHost(", "openHostPage(", "2026.14.4 agent"):
             self.assertIn(needle, js)
 
     def test_layout_is_told_its_inputs_and_measures_only_the_canvas(self):

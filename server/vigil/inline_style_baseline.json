@@ -1,10 +1,10 @@
 {
   "static/js/vigil-utils.js": 2,
-  "templates/base.html": 13,
+  "templates/base.html": 9,
   "templates/login_verify.html": 1,
   "templates/pages/_firewall.html": 4,
   "templates/pages/_inventory.html": 1,
-  "templates/pages/_monitor.html": 2,
+  "templates/pages/_monitor.html": 1,
   "templates/pages/_playbooks.html": 2,
   "templates/pages/_reprovision.html": 1,
   "templates/pages/_settings.html": 6,

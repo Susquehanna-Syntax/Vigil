@@ -109,6 +109,28 @@ test('a host that is up is not offered Wake', () => {
   assert.doesNotMatch(actions.innerHTML, /detail-wake-btn/);
 });
 
+function actionsFor(host) {
+  const { c, actions } = drawer();
+  c.host = { id: 'h1', hostname: 'box', mode: 'managed', status: 'online', ...host };
+  c.$('_renderDetailActions(host)');
+  return actions.innerHTML;
+}
+
+test('a host links to the pages that hold the rest of it, and no button does nothing', () => {
+  const html = actionsFor();
+  for (const part of ['openConnectMenu', 'openDeployForHost', 'data-a1="monitor" data-a2="h1"',
+    'data-a1="containers" data-a2="h1"', 'detail-copy-link', 'detail-rebuild-btn']) assert.ok(html.includes(part), part);
+  assert.doesNotMatch(html, /disabled/);
+});
+
+test('a monitored host is offered nothing that runs on it', () => {
+  assert.doesNotMatch(actionsFor({ mode: 'monitor' }), /openDeployForHost|detail-rebuild-btn/);
+});
+
+test('a hostname in the actions is text', () => {
+  assert.doesNotMatch(actionsFor({ hostname: '"><img src=x>' }), /<img/);
+});
+
 test('asking to wake posts to the wake endpoint and names the peers it went through', async () => {
   const { c, toasts } = drawer();
   const calls = [];
