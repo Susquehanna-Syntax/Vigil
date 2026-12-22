@@ -75,7 +75,7 @@ class AgentKeysTests(TestCase):
         self.assertEqual(result.status, upgrade.ACTION)
         self.assertEqual(result.count, 1)
         self.assertEqual(result.fix_id, "upgrade_agents")
-        self.assertIn("2027.2 refuses them", result.detail)
+        self.assertIn("later release refuses them", result.detail)
         item = result.items[0]
         self.assertEqual(set(item),
                          {"host_id", "name", "site", "agent_version",
@@ -144,7 +144,7 @@ class AgentContainersStateTests(TestCase):
         result = upgrade.agent_containers_state("agent_containers_state")
         self.assertEqual(result.status, upgrade.ACTION)
         self.assertEqual([i["name"] for i in result.items], ["pod-01"])
-        self.assertIn("agent key", result.detail)
+        self.assertIn("signing key", result.detail)
 
     def test_the_fix_mounts_a_named_volume_at_the_configured_data_dir(self):
         _agent_runtime(_host("pod-01"), True, False)

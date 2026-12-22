@@ -2,6 +2,8 @@ import logging
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 from vigil import bootsecrets
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -1025,6 +1027,18 @@ VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.15.0")
 #: fleet to a version that shipped months ago — but silently ignoring a
 #: variable someone set on purpose is its own trap, so startup says so once.
 VIGIL_AGENT_VERSION_ENV_IGNORED = bool(os.environ.get("VIGIL_AGENT_VERSION"))
+
+#: What an agent's bearer token may do without a signature (issue #66):
+#: "all", "unkeyed", "checkin" or "off"; apps/hosts/authentication.py says what
+#: each means. "all" keeps every older agent working. A later release tightens
+#: the default, so an install can move ahead of it here.
+VIGIL_AGENT_LEGACY_BEARER = (os.environ.get("VIGIL_AGENT_LEGACY_BEARER", "").strip().lower()
+                             or "all")
+if VIGIL_AGENT_LEGACY_BEARER not in ("all", "unkeyed", "checkin", "off"):
+    # A typo must not quietly leave tokens accepted.
+    raise ImproperlyConfigured(
+        "VIGIL_AGENT_LEGACY_BEARER must be all, unkeyed, checkin or off, "
+        f"not {VIGIL_AGENT_LEGACY_BEARER!r}.")
 
 # ---------------------------------------------------------------------------
 # Display / locale

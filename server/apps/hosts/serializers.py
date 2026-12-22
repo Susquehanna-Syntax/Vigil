@@ -56,6 +56,8 @@ class HostSerializer(serializers.ModelSerializer):
             # and the date it arrived — 66.7's drawer does not need the bytes.
             "agent_key_id",
             "agent_key_registered_at",
+            "agent_key_rotation_due",
+            "agent_key_enrol_open",
             "reboot_required",
             "last_checkin",
             "created_at",

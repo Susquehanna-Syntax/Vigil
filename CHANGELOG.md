@@ -55,6 +55,22 @@ patch release fixes things. Business-only items say so; everything else is in ev
   TimescaleDB's own caches to the memory it is given. The one-shot services (`volume-init`, `secrets`) are left unlimited on purpose: an OOM there would fail the
   upgrade itself.
 
+**Agents sign their requests with a key of their own** (issue #66)
+- An agent used to prove who it was with a token that never changed and that every relay on the way could read and use.
+  From 2027.1 each agent makes its own key, which never leaves the host, and signs every request with it. Once the server
+  confirms the key, the agent stops sending its token. Nothing to do: it happens at the first check-ins after the upgrade.
+- **Older agents keep working.** `VIGIL_AGENT_LEGACY_BEARER` decides what a token without a signature may do. It is `all` in
+  2027.1. Set it to `unkeyed` when your agents are upgraded, so a copied token is worthless for a host that signs. `checkin`
+  gives older agents only their upgrade, and `off` refuses them. A later release tightens the default.
+- The host drawer shows the key. An admin can replace it, revoke it (the host's sessions close and it waits for approval) or
+  allow a new one, each with a 2FA code.
+- **Changed: a host that reports a different machine ID waits for approval again**, with an alert. Before, its record moved to the
+  other machine without a word. Expect this after you reinstall a system and keep its `agent.yml`, and for a machine that makes
+  a new `/etc/machine-id` at each boot: give that one a fixed ID.
+- Update your relays too. An older relay passes signed requests on, but while its link to Vigil is down it does not keep the
+  check-ins of agents that no longer send a token.
+- A host rebuilt by Vigil enrols its new key by itself.
+
 **Breaking: file tasks stay out of folders other users can change**
 - `write_file`, `create_directory`, `delete_path`, `copy_file`, `move_file` and `set_permissions` refuse a path inside
   a folder someone other than root can write (home folders, `/tmp`, group-writable shares) and a path through a symbolic

@@ -152,6 +152,8 @@ services:
       VIGIL_PUBLIC_URL: ${VIGIL_PUBLIC_URL:-}
       VIGIL_TRUST_PROXY: ${VIGIL_TRUST_PROXY:-false}
       VIGIL_SECURE_COOKIES: ${VIGIL_SECURE_COOKIES:-false}
+      # What an agent's token may do without a signature (docs/wire-protocol.md).
+      VIGIL_AGENT_LEGACY_BEARER: ${VIGIL_AGENT_LEGACY_BEARER:-all}
       # Both are also derived from VIGIL_PUBLIC_URL; set them explicitly when
       # Vigil answers on more than one name. Without the passthrough they sit
       # unread in .env and the container never sees them — which is why

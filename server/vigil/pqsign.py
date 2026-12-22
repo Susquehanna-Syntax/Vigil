@@ -78,6 +78,7 @@ CTX_SCAN = b"vigil-scan-v1"
 #: tickets are signed on their way to the agent's long-poll, not at check-in.
 CTX_TICKET = b"vigil-ticket-v1"
 CTX_ROTATION = b"vigil-key-rotation-v1"
+CTX_AGENT_KEY = b"vigil-agent-key-v1"
 
 #: What the binding statement calls itself, so its signature cannot be mistaken
 #: for any other document the task key signs.

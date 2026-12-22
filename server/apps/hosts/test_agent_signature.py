@@ -1,7 +1,7 @@
 """Signed agent requests are checked against the host's registered key (#66, part 2).
 
-In this phase a request with no signature still passes (66.4 refuses those); one
-that carries a signature must verify.
+One that carries a signature must verify. What a request without a usable one may
+still do is VIGIL_AGENT_LEGACY_BEARER's to say (test_agent_key_lifecycle).
 """
 
 import base64
@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from nacl.signing import SigningKey
 
 from apps.hosts import agent_signature as sig
@@ -101,18 +101,23 @@ class SignedRequestTests(_Signed):
         self.assertRefused(self.post(forged), sig.REASON_BAD_SIG)
         self.assertPassedAuth(self.post(self.header(nonce=nonce)))
 
+    @override_settings(VIGIL_AGENT_LEGACY_BEARER="unkeyed")
     def test_an_unknown_key_id_is_refused(self):
         self.assertRefused(self.post(self.header(kid="0" * 16)), sig.REASON_UNKNOWN_KID)
 
+    @override_settings(VIGIL_AGENT_LEGACY_BEARER="unkeyed")
     def test_another_hosts_key_is_refused(self):
         other = SigningKey.generate()
         other_kid = agent_key_id(base64.b64encode(bytes(other.verify_key)).decode())
         self.assertRefused(self.post(self.header(key=other, kid=other_kid)),
                            sig.REASON_UNKNOWN_KID)
 
-    def test_a_host_without_a_key_is_refused(self):
+    def test_a_signature_nothing_can_check_counts_as_none(self):
+        """The host has no key on file, so only the token is left to go by."""
         Host.objects.filter(pk=self.host.pk).update(agent_pubkey="", agent_key_id="")
-        self.assertRefused(self.post(self.header()), sig.REASON_NO_KEY)
+        self.assertPassedAuth(self.post(self.header()))
+        with self.settings(VIGIL_AGENT_LEGACY_BEARER="checkin"):
+            self.assertRefused(self.post(self.header()), "Signed agent request required")
 
     def test_a_malformed_header_is_refused(self):
         self.assertRefused(self.post("v1 garbage"), sig.REASON_MALFORMED)
@@ -170,14 +175,15 @@ class UpgradeTests(_Signed):
         self.assertEqual((resp.status_code, resp.json()["error"]), (401, "bad signature"))
         self.assertEqual(self.stored(), "")
 
-    def test_no_usable_key_in_the_body_is_refused(self):
+    def test_no_usable_key_in_the_body_stores_none(self):
         for body in ({}, {"public_key": "junk"}, {"public_key": 7}):
             with self.subTest(body=body):
-                self.assertEqual(self.checkin(**body).json()["error"], "agent key not registered")
+                self.assertEqual(self.checkin(**body).status_code, 200)
+                self.assertEqual(self.stored(), "")
 
     def test_a_closed_window_stays_closed(self):
         self.keyless(agent_key_enrol_open=False)
-        self.assertEqual(self.checkin(public_key=self.pub).status_code, 401)
+        self.assertEqual(self.checkin(public_key=self.pub).status_code, 200)
         self.assertEqual(self.stored(), "")
 
 

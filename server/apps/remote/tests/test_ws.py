@@ -193,6 +193,36 @@ class AgentRefusalTests(_SocketCase):
         self.assertEqual(conn.closed_code, 4401)
         self.assertFalse(conn.accepted)
 
+    async def signed_agent(self, headers):
+        """The session's host signing its upgrade; *headers* picks what it sends."""
+        from apps.hosts.agent_harness import HarnessAgent, agentkey
+
+        path = f"/ws/agent/session/{self.session.id}/"
+        agent = HarnessAgent(self, token=HOST_TOKEN)
+        key = agent.keys.signing_key()
+        await _get(lambda: type(self.host).objects.filter(pk=self.host.pk).update(
+            agent_pubkey=agentkey.public_b64(key), agent_key_id=agent.kid))
+        sent = headers(agent, path)
+        conn = await connect(ws.websocket_app, path, origin="", headers=[
+            (name[5:].lower().replace("_", "-").encode(), value.encode())
+            for name, value in sent.items()])
+        await conn.settle()
+        return conn
+
+    async def test_a_signed_agent_needs_no_token(self):
+        sock = await self.signed_agent(lambda a, p: a.headers("GET", p, token=False))
+        self.assertTrue(sock.accepted)
+
+    async def test_a_bad_signature_is_refused_even_with_the_token(self):
+        sock = await self.signed_agent(
+            lambda a, p: a.headers("GET", p.replace("/ws/", "/other/"), token=True))
+        self.assertEqual(sock.closed_code, 4401)
+
+    async def test_a_copied_token_cannot_open_a_signing_hosts_session(self):
+        with self.settings(VIGIL_AGENT_LEGACY_BEARER="unkeyed"):
+            sock = await self.signed_agent(lambda a, p: a.headers("GET", p, token=True, sign=False))
+        self.assertEqual(sock.closed_code, 4401)
+
     async def test_a_closed_session_is_not_found(self):
         await _get(lambda: RemoteSession.objects.filter(pk=self.session.pk)
                    .update(state=RemoteSession.State.CLOSED))

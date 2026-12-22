@@ -67,6 +67,10 @@ class HostsHostSerializer(serializers.Serializer):
     agent_key_registered_at = serializers.DateTimeField(
         allow_null=True,
         help_text="When that key arrived. Null while the host has none.")
+    agent_key_rotation_due = serializers.BooleanField(
+        help_text="True while the server is waiting for the agent to replace its key.")
+    agent_key_enrol_open = serializers.BooleanField(
+        help_text="True while the host's next signed check-in may store its first key.")
     reboot_required = serializers.BooleanField()
     last_checkin = serializers.DateTimeField(allow_null=True)
     created_at = serializers.DateTimeField()
@@ -97,6 +101,9 @@ class HostsHostSerializer(serializers.Serializer):
     agent_allow_device_wipe = serializers.BooleanField(
         required=False,
         help_text="Whether this host's agent accepts a remote wipe (agent.yml).")
+    agent_key_manage = serializers.BooleanField(
+        required=False,
+        help_text="True when this user may renew, revoke or allow this host's signing key.")
     lost_device_permissions = serializers.DictField(
         child=serializers.BooleanField(), required=False,
         help_text="What the requesting user may do from the lost-device controls, "
@@ -483,6 +490,15 @@ class HostsCheckinSerializer(serializers.Serializer):
     direct = serializers.BooleanField(help_text="Whether the dashboard itself still takes agents.")
     relays_issued = serializers.IntegerField()
     relays_sig = serializers.CharField()
+    agent_key = serializers.DictField(
+        required=False,
+        help_text="Only for an agent that advertised `agent_key`: which signing key "
+                  "the server holds for it, signed for this agent. See the wire "
+                  "protocol, \"Request signing\".")
+    auth = serializers.CharField(
+        required=False,
+        help_text="`token-only` when an unsigned check-in was given nothing but the "
+                  "agent upgrade (VIGIL_AGENT_LEGACY_BEARER).")
     relays_sig_pq = serializers.CharField(
         required=False,
         help_text="Absent unless the agent advertised `signed_pq`: ML-DSA-65 over "
@@ -525,6 +541,9 @@ class HostsCheckinBodySerializer(serializers.Serializer):
                                                  "Ed25519 public key.")
     key_id = serializers.CharField(required=False,
                                    help_text="First 16 hex of SHA-256 over those bytes.")
+    next_key = serializers.DictField(
+        required=False,
+        help_text="`public_key` and `proof` of a new key, when the server asked for one.")
     allowlist = serializers.ListField(child=serializers.CharField(), required=False)
     allow_reprovision = serializers.BooleanField(required=False)
     allow_remote_shell = serializers.BooleanField(required=False)

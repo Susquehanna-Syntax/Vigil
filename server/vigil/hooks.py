@@ -31,6 +31,9 @@ logger = logging.getLogger("vigil.hooks")
 KNOWN_EVENTS = frozenset({
     "host_approved",     # payload: host, approved_by
     "host_rejected",     # payload: host, rejected_by
+    # An admin changed a host's signing key (#66). change is "renewal_requested",
+    # "revoked" or "enrolment_allowed"; key_id is the key it was about, or "".
+    "agent_key_changed",  # payload: host, user, change, key_id
     "insight_created",   # payload: insight
     # Emitted when Vigil *announces* an alert, not when one changes state.
     # An alert that re-fires inside the flap window is deliberately not

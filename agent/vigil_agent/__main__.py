@@ -927,10 +927,11 @@ def run_agent() -> None:
     endpoints = failover.Endpoints(config)
 
     # Register with the server
-    try:
-        client.register(config)
-    except Exception:
-        logger.exception("Registration failed — will retry on first checkin")
+    if not client.server_holds_our_key(config):
+        try:
+            client.register(config)
+        except Exception:
+            logger.exception("Registration failed — will retry on first checkin")
 
     # Only the main thread may install signal handlers. Under the Windows
     # service host this runs on a worker thread, where signal.signal() raises
@@ -1182,6 +1183,7 @@ def run_agent() -> None:
 
             # Fallback addresses, accepted only if signed for this agent
             endpoints.learn(response, verify_key, pq_key)
+            client.learn_agent_key(config, response, verify_key, pq_key)
             poller.learn(response, verify_key, pq_key)
             scanner.learn(response, verify_key, pq_key)
             shipper.learn(response, verify_key, pq_key)

@@ -62,6 +62,11 @@ class HostManager(SiteScopedManager):
         """Hosts whose token is *raw* (the plaintext an agent presents)."""
         return self.filter(agent_token=hash_agent_token(raw))
 
+    def by_fingerprint(self, fingerprint: str):
+        """Hosts whose token has this SHA-256. A name, not a credential: the
+        caller must still check a signature."""
+        return self.filter(agent_token=TOKEN_PREFIX + fingerprint)
+
 
 class Host(models.Model):
     objects = HostManager(app="hosts")
@@ -174,16 +179,19 @@ class Host(models.Model):
     #: registered-at are what an admin needs (66.7).
     agent_pubkey = models.CharField(max_length=100, blank=True, default="")
     #: Whether a check-in may still enrol this host's first key (issue #66).
-    #: True while the host has no key on file and an agent new enough to carry
-    #: one has not appeared. The first accepted key shuts it for good, so after
-    #: that only 66.6's signed rotation can change a key: check-ins cannot add
-    #: or swap one.
+    #: The first accepted key shuts it. Revoking a key leaves it shut until an
+    #: admin opens it again (apps.hosts.agent_keys).
     agent_key_enrol_open = models.BooleanField(default=True)
     #: `agent_key_id(agent_pubkey)`, stored so a signature's kid can be looked
     #: up without decoding the key on every request. Blank with no key.
     agent_key_id = models.CharField(max_length=16, blank=True, default="", db_index=True)
     #: When the key on file arrived. Null with no key.
     agent_key_registered_at = models.DateTimeField(null=True, blank=True)
+    #: An admin asked for a new key: the agent is told at check-in, and only
+    #: while this is set may a signed check-in replace the key on file.
+    agent_key_rotation_due = models.BooleanField(default=False)
+    #: Ids of this host's revoked keys, which are never accepted again.
+    agent_keys_revoked = models.JSONField(default=list, blank=True)
     #: Which relay this host last checked in through (QA-52). Null means the
     #: dashboard itself — the built-in relay.
     last_relay = models.ForeignKey("relays.Relay", null=True, blank=True,

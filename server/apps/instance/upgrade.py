@@ -920,7 +920,8 @@ def _host_items(hosts) -> list[dict]:
 
 @check("agent_keys", "agents")
 def agent_keys(check_id: str) -> Check:
-    """#66: 2027.1 tolerates bearer-only agents; 2027.2 refuses them."""
+    """#66: a host with no signing key works while its token alone is accepted
+    (VIGIL_AGENT_LEGACY_BEARER), which a later release stops doing."""
     if not _agent_keys_present():
         return not_applicable(check_id, "agents",
                               "This build has no agent keys (#66); every "
@@ -935,8 +936,8 @@ def agent_keys(check_id: str) -> Check:
                             f"{AGENT_RECENT_DAYS} days has a registered key.")
     return Check(
         id=check_id, area="agents", title=title, status=ACTION,
-        detail="These agents still work in 2027.1 with their bearer token alone. "
-               "2027.2 refuses them, so upgrade them first.",
+        detail="These agents still work in 2027.1 with their token alone. A later "
+               "release refuses them, so upgrade them first.",
         fix_id="upgrade_agents", count=len(hosts), items=_host_items(hosts))
 
 
@@ -1015,8 +1016,9 @@ def agent_containers_state(check_id: str) -> Check:
     if _agent_keys_present():
         # A key on file is never replaced by a check-in, so a blank container
         # comes back with one the server does not know (#66).
-        detail += (" That includes its agent key, which the server will not "
-                   "recognise when keys become required.")
+        detail += (" That includes its signing key: the server does not know the "
+                   "new one, and refuses the agent once VIGIL_AGENT_LEGACY_BEARER "
+                   "is anything but `all`.")
     data_dir = _agent_data_dir() or "<agent data dir>"
     return Check(
         id=check_id, area="agents", title=title, status=ACTION,

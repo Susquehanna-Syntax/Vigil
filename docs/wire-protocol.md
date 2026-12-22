@@ -18,19 +18,34 @@ the server's TLS certificate on every request; there is no option to turn that
 off (`agent/vigil_agent/client.py` module docstring). Agents connect outward —
 the server never opens a connection to a host.
 
-**Authentication.** One header, on every call after registration:
+**Authentication.** An agent signs every request with its own Ed25519 key, and
+says which host it is in one of two ways:
 
 ```
-Authorization: Bearer <agent_token>
+Authorization: Bearer <agent_token>          until the server confirms its key
+Vigil-Agent-Id: <hex SHA-256 of the token>   from then on
 ```
 
-The server requires the `Bearer ` prefix, looks the token up as a Host's agent
-token (`server/apps/hosts/authentication.py:authenticate_agent`), and answers
-401 with `{"error": ...}` when the header is missing or unknown. Check-in is the
-only authenticated endpoint that accepts a host that has not been approved yet
-(a pending host has to check in to reach the enrolment queue); every other
-endpoint answers 403 `{"error": "This host has not been approved"}` for a
-pending or rejected host.
+plus, on both, `Vigil-Agent-Signature` ("Request signing" below). Every relay and
+proxy on the path can read and reuse a token; a signature they can only pass on.
+
+The server answers 401 with `{"error": ...}` for an unknown agent or a signature
+that does not verify. Check-in is the only endpoint that accepts a host that has
+not been approved yet (a pending host has to check in to reach the enrolment
+queue); every other endpoint answers 403
+`{"error": "This host has not been approved"}` for a pending or rejected host.
+
+What a request with a token and *no* signature may do is the server's
+`VIGIL_AGENT_LEGACY_BEARER`:
+
+| Value | A token alone may |
+|---|---|
+| `all` | Do everything. The 2027.1 default, so older agents keep working. |
+| `unkeyed` | Do everything, but only for a host with no key on file. |
+| `checkin` | Only check in, for a host with no key. Nothing it reports is stored; the answer has `"auth": "token-only"` and at most an `update_agent` task, which the server queues itself, once a day. |
+| `off` | Do nothing. |
+
+A refusal is 401 `{"error": "Signed agent request required", "upgrade": "update the agent"}`.
 
 **Errors.** A 4xx body is `{"error": ...}` or DRF's `{"detail": ...}`; both keys
 are optional (`HostsErrorSerializer`), so read whichever is present.
@@ -44,11 +59,11 @@ into the enrolment queue. Request body (`HostsRegisterSerializer`):
 |---|---|---|---|
 | `agent_token` | string | yes | 16-128 letters, digits, `-` or `_`. The credential for every later call. |
 | `hostname` | string | yes | What the host calls itself. |
-| `machine_id` | string | no | Stable machine fingerprint; a changed value re-binds the token to the new machine. |
+| `machine_id` | string | no | Stable machine fingerprint. Fills an empty one; a different one is left for check-in to judge. |
 | `os` | string | no | e.g. `Linux 6.9.0-15-generic`. |
 | `kernel` | string | no | Kernel release. |
 | `tags` | list of string | no | Seeds the host's tag list, namespaced under `agent:*`. |
-| `public_key` | string | no | Standard base64 of this agent's raw 32-byte Ed25519 public key (issue #66). Absent from an agent too old to have one. |
+| `public_key` | string | no | Standard base64 of this agent's raw 32-byte Ed25519 public key (issue #66). Stored for a new host only when that key signed this request; otherwise ignored. |
 | `key_id` | string | no | First 16 hex of SHA-256 over those bytes. The server derives it from `public_key`; the copy is informational. |
 
 Response (`HostsRegisterResponseSerializer`) — a new host answers 201, an
@@ -65,10 +80,68 @@ re-registering must never move a machine's future signatures to another
 identity. The stored key is unchanged, and so is every other field the refused
 request carried. A register that changes nothing else answers 200 as before.
 
-An *existing* host is never given a key by registration — a first key arrives
-only through check-in (section 2), so there is exactly one way in for a machine
-that predates its own key.
+An *existing* host is never given a key by registration, only by check-in
+(section 2). An agent whose key the server has confirmed does not register at
+all, since that would show its token to every relay.
 
+### Request signing
+
+```
+Vigil-Agent-Signature: v1 kid="<key id>" ts="<unix seconds>" nonce="<32 hex>" sig="<base64>"
+```
+
+`sig` is Ed25519 over these lines, joined with LF and with none at the end:
+
+```
+VIGIL-AGENT-SIG-v1
+<METHOD>
+<path and query, as the dashboard receives them>
+<hex SHA-256 of the raw body>
+<ts>
+<nonce>
+```
+
+- The key id is the first 16 hex characters of SHA-256 over the raw 32-byte public key.
+- Behind a tenant relay (`https://relay/t/<tenant>`) the agent signs the path without
+  that prefix, because the relay removes it.
+- `ts` must be within 300 seconds of the server's clock. A check-in a relay kept while its
+  link was down may be older (section 2). A nonce is accepted once.
+- A refusal is a 401 with one of `malformed signature`, `unknown key id`, `timestamp outside window`,
+  `nonce replayed` or `bad signature`. A signature by a key the server does not hold counts
+  as none when a token came with it and `VIGIL_AGENT_LEGACY_BEARER` is `all`, so an agent that
+  lost its data directory keeps working on its token.
+- A session WebSocket is signed as a `GET` with an empty body.
+- `server/apps/hosts/test_fixtures/agent_sig_v1.json` is a worked example both sides test
+  against.
+
+This key is the agent's. It has nothing to do with the server's task-signing key (section 4).
+
+**Which key the server holds.** An agent that advertises `agent_key` gets
+`agent_key` in every check-in response:
+
+```
+{"key_id": "<id or empty>", "renew": false, "issued": <unix seconds>, "sig": "...", "sig_pq": "..."}
+```
+
+`sig` is the server's task-signing key over the sorted JSON of
+`{"v": 1, "type": "agent-key", "agent": <hex SHA-256 of the token>, "issued", "key_id", "renew"}`;
+`sig_pq` is the ML-DSA half for a `signed_pq` agent, under context `vigil-agent-key-v1`.
+The agent ignores one that does not verify or is older than the newest it took. Once
+`key_id` names its key it stops sending its token. After three refused check-ins in a row
+it sends the token again, which is how a revoked host finds its way back.
+
+**First key.** Stored from the first check-in or registration *signed by that key*, once.
+
+**Replacing a key.** An admin asks for it, and `renew` becomes true. The agent makes a new
+key, keeps the old one, and sends `next_key` in its check-ins, still signed with the old key:
+`{"public_key", "proof"}`, where `proof` is the new key's signature over
+`VIGIL-AGENT-KEY-v1`, the hex SHA-256 of the token and the new public key, joined with LF. The
+server swaps the keys and the agent does the same when `key_id` names the new one. If that
+answer is lost, its next check-in is refused and the one after tries the new key.
+
+**Revoking a key.** The key stops working at once and is never accepted for that host again. Its
+sessions close and the host goes back to pending. `renew` tells the agent to make a new key;
+the server takes it only after an admin allows one.
 
 ### Endpoints the agent calls
 
@@ -87,7 +160,7 @@ All from `agent/vigil_agent/client.py`; `<base>` is the configured server URL.
 
 ## 2. Check-in
 
-`POST /api/v1/checkin`, Bearer auth, both bodies below are JSON objects.
+`POST /api/v1/checkin`, authenticated as above, both bodies below are JSON objects.
 
 ### Request body (`HostsCheckinBodySerializer`)
 
@@ -101,12 +174,13 @@ empty".
 | `hostname` | string | Reported hostname. |
 | `os` | string | OS name and release. |
 | `kernel` | string | Kernel release. |
-| `machine_id` | string | Stable machine fingerprint. |
+| `machine_id` | string | Stable machine fingerprint. When it differs from the one on file the host goes back to pending with an alert, since a copied disk or config would look the same. For a host with a key, an unsigned check-in that tries this is refused. |
 | `mode` | string | The agent's own mode; the agent is authoritative about what it will execute. |
 | `vigil_version` | string | Agent version, for the server's feature gating. |
 | `key_ack` | string | The next signing key this agent already holds (base64, 44 chars), so a rotation knows who is ready. |
-| `public_key` | string | This agent's Ed25519 public key (issue #66), sent on every check-in from an agent that has one. The server stores it only under the enrolment rule below. |
-| `key_id` | string | That key's id — first 16 hex of its SHA-256. Once a key is on file, a mismatch records nothing (yet); nothing is enforced until issue #66 phase 2. |
+| `public_key` | string | This agent's Ed25519 public key (issue #66), sent on every check-in from an agent that has one. Stored only as "Request signing" (section 1) says. |
+| `key_id` | string | That key's id, first 16 hex of its SHA-256. Informational. |
+| `next_key` | object | A new key and its proof, while the server is asking for one ("Request signing"). |
 | `allowlist` | list of string | Actions this agent will run. Empty is meaningful ("nothing"). |
 | `allow_reprovision` | boolean | Whether this host accepts reprovisioning tasks. |
 | `allow_remote_shell` | boolean | Whether it will open a live shell for a human. |
@@ -129,17 +203,6 @@ empty".
 | `network` | object | Network snapshot for the topology view; absent keeps the previous one. |
 | `metrics` | list of object | The metric samples collected this cycle. |
 
-**Enrolling a first key.** An agent that enrolled before it had a key — or one
-that has since been given one — arrives at check-in with `public_key` and the
-server stores it when all three hold: the body carries a well-formed key (base64
-of exactly 32 bytes), nothing is on file for this host, and `agent_key_enrol_open`
-is true. The accepted key sets `agent_key_id`, `agent_key_registered_at`, and
-closes the window (`apps/hosts/views/_common.py:enrol_agent_key`) — so check-in
-can enrol a key exactly once and can never swap one. A host that registers *with*
-a key starts with the window already shut. Nothing refuses a mismatched `key_id`
-or an absent key in this phase, and no agent request is verified yet; see issue
-#66 phases 2 to 6 for verification, enforcement, rotation and revocation.
-
 ### Response (`HostsCheckinSerializer`)
 
 What an approved agent gets back:
@@ -149,6 +212,8 @@ What an approved agent gets back:
 | `status` | string | `"ok"`. |
 | `public_key` | string | The task-signing public key, base64 Ed25519. Pinned on first use; see section 4. |
 | `key_rotation` | object, optional | `{"next", "sig", "next_pq", "next_pq_sig"}` — present only while a rotation is under way (section 4). |
+| `agent_key` | object, optional | Which signing key the server holds for this host ("Request signing"). Only for an agent that advertised `agent_key`. |
+| `auth` | string, optional | `token-only` when an unsigned check-in got nothing but the agent upgrade. |
 | `public_key_pq` | object, optional | `{"pq", "sig"}` — this server's ML-DSA-65 public key and the Ed25519 signature binding it to `public_key`. Present only for an agent that advertised `signed_pq` (section 4). |
 | `tasks` | list of task envelope | This host's tasks, signed; section 3. |
 | `relays` | list of string | Fallback relay URLs, in priority order. |
@@ -471,41 +536,6 @@ How the agent keeps its PQ key (`agent/vigil_agent/verify.py`):
   that has lost ML-DSA all mean every task is refused until the pin file is
   deleted. Deleting it is the deliberate way back to Ed25519 alone, for example
   before downgrading the server to a release without `signed_pq`.
-
-### Agent request signatures (issue #66)
-
-The other direction: an agent signs its own requests with a per-agent Ed25519
-key (`<data_dir>/agent_key.ed25519`), registered with the server at enrolment.
-Relays forward the signature but cannot make one. The header is
-
-```
-Vigil-Agent-Signature: v1 kid="<key id>" ts="<unix seconds>" nonce="<32 lower-case hex>" sig="<standard base64>"
-```
-
-(not `X-Vigil-*`, which relays drop). `kid` is the first 16 hex characters of
-SHA-256 over the raw 32-byte public key. The signature covers these lines,
-UTF-8, joined with LF, no trailing newline:
-
-```
-VIGIL-AGENT-SIG-v1
-<METHOD, upper case>
-<path with query string, exactly as sent>
-<lower-case hex SHA-256 of the raw body>
-<ts>
-<nonce>
-```
-
-The server (`server/apps/hosts/agent_signature.py`) refuses a signature more than
-300 s from its clock, records each nonce per key for 600 s after the signature
-verifies, and answers 401 with one of: `malformed signature`, `unknown key id`,
-`agent key not registered`, `timestamp outside window`, `nonce replayed`,
-`bad signature`. A host with no key on file, such as one whose agent has just been
-upgraded, registers its key with its first check-in: the signature is checked
-against the `public_key` in that body, and the key is stored if it verifies. A
-request without the header is still accepted with the bearer
-token alone during 2027.1. The conformance vector is
-`server/apps/hosts/test_fixtures/agent_sig_v1.json`, with a byte-identical copy
-in `agent/tests/fixtures/`.
 
 ### Live docker sessions (`docker_live`, 2027.1)
 

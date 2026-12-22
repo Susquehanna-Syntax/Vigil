@@ -129,44 +129,57 @@ def _first_key(request, host):
     except (RawPostDataException, ValueError, RecursionError):
         return None
     key = body.get("public_key") if isinstance(body, dict) else None
-    return (key, agent_key_id(key)) if parse_agent_pubkey(key) else None
+    if not parse_agent_pubkey(key):
+        return None
+    kid = agent_key_id(key)
+    return None if kid in (host.agent_keys_revoked or []) else (key, kid)
 
 
 def verify_request(request, host, allow_late: bool = False,
                    may_enrol: bool = False) -> tuple[bool, str]:
     """Check *request*'s agent signature against *host*'s registered key.
 
-    Returns ``(True, "")`` or ``(False, reason)``. The nonce is recorded only
-    after the signature verifies, so a forged request cannot use up the nonce of
-    a genuine one in flight.
+    Returns ``(True, key id)`` or ``(False, reason)``.
 
     *allow_late* is for a check-in a relay buffered while its uplink was down: it
     may be older than the window, never ahead of it, and all else still applies.
 
     *may_enrol* is for check-in, the one request that may register a host's
-    first key (`views._common.enrol_agent_key` stores it)."""
-    fields = parse_header(request.META.get(HEADER_META))
-    if fields is None:
-        return False, REASON_MALFORMED
+    first key (`agent_keys.update_from_checkin` stores it)."""
     pubkey, kid = host.agent_pubkey, host.agent_key_id
     if not pubkey:
+        if parse_header(request.META.get(HEADER_META)) is None:
+            return False, REASON_MALFORMED
         first = _first_key(request, host) if may_enrol else None
         if first is None:
             return False, REASON_NO_KEY
         pubkey, kid = first
-    if fields["kid"] != kid:
-        return False, REASON_UNKNOWN_KID
-    age = time.time() - int(fields["ts"])
-    if age < -SIGNATURE_WINDOW_SECONDS or (age > SIGNATURE_WINDOW_SECONDS and not allow_late):
-        return False, REASON_WINDOW
     try:
         body = request.body
     except RawPostDataException:
         # The body was parsed before authentication ran: a caller bug, but
         # refuse rather than verify against the wrong bytes.
         return False, REASON_MALFORMED
-    message = canonical_bytes(request.method, request.get_full_path(), body,
-                              fields["ts"], fields["nonce"])
+    return verify_signature(request.META.get(HEADER_META), pubkey, kid, request.method,
+                            request.get_full_path(), body, allow_late=allow_late)
+
+
+def verify_signature(header, pubkey: str, kid: str, method: str, path_with_query: str,
+                     body: bytes, *, allow_late: bool = False) -> tuple[bool, str]:
+    """Check a signature header against one key: ``(True, key id)`` or
+    ``(False, reason)``.
+
+    The nonce is recorded only after the signature verifies, so a forged request
+    cannot use up the nonce of a genuine one in flight."""
+    fields = parse_header(header)
+    if fields is None:
+        return False, REASON_MALFORMED
+    if fields["kid"] != kid:
+        return False, REASON_UNKNOWN_KID
+    age = time.time() - int(fields["ts"])
+    if age < -SIGNATURE_WINDOW_SECONDS or (age > SIGNATURE_WINDOW_SECONDS and not allow_late):
+        return False, REASON_WINDOW
+    message = canonical_bytes(method, path_with_query, body, fields["ts"], fields["nonce"])
     try:
         VerifyKey(base64.b64decode(pubkey)).verify(
             message, base64.b64decode(fields["sig"]))
@@ -176,4 +189,4 @@ def verify_request(request, host, allow_late: bool = False,
     if not cache.add(f"agentnonce:{fields['kid']}:{fields['nonce']}", True,
                      timeout=NONCE_TTL_SECONDS):
         return False, REASON_REPLAY
-    return True, ""
+    return True, kid

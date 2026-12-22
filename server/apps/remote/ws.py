@@ -28,7 +28,7 @@ from django.http.request import validate_host
 from django.utils.timezone import now
 
 from apps.accounts import session_timeout
-from apps.hosts.models import Host
+from apps.hosts.authentication import authenticate_agent_socket
 from apps.relays.models import direct_allowed
 from apps.relays.trust import link_token
 from vigil import scoping
@@ -359,7 +359,7 @@ async def agent_socket(scope, receive, send, sid):
     if message["type"] != "websocket.connect":
         return
     try:
-        session = await _authorize_agent(_headers(scope), sid)
+        session = await _authorize_agent(_headers(scope), sid, _signed_path(scope))
     except Closed as exc:
         await _close_quietly(send, exc.code)
         return
@@ -462,7 +462,13 @@ async def _authorize_browser(scope, receive, sid):
     return user, session
 
 
-async def _authorize_agent(headers, sid):
+def _signed_path(scope) -> str:
+    """The path and query the agent signed for this upgrade."""
+    query = scope.get("query_string", b"").decode("latin-1")
+    return scope["path"] + (f"?{query}" if query else "")
+
+
+async def _authorize_agent(headers, sid, path):
     relayed = hmac.compare_digest(headers.get(b"x-vigil-link", b"").decode("latin-1"),
                                   link_token())
     # The same gate every other agent path passes: through the link, or direct
@@ -475,12 +481,9 @@ async def _authorize_agent(headers, sid):
     if session is None:
         raise Closed(4404)
 
-    bearer = headers.get(b"authorization", b"").decode("latin-1")
-    if not bearer.startswith("Bearer "):
-        raise Closed(4401)
-    host = await sync_to_async(_host_by_token, thread_sensitive=True)(bearer[7:].strip())
-    # The token must belong to *this* session's host — otherwise any enrolled
-    # agent could be handed someone else's shell.
+    host = await sync_to_async(authenticate_agent_socket, thread_sensitive=True)(headers, path)
+    # It must be *this* session's host — otherwise any enrolled agent could be
+    # handed someone else's shell.
     if host is None or host.id != session.host_id:
         raise Closed(4401)
     if session.state != RemoteSession.State.PENDING:
@@ -496,13 +499,6 @@ async def _authorize_agent(headers, sid):
 def _load_session(sid):
     # With its host: rdp.desktop_protocol reads the OS from an async context.
     return RemoteSession.objects.select_related("host").filter(pk=sid).first()
-
-
-def _host_by_token(token: str):
-    try:
-        return Host.objects.by_token(token).get()
-    except Host.DoesNotExist:
-        return None
 
 
 def _user_from_cookie(cookie: str):

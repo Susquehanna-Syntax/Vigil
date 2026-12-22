@@ -69,6 +69,7 @@ function openHostDetail(card) {
   _renderDetailAgentUpdate(null);
   _renderDetailLostMode(null);
   _renderDetailLostDevice(null, null);
+  _renderDetailAgentKey(null);
   _refreshDetailAgentVersion(d.id);
   _refreshDetailAgentSupport(d.id);
 
@@ -323,6 +324,7 @@ async function _refreshDetailAgentVersion(hostId) {
     _renderDetailAgentUpdate(data.agent_update || null);
     _renderDetailLostMode(data.lost_mode || null, data.lost_device_permissions || null);
     _renderDetailLostDevice(data.lost_mode || null, data);
+    _renderDetailAgentKey(data);
   } catch { /* state-ok: the version line keeps the value painted from card data */ }
 }
 
@@ -469,6 +471,72 @@ function _renderDetailLostDevice(lost, host) {
     p.className = 'detail-lost-mode-note';
     p.textContent = t('Remote wipe needs Windows. macOS and Linux devices can be locked, not wiped.');
     el.appendChild(p);
+  }
+}
+
+/** This host's signing key (issue #66): which one the server holds, and what an
+ *  admin may do about it. */
+function _renderDetailAgentKey(host) {
+  const el = document.getElementById('detail-agent-key');
+  if (!el) return;
+  el.replaceChildren();
+  el.hidden = !host;
+  if (!host) return;
+  const line = (text, mono, title) => {
+    const span = document.createElement('span');
+    span.textContent = text;
+    if (mono) span.className = 'mono';
+    if (title) span.title = title;
+    el.appendChild(span);
+  };
+  const action = (label, run, extra) => {
+    if (!host.agent_key_manage) return;
+    const button = document.createElement('button');
+    button.className = `btn btn-ghost btn-sm detail-agent-btn${extra || ''}`;
+    button.textContent = label;
+    button.onclick = run;
+    el.appendChild(button);
+  };
+
+  line(t('Signing key:'));
+  if (host.agent_key_id) {
+    const since = host.agent_key_registered_at
+      ? t('Stored {when}', { when: new Date(host.agent_key_registered_at).toLocaleString() }) : '';
+    line(host.agent_key_id.slice(0, 8), true, [host.agent_key_id, since].filter(Boolean).join('\n'));
+    if (host.agent_key_rotation_due) line(t('waiting for the agent to replace it'));
+    else action(t('Replace key'), () => _agentKeyAction(host, 'renew'));
+    action(t('Revoke key'), () => _agentKeyAction(host, 'revoke'), ' detail-agent-btn--revoke');
+    return;
+  }
+  line(t('none, identified by its token alone'));
+  if (host.agent_key_enrol_open) line(t('(the next signed check-in stores one)'));
+  else action(t('Allow a new key'), () => _agentKeyAction(host, 'allow'));
+}
+
+async function _agentKeyAction(host, what) {
+  const [ask, done] = {
+    renew: [t('The agent makes a new signing key at its next check-in. Nothing is interrupted.'),
+      t('The agent replaces its key at its next check-ins')],
+    revoke: [t('Its signing key stops working at once and never works again. Live sessions close, and the host waits for approval. To bring it back, allow a new key and approve it.'),
+      t('Key revoked. The host is waiting for approval.')],
+    allow: [t('The next check-in that signs stores its key. Do this only if you know the machine is yours: whoever holds its token could answer first.'),
+      t('The next signed check-in stores its key')],
+  }[what];
+  const totp = await totpPrompt(ask);
+  if (!totp) return;
+  try {
+    const resp = await fetch(`/api/v1/hosts/${host.id}/agent-key/${what}/`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': _csrfToken() },
+      body: JSON.stringify({ totp }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+    showToast(done, 'success');
+    _refreshDetailAgentVersion(host.id);
+  } catch (e) {
+    showToast(t('Request failed: {message}', { message: e.message }), 'error');
   }
 }
 
