@@ -249,6 +249,10 @@ def _truthy(val: Any) -> bool:
 # ── TaskRuntime ───────────────────────────────────────────────────────────────
 
 
+def _step_name(step: dict) -> str:
+    return step.get("name", step.get("type", "action"))
+
+
 class TaskRuntime:
     """Execute a multi-step task payload.
 
@@ -304,154 +308,84 @@ class TaskRuntime:
         top_level: bool = False,
     ) -> None:
         for step in steps:
-            step_type = step.get("type", "action")
-            name = step.get("name", step_type)
+            result = self._check_conditions(step, ctx)
+            if result is not None and result.state == "skipped":
+                # Recorded like any other result, so that later steps can see
+                # steps.<id>.status == "skipped", but ctx["prev"] stays the last
+                # step that ran.
+                self._remember(result, ctx)
+                self._report(result, top_level)
+                continue
+            if result is None:
+                result = self._run_step(step, ctx)
 
-            when_expr = (step.get("when") or "").strip()
-            guard_expr = (step.get("guard") or "").strip()
-            # Set when a guard or when: could not be evaluated: the step is
-            # then recorded as an error and never executed.
-            result = None
-            if guard_expr:
-                try:
-                    guard_ctx = {**self._when_context, "steps": ctx.get("steps", {})}
-                    guard_true = bool(_evaluate_when(guard_expr, guard_ctx))
-                except Exception as exc:
-                    logger.error(
-                        "Step %r: guard %r could not be evaluated: %s",
-                        name, guard_expr, exc,
-                    )
-                    result = StepResult(
-                        name=name,
-                        action=str(step.get("action", "")),
-                        state="error",
-                        error=f"guard {guard_expr!r} could not be evaluated ({exc})",
-                    )
-                else:
-                    if not guard_true:
-                        logger.info(
-                            "Step %r skipped: branch %r not taken",
-                            name, step.get("branch"),
-                        )
-                        result = StepResult(
-                            name=name,
-                            action=str(step.get("action", "")),
-                            state="skipped",
-                            output=f"branch {step.get('branch')} not taken",
-                        )
-                        steps_map = ctx.get("steps", {})
-                        steps_map[name] = {
-                            "status": "skipped",
-                            "result": {},
-                        }
-                        ctx["steps"] = steps_map
-                        if top_level:
-                            self._results.append(result)
-                            if self._on_step_result:
-                                try:
-                                    self._on_step_result(result)
-                                except Exception as cb_exc:
-                                    logger.warning(
-                                        "on_step_result callback raised: %s",
-                                        cb_exc,
-                                    )
-                        continue
-            if when_expr and result is None:
-                try:
-                    when_ctx = {**self._when_context, "steps": ctx.get("steps", {})}
-                    when_true = bool(_evaluate_when(when_expr, when_ctx))
-                except Exception as exc:
-                    logger.error(
-                        "Step %r: when %r could not be evaluated: %s",
-                        name, when_expr, exc,
-                    )
-                    result = StepResult(
-                        name=name,
-                        action=str(step.get("action", "")),
-                        state="error",
-                        error=f"when {when_expr!r} could not be evaluated ({exc})",
-                    )
-                else:
-                    if not when_true:
-                        logger.info(
-                            "Step %r skipped: when %r evaluated false",
-                            name, when_expr,
-                        )
-                        result = StepResult(
-                            name=name,
-                            action=str(step.get("action", "")),
-                            state="skipped",
-                            output=f"when {when_expr!r} evaluated false",
-                        )
-                        # A skip is recorded like any other result so later
-                        # steps can see steps.<id>.status == "skipped", but
-                        # it must not update ctx["prev"].
-                        steps_map = ctx.get("steps", {})
-                        steps_map[name] = {
-                            "status": "skipped",
-                            "result": {},
-                        }
-                        ctx["steps"] = steps_map
-                        if top_level:
-                            self._results.append(result)
-                            if self._on_step_result:
-                                try:
-                                    self._on_step_result(result)
-                                except Exception as cb_exc:
-                                    logger.warning(
-                                        "on_step_result callback raised: %s",
-                                        cb_exc,
-                                    )
-                        continue
-            if result is not None:
-                pass  # guard / when could not be evaluated — do not run the step
-            elif step_type == "action" or step_type not in ("if", "for_each"):
-                result = self._execute_action(step, ctx)
-            elif step_type == "if":
-                result = self._execute_if(step, ctx)
-            elif step_type == "for_each":
-                result = self._execute_for_each(step, ctx)
-            else:
-                result = StepResult(
-                    name=name,
-                    action=step_type,
-                    state="error",
-                    error=f"Unknown step type: {step_type!r}",
-                )
-
-            # Update ``prev`` shortcut
             ctx["prev"] = result.to_context()
-
-            # Record named steps for ``${{ steps.<id>.result.* }}`` resolution
             if result.name:
-                steps_map = ctx.get("steps", {})
-                steps_map[result.name] = {
-                    "status": result.state,
-                    "result": dict(result.data),
-                }
-                ctx["steps"] = steps_map
-
-            # Store named output if requested
+                self._remember(result, ctx)
             store_as = step.get("store_output")
             if store_as and isinstance(store_as, str):
                 ctx[store_as] = result.to_context()
-
-            if top_level:
-                self._results.append(result)
-                if self._on_step_result:
-                    try:
-                        self._on_step_result(result)
-                    except Exception as exc:
-                        logger.warning("on_step_result callback raised: %s", exc)
+            self._report(result, top_level)
 
             # Fail fast: if a step errors out, abort the remaining steps.
             # The agent is the trust boundary — partial execution of a
             # script that has already failed is a security risk.
             if result.state == "error":
-                logger.warning(
-                    "Step %r failed, aborting remaining steps", name
-                )
+                logger.warning("Step %r failed, aborting remaining steps", _step_name(step))
                 break
+
+    def _check_conditions(self, step: dict, ctx: dict[str, Any]) -> StepResult | None:
+        """None when the step may run. Otherwise its result: skipped when a
+        condition is false, an error when one cannot be evaluated.
+
+        The guard comes from the flow (is this step's branch taken?), and `when`
+        from the step itself."""
+        name = _step_name(step)
+        for kind in ("guard", "when"):
+            expression = (step.get(kind) or "").strip()
+            if not expression:
+                continue
+            outcome = {"name": name, "action": str(step.get("action", ""))}
+            try:
+                holds = bool(_evaluate_when(
+                    expression, {**self._when_context, "steps": ctx.get("steps", {})}))
+            except Exception as exc:
+                logger.error("Step %r: %s %r could not be evaluated: %s",
+                             name, kind, expression, exc)
+                return StepResult(**outcome, state="error",
+                                  error=f"{kind} {expression!r} could not be evaluated ({exc})")
+            if not holds:
+                why = (f"branch {step.get('branch')} not taken" if kind == "guard"
+                       else f"when {expression!r} evaluated false")
+                logger.info("Step %r skipped: %s", name, why)
+                return StepResult(**outcome, state="skipped", output=why)
+        return None
+
+    def _run_step(self, step: dict, ctx: dict[str, Any]) -> StepResult:
+        step_type = step.get("type", "action")
+        if step_type == "if":
+            return self._execute_if(step, ctx)
+        if step_type == "for_each":
+            return self._execute_for_each(step, ctx)
+        return self._execute_action(step, ctx)
+
+    @staticmethod
+    def _remember(result: StepResult, ctx: dict[str, Any]) -> None:
+        """Let later steps read it as ``${{ steps.<id>.result.* }}``."""
+        ctx.setdefault("steps", {})[result.name] = {
+            "status": result.state, "result": dict(result.data)}
+
+    def _report(self, result: StepResult, top_level: bool) -> None:
+        """Only top-level steps are results of the task; the steps inside an
+        `if` or a loop belong to it."""
+        if not top_level:
+            return
+        self._results.append(result)
+        if self._on_step_result:
+            try:
+                self._on_step_result(result)
+            except Exception as exc:
+                logger.warning("on_step_result callback raised: %s", exc)
 
     # ── Action step ───────────────────────────────────────────────────────────
 

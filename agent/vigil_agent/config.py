@@ -644,13 +644,7 @@ def _fallback_urls(value, server_url: str) -> list[str]:
     return out
 
 
-def load_config(path: Path | None = None) -> AgentConfig:
-    """Load and validate agent configuration from YAML.
-
-    Resolution order: explicit ``-c`` path, then the ``VIGIL_CONFIG_PATH``
-    environment variable (what the Dockerfile and config.example.yml
-    document), then DEFAULT_CONFIG_PATHS.
-    """
+def _find_config(path: Path | None) -> Path:
     if path is None:
         env_path = os.environ.get("VIGIL_CONFIG_PATH", "").strip()
         if env_path:
@@ -669,7 +663,88 @@ def load_config(path: Path | None = None) -> AgentConfig:
             f"No config file found. Tried: VIGIL_CONFIG_PATH, "
             f"{[str(p) for p in _default_config_paths()]}"
         )
+    return path
 
+
+def _strict_switch(raw: dict, key: str, what: str) -> bool:
+    """True only for an unquoted `true`. Anything that is not a boolean stays off
+    and says so in the log."""
+    value = raw.get(key, False)
+    if not isinstance(value, bool):
+        logger.warning("%s must be true or false (unquoted); got %r — %s stays off",
+                       key, value, what)
+    return value is True
+
+
+def _boolean_or_off(raw: dict, key: str) -> bool:
+    if key in raw and not isinstance(raw[key], bool):
+        logger.warning("Ignoring %s=%r: this must be the boolean true or false", key, raw[key])
+    return raw.get(key) is True
+
+
+def _server_key(raw: dict) -> str:
+    server_public_key = str(raw.get("server_public_key") or "").strip()
+    if server_public_key:
+        import base64
+        import binascii
+        try:
+            if len(base64.b64decode(server_public_key, validate=True)) != 32:
+                raise ValueError
+        except (ValueError, binascii.Error):
+            raise ValueError("server_public_key in config is not a base64 Ed25519 public key") from None
+    return server_public_key
+
+
+def _approved_script_hashes(raw: dict) -> set[str]:
+    raw_hashes = raw.get("allowed_script_hashes") or []
+    if not isinstance(raw_hashes, list):
+        raise ValueError("allowed_script_hashes must be a list of sha256:<hex> strings")
+    # Approvals are exact digests; a malformed entry is dropped, never a
+    # wildcard, and the operator is told what was ignored so the approval
+    # they typed in doesn't silently not exist.
+    allowed_script_hashes: set[str] = set()
+    for entry in raw_hashes:
+        h = str(entry).strip().lower()
+        if re.match(r"^sha256:[0-9a-f]{64}$", h):
+            allowed_script_hashes.add(h)
+        else:
+            logger.warning("Ignoring invalid allowed_script_hashes entry: %r", entry)
+    return allowed_script_hashes
+
+
+def _save_with_token(path: Path, raw: dict) -> None:
+    """Write the config back with the token this agent made for itself."""
+    # 0600 before anything is written into it. This file holds the bearer
+    # credential that authenticates this machine to the server, and the
+    # write-back used to inherit the umask — 0644 under the default, so a
+    # fresh install left a world-readable token on every monitored box and
+    # only logged a warning about it. The pinned server key and the nonce
+    # store next to it were both already chmod'd; this one was missed.
+    #
+    # os.open with the mode set at creation, rather than open() then
+    # chmod(), so there is no window where the file exists with the token
+    # in it and the wrong permissions on it.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        yaml.safe_dump(raw, f, default_flow_style=False)
+    # An existing file keeps its old mode through O_CREAT, so tighten it
+    # too — an install upgraded from a version that wrote 0644 should not
+    # stay 0644 forever.
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        logger.warning("Could not set 0600 on %s — check it by hand", path)
+    logger.info("Saved generated token to %s (mode 0600)", path)  # nosemgrep: python-logger-credential-disclosure -- logs the path only
+
+
+def load_config(path: Path | None = None) -> AgentConfig:
+    """Load and validate agent configuration from YAML.
+
+    Resolution order: explicit ``-c`` path, then the ``VIGIL_CONFIG_PATH``
+    environment variable (what the Dockerfile and config.example.yml
+    document), then DEFAULT_CONFIG_PATHS.
+    """
+    path = _find_config(path)
     _warn_permissions(path)
 
     # utf-8-sig, not utf-8: it strips a UTF-8 BOM if present and behaves
@@ -699,52 +774,20 @@ def load_config(path: Path | None = None) -> AgentConfig:
     enroll_key = str(raw.get("enroll_key") or "").strip()
 
     mode = raw.get("mode", "managed")
-    # Only a real `true` turns an opt-in on: a quoted "false" is a string, and
-    # a truthy string must not wipe this host or open a shell on it (below).
-    # allow_reprovision used bool() and so armed a host on a templated
-    # `allow_reprovision: "false"`; an unusable value now stays off and says so,
-    # rather than refusing to start and taking the agent offline on upgrade.
-    raw_reprovision = raw.get("allow_reprovision", False)
-    allow_reprovision = raw_reprovision is True
-    if not isinstance(raw_reprovision, bool):
-        logger.warning(
-            "allow_reprovision must be true or false (unquoted); got %r — "
-            "reprovisioning stays off",
-            raw_reprovision,
-        )
-    # #89's strict rule, applied to the lost-device switches: only an
-    # unquoted true arms them. A templated `allow_device_lock: "false"` is
-    # a string, and a truthy string must not lock this machine out. An
-    # unusable value stays off and says so rather than refusing to start.
-    raw_device_lock = raw.get("allow_device_lock", False)
-    allow_device_lock = raw_device_lock is True
-    if not isinstance(raw_device_lock, bool):
-        logger.warning(
-            "allow_device_lock must be true or false (unquoted); got %r — "
-            "lost-device lock stays off",
-            raw_device_lock,
-        )
-    raw_device_wipe = raw.get("allow_device_wipe", False)
-    allow_device_wipe = raw_device_wipe is True
-    if not isinstance(raw_device_wipe, bool):
-        logger.warning(
-            "allow_device_wipe must be true or false (unquoted); got %r — "
-            "remote wipe stays off",
-            raw_device_wipe,
-        )
-    # A quoted "false" is a string, and a
-    # truthy string must not release this machine's recovery keys.
+    # What may be done on this machine. Only an unquoted `true` allows it: a
+    # templated `allow_device_wipe: "false"` is a string, and a truthy string must
+    # not wipe this host or open a shell on it. Anything else stays off, with a
+    # line in the log where that is easy to miss, rather than keeping the agent
+    # from starting after an upgrade.
+    allow_reprovision = _strict_switch(raw, "allow_reprovision", "reprovisioning")
+    allow_device_lock = _strict_switch(raw, "allow_device_lock", "lost-device lock")
+    allow_device_wipe = _strict_switch(raw, "allow_device_wipe", "remote wipe")
     allow_recovery_escrow = raw.get("allow_recovery_escrow") is True
     allow_local_admin = raw.get("allow_local_admin") is True
     allow_baseline_enforce = raw.get("allow_baseline_enforce") is True
     allow_volume_backup = raw.get("allow_volume_backup") is True
     allow_volume_restore = raw.get("allow_volume_restore") is True
-    # The same rule for the file-action path opt-out: these write as root.
-    allow_user_dirs = raw.get("file_actions_allow_user_dirs") is True
-    if "file_actions_allow_user_dirs" in raw and not isinstance(
-            raw["file_actions_allow_user_dirs"], bool):
-        logger.warning("Ignoring file_actions_allow_user_dirs=%r: this must be the "
-                       "boolean true or false", raw["file_actions_allow_user_dirs"])
+    allow_user_dirs = _boolean_or_off(raw, "file_actions_allow_user_dirs")
     allow_remote_shell = raw.get("allow_remote_shell") is True
     allow_remote_desktop = raw.get("allow_remote_desktop") is True
     # Inverted on purpose (dx.1): the live Docker view is what an operator
@@ -754,13 +797,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
     allow_live_docker = _live_docker_on(raw.get("allow_live_docker", True))
     # Log shipping is a kill switch, so it is inverted like the live view.
     log_ship = _live_docker_on(raw.get("log_ship", True))
-    # The Windows Security event log read is strict: only a real ``true`` arms
-    # it, and a typo is reported rather than read as yes.
-    allow_security_log = raw.get("allow_security_log") is True
-    if "allow_security_log" in raw and not isinstance(
-            raw["allow_security_log"], bool):
-        logger.warning("Ignoring allow_security_log=%r: this must be the "
-                       "boolean true or false", raw["allow_security_log"])
+    allow_security_log = _boolean_or_off(raw, "allow_security_log")
     rustdesk = _rustdesk_settings(raw.get("remote_rustdesk"))
     poller = raw.get("poller") is True
     remote_shell_user = str(raw.get("remote_shell_user") or "root")
@@ -773,15 +810,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
 
     data_dir = Path(raw.get("data_dir", "/var/lib/vigil-agent"))
 
-    server_public_key = str(raw.get("server_public_key") or "").strip()
-    if server_public_key:
-        import base64
-        import binascii
-        try:
-            if len(base64.b64decode(server_public_key, validate=True)) != 32:
-                raise ValueError
-        except (ValueError, binascii.Error):
-            raise ValueError("server_public_key in config is not a base64 Ed25519 public key") from None
+    server_public_key = _server_key(raw)
 
     raw_tags = raw.get("tags") or []
     if not isinstance(raw_tags, list):
@@ -790,20 +819,6 @@ def load_config(path: Path | None = None) -> AgentConfig:
     raw_watch = raw.get("process_watch") or []
     if not isinstance(raw_watch, list):
         raise ValueError("process_watch must be a list of process names")
-
-    raw_hashes = raw.get("allowed_script_hashes") or []
-    if not isinstance(raw_hashes, list):
-        raise ValueError("allowed_script_hashes must be a list of sha256:<hex> strings")
-    # Approvals are exact digests; a malformed entry is dropped, never a
-    # wildcard, and the operator is told what was ignored so the approval
-    # they typed in doesn't silently not exist.
-    allowed_script_hashes: set[str] = set()
-    for entry in raw_hashes:
-        h = str(entry).strip().lower()
-        if re.match(r"^sha256:[0-9a-f]{64}$", h):
-            allowed_script_hashes.add(h)
-        else:
-            logger.warning("Ignoring invalid allowed_script_hashes entry: %r", entry)
 
     config = AgentConfig(
         server_url=server_url,
@@ -839,7 +854,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allowlist=allowlist,
         scripts_dir=Path(raw["scripts_dir"]) if raw.get("scripts_dir")
         else _default_scripts_dir(),
-        allowed_script_hashes=allowed_script_hashes,
+        allowed_script_hashes=_approved_script_hashes(raw),
         tags=raw_tags,
         server_public_key=server_public_key,
         process_watch=raw_watch,
@@ -847,33 +862,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
         config_path=path,
     )
 
-    # Persist auto-generated token back to config file
     if token_generated:
         raw["agent_token"] = agent_token
-        # 0600 before anything is written into it. This file holds the bearer
-        # credential that authenticates this machine to the server, and the
-        # write-back used to inherit the umask — 0644 under the default, so a
-        # fresh install left a world-readable token on every monitored box and
-        # only logged a warning about it. The pinned server key and the nonce
-        # store next to it were both already chmod'd; this one was missed.
-        #
-        # os.open with the mode set at creation, rather than open() then
-        # chmod(), so there is no window where the file exists with the token
-        # in it and the wrong permissions on it.
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w") as f:
-                yaml.safe_dump(raw, f, default_flow_style=False)
-        except Exception:
-            os.close(fd) if not os.path.exists(path) else None
-            raise
-        # An existing file keeps its old mode through O_CREAT, so tighten it
-        # too — an install upgraded from a version that wrote 0644 should not
-        # stay 0644 forever.
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            logger.warning("Could not set 0600 on %s — check it by hand", path)
-        logger.info("Saved generated token to %s (mode 0600)", path)  # nosemgrep: python-logger-credential-disclosure -- logs the path only
+        _save_with_token(path, raw)
 
     return config

@@ -452,22 +452,15 @@ def _hunt_block(action: str | None, output) -> dict | None:
 
 
 def _execute_script_task(task_id: str, params: dict, config, task: dict) -> None:
-    """Run a multi-step script through the TaskRuntime.
+    """Run a multi-step script and report how it went.
 
-    Each step is validated against the agent's local allowlist
-    individually. Per-step ``when:`` expressions are evaluated *here*
-    before the runtime sees them — steps that evaluate false are
-    skipped, recorded in the output, and don't block subsequent steps.
-    If a non-skipped step fails, execution stops (fail-fast) and we
-    report the aggregated result back to the server.
+    In order: does the task apply to this host (``relevant:``), can every
+    condition in it be read, run the steps, report. TaskRuntime checks each step
+    against the agent's own allowlist, evaluates its ``when:``, and stops at the
+    first step that fails.
     """
-    raw_steps = params.get("steps", [])
-
-    # Evaluate the relevant: tree before any step runs: every probe is the
-    # hunt it is (allowlist and hunt limits apply), the tree decides, and a
-    # non-matching host reports not_applicable with the probes' evidence.
-    # Probe evidence is prepended to the steps/output of whatever report the
-    # task ends with.
+    # Every probe is the hunt it is: the allowlist and the hunt limits apply. What
+    # the probes found goes in front of whatever report the task ends with.
     probe_steps: list[dict] = []
     probe_lines: list[str] = []
     relevant = params.get("relevant")
@@ -479,10 +472,8 @@ def _execute_script_task(task_id: str, params: dict, config, task: dict) -> None
             _report_failed(config, task, str(exc), steps=exc.steps)
             return
         if not applies:
-            output = "\n".join(
-                probe_lines + ["[NOT APPLICABLE] relevant: did not match"]
-            )
             logger.info("Script task %s not applicable", task_id)
+            output = "\n".join(probe_lines + ["[NOT APPLICABLE] relevant: did not match"])
             _report_not_applicable(config, task, output, steps=probe_steps)
             return
 
@@ -492,117 +483,96 @@ def _execute_script_task(task_id: str, params: dict, config, task: dict) -> None
         probe_steps = probe_steps + boost_steps
         probe_lines = probe_lines + boost_lines
 
-    # Build the evaluation context once per task. agent.* comes from the
-    # platform; inputs.* from the resolved step inputs the server already
-    # substituted server-side, but we also pass anything in
-    # params.variables for back-compat.
+    # agent.* comes from this machine; inputs.* from the values the server filled in.
     context = _build_when_context(config, params)
+    steps = _runnable_steps(params)
+    if (problem := _unreadable_condition(steps)) is not None:
+        logger.warning("Script task %s: %s", task_id, problem)
+        _report_failed(config, task, problem)
+        return
 
-    # Parse-check every step's when: before anything runs. The actual
-    # evaluation happens in TaskRuntime._execute_steps (per step, with the
-    # earlier steps' results in context), but a predicate that cannot even
-    # be parsed — version drift between server and agent, the server having
-    # validated syntax at save time — fails the WHOLE task before any step
-    # runs: executing half a script under drift is worse than executing none.
-    for i, s in enumerate(raw_steps):
-        name = s.get("id", s.get("name", f"step{i+1}"))
-        when_expr = (s.get("when") or "").strip()
-        if when_expr:
-            try:
-                from .expression import parse as _parse_when
-                _parse_when(when_expr)
-            except Exception as exc:
-                msg = (
-                    f"[ERROR] {name}: when {when_expr!r} could not be "
-                    f"evaluated ({exc}) — task aborted before execution"
-                )
-                logger.warning("Script task %s: %s", task_id, msg)
-                _report_failed(config, task, msg)
-                return
-
-    runnable_steps = [
-        {
-            "name": s.get("id", s.get("name", f"step{i+1}")),
-            "action": s.get("action", s.get("type", "")),
-            "params": s.get("params", {}),
-            **({"success_criteria": s["success_criteria"]} if s.get("success_criteria") else {}),
-            **({"when": (s.get("when") or "").strip()} if (s.get("when") or "").strip() else {}),
-        }
-        for i, s in enumerate(raw_steps)
-    ]
-
-    # A signed flow turns each branch step into a guard expression evaluated
-    # before the step's own when: (phase 06).  A step in a branch that is not
-    # taken is skipped like a when-skip, so later steps see
-    # steps.<id>.status == "skipped".
-    flow = params.get("flow")
-    if isinstance(flow, list):
-        branch_guards = _branch_guards(flow)
-        for step in runnable_steps:
-            entry = branch_guards.get(step["name"])
-            if entry is not None:
-                step["guard"], step["branch"] = entry
-
-    # Guards are signed expressions too — parse-check them like when: so a
-    # malformed guard fails the whole task before any step runs.
-    for step in runnable_steps:
-        guard_expr = (step.get("guard") or "").strip()
-        if guard_expr:
-            try:
-                from .expression import parse as _parse_guard
-                _parse_guard(guard_expr)
-            except Exception as exc:
-                msg = (
-                    f"[ERROR] {step['name']}: branch guard {guard_expr!r} could "
-                    f"not be evaluated ({exc}) — task aborted before execution"
-                )
-                logger.warning("Script task %s: %s", task_id, msg)
-                _report_failed(config, task, msg)
-                return
-
-    runtime_payload = {
-        "steps": runnable_steps,
+    results = TaskRuntime({
+        "steps": steps,
         "variables": params.get("variables", {}),
         "when_context": context,
-    }
-    runtime = TaskRuntime(runtime_payload, config)
-    results = runtime.run()
+    }, config).run()
 
-    steps = list(probe_steps)
-    for r in results:
-        step = {"id": r.name, "status": r.state, "result": dict(r.data)}
-        hunt_payload = _hunt_payload(r)
-        if hunt_payload is not None:
-            step["hunt"] = hunt_payload
-        steps.append(step)
-
-    step_outputs = list(probe_lines)
-    any_error = False
-    any_ran = False
-    for r in results:
-        if r.state == "skipped":
-            step_outputs.append(f"[SKIPPED] {r.name}: {r.output}")
-            continue
-        any_ran = True
-        status = "OK" if r.state == "ok" else "ERROR"
-        step_outputs.append(f"[{status}] {r.name}: {r.output or r.error or r.state}")
-        if r.state == "error":
-            any_error = True
-
-    output = "\n".join(step_outputs)
-
-    if any_error:
+    output = "\n".join(probe_lines + [_result_line(result) for result in results])
+    evidence = probe_steps + [_result_evidence(result) for result in results]
+    states = {result.state for result in results}
+    if "error" in states:
         logger.warning("Script task %s failed", task_id)
-        _report_failed(config, task, output, steps=steps)
-    elif not any_ran:
-        # Every step's when: predicate was false — the task ran
-        # successfully in the sense that nothing went wrong; nothing
-        # was applicable.
+        _report_failed(config, task, output, steps=evidence)
+    elif states <= {"skipped"}:
+        # Every step's when: was false. Nothing went wrong; nothing applied.
         logger.info("Script task %s skipped — no step matched when: predicates", task_id)
-        _report_skipped(config, task, output, steps=steps)
+        _report_skipped(config, task, output, steps=evidence)
     else:
         logger.info("Script task %s completed (%d step(s) ran)", task_id, len(results))
-        _report_completed(config, task, output, steps=steps)
+        _report_completed(config, task, output, steps=evidence)
+
+
+def _runnable_steps(params: dict) -> list[dict]:
+    """The task's steps as TaskRuntime takes them."""
+    # A signed flow puts steps in branches: a step's guard says when its branch is
+    # taken, and is evaluated before the step's own when: (phase 06).
+    flow = params.get("flow")
+    guards = _branch_guards(flow) if isinstance(flow, list) else {}
+
+    steps = []
+    for number, raw in enumerate(params.get("steps", []), start=1):
+        step = {
+            "name": raw.get("id", raw.get("name", f"step{number}")),
+            "action": raw.get("action", raw.get("type", "")),
+            "params": raw.get("params", {}),
+        }
+        if raw.get("success_criteria"):
+            step["success_criteria"] = raw["success_criteria"]
+        if when := (raw.get("when") or "").strip():
+            step["when"] = when
+        if (entry := guards.get(step["name"])) is not None:
+            step["guard"], step["branch"] = entry
+        steps.append(step)
+    return steps
+
+
+def _unreadable_condition(steps: list[dict]) -> str | None:
+    """What is wrong with the first condition that cannot be parsed, if any.
+
+    The server checked the syntax when the task was saved, so this means that
+    server and agent differ in version. Then the whole task fails before any step
+    runs: half a script is worse than none.
+    """
+    from .expression import parse
+
+    for key, label in (("when", "when"), ("guard", "branch guard")):
+        for step in steps:
+            expression = (step.get(key) or "").strip()
+            if not expression:
+                continue
+            try:
+                parse(expression)
+            except Exception as exc:
+                return (f"[ERROR] {step['name']}: {label} {expression!r} could not be "
+                        f"evaluated ({exc}) — task aborted before execution")
+    return None
+
+
+def _result_line(result) -> str:
+    """One step in the text a person reads."""
+    if result.state == "skipped":
+        return f"[SKIPPED] {result.name}: {result.output}"
+    label = "OK" if result.state == "ok" else "ERROR"
+    return f"[{label}] {result.name}: {result.output or result.error or result.state}"
+
+
+def _result_evidence(result) -> dict:
+    """One step in the form the server stores."""
+    step = {"id": result.name, "status": result.state, "result": dict(result.data)}
+    hunt = _hunt_payload(result)
+    if hunt is not None:
+        step["hunt"] = hunt
+    return step
 
 
 def _build_when_context(config, params: dict) -> dict:
