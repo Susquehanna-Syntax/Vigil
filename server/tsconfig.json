@@ -89,6 +89,7 @@
     "static/js/vigil-containers.js",
     "static/js/vigil-container-resources.js",
     "static/js/vigil-container-view.js",
+    "static/js/vigil-container-keys.js",
     "static/js/vigil-settings.js",
     "static/js/vigil-deploy.js",
     "static/js/vigil-host-cards.js",

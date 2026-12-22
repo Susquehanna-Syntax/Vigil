@@ -1003,7 +1003,7 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 </div>
 
 {# Toast notifications — populated by vigil-utils.js showToast() #}
-<div class="toast-container" id="toast-container"></div>
+<div class="toast-container" id="toast-container" role="status" aria-live="polite"></div>
 
 {# Bridge: passes server-rendered config to JS. Source: vigil/urls.py dashboard() view. #}
 {# Security: only non-secret values that Django has already rendered to the page. #}
@@ -1132,6 +1132,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-container-resources.js' %}"></script>
 <!-- vigil-container-view.js — one container in full: settings, environment, logs, usage -->
 <script src="{% static 'js/vigil-container-view.js' %}"></script>
+<!-- vigil-container-keys.js — keyboard shortcuts of the Containers page -->
+<script src="{% static 'js/vigil-container-keys.js' %}"></script>
 <!-- vigil-topology.js — Topology page: sites, tag boxes, hosts with ports/firewalls/stacks, links and the Internet (QA-32) -->
 <script src="{% static 'js/vigil-topology.js' %}"></script>
 <!-- vigil-devices.js — unmanaged device registry on the Inventory page (wraps navigateTo) -->

@@ -150,6 +150,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
 
 **Containers**
 - Container pages update live from Docker on hosts with agent 2027.1 (`allow_live_docker`, on by default).
+- Keyboard shortcuts: `j` and `k` move through the containers, `?` lists the rest. Notices are read out by screen readers.
 - The Images, Volumes and Networks tabs are live too. Tick several to remove them at once; what is in use cannot be ticked.
 - **Prune…** shows what would go and how much space that frees before you confirm, and can clear the build cache.
 - **Pull image…** fetches an image. Removing or pruning volumes stays a task with its own 2FA code and one-minute wait.

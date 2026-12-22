@@ -601,6 +601,10 @@ The session lives 60 s past the last browser's departure, cancelled by a rejoin.
   action name (`restart_container`, `image_prune`, `docker_compose_up`, ...), so
   the host's allowlist applies. `kill` and `pause` are gated as
   `stop_container`, `unpause` as `start_container`. A bad reveal claim keeps the values masked.
+- The server signs a mutation only for someone who may run tasks on the host, and whose
+  socket was unlocked with a second-factor code in the last 15 minutes. It never forwards `remove`,
+  `remove_volume` or `prune` of volumes: those are high-risk, so they stay tasks with
+  their one-minute hold.
 - Names travel as URL segments: no whitespace, no `.` or `..` segments, and `/`
   only in image references.
 
