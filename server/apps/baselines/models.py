@@ -42,10 +42,15 @@ def cap_observed(value) -> dict:
 class Baseline(models.Model):
     objects = SiteScopedManager(field="site_id", app="policies")
 
+    class Mode(models.TextChoices):
+        AUDIT = "audit", "Only report drift"
+        ENFORCE = "enforce", "Fix drift at the scheduled check"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=120)
     description = models.TextField(blank=True, default="")
     enabled = models.BooleanField(default=True)
+    mode = models.CharField(max_length=10, choices=Mode.choices, default=Mode.AUDIT)
     #: Empty means every managed host; tags are matched case-insensitively.
     target_tags = models.JSONField(default=list, blank=True)
     site_id = models.UUIDField(null=True, blank=True)
@@ -62,6 +67,10 @@ class Baseline(models.Model):
 
     class Meta:
         ordering = ("name",)
+
+    @property
+    def enforcing(self) -> bool:
+        return self.enabled and self.mode == self.Mode.ENFORCE
 
     def __str__(self) -> str:
         return f"baseline:{self.name}"
@@ -119,3 +128,27 @@ class BaselineResult(models.Model):
 
     def __str__(self) -> str:
         return f"{self.host.hostname}: {self.rule.kind} {self.state}"
+
+
+class BaselineChange(models.Model):
+    """One thing Vigil changed on a host to meet a rule, or tried to."""
+
+    objects = SiteScopedManager(path="host__", app="policies")
+
+    baseline = models.ForeignKey(Baseline, on_delete=models.CASCADE, related_name="changes")
+    host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE, related_name="baseline_changes")
+    #: The rule as it was then: it may have been edited or deleted since.
+    kind = models.CharField(max_length=40)
+    params = models.JSONField(default=dict)
+    before = models.JSONField(default=dict)
+    after = models.JSONField(default=dict)
+    changed = models.BooleanField()
+    error = models.CharField(max_length=500, blank=True, default="")
+    task = models.ForeignKey("tasks.Task", null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
+    def __str__(self) -> str:
+        return f"{self.host.hostname}: {self.kind} {'failed' if self.error else 'fixed'}"

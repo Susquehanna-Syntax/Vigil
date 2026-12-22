@@ -56,6 +56,9 @@ RECOVERY_ACTIONS = frozenset({
 #: This host's local admin password, granted by allow_local_admin alone.
 LOCAL_ADMIN_ACTIONS = frozenset({"local_admin_rotate"})
 
+#: Changing this host to match a baseline, granted by allow_baseline_enforce alone.
+BASELINE_ACTIONS = frozenset({"baseline_apply"})
+
 #: Volume backups read all of a stack's data and send it off this host; a restore
 #: replaces it. Each has its own flag in agent.yml, and nothing else grants them.
 VOLUME_ACTIONS = {"volume_backup": "allow_volume_backup",
@@ -79,6 +82,7 @@ _NEVER_ALLOWLISTABLE = {
     # allowlistable, and refused unless this host's agent.yml grants it.
     "recovery_keys_collect",
     *LOCAL_ADMIN_ACTIONS,
+    *BASELINE_ACTIONS,
     *VOLUME_ACTIONS,
 }
 
@@ -335,6 +339,7 @@ class AgentConfig:
     allow_recovery_escrow: bool = False
     #: Vigil may set the password of this host's local admin account.
     allow_local_admin: bool = False
+    allow_baseline_enforce: bool = False
     # Back up this host's stack volumes to storage the server names, and restore
     # them. See VOLUME_ACTIONS.
     allow_volume_backup: bool = False
@@ -542,6 +547,8 @@ class AgentConfig:
             return self.allow_recovery_escrow and self.mode != "monitor"
         if action in LOCAL_ADMIN_ACTIONS:
             return self.allow_local_admin and self.mode != "monitor"
+        if action in BASELINE_ACTIONS:
+            return self.allow_baseline_enforce and self.mode != "monitor"
         if action in VOLUME_ACTIONS:
             return getattr(self, VOLUME_ACTIONS[action]) and self.mode != "monitor"
         if self.mode == "monitor":
@@ -729,6 +736,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
     # truthy string must not release this machine's recovery keys.
     allow_recovery_escrow = raw.get("allow_recovery_escrow") is True
     allow_local_admin = raw.get("allow_local_admin") is True
+    allow_baseline_enforce = raw.get("allow_baseline_enforce") is True
     allow_volume_backup = raw.get("allow_volume_backup") is True
     allow_volume_restore = raw.get("allow_volume_restore") is True
     # The same rule for the file-action path opt-out: these write as root.
@@ -809,6 +817,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allow_device_wipe=allow_device_wipe,
         allow_recovery_escrow=allow_recovery_escrow,
         allow_local_admin=allow_local_admin,
+        allow_baseline_enforce=allow_baseline_enforce,
         allow_volume_backup=allow_volume_backup,
         allow_volume_restore=allow_volume_restore,
         file_actions_allow_user_dirs=allow_user_dirs,

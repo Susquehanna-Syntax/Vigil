@@ -138,7 +138,7 @@ class RefusedActionsTests(TestCase):
         self.assertEqual(AGENT_ACTIONS - {"run_command", "reprovision_stage", "reprovision_commit",
                                           "reprovision_cleanup",
                                           "device_lock", "device_unlock", "device_wipe", "recovery_keys_collect",
-                                          "local_admin_rotate"}, agent)
+                                          "local_admin_rotate", "baseline_apply"}, agent)
 
 
 class DeploySkipsRefusingHostsTests(TestCase):

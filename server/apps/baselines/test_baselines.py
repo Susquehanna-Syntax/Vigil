@@ -2,6 +2,7 @@
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -250,3 +251,132 @@ class BaselineIngestTests(_Case):
         self.assertEqual(record_baseline_results(task), 0)
         task.params = {"baseline_id": "x", "rules": [{}]}
         self.assertEqual(record_baseline_results(task), 0)
+
+
+class EnforceTests(_Case):
+    DUE = datetime(2027, 1, 4, 2, 5, tzinfo=UTC)
+
+    def setUp(self):
+        super().setUp()
+        self.host.agent_features = ["baselines", "baselines_enforce"]
+        self.host.agent_allow_baseline_enforce = True
+        self.host.save()
+        code = patch("apps.baselines.views.require_totp_confirmation", return_value=None)
+        self.totp = code.start()
+        self.addCleanup(code.stop)
+        self.made = self.make(mode="enforce")
+        self.report("compliant", "compliant")
+
+    def scheduled(self, *states):
+        """Run the schedule and answer its check; returns the fix it led to."""
+        from .models import Baseline
+        from .tasks import run_due_baselines
+
+        Baseline.objects.update(last_run_at=self.DUE - timedelta(minutes=10))
+        self.assertEqual(run_due_baselines(at=self.DUE), 1)
+        self.report(*states)
+        return Task.objects.filter(action="baseline_apply").order_by("-created_at").first()
+
+    def fixed(self, task, **row):
+        from .results import record_baseline_results
+
+        task.result_output = json.dumps([{
+            "id": task.params["rules"][0]["id"], "state": "compliant", "changed": True, "before": {"present": True},
+            "after": {"present": False}, "error": "", **row}])
+        task.state = Task.State.COMPLETED
+        task.save()
+        record_baseline_results(task)
+
+    def alerts(self):
+        from apps.alerts.models import Alert
+
+        return list(Alert.objects.filter(rule__name="Baseline drift").values_list("severity", "state"))
+
+    def changes(self):
+        return self.client.get(f"{URL}{self.made['id']}/changes/").json()["results"]
+
+    def test_the_scheduled_check_leads_to_a_fix_of_what_drifted_only(self):
+        fix = self.scheduled("compliant", "drift")
+        self.assertEqual([rule["kind"] for rule in fix.params["rules"]], ["file_absent"])
+        self.assertIn("vigiladmin", fix.params["managed_admins"])
+        self.assertEqual((fix.host, fix.risk_level), (self.host, Task.RiskLevel.HIGH))
+        self.assertEqual(self.alerts(), [])
+        self.fixed(fix)
+        self.assertEqual(self.alerts(), [])
+        row = self.client.get(f"{URL}{self.made['id']}/").json()
+        self.assertEqual((row["compliant"], row["checked"]), (2, 2))
+        [change] = self.changes()
+        self.assertEqual((change["hostname"], change["before"], change["error"]), ("web-1", {"present": True}, ""))
+
+    def test_a_save_or_check_now_only_looks(self):
+        self.client.post(f"{URL}{self.made['id']}/run/")
+        self.report("compliant", "drift")
+        self.assertFalse(Task.objects.filter(action="baseline_apply").exists())
+        self.assertEqual(self.alerts(), [("warning", "firing")])
+
+    def test_only_a_host_that_allows_it_is_changed(self):
+        for fields in ({"agent_allow_baseline_enforce": False}, {"agent_features": ["baselines"]}):
+            with self.subTest(fields=fields):
+                type(self.host).objects.filter(pk=self.host.pk).update(**fields)
+                self.assertIsNone(self.scheduled("compliant", "drift"))
+                self.assertEqual(self.alerts(), [("warning", "firing")])
+
+    def test_nothing_is_fixed_when_it_was_switched_off_after_the_check_went_out(self):
+        from .models import Baseline
+        from .tasks import run_due_baselines
+
+        for fields in ({"mode": "audit"}, {"enabled": False}, {"target_tags": ["lab"]}):
+            with self.subTest(fields=fields):
+                Baseline.objects.update(last_run_at=self.DUE - timedelta(minutes=10), mode="enforce",
+                                        enabled=True, target_tags=["office"])
+                run_due_baselines(at=self.DUE)
+                Baseline.objects.update(**fields)
+                self.report("compliant", "drift")
+                self.assertFalse(Task.objects.filter(action="baseline_apply").exists())
+
+    def test_a_fix_that_fails_is_critical_and_the_next_good_check_ends_it(self):
+        self.fixed(self.scheduled("compliant", "drift"), state="drift", changed=False, error="disk full")
+        self.assertEqual(self.alerts(), [("critical", "firing")])
+        self.assertEqual(self.changes()[0]["error"], "disk full")
+        self.scheduled("compliant", "compliant")
+        self.assertEqual(self.alerts(), [("critical", "resolved")])
+
+    def test_a_task_the_host_refused_is_critical(self):
+        from .results import record_baseline_results
+
+        fix = self.scheduled("compliant", "drift")
+        fix.state, fix.result_output = Task.State.FAILED, "baseline_apply is refused"
+        fix.save()
+        record_baseline_results(fix)
+        self.assertEqual(self.alerts(), [("critical", "firing")])
+
+    def test_drift_is_reported_when_the_last_fix_never_came_back(self):
+        fix = self.scheduled("compliant", "drift")
+        Task.objects.filter(pk=fix.pk).update(state=Task.State.EXPIRED)
+        self.scheduled("compliant", "drift")
+        self.assertEqual(self.alerts(), [("warning", "firing")])
+
+    def test_the_alert_ends_with_the_baseline_or_its_hold_on_the_host(self):
+        for end in (lambda: self.client.patch(f"{URL}{self.made['id']}/", {"target_tags": ["lab"]}, format="json"),
+                    lambda: self.client.delete(f"{URL}{self.made['id']}/")):
+            self.client.patch(f"{URL}{self.made['id']}/", {"target_tags": ["office"]}, format="json")
+            self.report("compliant", "drift")
+            self.assertIn(("warning", "firing"), self.alerts())
+            end()
+            self.assertNotIn(("warning", "firing"), self.alerts())
+
+    def test_every_save_of_one_that_fixes_takes_a_code(self):
+        from .models import Baseline
+
+        self.totp.return_value = "Enter a code"
+        url = f"{URL}{self.made['id']}/"
+        for fields in ({"rules": [FIREWALL]}, {"target_tags": []}, {"name": "x"}):
+            response = self.client.patch(url, fields, format="json")
+            self.assertEqual((response.status_code, response.json()["needs_totp"]), (401, True))
+        self.assertEqual(len(self.client.get(url).json()["rules"]), 2)
+        # Turning it off does not, and turning it back on does.
+        self.assertEqual(self.client.patch(url, {"mode": "audit"}, format="json").status_code, 200)
+        self.assertEqual(self.client.patch(url, {"mode": "enforce"}, format="json").status_code, 401)
+        self.assertEqual(self.client.post(URL, {"name": "n", "mode": "enforce"}, format="json").status_code, 401)
+        self.assertEqual(self.client.patch(url, {"mode": "both"}, format="json").status_code, 400)
+        self.assertEqual(Baseline.objects.get().mode, "audit")

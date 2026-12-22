@@ -37,6 +37,18 @@ test('an open host lists what is off and what was found', () => {
   assert.match(rows(host('drift', { needs_agent: true, results: [] })), /Needs agent/);
 });
 
+test('a baseline that fixes says which hosts do not let it, and what it changed', () => {
+  const b = baseline({ mode: 'enforce' });
+  const row = (more) => page.baselineHostsHtml(b, [host('drift', more)], new Set());
+  assert.match(row({ can_fix: false }), /allow_baseline_enforce/);
+  assert.doesNotMatch(row({ can_fix: true }), /allow_baseline_enforce/);
+  assert.doesNotMatch(page.baselineHostsHtml(baseline(), [host('drift', { can_fix: false })], new Set()), /allow_baseline_enforce/);
+  const change = { hostname: 'web-1', kind: 'sysctl', params: { key: 'k', value: '0' }, before: { value: '1' }, error: '', created_at: '2027-01-04T10:00:00Z' };
+  assert.match(page.baselineChangesHtml([change]), /k is 0[\s\S]*Fixed[\s\S]*Before: value: 1/);
+  assert.match(page.baselineChangesHtml([{ ...change, error: 'disk <full>' }]), /Not fixed[\s\S]*disk &lt;full&gt;/);
+  assert.match(page.baselineRuleFieldsHtml(rule('firewall_enabled', {})), /does not fix it/);
+});
+
 test('a service rule that leaves a question open keeps it open in the editor', () => {
   const fields = page.baselineRuleFieldsHtml(rule('service', { name: 'sshd', state: 'running' }));
   assert.match(fields, /data-param="enabled"><option value="" selected>/);

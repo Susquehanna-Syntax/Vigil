@@ -184,8 +184,13 @@ patch release fixes things. Business-only items say so; everything else is in ev
   job's id and token, and the agent sends each job the time and result of its last run.
 - **Baselines page:** say what a group of hosts should look like (lines in files, whole files, services, packages, kernel and
   registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a
-  schedule or on demand and never change a host. For admins. Needs agent 2027.1 (`baselines`), and `baseline_check` in the
+  schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (`baselines`), and `baseline_check` in the
   allowlist of a host in managed mode.
+- **Baselines that fix drift** (off by default): a baseline can put back what its scheduled check finds changed. A host
+  allows it in its own `agent.yml` (`allow_baseline_enforce: true`), and every save of such a baseline takes a two-factor
+  code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil
+  never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical
+  alert. Needs agent 2027.1 (`baselines_enforce`).
 - **Accounts page:** where each local account exists across your hosts, who is an admin there, and the fingerprints of the SSH
   keys that open it. Agents from 2027.1 report this once an hour. Admins can disable, enable or delete an account with a
   two-factor code. Disabling also stops SSH key logins. Root and the admin account Vigil manages can't be changed there.

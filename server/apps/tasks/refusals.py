@@ -142,6 +142,7 @@ AGENT_ACTIONS = frozenset({
     "device_unlock",
     "device_wipe",
     "local_admin_rotate",
+    "baseline_apply",
 })
 _REPROVISION = frozenset({"reprovision_stage", "reprovision_commit", "reprovision_cleanup"})
 #: lock.1b: gated on their own agent.yml opt-ins, not the allowlist, exactly
@@ -150,6 +151,7 @@ _DEVICE_LOCK = frozenset({"device_lock", "device_unlock"})
 _DEVICE_WIPE = frozenset({"device_wipe"})
 _RECOVERY = frozenset({"recovery_keys_collect"})
 _LOCAL_ADMIN = frozenset({"local_admin_rotate"})
+_BASELINE = frozenset({"baseline_apply"})
 
 
 def refused_actions(host, action_types: set[str]) -> list[str]:
@@ -177,6 +179,8 @@ def refused_actions(host, action_types: set[str]) -> list[str]:
             ok = host.agent_allow_recovery_escrow and mode != "monitor"
         elif action in _LOCAL_ADMIN:
             ok = host.agent_allow_local_admin and mode != "monitor"
+        elif action in _BASELINE:
+            ok = host.agent_allow_baseline_enforce and mode != "monitor"
         elif mode == "monitor":
             ok = False
         elif mode == "full_control":

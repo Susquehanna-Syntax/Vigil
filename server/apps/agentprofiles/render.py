@@ -35,6 +35,8 @@ NEVER_ALLOWLISTABLE = frozenset({
     "recovery_keys_collect",
     # Likewise: agent.yml allow_local_admin alone.
     "local_admin_rotate",
+    # And agent.yml allow_baseline_enforce alone.
+    "baseline_apply",
 })
 
 _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")

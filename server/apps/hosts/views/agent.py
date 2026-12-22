@@ -659,6 +659,8 @@ def checkin(request):
         host.agent_allow_recovery_escrow = data["allow_recovery_escrow"]
     if isinstance(data.get("allow_local_admin"), bool):
         host.agent_allow_local_admin = data["allow_local_admin"]
+    if isinstance(data.get("allow_baseline_enforce"), bool):
+        host.agent_allow_baseline_enforce = data["allow_baseline_enforce"]
     # Absent means an agent too old to report it (or Windows) — keep what we knew.
     if isinstance(data.get("runs_as_root"), bool):
         host.agent_runs_as_root = data["runs_as_root"]

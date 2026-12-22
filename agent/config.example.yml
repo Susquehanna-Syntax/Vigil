@@ -126,6 +126,19 @@ allow_recovery_escrow: false
 allow_local_admin: false
 
 
+# ── Baselines that fix drift (2027.1) ────────────────────────────────────────
+#
+# allow_baseline_enforce lets a Vigil baseline change this host back to what the
+# baseline says: files, services, packages, kernel and registry settings, and
+# accounts, as root. Without it a baseline only reports what it finds. The file a
+# rule replaces is kept under baseline_backups in the agent's data directory.
+#
+# Not implied by full_control and not grantable through the allowlist. Only an
+# unquoted true turns it on.
+
+allow_baseline_enforce: false
+
+
 # ── Stack volume backups (2027.1) ────────────────────────────────────────────
 #
 # allow_volume_backup lets Vigil copy the Docker volumes of the stacks it manages

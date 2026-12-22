@@ -12,6 +12,7 @@ from .targeting import dispatch_baseline
 
 #: How far back a sweep looks for a missed time, after the server was down.
 CATCH_UP = timedelta(days=1)
+KEEP_CHANGES = timedelta(days=365)
 
 
 def cron_matches(baseline, at: datetime) -> bool:
@@ -34,16 +35,17 @@ def baseline_due(baseline, at: datetime) -> bool:
 
 
 @shared_task(name="baselines.run_due_baselines")
-@scoping.system_job(reason="background job: configuration baseline audits are read-only")
+@scoping.system_job(reason="background job: configuration baselines are checked, and drift fixed, on their own schedules")
 def run_due_baselines(at: datetime | None = None) -> int:
     """Dispatch each enabled baseline whose scheduled time has come."""
-    from .models import Baseline
+    from .models import Baseline, BaselineChange
 
     at = at or now()
+    BaselineChange.objects.filter(created_at__lt=at - KEEP_CHANGES).delete()
     dispatched = 0
     for baseline in Baseline.objects.filter(enabled=True):
         if baseline_due(baseline, at):
             # Claimed first, so that two sweeps at once send one set of tasks.
             if Baseline.objects.filter(pk=baseline.pk, last_run_at=baseline.last_run_at).update(last_run_at=at):
-                dispatched += dispatch_baseline(baseline)
+                dispatched += dispatch_baseline(baseline, scheduled=True)
     return dispatched

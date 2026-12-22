@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 from .. import executor as ex
-from .. import versions
+from .. import account_inventory, versions
 from ..config import AgentConfig
 from ..executor import ActionOutput
 from ..procenv import clean_env
@@ -494,9 +494,14 @@ def _user_present(params: dict) -> tuple[str, dict]:
 
 
 def _user_absent(params: dict) -> tuple[str, dict]:
-    state, observed = _user_present(params)
-    # _user_present evaluates user_present; invert only the compliance state.
-    return ("drift" if state == "compliant" else "compliant"), observed
+    """Gone, or disabled: nobody can sign in with it either way."""
+    _, observed = _user_present(params)
+    if not observed["present"]:
+        return "compliant", observed
+    for account in account_inventory.collect_accounts_inventory() or []:
+        if account["name"] == observed["name"]:
+            observed["disabled"] = bool(account["disabled"])
+    return ("compliant" if observed.get("disabled") else "drift"), observed
 
 
 def _firewall_enabled(params: dict) -> tuple[str, dict]:

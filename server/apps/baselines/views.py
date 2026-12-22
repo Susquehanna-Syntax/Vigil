@@ -11,14 +11,17 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.accounts.permissions import IsAdmin, is_admin_of
+from apps.accounts.totp import require_totp_confirmation
+from apps.hosts.models import Host
 from vigil import hooks, scoping
 
+from .alerts import resolve_departed
 from .api_schema import (
-    BaselineErrorSerializer, BaselineListSerializer, BaselineResultsSerializer,
+    BaselineChangesSerializer, BaselineErrorSerializer, BaselineListSerializer, BaselineResultsSerializer,
     BaselineRunSerializer, BaselineSerializer, BaselineWriteSerializer,
 )
-from .models import Baseline, BaselineResult, BaselineRule
-from .targeting import FEATURE, baseline_hosts, dispatch_baseline
+from .models import Baseline, BaselineChange, BaselineResult, BaselineRule
+from .targeting import FEATURE, baseline_hosts, can_fix, dispatch_baseline
 from .validation import BaselineError, clean_cron, clean_rules
 
 _ERRORS = {400: BaselineErrorSerializer, 403: BaselineErrorSerializer, 404: BaselineErrorSerializer}
@@ -41,6 +44,7 @@ def _row(baseline: Baseline, user) -> dict:
     return {
         "id": str(baseline.id), "name": baseline.name,
         "description": baseline.description, "enabled": baseline.enabled,
+        "mode": baseline.mode,
         "target_tags": baseline.target_tags or [],
         "site_id": str(baseline.site_id) if baseline.site_id else None,
         "cron_minute": baseline.cron_minute, "cron_hour": baseline.cron_hour,
@@ -63,6 +67,10 @@ def _apply(baseline: Baseline, data: dict) -> list[dict] | None:
         if not isinstance(data["enabled"], bool):
             raise BaselineError("enabled must be true or false")
         baseline.enabled = data["enabled"]
+    if "mode" in data:
+        if data["mode"] not in Baseline.Mode.values:
+            raise BaselineError("mode must be audit or enforce")
+        baseline.mode = data["mode"]
     if "target_tags" in data:
         tags = data["target_tags"] or []
         if not isinstance(tags, list) or len(tags) > 50:
@@ -102,6 +110,10 @@ def _save(request, baseline: Baseline) -> Response:
         rules = _apply(baseline, data)
     except BaselineError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    # Whatever is saved here is what Vigil will write to those hosts as root, so
+    # it takes a code every time, not only when fixing is turned on.
+    if baseline.enforcing and (error := require_totp_confirmation(request.user, data)):
+        return Response({"detail": error, "needs_totp": True}, status=status.HTTP_401_UNAUTHORIZED)
     if new:
         baseline.created_by = request.user
     with transaction.atomic():
@@ -141,6 +153,7 @@ def baseline_detail(request, baseline_id):
         if denied := scoping.write_denied(request.user, baseline):
             return denied
         hooks.emit("baseline_changed", baseline=baseline, user=request.user, change="deleted")
+        resolve_departed(baseline)
         baseline.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
     return Response(_row(baseline, request.user))
@@ -170,7 +183,23 @@ def baseline_results(request, baseline_id):
     return Response({"hosts": [{
         "host_id": str(host.pk), "hostname": host.hostname,
         "needs_agent": FEATURE not in (host.agent_features or []),
+        "can_fix": can_fix(host),
         "checked_at": max((r.checked_at for r in by_host.get(host.pk, [])), default=None),
         "results": [{"rule_id": str(r.rule_id), "state": r.state, "observed": r.observed}
                     for r in by_host.get(host.pk, [])],
     } for host in hosts]})
+
+
+@extend_schema(responses={200: BaselineChangesSerializer, **_ERRORS})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def baseline_changes(request, baseline_id):
+    """What Vigil changed on hosts to meet this baseline, newest first."""
+    baseline = get_object_or_404(_visible(request), pk=baseline_id)
+    hosts = _admin_hosts(request.user, Host.objects.filter(baseline_changes__baseline=baseline).distinct())
+    changes = BaselineChange.objects.filter(baseline=baseline, host__in=hosts).select_related("host")[:100]
+    return Response({"results": [{
+        "host_id": str(change.host_id), "hostname": change.host.hostname, "kind": change.kind,
+        "params": change.params, "before": change.before, "after": change.after,
+        "changed": change.changed, "error": change.error, "created_at": change.created_at,
+    } for change in changes]})

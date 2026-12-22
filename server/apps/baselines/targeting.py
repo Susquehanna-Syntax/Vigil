@@ -1,4 +1,4 @@
-"""Host selection and read-only task dispatch for configuration baselines."""
+"""Which hosts a baseline covers, and the tasks it sends them."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from .models import BaselineResult
 
 FEATURE = "baselines"
 ACTION = "baseline_check"
+ENFORCE_FEATURE = "baselines_enforce"
+APPLY = "baseline_apply"
 _ACTIVE_STATES = (Task.State.PENDING, Task.State.DISPATCHED, Task.State.EXECUTING)
 
 
@@ -31,27 +33,29 @@ def _rule_payload(rule) -> dict:
 
 def _already_queued(baseline, host) -> bool:
     """Avoid a second task when beat or a save fires during an active audit."""
-    for task in Task.objects.filter(host=host, action=ACTION,
+    for task in Task.objects.filter(host=host, action__in=(ACTION, APPLY),
                                     state__in=_ACTIVE_STATES).only("params"):
         if (task.params or {}).get("baseline_id") == str(baseline.id):
             return True
     return False
 
 
-def dispatch_baseline(baseline, *, user=None) -> int:
-    """Queue one signed, low-risk ``baseline_check`` per eligible host.
+def dispatch_baseline(baseline, *, user=None, scheduled=False) -> int:
+    """Queue one signed, low-risk ``baseline_check`` per eligible host. What a
+    *scheduled* one finds is put right if the baseline is to fix drift.
 
     The baseline id is server metadata in the signed params.  The agent ignores
     it; result ingestion uses it to bind reported rule ids to this baseline.
     """
-    if not baseline.enabled:
-        return 0
+    from .alerts import resolve_departed
+
+    targets = list(baseline_hosts(baseline, capable_only=False)) if baseline.enabled else []
+    # Hosts it no longer covers have no say in how much of it is in place.
+    BaselineResult.objects.filter(rule__baseline=baseline).exclude(host__in=targets).delete()
+    resolve_departed(baseline, targets)
     rules = list(baseline.rules.all().order_by("order", "id"))
     if not rules:
         return 0
-    targets = list(baseline_hosts(baseline, capable_only=False))
-    # Hosts it no longer covers have no say in how much of it is in place.
-    BaselineResult.objects.filter(rule__baseline=baseline).exclude(host__in=targets).delete()
     payload = [_rule_payload(rule) for rule in rules]
     dispatched = 0
     for host in targets:
@@ -67,9 +71,39 @@ def dispatch_baseline(baseline, *, user=None) -> int:
         Task.objects.create(
             host=host, requested_by=user or baseline.created_by,
             step_label=f"Baseline: {baseline.name}"[:120], action=ACTION,
-            params={"baseline_id": str(baseline.id), "rules": payload},
+            params={"baseline_id": str(baseline.id), "rules": payload,
+                    **({"fix": True} if scheduled and baseline.enforcing else {})},
             risk_level=Task.RiskLevel.LOW, state=Task.State.PENDING,
             ttl_seconds=3600, nonce=secrets.token_hex(32),
         )
         dispatched += 1
     return dispatched
+
+
+def can_fix(host) -> bool:
+    """Whether this host lets a baseline change it. Its own agent.yml decides."""
+    return (ENFORCE_FEATURE in (host.agent_features or []) and host.agent_allow_baseline_enforce
+            and host.mode != Host.Mode.MONITOR)
+
+
+def dispatch_fixes(check, rules) -> bool:
+    """Send the host of the scheduled *check* a task that puts *rules* right.
+
+    Asked again here, minutes or an hour after the check went out: the baseline
+    must still be there to fix things and still cover this host."""
+    baseline = rules[0].baseline if rules else None
+    if (baseline is None or not (check.params or {}).get("fix") or not baseline.enforcing
+            or not can_fix(check.host)
+            or not any(host.pk == check.host_id for host in baseline_hosts(baseline))):
+        return False
+    from apps.accounts.local import managed_admin_names
+
+    Task.objects.create(
+        host=check.host, requested_by=baseline.created_by,
+        step_label=f"Baseline: fix {baseline.name}"[:120], action=APPLY,
+        params={"baseline_id": str(baseline.id), "rules": [_rule_payload(rule) for rule in rules],
+                "managed_admins": managed_admin_names(check.host)},
+        risk_level=Task.RiskLevel.HIGH, state=Task.State.PENDING,
+        ttl_seconds=3600, nonce=secrets.token_hex(32),
+    )
+    return True

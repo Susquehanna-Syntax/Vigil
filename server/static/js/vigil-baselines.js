@@ -3,8 +3,8 @@
 // Owns: the Baselines page: the list, one baseline's hosts, and its editor.
 // HTML: templates/pages/_baselines.html
 // Depends on: vigil-utils.js (apiJson, escHtml, escAttr, t, tn, timeAgo, showToast,
-//   confirmModal, loadingHtml, showLoadFailure), vigil-sitepick.js, vigil-nav.js.
-// API: /api/v1/config-baselines/ , /<id>/ , /<id>/run/ , /<id>/results/
+//   confirmModal, totpPrompt, loadingHtml, showLoadFailure), vigil-sitepick.js, vigil-nav.js.
+// API: /api/v1/config-baselines/ , /<id>/ , /<id>/run/ , /<id>/results/ , /<id>/changes/
 
 const BASELINES_API = '/api/v1/config-baselines/';
 /* Samples, not words to translate. */
@@ -52,11 +52,13 @@ const BASELINE_KINDS = {
     text: (p) => t('{path} is {value}', { path: `${p.hive}\\${p.path}\\${p.name || ''}`, value: p.data }) },
   user_present: { name: t('An account that exists'), fields: [['name', t('Account'), { required: true }]],
     text: (p) => t('The account {name} exists', { name: p.name }) },
-  user_absent: { name: t('An account that must not exist'), fields: [['name', t('Account'), { required: true }]],
-    text: (p) => t('There is no account {name}', { name: p.name }) },
+  user_absent: { name: t('An account nobody may use'), fields: [['name', t('Account'), { required: true }]],
+    text: (p) => t('The account {name} is gone or disabled', { name: p.name }) },
   firewall_enabled: { name: t('The firewall is on'), fields: [], text: () => t('The firewall is on') },
 };
 const BASELINE_OS = { any: t('Any system'), linux: 'Linux', windows: 'Windows', macos: 'macOS' }; // i18n-ignore: product names
+/* Rules Vigil can check but not put right. */
+const BASELINE_REPORT_ONLY = ['user_present', 'firewall_enabled'];
 const BASELINE_DAYS = [['*', t('Every day')], ['1-5', t('Monday to Friday')], ['1', t('Mondays')], ['0', t('Sundays')]];
 
 /** @type {{rows: any[], open: Set<string>, shown: string}} */
@@ -92,7 +94,7 @@ function baselinesHtml(rows) {
     <div class="stack-card-head"><span class="stack-card-name">${escHtml(b.name)}</span>
       <span>${_baselineChip(b)} <button class="btn btn-sm btn-outline" type="button" data-act="showBaseline" data-a1="${escAttr(b.id)}">${escHtml(t('Open'))}</button></span></div>
     ${b.description ? `<p>${escHtml(b.description)}</p>` : ''}
-    <p class="muted">${escHtml([b.target_tags.length ? t('Hosts tagged {tags}', { tags: b.target_tags.join(', ') }) : t('Every managed host'),
+    <p class="muted">${escHtml([b.mode === 'enforce' ? t('Fixes drift') : t('Only reports'), b.target_tags.length ? t('Hosts tagged {tags}', { tags: b.target_tags.join(', ') }) : t('Every managed host'),
       tn('{count} rule', '{count} rules', b.rules.length, { count: b.rules.length }), baselineWhenText(b)].join(' · '))}</p></div>`).join('');
 }
 
@@ -146,9 +148,20 @@ function baselineHostsHtml(b, hosts, open) {
       return `<li>${escHtml(rule ? baselineRuleText(rule) : '')} ${r.state === 'error' ? `<span class="state-chip bad">${escHtml(t('Could not check'))}</span>` : ''}
         <div class="cell-sub">${escHtml(t('Found: {found}', { found: _baselineFound(r.observed) }))}</div></li>`;
     }).join('');
-    return `<tr><td>${name}</td><td><span class="state-chip ${chip[0]}">${escHtml(chip[1])}</span></td>
+    const reportsOnly = b.mode === 'enforce' && !h.needs_agent && !h.can_fix;
+    return `<tr><td>${name}</td><td><span class="state-chip ${chip[0]}">${escHtml(chip[1])}</span>
+        ${reportsOnly ? `<div class="cell-sub">${escHtml(t('Only reported here: its agent.yml does not set {setting}', { setting: 'allow_baseline_enforce' }))}</div>` : ''}</td>
       <td>${h.checked_at ? escHtml(timeAgo(h.checked_at)) : '—'}</td></tr>${isOpen ? `<tr class="baseline-open"><td colspan="3"><ul class="accounts-keys">${why}</ul></td></tr>` : ''}`;
   }).join('');
+}
+
+/** @param {any[]} changes @returns {string} */
+function baselineChangesHtml(changes) {
+  if (!changes.length) return `<tr><td colspan="3" class="muted">${escHtml(t('Vigil has not changed anything yet.'))}</td></tr>`;
+  return changes.map((c) => `<tr><td>${escHtml(c.hostname)}</td>
+    <td>${escHtml(baselineRuleText(c))} <span class="state-chip ${c.error ? 'bad' : 'ok'}">${escHtml(c.error ? t('Not fixed') : t('Fixed'))}</span>
+      <div class="cell-sub">${escHtml(c.error || t('Before: {found}', { found: _baselineFound(c.before) }))}</div></td>
+    <td>${escHtml(timeAgo(c.created_at))}</td></tr>`).join('');
 }
 
 /** @type {{b: any, hosts: any[]}} */
@@ -167,7 +180,7 @@ async function showBaseline(id) {
   _baselineShow(true);
   view.innerHTML = loadingHtml(t('Loading…'));
   try {
-    const [b, results] = await Promise.all([apiJson(`${BASELINES_API}${id}/`), apiJson(`${BASELINES_API}${id}/results/`)]);
+    const [b, results, changes] = await Promise.all(['', 'results/', 'changes/'].map((part) => apiJson(`${BASELINES_API}${id}/${part}`)));
     if (baselinesState.shown !== id) return;
     baselineShown.b = b;
     baselineShown.hosts = results.hosts;
@@ -179,7 +192,10 @@ async function showBaseline(id) {
       <div class="table-wrap"><table class="hunt-table table-roomy table-baseline"><thead><tr><th>${escHtml(t('Host'))}</th><th>${escHtml(t('State'))}</th><th>${escHtml(t('Checked'))}</th></tr></thead>
         <tbody id="baseline-hosts"></tbody></table></div>
       <h3 class="section-label">${escHtml(t('Rules'))}</h3>
-      <ul class="accounts-keys">${b.rules.map((r) => `<li>${escHtml(baselineRuleText(r))}${r.os === 'any' ? '' : ` <span class="state-chip">${escHtml(BASELINE_OS[r.os])}</span>`}</li>`).join('') || `<li class="muted">${escHtml(t('No rules yet.'))}</li>`}</ul>`;
+      <ul class="accounts-keys">${b.rules.map((r) => `<li>${escHtml(baselineRuleText(r))}${r.os === 'any' ? '' : ` <span class="state-chip">${escHtml(BASELINE_OS[r.os])}</span>`}</li>`).join('') || `<li class="muted">${escHtml(t('No rules yet.'))}</li>`}</ul>
+      ${b.mode === 'enforce' || changes.results.length ? `<h3 class="section-label">${escHtml(t('What Vigil changed'))}</h3>
+      <div class="table-wrap"><table class="hunt-table table-roomy table-baseline"><thead><tr><th>${escHtml(t('Host'))}</th><th>${escHtml(t('Rule'))}</th><th>${escHtml(t('When'))}</th></tr></thead>
+        <tbody>${baselineChangesHtml(changes.results)}</tbody></table></div>` : ''}`;
     _baselineDrawHosts();
   } catch (e) {
     showLoadFailure(view, t('this baseline'), e, () => showBaseline(id));
@@ -205,7 +221,8 @@ async function runBaseline(id) {
 
 /** @param {any} rule @returns {string} */
 function baselineRuleFieldsHtml(rule) {
-  return BASELINE_KINDS[rule.kind].fields.map(([key, label, opts = {}]) => {
+  const note = BASELINE_REPORT_ONLY.includes(rule.kind) ? `<p class="muted is-long">${escHtml(t('Vigil reports this one but does not fix it.'))}</p>` : '';
+  return note + BASELINE_KINDS[rule.kind].fields.map(([key, label, opts = {}]) => {
     const value = rule.params[key];
     const attrs = `class="form-control" data-param="${key}"`;
     let input;
@@ -267,6 +284,9 @@ async function editBaseline(id) {
       <label class="form-group"><span class="form-label">${escHtml(t('On'))}</span><select class="form-control" name="days">${days.map(([v, name]) => `<option value="${escAttr(v)}"${v === b.cron_dow ? ' selected' : ''}>${escHtml(name)}</option>`).join('')}</select></label>
       <label class="form-group is-long"><span class="form-label">${escHtml(t('What it is for'))}</span><input class="form-control" name="description" value="${escAttr(b.description)}" autocomplete="off"></label>
     </div>
+    <label class="form-group"><span class="form-label">${escHtml(t('When a host has drifted'))}</span><select class="form-control" name="mode">
+      <option value="audit">${escHtml(t('Only report it'))}</option><option value="enforce"${b.mode === 'enforce' ? ' selected' : ''}>${escHtml(t('Fix it after the scheduled check'))}</option></select></label>
+    <p class="muted" data-enforce ${b.mode === 'enforce' ? '' : 'hidden'}>${escHtml(t('Vigil changes the hosts as root. It does so only where a host allows it: {setting} in its agent.yml. Every save takes your two-factor code. Try the baseline with "Only report it" first.', { setting: 'allow_baseline_enforce: true' }))}</p>
     <label class="form-check"><input type="checkbox" name="enabled" ${b.enabled ? 'checked' : ''}> ${escHtml(t('Check it on this schedule'))}</label>
     <h3 class="section-label">${escHtml(t('Rules'))}</h3>
     <div class="card-stack" data-rules>${b.rules.map(baselineRuleHtml).join('')}</div>
@@ -286,6 +306,7 @@ async function editBaseline(id) {
     error.textContent = e.message;
     error.classList.add('show');
   };
+  field('mode').addEventListener('change', () => { /** @type {HTMLElement} */ (form.querySelector('[data-enforce]')).hidden = field('mode').value !== 'enforce'; });
   form.addEventListener('change', (ev) => {
     const card = /** @type {HTMLElement} */ (ev.target).closest('[data-rule-kind]')?.closest('[data-rule]');
     if (!card) return;
@@ -305,12 +326,17 @@ async function editBaseline(id) {
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     /** @type {Record<string, any>} */
-    const body = { name: field('name').value, description: field('description').value, enabled: field('enabled').checked,
+    const body = { name: field('name').value, description: field('description').value, enabled: field('enabled').checked, mode: field('mode').value,
       target_tags: field('tags').value.split(',').map((s) => s.trim()).filter(Boolean), cron_dow: field('days').value,
       rules: [...rules.querySelectorAll('[data-rule]')].map(baselineReadRule) };
     if (timed) [body.cron_hour, body.cron_minute] = field('time').value.split(':').map((n) => String(Number(n)));
     const site = sitePickValue(field('site'), siteField);
     if (site !== undefined) body.site_id = site;
+    if (body.mode === 'enforce' && body.enabled) {
+      const totp = await totpPrompt(t('Let {name} change the hosts it covers.', { name: body.name }), { title: t('Save baseline'), confirmText: t('Save') });
+      if (!totp) return;
+      body.totp = totp.trim();
+    }
     try {
       const saved = await apiJson(old ? `${BASELINES_API}${old.id}/` : BASELINES_API, { method: old ? 'PATCH' : 'POST', body: JSON.stringify(body) });
       showToast(t('Baseline saved'), 'success');

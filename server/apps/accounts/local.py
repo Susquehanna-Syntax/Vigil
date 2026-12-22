@@ -96,6 +96,11 @@ def _protected_accounts(host, managed) -> set[str]:
     return {DEFAULT_LINUX_ACCOUNT, DEFAULT_WINDOWS_ACCOUNT, *managed.get(host.pk, set())}
 
 
+def managed_admin_names(host) -> list[str]:
+    """The accounts on *host* no task may disable or delete, for the agent to check."""
+    return sorted(_protected_accounts(host, _managed_accounts([host])))
+
+
 def _is_protected(row, protected) -> bool:
     names = {name.casefold() for name in protected.get(row.host_id, set())}
     return row.uid == "0" or row.name.casefold() == "root" or row.name.casefold() in names
