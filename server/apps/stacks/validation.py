@@ -178,7 +178,7 @@ def _flag(value) -> bool:
     return value is True or str(value).strip().lower() in _TRUTHY
 
 
-def validate_compose(text: str) -> dict:
+def _parse_compose(text: str) -> dict:
     if not text or not text.strip():
         raise StackError("the compose file is empty")
     if len(text) > MAX_COMPOSE:
@@ -198,107 +198,187 @@ def validate_compose(text: str) -> dict:
             raise StackError(f"top-level key {key!r} is not allowed in a Vigil-managed stack")
 
     _no_variable_keys(doc)
+    return doc
+
+
+def _validate_privileged(where: str, svc: dict) -> None:
+    if "privileged" in svc:
+        _no_variables(svc["privileged"], f"{where}: privileged")
+        if _flag(svc["privileged"]):
+            raise StackError(f"{where}: privileged containers are not allowed")
+
+
+def _validate_host_namespaces(where: str, svc: dict) -> None:
+    for key in _HOST_NAMESPACE_KEYS:
+        if key in svc:
+            value = str(svc[key] or "").strip().lower()
+            _no_variables(value, f"{where}: {key}")
+            if value == "host" or value.startswith("container:"):
+                raise StackError(f"{where}: {key}: {value} is not allowed")
+
+
+def _validate_network_mode(where: str, svc: dict, service_names: set) -> None:
+    if "network_mode" not in svc:
+        return
+    mode = str(svc["network_mode"] or "")
+    _no_variables(mode, f"{where}: network_mode")
+    if mode.startswith("service:") and mode.split(":", 1)[1] not in service_names:
+        raise StackError(f"{where}: network_mode {mode} names a service outside this stack")
+
+
+def _validate_capabilities(where: str, svc: dict) -> None:
+    for cap in svc.get("cap_add") or []:
+        _no_variables(cap, f"{where}: cap_add")
+        normal = str(cap).upper().removeprefix("CAP_")
+        if normal in _FORBIDDEN_CAPS:
+            raise StackError(f"{where}: cap_add: {normal} is not allowed")
+
+
+def _validate_security_opts(where: str, svc: dict) -> None:
+    for opt in svc.get("security_opt") or []:
+        _no_variables(opt, f"{where}: security_opt")
+        low = str(opt).lower().replace("=", ":")
+        if "unconfined" in low or low in ("label:disable", "no-new-privileges:false"):
+            raise StackError(f"{where}: security_opt {opt} is not allowed")
+
+
+def _validate_devices(where: str, svc: dict) -> None:
+    for device in svc.get("devices") or []:
+        source = (str(device.get("source") or "") if isinstance(device, dict)
+                  else str(device).split(":", 1)[0])
+        _no_variables(source, f"{where}: devices")
+        if not _device_allowed(source):
+            raise StackError(f"{where}: passing through the host device {source} is not allowed")
+
+
+def _validate_sysctls(where: str, svc: dict) -> None:
+    for key, value in (svc.get("sysctls") or {}).items() if isinstance(svc.get("sysctls"), dict) else []:
+        if not str(key).startswith("net."):
+            raise StackError(f"{where}: sysctl {key} is not allowed (only net.*)")
+    for entry in svc.get("sysctls") or [] if isinstance(svc.get("sysctls"), list) else []:
+        if not str(entry).startswith("net."):
+            raise StackError(f"{where}: sysctl {entry} is not allowed (only net.*)")
+
+
+def _validate_security_options(where: str, svc: dict) -> None:
+    _validate_capabilities(where, svc)
+    _validate_security_opts(where, svc)
+    _validate_devices(where, svc)
+    _validate_sysctls(where, svc)
+
+
+def _validate_volumes_from(where: str, svc: dict, service_names: set) -> None:
+    for source in svc.get("volumes_from") or []:
+        _no_variables(source, f"{where}: volumes_from")
+        target = str(source).split(":", 1)[0]
+        if str(source).startswith("container:") or target not in service_names:
+            raise StackError(f"{where}: volumes_from may only name a service in this stack ({source})")
+
+
+def _validate_env_files(where: str, svc: dict) -> None:
+    env_files = svc.get("env_file") or []
+    for env_file in env_files if isinstance(env_files, list) else [env_files]:
+        path = env_file.get("path") if isinstance(env_file, dict) else env_file
+        _no_variables(path, f"{where}: env_file")
+        _local_path_problem(path, "env_file", where)
+
+
+def _validate_build_keys(where: str, build: dict) -> None:
+    for key in build:
+        if key not in _BUILD_KEYS:
+            raise StackError(f"{where}: build.{key} is not allowed in a Vigil-managed stack")
+
+
+def _validate_build_paths(where: str, build: dict) -> None:
+    for key in ("context", "dockerfile"):
+        if build.get(key) is not None:
+            _no_variables(build[key], f"{where}: build.{key}")
+            _local_path_problem(build[key], f"build.{key}", where)
+
+
+def _validate_build_network(where: str, build: dict) -> None:
+    if str(build.get("network") or "") not in ("", "default", "none"):
+        raise StackError(f"{where}: build.network {build['network']} is not allowed")
+
+
+def _validate_build_cache(where: str, build: dict) -> None:
+    for ref in build.get("cache_from") or []:
+        text_ref = str(ref)
+        _no_variables(text_ref, f"{where}: build.cache_from")
+        if "type=local" in text_ref.replace(" ", ""):
+            raise StackError(f"{where}: build.cache_from may not read a local path ({ref})")
+
+
+def _validate_additional_contexts(where: str, build: dict) -> None:
+    contexts = build.get("additional_contexts") or {}
+    for ctx in (contexts.values() if isinstance(contexts, dict) else contexts):
+        text_ctx = str(ctx).split("=", 1)[-1] if not isinstance(contexts, dict) else str(ctx)
+        _no_variables(text_ctx, f"{where}: build.additional_contexts")
+        if text_ctx.startswith(("docker-image://", "service:", "https://", "git@")):
+            continue
+        _local_path_problem(text_ctx, "build.additional_contexts", where)
+
+
+def _validate_build(where: str, build) -> None:
+    if build is None:
+        return
+    if not isinstance(build, dict):
+        build = {"context": build}
+    _validate_build_keys(where, build)
+    _validate_build_paths(where, build)
+    _validate_build_network(where, build)
+    _validate_build_cache(where, build)
+    _validate_additional_contexts(where, build)
+
+
+def _validate_service_volumes(where: str, svc: dict) -> None:
+    for volume in svc.get("volumes") or []:
+        if isinstance(volume, dict):
+            _no_variables(volume.get("source") or "", f"{where}: volumes")
+        else:
+            _no_variables(str(volume).split(":", 1)[0], f"{where}: volumes")
+        source = _bind_source(volume)
+        if not source:
+            continue
+        if source.startswith("~"):
+            raise StackError(f"{where}: binding a home directory ({source}) is not allowed")
+        parts = source.replace("\\", "/").split("/")
+        if ".." in parts:
+            raise StackError(f"{where}: a bind source may not climb out with '..' ({source})")
+        if source.startswith("/") and _bind_forbidden(source):
+            raise StackError(f"{where}: binding {source} from the host is not allowed")
+
+
+def _validate_volumes(where: str, svc: dict, service_names: set) -> None:
+    _validate_volumes_from(where, svc, service_names)
+    _validate_env_files(where, svc)
+    _validate_build(where, svc.get("build"))
+    _validate_service_volumes(where, svc)
+
+
+def _validate_service(name, svc, service_names: set) -> None:
+    where = f"service {name!r}"
+    if not isinstance(svc, dict):
+        raise StackError(f"{where} must be a mapping")
+    for key in svc:
+        if key not in _SERVICE_KEYS and not str(key).startswith("x-"):
+            raise StackError(f"{where}: {key!r} is not allowed in a Vigil-managed stack")
+
+    _validate_privileged(where, svc)
+    _validate_host_namespaces(where, svc)
+    _validate_network_mode(where, svc, service_names)
+    _validate_security_options(where, svc)
+    _validate_volumes(where, svc, service_names)
+
+
+def _validate_services(doc: dict) -> None:
     service_names = set(doc["services"])
     for name, svc in doc["services"].items():
-        where = f"service {name!r}"
-        if not isinstance(svc, dict):
-            raise StackError(f"{where} must be a mapping")
-        for key in svc:
-            if key not in _SERVICE_KEYS and not str(key).startswith("x-"):
-                raise StackError(f"{where}: {key!r} is not allowed in a Vigil-managed stack")
+        _validate_service(name, svc, service_names)
 
-        if "privileged" in svc:
-            _no_variables(svc["privileged"], f"{where}: privileged")
-            if _flag(svc["privileged"]):
-                raise StackError(f"{where}: privileged containers are not allowed")
-        for key in ("pid", "ipc", "userns_mode", "cgroup", "uts"):
-            if key in svc:
-                value = str(svc[key] or "").strip().lower()
-                _no_variables(value, f"{where}: {key}")
-                if value == "host" or value.startswith("container:"):
-                    raise StackError(f"{where}: {key}: {value} is not allowed")
-        if "network_mode" in svc:
-            mode = str(svc["network_mode"] or "")
-            _no_variables(mode, f"{where}: network_mode")
-            if mode.startswith("service:") and mode.split(":", 1)[1] not in service_names:
-                raise StackError(f"{where}: network_mode {mode} names a service outside this stack")
-        for cap in svc.get("cap_add") or []:
-            _no_variables(cap, f"{where}: cap_add")
-            normal = str(cap).upper().removeprefix("CAP_")
-            if normal in _FORBIDDEN_CAPS:
-                raise StackError(f"{where}: cap_add: {normal} is not allowed")
-        for opt in svc.get("security_opt") or []:
-            _no_variables(opt, f"{where}: security_opt")
-            low = str(opt).lower().replace("=", ":")
-            if "unconfined" in low or low in ("label:disable", "no-new-privileges:false"):
-                raise StackError(f"{where}: security_opt {opt} is not allowed")
-        for device in svc.get("devices") or []:
-            source = (str(device.get("source") or "") if isinstance(device, dict)
-                      else str(device).split(":", 1)[0])
-            _no_variables(source, f"{where}: devices")
-            if not _device_allowed(source):
-                raise StackError(f"{where}: passing through the host device {source} is not allowed")
-        for key, value in (svc.get("sysctls") or {}).items() if isinstance(svc.get("sysctls"), dict) else []:
-            if not str(key).startswith("net."):
-                raise StackError(f"{where}: sysctl {key} is not allowed (only net.*)")
-        for entry in svc.get("sysctls") or [] if isinstance(svc.get("sysctls"), list) else []:
-            if not str(entry).startswith("net."):
-                raise StackError(f"{where}: sysctl {entry} is not allowed (only net.*)")
-        for source in svc.get("volumes_from") or []:
-            _no_variables(source, f"{where}: volumes_from")
-            target = str(source).split(":", 1)[0]
-            if str(source).startswith("container:") or target not in service_names:
-                raise StackError(f"{where}: volumes_from may only name a service in this stack ({source})")
 
-        env_files = svc.get("env_file") or []
-        for env_file in env_files if isinstance(env_files, list) else [env_files]:
-            path = env_file.get("path") if isinstance(env_file, dict) else env_file
-            _no_variables(path, f"{where}: env_file")
-            _local_path_problem(path, "env_file", where)
-        build = svc.get("build")
-        if build is not None:
-            if not isinstance(build, dict):
-                build = {"context": build}
-            for key in build:
-                if key not in _BUILD_KEYS:
-                    raise StackError(f"{where}: build.{key} is not allowed in a Vigil-managed stack")
-            for key in ("context", "dockerfile"):
-                if build.get(key) is not None:
-                    _no_variables(build[key], f"{where}: build.{key}")
-                    _local_path_problem(build[key], f"build.{key}", where)
-            if str(build.get("network") or "") not in ("", "default", "none"):
-                raise StackError(f"{where}: build.network {build['network']} is not allowed")
-            for ref in build.get("cache_from") or []:
-                text_ref = str(ref)
-                _no_variables(text_ref, f"{where}: build.cache_from")
-                if "type=local" in text_ref.replace(" ", ""):
-                    raise StackError(f"{where}: build.cache_from may not read a local path ({ref})")
-            contexts = build.get("additional_contexts") or {}
-            for ctx in (contexts.values() if isinstance(contexts, dict) else contexts):
-                text_ctx = str(ctx).split("=", 1)[-1] if not isinstance(contexts, dict) else str(ctx)
-                _no_variables(text_ctx, f"{where}: build.additional_contexts")
-                if text_ctx.startswith(("docker-image://", "service:", "https://", "git@")):
-                    continue
-                _local_path_problem(text_ctx, "build.additional_contexts", where)
-
-        for volume in svc.get("volumes") or []:
-            if isinstance(volume, dict):
-                _no_variables(volume.get("source") or "", f"{where}: volumes")
-            else:
-                _no_variables(str(volume).split(":", 1)[0], f"{where}: volumes")
-            source = _bind_source(volume)
-            if not source:
-                continue
-            if source.startswith("~"):
-                raise StackError(f"{where}: binding a home directory ({source}) is not allowed")
-            parts = source.replace("\\", "/").split("/")
-            if ".." in parts:
-                raise StackError(f"{where}: a bind source may not climb out with '..' ({source})")
-            if source.startswith("/") and _bind_forbidden(source):
-                raise StackError(f"{where}: binding {source} from the host is not allowed")
-
-    # Top-level named volumes can bind a host path through driver_opts, and
-    # secrets/configs can read a host file into the container.
+def _validate_top_level_volumes(doc: dict) -> None:
+    # Top-level named volumes can bind a host path through driver_opts.
     for vname, vol in (doc.get("volumes") or {}).items():
         opts = (vol or {}).get("driver_opts") if isinstance(vol, dict) else None
         for opt_value in (opts or {}).values():
@@ -306,11 +386,23 @@ def validate_compose(text: str) -> dict:
         device = str((opts or {}).get("device") or "")
         if device and (device.startswith(("/", "~")) or ".." in device.split("/")):
             raise StackError(f"volume {vname!r}: binding the host path {device} is not allowed")
+
+
+def _validate_top_level_files(doc: dict) -> None:
+    # Secrets/configs can read a host file into the container.
     for section in ("secrets", "configs"):
         for item, spec in (doc.get(section) or {}).items():
             if isinstance(spec, dict) and "file" in spec:
                 _no_variables(spec["file"], f"{section[:-1]} {item!r}")
                 _local_path_problem(spec["file"], "file", f"{section[:-1]} {item!r}")
+
+
+def validate_compose(text: str) -> dict:
+    """The parsed file, or a StackError for the first thing it may not contain."""
+    doc = _parse_compose(text)
+    _validate_services(doc)
+    _validate_top_level_volumes(doc)
+    _validate_top_level_files(doc)
     return doc
 
 
