@@ -129,7 +129,7 @@ def dashboard(request, open_pane=""):
     for _h in pending_hosts:
         _h.replaces = replacement_candidate(_h)
 
-    from apps.accounts.permissions import can
+    from apps.accounts.permissions import OWNER, Role, can, role_of
     from apps.relays.models import enroll_relay
     from apps.wizards.views import can_manage_wizards
     from vigil.editions import active_edition, business_routes, enabled_features
@@ -193,6 +193,7 @@ def dashboard(request, open_pane=""):
         # builder only to whoever may change them; the API refuses the rest.
         "wizards_can_view": can(request.user, None, "wizards", "view"),
         "wizards_can_manage": can_manage_wizards(request.user),
+        "is_admin": role_of(request.user) in (Role.ADMIN, OWNER),
         "is_instance_admin": scoping.is_instance_admin(request.user),
         "wizards_can_run": can(request.user, None, "wizards", "run"),
     })
@@ -315,6 +316,7 @@ urlpatterns = [
     path("api/v1/escrow/", include("apps.escrow.urls")),
     path("api/v1/local-admin/", include("apps.localadmin.urls")),
     path("api/v1/ssh-keys/", include("apps.sshkeys.urls")),
+    path("api/v1/backups/", include("apps.backups.urls")),
     # Staged file transfer (issue #98 phase 1): upload once, push the same
     # bytes to many hosts through per-host tickets.
     path("api/v1/files/staged/", stage_file, name="stage-file"),

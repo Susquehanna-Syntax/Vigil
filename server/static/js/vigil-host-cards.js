@@ -103,7 +103,6 @@ function openHostDetail(card) {
   // Encryption (recovery-key escrow, esc.1b) — hidden for hosts whose
   // agent never reported and for operators the API will not answer.
   loadHostEncryption(d.id);
-  loadLocalAdmin(d.id);
 
   // AV / disk encryption / local admins — always shown; "not reported" is
   // the honest answer for an agent too old to probe.

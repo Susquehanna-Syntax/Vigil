@@ -67,6 +67,12 @@
   {# Logic: static/js/vigil-firewall.js | Data: /api/v1/hosts/<id>/firewall/ #}
   {% include "pages/_firewall.html" %}
 
+  {% if is_admin %}
+  {# Credentials and Backups: admins only, as their APIs are #}
+  {% include "pages/_access.html" %}
+  {% include "pages/_backups.html" %}
+  {% endif %}
+
   {# Logs page — shipped log lines, search, rules and retention #}
   {# Logic: static/js/vigil-logs.js | Data: client-side fetch /api/v1/logs/ #}
   {% include "pages/_logs.html" %}

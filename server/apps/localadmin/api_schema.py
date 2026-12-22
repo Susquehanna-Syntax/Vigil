@@ -51,6 +51,7 @@ class LocalAdminPasswordSerializer(serializers.Serializer):
 
 class LocalAdminHostSerializer(serializers.Serializer):
     host = serializers.CharField()
+    hostname = serializers.CharField()
     policy = serializers.CharField(allow_null=True)
     refusal = serializers.CharField(allow_blank=True,
                                     help_text="Why the host's agent would refuse; blank if it would not.")

@@ -160,7 +160,10 @@ patch release fixes things. Business-only items say so; everything else is in ev
   events to count (log, levels, event ids, provider, window), and each count comes back as an `eventlog / count` metric
   labelled with the rule's name. An alert rule's new `labels` field picks one series. The Security log is read only where
   the host's own `agent.yml` sets `allow_security_log: true`. Needs agent 2027.1 (`event_watch`).
-- **SSH keys:** a key set (Policies page) lets its public keys log in as one user on every Linux and macOS host with a tag.
+- **Backup jobs that report in:** any backup tool that can call a URL reports each run to Vigil (Backups page).
+  A reported failure alerts at once, and so does a backup that has not succeeded in time. Each job has its own token,
+  shown once and stored as a hash; a new token ends the old one.
+- **SSH keys:** a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag.
   Vigil keeps its keys in a marked block of `authorized_keys`, leaves the user's own lines alone unless told otherwise,
   puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an
   install admin and a two-factor code. Needs agent 2027.1 (`ssh_keys`), and `ssh_keys_apply` in the allowlist of a host in
@@ -168,7 +171,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **Site admins:** an admin of one site who is not an admin of another can no longer use admin actions on that other site's
   hosts and stacks.
 - **Local admin passwords:** Vigil can give the admin account of each Windows and Linux host its own random password and
-  change it on a schedule. A policy picks hosts by tag. An admin reads a password in the host drawer with a two-factor code,
+  change it on a schedule. A policy picks hosts by tag. An admin reads a password on the Credentials page with a two-factor code,
   and a password that has been shown is replaced within 8 hours. A password the host did not confirm is kept next to the
   last one known to work. Off until the host's own `agent.yml` sets `allow_local_admin: true`. Needs agent 2027.1
   (`local_admin`). Macs are not supported.

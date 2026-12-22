@@ -240,6 +240,20 @@
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9.5" x2="21" y2="9.5"/><line x1="3" y1="14.5" x2="21" y2="14.5"/><line x1="9" y1="4" x2="9" y2="9.5"/><line x1="15" y1="9.5" x2="15" y2="14.5"/><line x1="9" y1="14.5" x2="9" y2="20"/></svg>
           </button>
         </div>
+        {% if is_admin %}
+        <div class="sb-item" data-sb-item="access">
+          <button type="button" class="sidebar-icon" data-page="access"
+            data-tip="{% translate "Credentials" %}" aria-label="{% translate "Credentials" %}">
+      <svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L20 3"/><path d="M16 7l3 3"/></svg>
+          </button>
+          <button type="button" class="sb-sub-toggle" data-sb-sub-toggle="access" aria-expanded="false" aria-controls="sb-subs-access" aria-label="{% translate "Show sections" %}"><svg class="sb-chev" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg></button>
+          <div class="sb-subs" id="sb-subs-access" data-sb-subs="access" hidden>
+            <button type="button" class="sb-sub" data-sb-goto="access" data-sb-kind="tab" data-sb-key="access-passwords">{% translate "Passwords" %}</button>
+            <button type="button" class="sb-sub" data-sb-goto="access" data-sb-kind="tab" data-sb-key="access-rotation">{% translate "Rotation policies" %}</button>
+            <button type="button" class="sb-sub" data-sb-goto="access" data-sb-kind="tab" data-sb-key="access-ssh">{% translate "SSH keys" %}</button>
+          </div>
+        </div>
+        {% endif %}
         <div class="sb-item" data-sb-item="logs">
           <button type="button" class="sidebar-icon" data-page="logs"
             data-tip="{% translate "Logs" %}" aria-label="{% translate "Logs" %}">
@@ -271,6 +285,14 @@
             <button type="button" class="sb-sub" data-sb-goto="containers" data-sb-kind="ctr-tab" data-sb-key="networks">{% translate "Networks" %}</button>
           </div>
         </div>
+        {% if is_admin %}
+        <div class="sb-item" data-sb-item="backups">
+          <button type="button" class="sidebar-icon" data-page="backups"
+            data-tip="{% translate "Backups" %}" aria-label="{% translate "Backups" %}">
+      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 103-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15.5 14"/></svg>
+          </button>
+        </div>
+        {% endif %}
         <div class="sb-item" data-sb-item="statuspages">
           <button type="button" class="sidebar-icon" data-page="statuspages"
             data-tip="{% translate "Status Pages" %}" aria-label="{% translate "Status Pages" %}">
@@ -402,12 +424,6 @@
   <div class="detail-section" id="detail-escrow-section" hidden>
     <div class="detail-section-title">{% translate "Encryption" %}</div>
     <div id="detail-escrow-body"></div>
-  </div>
-
-  {# Body rendered by vigil-local-admin.js. #}
-  <div class="detail-section" id="detail-local-admin-section" hidden>
-    <div class="detail-section-title">{% translate "Local admin" %}</div>
-    <div id="detail-local-admin-body"></div>
   </div>
 
   <div class="detail-section" id="detail-security-section">
@@ -1243,9 +1259,11 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-wizard-runner.js' %}"></script>
 <!-- vigil-escrow.js — host drawer Encryption card: recovery-key escrow (esc.1b) -->
 <script src="{% static 'js/vigil-escrow.js' %}"></script>
-<!-- vigil-local-admin.js — host drawer Local admin card and its policies -->
+<!-- vigil-local-admin.js — Credentials page: every host's local admin password, and the policies -->
 <script src="{% static 'js/vigil-local-admin.js' %}"></script>
-<!-- vigil-ssh-keys.js — SSH key sets, opened from the Policies page -->
+<!-- vigil-backup-jobs.js — Backups page: jobs that report in -->
+<script src="{% static 'js/vigil-backup-jobs.js' %}"></script>
+<!-- vigil-ssh-keys.js — SSH key sets, on the Credentials page -->
 <script src="{% static 'js/vigil-ssh-keys.js' %}"></script>
 <!-- vigil-inventory.js — inventory table, column editor, AD sync, CSV export (wraps navigateTo) -->
 <script src="{% static 'js/vigil-inventory.js' %}"></script>

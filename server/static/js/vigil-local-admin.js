@@ -1,71 +1,27 @@
 // @ts-check
 // vigil-local-admin.js
-// Owns: the host drawer's Local admin card (the password Vigil sets on this
-//   host's admin account: when it changed, Reveal, Rotate now) and the dialog
-//   for the policies behind it.
-// HTML: templates/base.html (#detail-local-admin-section).
+// Owns: the Passwords and Rotation policies tabs of the Credentials page: every
+//   host's local admin password (when it changed, Reveal, Rotate) and the policies.
+// HTML: templates/pages/_access.html (#access-passwords, #access-rotation)
 // Depends on: vigil-utils.js (apiJson, escHtml, escAttr, timeAgo, totpPrompt,
-//   confirmModal, mountModal, copyText, showToast, t).
+//   confirmModal, mountModal, copyText, showLoadFailure, showToast, t),
+//   vigil-nav.js (navigateTo, wrapped below).
 //
 // SECURITY: a password exists only in the reveal response. It goes into its own
-// dialog as an input's value and is never written into the card or stored.
+// dialog as an input's value and is never written into the page or stored.
 //
-// API: GET /api/v1/local-admin/hosts/<id>/ , POST …/reveal/ , POST …/rotate/
+// API: GET /api/v1/local-admin/hosts/ , POST …/hosts/<id>/reveal/ , …/hosts/<id>/rotate/
 //      /api/v1/local-admin/policies/ , /api/v1/local-admin/policies/<id>/
 
 const LOCAL_ADMIN_API = '/api/v1/local-admin';
-
-/** Fill (or hide) the drawer's Local admin section for one host. */
-async function loadLocalAdmin(hostId) {
-  if (!hostId) return;  // the policies were opened from the Policies page
-  const section = document.getElementById('detail-local-admin-section');
-  const body = document.getElementById('detail-local-admin-body');
-  if (!section || !body) return;
-  section.hidden = true;
-  body.replaceChildren();
-  let data;
-  try {
-    data = await apiJson(`${LOCAL_ADMIN_API}/hosts/${hostId}/`);
-  } catch {
-    return;  // state-ok: only admins may see this card; for others it is not there.
-  }
-  const panel = document.getElementById('detail-panel');
-  if (panel && panel.dataset.hostId !== String(hostId)) return;  // the drawer moved on
-  body.innerHTML = localAdminCardHtml(data);
-  section.hidden = false;
-}
+/** @type {any[]} the hosts on the page, as the server last listed them */
+let _localAdminHosts = [];
 
 function _localAdminWhen(p) {
   if (p.state === 'pending') return t('being set');
   if (p.state === 'unconfirmed') return t('sent {when}, the host did not confirm it', { when: timeAgo(p.created_at) });
   if (p.state === 'previous') return t('replaced, set {when}', { when: timeAgo(p.set_at || p.created_at) });
-  const due = p.rotation_due ? t('next change {when}', { when: new Date(p.rotation_due).toLocaleString() }) : '';
-  return [t('set {when}', { when: timeAgo(p.set_at) }), due].filter(Boolean).join(' · ');
-}
-
-/** @param {any} data @returns {string} */
-function localAdminCardHtml(data) {
-  const host = escAttr(String(data.host));
-  const passwords = data.passwords || [];
-  const row = (p) => `<div class="escrow-key-row">
-      <span class="mono">${escHtml(p.account)}</span>
-      <span class="escrow-key-meta">${escHtml(_localAdminWhen(p))}${p.revealed_at
-        ? `<br>${escHtml(t('shown to {who} {when}', { who: p.revealed_by || t('a deleted user'), when: timeAgo(p.revealed_at) }))}` : ''}</span>
-      <button class="btn btn-sm btn-outline" type="button" data-act="localAdminReveal" data-a1="${host}" data-a2="${escAttr(String(p.id))}">${escHtml(t('Reveal'))}</button>
-    </div>`;
-  const old = passwords.filter((p) => p.state === 'previous');
-  const why = data.refusal || (data.policy ? '' : t('No policy covers this host.'));
-  const pending = passwords.some((p) => p.state === 'pending');
-  return `<div class="escrow-card">
-    ${data.policy ? `<div class="detail-sub-line">${escHtml(t('Policy: {name}', { name: data.policy }))}</div>` : ''}
-    ${why ? `<div class="detail-sub-line">${escHtml(why)}</div>` : ''}
-    ${passwords.filter((p) => p.state !== 'previous').map(row).join('')}
-    ${old.length ? `<details><summary class="detail-sub-line">${escHtml(t('Earlier passwords'))}</summary>${old.map(row).join('')}</details>` : ''}
-    <div class="escrow-key-row">
-      ${why || pending ? '' : `<button class="btn btn-sm btn-mint" type="button" data-act="localAdminRotate" data-a1="${host}">${escHtml(t('Rotate now'))}</button>`}
-      <button class="btn btn-sm btn-outline" type="button" data-act="openLocalAdminPolicies" data-a1="${host}">${escHtml(t('Policies'))}</button>
-    </div>
-  </div>`;
+  return t('set {when}', { when: timeAgo(p.set_at) });
 }
 
 async function localAdminReveal(hostId, passwordId) {
@@ -86,7 +42,7 @@ async function localAdminReveal(hostId, passwordId) {
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" type="button" data-la-copy>${escHtml(t('Copy'))}</button>
       <button class="btn btn-mint btn-sm" type="button" data-la-close>${escHtml(t('Done'))}</button>
-    </div>`, () => loadLocalAdmin(hostId));
+    </div>`, loadLocalAdminPage);
   const field = /** @type {HTMLInputElement} */ (m.modal.querySelector('[data-la-password]'));
   field.value = shown.password;
   /** @type {HTMLButtonElement} */ (m.modal.querySelector('[data-la-copy]')).onclick = () => copyText(shown.password);
@@ -104,7 +60,7 @@ async function localAdminRotate(hostId) {
   } catch (e) {
     showToast(t('Rotate failed: {message}', { message: e.message }), 'error');
   }
-  loadLocalAdmin(hostId);
+  loadLocalAdminPage();
 }
 
 /** A small dialog with a title and a close button. Closing it empties it. */
@@ -121,39 +77,98 @@ function smallDialog(id, title, html, onClose = () => {}) {
   return m;
 }
 
-/* ── Policies ─────────────────────────────────────────────────────────── */
+/* ── Credentials page ─────────────────────────────────────────────────────────── */
 
-async function openLocalAdminPolicies(hostId) {
-  let policies, defaults;
+/** Policies and key sets reach hosts of every site, so only install admins change them. */
+function isInstallAdmin() {
+  return document.getElementById('page-access')?.dataset.installAdmin === '1';
+}
+
+async function loadLocalAdminPage() {
+  const hostRows = document.getElementById('local-admin-hosts');
+  const list = document.getElementById('local-admin-policies');
+  if (!hostRows || !list) return;
+  let hosts, answer;
   try {
-    ({ policies, defaults } = await apiJson(`${LOCAL_ADMIN_API}/policies/`));
+    [hosts, answer] = await Promise.all([apiJson(`${LOCAL_ADMIN_API}/hosts/`), apiJson(`${LOCAL_ADMIN_API}/policies/`)]);
+  } catch (e) {
+    showLoadFailure(list, t('local admin passwords'), e, () => loadLocalAdminPage());
+    return;
+  }
+  _localAdminHosts = hosts;
+  _drawLocalAdminHosts();
+  list.innerHTML = localAdminPoliciesHtml(answer.policies, isInstallAdmin());
+  list.querySelectorAll('[data-la-edit]').forEach((b) => {
+    const button = /** @type {HTMLElement} */ (b);
+    button.onclick = () => editLocalAdminPolicy(answer.policies.find((p) => String(p.id) === button.dataset.laEdit));
+  });
+}
+
+function _drawLocalAdminHosts() {
+  const box = /** @type {HTMLInputElement|null} */ (document.getElementById('local-admin-filter'));
+  const wanted = (box ? box.value : '').trim().toLowerCase();
+  document.getElementById('local-admin-hosts').innerHTML = localAdminHostsHtml(
+    _localAdminHosts.filter((h) => `${h.hostname} ${h.policy || ''}`.toLowerCase().includes(wanted)), wanted !== '');
+}
+document.getElementById('local-admin-filter')?.addEventListener('input', _drawLocalAdminHosts);
+
+/** One row per password that may be in use, or one that says why there is none. @param {any[]} hosts @param {boolean} [filtered] @returns {string} */
+function localAdminHostsHtml(hosts, filtered) {
+  if (!hosts.length) return `<tr><td colspan="6" class="muted">${escHtml(filtered ? t('No host matches.') : t('No host is covered yet. Add a rotation policy.'))}</td></tr>`;
+  return hosts.map((h) => {
+    const inUse = h.passwords.filter((p) => p.state !== 'previous');
+    const host = escAttr(String(h.host));
+    const mayRotate = h.policy && !h.refusal && !inUse.some((p) => p.state === 'pending');
+    return (inUse.length ? inUse : [null]).map((p, i) => `<tr>
+      <td>${i ? '' : `<span class="mono">${escHtml(h.hostname)}</span><div class="cell-sub">${escHtml(h.policy || t('no policy'))}</div>`}</td>
+      <td class="mono">${escHtml(p ? p.account : '—')}</td>
+      <td>${escHtml(p ? _localAdminWhen(p) : (h.refusal || t('not set yet')))}</td>
+      <td>${escHtml(p && p.rotation_due ? new Date(p.rotation_due).toLocaleDateString() : '—')}</td>
+      <td>${escHtml(p && p.revealed_at ? t('{when} to {who}', { when: timeAgo(p.revealed_at), who: p.revealed_by || t('a deleted user') }) : t('never'))}</td>
+      <td>${h.passwords.length > inUse.length && !i ? `<button class="btn btn-sm btn-outline" type="button" data-act="localAdminEarlier" data-a1="${host}">${escHtml(t('Earlier'))}</button>` : ''}
+        ${mayRotate && !i ? `<button class="btn btn-sm btn-outline" type="button" data-act="localAdminRotate" data-a1="${host}">${escHtml(t('Rotate'))}</button>` : ''}
+        ${p ? _localAdminRevealButton(h, p) : ''}</td>
+    </tr>`).join('');
+  }).join('');
+}
+
+/** @param {any[]} policies @param {boolean} mayEdit @returns {string} */
+function localAdminPoliciesHtml(policies, mayEdit) {
+  return policies.map((p) => `<tr>
+      <td>${escHtml(p.name)}</td>
+      <td>${escHtml(t('tagged {tag}', { tag: p.tag }))}</td>
+      <td>${escHtml(tn('{count} day', '{count} days', p.rotate_days, { count: p.rotate_days }))}</td>
+      <td><span class="state-chip ${p.enabled ? 'ok' : ''}">${escHtml(p.enabled ? t('On') : t('Off'))}</span></td>
+      <td>${mayEdit ? `<button class="btn btn-sm btn-outline" type="button" data-la-edit="${escAttr(String(p.id))}">${escHtml(t('Edit'))}</button>` : ''}</td>
+    </tr>`).join('') || `<tr><td colspan="5" class="muted">${escHtml(t('No policies yet.'))}</td></tr>`;
+}
+
+/** The replaced passwords of one host: for a machine restored from an old image. */
+function localAdminEarlier(hostId) {
+  const h = _localAdminHosts.find((x) => String(x.host) === hostId);
+  if (!h) return;
+  smallDialog('local-admin-earlier', h.hostname, h.passwords.filter((p) => p.state === 'previous').map((p) => `<div class="escrow-key-row">
+      <span class="mono">${escHtml(p.account)}</span><span class="escrow-key-meta">${escHtml(_localAdminWhen(p))}</span>
+      ${_localAdminRevealButton(h, p)}</div>`).join('')).open();
+}
+
+function _localAdminRevealButton(h, p) {
+  return `<button class="btn btn-sm btn-outline" type="button" data-act="localAdminReveal" data-a1="${escAttr(String(h.host))}" data-a2="${escAttr(String(p.id))}">${escHtml(t('Reveal'))}</button>`;
+}
+
+/** @param {any} [policy] undefined for a new one */
+async function editLocalAdminPolicy(policy) {
+  let p = policy;
+  try {
+    p = p || (await apiJson(`${LOCAL_ADMIN_API}/policies/`)).defaults;
   } catch (e) {
     showToast(t('Could not load the policies: {message}', { message: e.message }), 'error');
     return;
   }
-  const rows = policies.map((p) => `<div class="escrow-key-row">
-      <span>${escHtml(p.name)}</span>
-      <span class="escrow-key-meta">${escHtml(p.enabled
-        ? t('hosts tagged {tag}, every {days} day(s)', { tag: p.tag, days: p.rotate_days }) : t('off'))}</span>
-      <button class="btn btn-sm btn-outline" type="button" data-la-edit="${escAttr(String(p.id))}">${escHtml(t('Edit'))}</button>
-    </div>`).join('');
-  const m = smallDialog('local-admin-policies', t('Local admin policies'), `
-    ${rows || `<div class="detail-sub-line">${escHtml(t('No policies yet. A policy picks hosts by tag and gives each one its own admin password.'))}</div>`}
-    <div class="confirm-actions"><button class="btn btn-mint btn-sm" type="button" data-la-edit="">${escHtml(t('New policy'))}</button></div>`,
-  () => loadLocalAdmin(hostId));
-  m.modal.querySelectorAll('[data-la-edit]').forEach((b) => {
-    const button = /** @type {HTMLElement} */ (b);
-    button.onclick = () => _editLocalAdminPolicy(hostId, policies.find((p) => String(p.id) === button.dataset.laEdit) || defaults);
-  });
-  m.open();
-}
-
-/** @param {any} p a policy, or the defaults (no id) for a new one */
-function _editLocalAdminPolicy(hostId, p) {
   const field = (name, label, type = 'text', extra = '') => `<label class="form-group"><span class="form-label">${escHtml(label)}</span>
       <input class="form-control" name="${name}" type="${type}" value="${escAttr(String(p[name]))}" required ${extra}></label>`;
   const check = (name, label) => `<div class="form-group"><label class="form-check"><input type="checkbox" name="${name}" ${p[name] ? 'checked' : ''}> ${escHtml(label)}</label></div>`;
-  const m = smallDialog('local-admin-policies', p.id ? p.name : t('New policy'), `<form>
+  const m = smallDialog('local-admin-policy', p.id ? p.name : t('New policy'), `<form>
     ${field('name', t('Name'))}${field('tag', t('Hosts with this tag'))}
     ${field('windows_account', t('Account on Windows'))}${field('linux_account', t('Account on Linux'))}
     ${field('rotate_days', t('Change every (days)'), 'number', 'min="1" max="365"')}
@@ -163,7 +178,7 @@ function _editLocalAdminPolicy(hostId, p) {
     <div class="confirm-actions">
       ${p.id ? `<button class="btn btn-danger btn-sm" type="button" data-la-delete>${escHtml(t('Delete'))}</button>` : ''}
       <button class="btn btn-mint btn-sm" type="submit">${escHtml(t('Save'))}</button>
-    </div></form>`, () => loadLocalAdmin(hostId));
+    </div></form>`);
   const url = p.id ? `${LOCAL_ADMIN_API}/policies/${p.id}/` : `${LOCAL_ADMIN_API}/policies/`;
   const send = async (method, body) => {
     try {
@@ -172,7 +187,8 @@ function _editLocalAdminPolicy(hostId, p) {
       showToast(t('Not saved: {message}', { message: e.message }), 'error');
       return;
     }
-    openLocalAdminPolicies(hostId);
+    m.close();
+    loadLocalAdminPage();
   };
   const form = /** @type {HTMLFormElement} */ (m.modal.querySelector('form'));
   form.onsubmit = (event) => {
@@ -189,3 +205,9 @@ function _editLocalAdminPolicy(hostId, p) {
   }
   m.open();
 }
+
+const _origNavForLocalAdmin = navigateTo;
+window.navigateTo = function (pageName) {
+  _origNavForLocalAdmin(pageName);
+  if (pageName === 'access') loadLocalAdminPage();
+};

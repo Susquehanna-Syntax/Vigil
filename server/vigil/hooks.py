@@ -108,6 +108,7 @@ KNOWN_EVENTS = frozenset({
     "local_admin_rotated",       # payload: host, user, task
     "local_admin_policy_saved",  # payload: policy, user, change
     "ssh_key_set_changed",       # payload: key_set, user, change
+    "backup_job_changed",        # payload: job, user, change
     # A scheduled AI log review (logs.6) raised an alert.
     "log_review_finding",      # payload: alert, review
 })

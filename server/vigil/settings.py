@@ -117,6 +117,7 @@ INSTALLED_APPS = [
     "apps.escrow",
     "apps.localadmin",
     "apps.sshkeys",
+    "apps.backups",
     "apps.reports",
     "apps.relays",
     "apps.remote",
@@ -795,6 +796,10 @@ CELERY_BEAT_SCHEDULE = {
     },
     "evaluate-storage-health": {
         "task": "alerts.evaluate_storage_health",
+        "schedule": 300.0,
+    },
+    "evaluate-backup-jobs": {
+        "task": "alerts.evaluate_backup_jobs",
         "schedule": 300.0,
     },
     "evaluate-warranty-expiry": {

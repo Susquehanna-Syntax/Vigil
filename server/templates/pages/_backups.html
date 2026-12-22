@@ -1,0 +1,29 @@
+{% load i18n %}
+{# Backups page: backup jobs that report in (issue #102). Admins only. #}
+{# Logic: static/js/vigil-backup-jobs.js | API: /api/v1/backups/jobs/ #}
+    <section id="page-backups" class="page">
+      <div class="page-header">
+        <div>
+          <div class="page-title">{% translate "Backups" %}<span>.</span></div>
+          <div class="page-sub">{% translate "Any backup tool that can call a URL reports here. A failed backup alerts at once, and so does one that has not succeeded in time." %}</div>
+        </div>
+        <div class="right">
+          <button class="btn btn-accent btn-sm" type="button" data-act="addBackupJob">{% translate "Add a backup job" %}</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="hunt-table table-roomy">
+          <thead>
+            <tr>
+              <th>{% translate "Job" %}</th>
+              <th>{% translate "Host" %}</th>
+              <th>{% translate "Tool" %}</th>
+              <th>{% translate "State" %}</th>
+              <th>{% translate "Last success" %}</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="backup-jobs-list"></tbody>
+        </table>
+      </div>
+    </section>

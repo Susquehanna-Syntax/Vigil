@@ -8,10 +8,6 @@
         </div>
         <div class="right">
           <button class="btn btn-outline btn-sm" type="button" data-act="openComplianceReport">{% translate "Compliance report" %}</button>
-          {% if is_instance_admin %}
-          <button class="btn btn-outline btn-sm" type="button" data-act="openSshKeys">{% translate "SSH keys" %}</button>
-          <button class="btn btn-outline btn-sm" type="button" data-act="openLocalAdminPolicies">{% translate "Local admin passwords" %}</button>
-          {% endif %}
           {% if wizards_can_run %}<button class="btn btn-outline btn-sm" type="button" data-act="wizardsFor" data-a1="update_policy">{% translate "From a wizard" %}</button>{% endif %}
           <button class="btn btn-accent btn-sm" type="button" data-act="openPolicyEditor">{% translate "New policy" %}</button>
         </div>

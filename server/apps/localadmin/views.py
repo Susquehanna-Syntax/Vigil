@@ -15,7 +15,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdmin
+from apps.accounts.permissions import IsAdmin, is_admin_of
+from apps.hosts.models import Host
 from apps.tasks.authz import run_denied
 from vigil import hooks, scoping
 
@@ -98,17 +99,38 @@ def host_passwords(request, host_id):
     if denied:
         return denied
     settle(host)
-    policy = policy_for(host)
-    return Response({
+    return Response(_host_row(host, policy_for(host)))
+
+
+def _host_row(host, policy) -> dict:
+    return {
         "host": str(host.pk),
+        "hostname": host.hostname,
         "policy": policy.name if policy else None,
         "refusal": refusal(host),
         "passwords": [{
             "id": s.pk, "account": s.account, "state": s.state, "created_at": s.created_at,
             "set_at": s.set_at, "rotation_due": s.rotation_due, "revealed_at": s.revealed_at,
             "revealed_by": s.revealed_by.get_username() if s.revealed_by else None,
-        } for s in host.local_admin_secrets.select_related("revealed_by")],
-    })
+        } for s in host.local_admin_secrets.all()],
+    }
+
+
+@extend_schema(responses={200: LocalAdminHostSerializer(many=True)})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def hosts(request):
+    """Every host with a password here or a policy that covers it, of the sites
+    the caller is an admin of. No password is in it."""
+    policies = list(LocalAdminPolicy.objects.filter(enabled=True))
+    waiting = Host.objects.filter(local_admin_secrets__state=LocalAdminSecret.State.PENDING)
+    for host in waiting:
+        settle(host)
+    found = scoping.prime_site_ids(Host.objects.order_by("hostname").prefetch_related(
+        "local_admin_secrets__revealed_by"))
+    rows = [_host_row(host, policy_for(host, policies)) for host in found
+            if is_admin_of(request.user, host)]
+    return Response([row for row in rows if row["policy"] or row["passwords"]])
 
 
 @extend_schema(request=LocalAdminRevealRequestSerializer, responses={

@@ -225,6 +225,28 @@ class ApiTests(_Case):
         self.assertNotIn(password, card.content.decode())
         self.assertEqual(card.json()["passwords"][0]["state"], "current")
 
+    def test_the_page_lists_covered_hosts_and_those_with_a_password(self):
+        password = self.rotated()
+        self.make_host("plain", "p" * 64, tags=[])
+        client, url = self.client_as(), "/api/v1/local-admin/hosts/"
+        answer = client.get(url)
+        self.assertNotIn(password, answer.content.decode())
+        [row] = answer.json()
+        self.assertEqual((row["hostname"], row["passwords"][0]["state"]), (self.host.hostname, "current"))
+        LocalAdminPolicy.objects.all().delete()
+        [row] = client.get(url).json()
+        self.assertIsNone(row["policy"])
+        with patch("apps.localadmin.views.is_admin_of", return_value=False):
+            self.assertEqual(client.get(url).json(), [])
+        self.assertEqual(self.client_as(Role.OPERATOR).get(url).status_code, 403)
+
+    def test_the_page_knows_a_change_that_just_finished(self):
+        rotate_due()
+        [task] = self.check_in()
+        self.answer(task["id"])
+        [row] = self.client_as().get("/api/v1/local-admin/hosts/").json()
+        self.assertEqual(row["passwords"][0]["state"], "current")
+
     def test_a_password_seen_while_it_is_being_set_is_still_replaced_soon(self):
         rotate_due()
         [task] = self.check_in()
