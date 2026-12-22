@@ -97,6 +97,12 @@ patch release fixes things. Business-only items say so; everything else is in ev
   now on**: a sign-in at `http://<LAN address>:9200` no longer sticks. `VIGIL_SECURE_COOKIES=false` or `VIGIL_TLS_MODE=off` keeps it.
 - Agents, relays and the health check are never redirected by the mode, so agents on a LAN address keep checking in.
 
+**One container in full**
+- On a host with a live connection, click a container's name to see its settings, last health checks, environment, storage,
+  networks and ports, a live log you can search and download, and five minutes of CPU, memory, network and disk use.
+- Environment values stay hidden until an admin shows them with a 2FA code. Reading a live log also takes an admin and a code,
+  as it does everywhere else. Both are in the audit log.
+
 **Files page** (issue #98)
 - Look through the folders of a Linux or macOS host, send a file to one or many hosts, and fetch one back. Admins only, and
   each takes a 2FA code. Browsing changes nothing on the host. It needs the 2027.1 agent, and `allow_remote_shell: true` in the

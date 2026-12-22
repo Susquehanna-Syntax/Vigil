@@ -83,4 +83,63 @@
         <div data-ctr-panel="networks" hidden><div id="ctr-networks"></div></div>
         <div data-ctr-panel="updates" hidden><div id="ctr-updates"></div></div>
       </div>
+
+      {# One container, in place of the list. Logic: static/js/vigil-container-view.js #}
+      <div class="ctr-view" id="ctr-view" hidden>
+        <div class="sted-crumbs">
+          <button class="sted-crumb" type="button" data-cv-back>{% translate "Containers" %}</button>
+          <span aria-hidden="true">›</span>
+          <span class="sted-crumb-now" id="cv-name"></span>
+        </div>
+        <div class="view-head">
+          <div>
+            <h2 class="cv-title" id="cv-title" tabindex="-1"></h2>
+            <div class="cv-sub"><span id="cv-state"></span> <span class="mono" id="cv-image"></span></div>
+          </div>
+          <div class="cv-actions" id="cv-actions"></div>
+        </div>
+        <div class="ctr-tabs" role="tablist" aria-label="{% translate "Container details" %}">
+          <button class="ctr-tab" type="button" role="tab" data-cv-tab="overview">{% translate "Overview" %}</button>
+          <button class="ctr-tab" type="button" role="tab" data-cv-tab="env">{% translate "Environment" %}</button>
+          <button class="ctr-tab" type="button" role="tab" data-cv-tab="storage">{% translate "Storage" %}</button>
+          <button class="ctr-tab" type="button" role="tab" data-cv-tab="network">{% translate "Network" %}</button>
+          {% if is_admin %}<button class="ctr-tab" type="button" role="tab" data-cv-tab="logs">{% translate "Logs" %}</button>{% endif %}
+          <button class="ctr-tab" type="button" role="tab" data-cv-tab="usage">{% translate "Usage" %}</button>
+        </div>
+        <div data-cv-panel="overview" id="cv-overview"></div>
+        <div data-cv-panel="env" hidden>
+          <div class="view-head">
+            <p>{% translate "Showing the values takes a two-factor code and is written to the audit log." %}</p>
+            {% if is_admin %}<button class="btn btn-sm btn-outline" type="button" id="cv-reveal" data-cv-reveal>{% translate "Show values" %}</button>{% endif %}
+          </div>
+          <div id="cv-env"></div>
+        </div>
+        <div data-cv-panel="storage" id="cv-storage" hidden></div>
+        <div data-cv-panel="network" id="cv-network" hidden></div>
+        <div data-cv-panel="logs" hidden>
+          <div class="cv-logbar">
+            <input type="search" class="form-control" id="cv-log-q" placeholder="{% translate "Find in these lines" %}" aria-label="{% translate "Find in these lines" %}" autocomplete="off" spellcheck="false">
+            <span class="cv-log-hits" id="cv-log-hits" role="status"></span>
+            <button class="btn btn-sm btn-outline" type="button" data-cv-hit="-1" aria-label="{% translate "Previous match" %}">↑</button>
+            <button class="btn btn-sm btn-outline" type="button" data-cv-hit="1" aria-label="{% translate "Next match" %}">↓</button>
+            <span class="cv-gap"></span>
+            <select class="form-control" id="cv-log-tail" aria-label="{% translate "Lines to start with" %}">
+              <option value="100">{% translate "Last 100 lines" %}</option>
+              <option value="1000">{% translate "Last 1000 lines" %}</option>
+              <option value="5000">{% translate "Last 5000 lines" %}</option>
+            </select>
+            <button class="btn btn-sm btn-outline" type="button" data-cv-log="follow" aria-pressed="true">{% translate "Follow" %}</button>
+            <button class="btn btn-sm btn-outline" type="button" data-cv-log="timestamps" aria-pressed="false">{% translate "Times" %}</button>
+            <button class="btn btn-sm btn-outline" type="button" data-cv-log="wrap" aria-pressed="false">{% translate "Wrap" %}</button>
+            <button class="btn btn-sm btn-outline" type="button" data-cv-download>{% translate "Download" %}</button>
+          </div>
+          <div class="cv-note" id="cv-log-note" role="status" hidden></div>
+          <button class="btn btn-sm btn-accent" type="button" id="cv-log-start" data-cv-read hidden>{% translate "Read the logs" %}</button>
+          <div class="ctr-logs term cv-log" id="cv-log" tabindex="0" role="log" aria-live="off" aria-label="{% translate "Log" %}"></div>
+        </div>
+        <div data-cv-panel="usage" hidden>
+          <p class="cv-lead">{% translate "The last five minutes, from when you opened this container." %}</p>
+          <div class="cv-charts" id="cv-charts"></div>
+        </div>
+      </div>
     </section>

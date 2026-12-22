@@ -39,7 +39,7 @@ export async function open({ probe = { live: true, reason: '', can_change: true 
       return this.change(op, args);
     },
     change: async (op) => (op === 'unlock' ? { seconds: 900 } : {}),
-    stream(op, _args, onEvent, onEnd) { this.streams[op] = { onEvent, onEnd }; },
+    stream(op, _args, onEvent, onEnd) { this.streams[op] = { onEvent, onEnd }; return () => {}; },
     onStatus(cb) { this.status = cb; cb('connecting'); },
     close() { this.closed += 1; } };
   const page = { ctx, channel, opened: 0, probe, reported: REPORTED };
@@ -55,7 +55,7 @@ export async function open({ probe = { live: true, reason: '', can_change: true 
   vm.runInContext(source, ctx);
   ctx.$('_ctrLoadView()');
   page.rows = () => ctx.document.querySelectorAll('.ctr-row');
-  page.names = () => page.rows().map((r) => r.children[0].innerHTML.match(/ctr-name">([^<]*)/)[1]);
+  page.names = () => page.rows().map((r) => r.children[0].innerHTML.match(/ctr-name">(?:<button[^>]*>)?([^<]*)/)[1]);
   page.row = (name) => page.rows()[page.names().indexOf(name)];
   page.pill = () => ctx.document.getElementById('ctr-live-pill').textContent;
   page.stat = (name, cell) => page.row(name).children[cell].children[0].textContent;

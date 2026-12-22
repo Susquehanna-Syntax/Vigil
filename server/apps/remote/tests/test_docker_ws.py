@@ -332,6 +332,37 @@ class UnlockTests(_DockerSocketCase):
         await agent.close()
 
 
+class LogsTests(_DockerSocketCase):
+    """Live logs ask for what the log task asks for: an admin and a code."""
+
+    LOGS = {"op": "logs", "target": "web", "tail": 100, "follow": True}
+
+    async def test_only_an_admin_of_the_host_reads_them(self):
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        browser, agent, _ = await self.pair(operator)
+        await self.unlock(browser)
+        await browser.send_json({"id": 1, **self.LOGS})
+        self.assertEqual(await browser.receive_json(), {"id": 1, "ok": False, "error": "forbidden"})
+        self.assertIsNone(await agent.receive_json(timeout=0.3))
+        await browser.close()
+        await agent.close()
+
+    async def test_an_admin_unlocks_first_and_each_read_is_written_down(self):
+        admin = await _get(lambda: _user("ada", Role.ADMIN))
+        browser, agent, _ = await self.pair(admin)
+        await browser.send_json({"id": 1, **self.LOGS})
+        self.assertEqual(await browser.receive_json(), {"id": 1, "ok": False, "error": "locked"})
+        await self.unlock(browser)
+        with patch("apps.remote.views._audit") as audit:
+            await browser.send_json({"id": 2, **self.LOGS})
+            self.assertEqual(await agent.receive_json(), {"id": 2, **self.LOGS})
+        self.assertEqual(audit.call_args.args[1], "remote.docker_op")
+        self.assertEqual((audit.call_args.kwargs["op"], audit.call_args.kwargs["args"]),
+                         ("logs", {"target": "web", "tail": 100, "follow": True}))
+        await browser.close()
+        await agent.close()
+
+
 class HeldOpsTests(SimpleTestCase):
     def test_every_high_risk_action_is_held(self):
         """Against the agent's own op -> action table, read as text: the server
@@ -947,7 +978,8 @@ class FairShareTests(_DockerSocketCase):
         viewer = await _get(lambda: _user("val", Role.VIEWER))
         browser, agent, _ = await self.pair(viewer)
         follow = {"op": "logs", "ref": "web", "follow": True}
-        with patch.object(docker_ws, "MAX_STREAMS_EACH", 2):
+        with (patch.object(docker_ws, "MAX_STREAMS_EACH", 2),
+              patch.object(docker_ws, "_logs_refusal", return_value=None)):
             for frame_id, frame in enumerate((follow, {"op": "events"}, follow), 1):
                 await browser.send_json({"id": frame_id, **frame})
             self.assertEqual(await browser.receive_json(),
