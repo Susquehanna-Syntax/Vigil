@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import (
+    backup_watch,
     client,
     collector,
     discovery,
@@ -985,6 +986,11 @@ def run_agent() -> None:
     # had stopped must not stay down until somebody notices.
     volume_worker.start(config)
 
+    # Native backup status has its own daemon loop.  PowerShell and restic can
+    # be slow, so they never sit between collection and the check-in request.
+    backup_watcher = backup_watch.BackupWatch(config)
+    backup_watcher.start(lambda: _shutdown)
+
     # ── Main checkin loop ────────────────────────────────────────────────
     # Hardware inventory shifts at human timescales — refresh once per hour
     # rather than on every checkin to avoid wasting cycles on dmidecode.
@@ -1008,6 +1014,7 @@ def run_agent() -> None:
     software_refresh_after = 0.0  # monotonic deadline; 0 → collect now
     network_refresh_after = 0.0   # monotonic deadline; 0 → collect now
     posture_refresh_after = 0.0   # monotonic deadline; 0 → probe now
+    accounts_refresh_after = 0.0  # monotonic deadline; 0 → inventory now
     storage_refresh_after = 0.0   # monotonic deadline; 0 → read the disks now
     storage_health: dict | None = None     # the last reading
     storage_unsent = False                 # the server does not have it yet
@@ -1051,6 +1058,18 @@ def run_agent() -> None:
                     posture = None
                 posture_refresh_after = time.monotonic() + 3600
                 security_posture_payload = posture or None
+            # Local accounts and key fingerprints are a slow snapshot too.
+            # None means the probe could not answer and keeps the old report;
+            # an empty list is a real report and clears the server's rows.
+            accounts_inventory_payload = None
+            if time.monotonic() >= accounts_refresh_after:
+                try:
+                    accounts = collector.collect_accounts_inventory()
+                except Exception:
+                    logger.exception("Account inventory collection failed")
+                    accounts = None
+                accounts_refresh_after = time.monotonic() + 3600
+                accounts_inventory_payload = accounts
             if time.monotonic() >= storage_refresh_after:
                 try:
                     storage_health = collector.collect_storage_health(storage_health)
@@ -1132,6 +1151,7 @@ def run_agent() -> None:
                            check_results=check_results,
                            scan_result=scan_result,
                            posture=security_posture_payload,
+                           accounts=accounts_inventory_payload,
                            storage=({**storage_health,
                                      "refresh_interval": config.storage_health_interval}
                                     if storage_unsent else None): client.checkin(
@@ -1149,6 +1169,7 @@ def run_agent() -> None:
                         check_results=check_results,
                         scan_result=scan_result,
                         security_posture=posture,
+                        accounts_inventory=accounts,
                         storage_health=storage,
                         verify_key=verify_key,
                         pq_key=verify.get_pq_key(config.data_dir, config.server_public_key),

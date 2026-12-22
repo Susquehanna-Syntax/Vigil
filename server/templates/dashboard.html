@@ -67,6 +67,9 @@
   {# Logic: static/js/vigil-firewall.js | Data: /api/v1/hosts/<id>/firewall/ #}
   {% include "pages/_firewall.html" %}
 
+  {# Local accounts are visible to every signed-in user; only their actions are admin-gated. #}
+  {% include "pages/_accounts.html" %}
+
   {% if is_admin %}
   {# Credentials, Backups and Files: admins only, as their APIs are #}
   {% include "pages/_access.html" %}

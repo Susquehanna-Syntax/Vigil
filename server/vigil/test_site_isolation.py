@@ -46,7 +46,7 @@ from apps.compliance.models import ComplianceException
 from apps.dashboards.models import Dashboard
 from apps.filetransfer.models import FileUpload
 from apps.hosts.models import (DeviceCheck, DiscoveredHost, DiscoveryScan, Host,
-                               LogTailSession, SecurityRequirement, Tag, UnmanagedDevice)
+                               HostAccount, LogTailSession, SecurityRequirement, Tag, UnmanagedDevice)
 from apps.jackil.models import IntegrationKey
 from apps.metrics.models import MetricPoint
 from apps.playbooks.models import Playbook
@@ -144,6 +144,7 @@ FILLERS = {
     "category": "cpu",
     "metric_name": "cpu_pct",
     "filename": "task.yaml",
+    "username": "ops",
 }
 
 #: Routes deliberately not probed, each with a one-line reason.
@@ -784,6 +785,10 @@ class SiteIsolationTests(TestCase):
                 name_key="shared-app",
                 version="1.0",
                 first_seen=timezone.now(),
+            )
+            HostAccount.objects.create(
+                host=o["host"], name="ops", uid="1000", admin=True,
+                shell="/bin/bash", keys=[],
             )
 
             o["tag"] = Tag.objects.create(name=f"{tag}-tag", site_id=site.pk)

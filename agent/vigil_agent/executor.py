@@ -486,6 +486,7 @@ from .actions.accounts import (  # noqa: E402,F401
     _create_user,
     _delete_cron_job,
     _delete_user,
+    _set_user_disabled,
 )
 from .actions.alerts import (  # noqa: E402,F401
     MESSAGE_CAP as _ALERT_MESSAGE_CAP,
@@ -777,6 +778,7 @@ _HANDLERS: dict[str, callable] = {
     # User management
     "create_user": _create_user,
     "delete_user": _delete_user,
+    "set_user_disabled": _set_user_disabled,
     "add_user_to_group": _add_user_to_group,
     # Cron
     "create_cron_job": _create_cron_job,

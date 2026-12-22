@@ -320,6 +320,40 @@ class TransportAck(models.Model):
         return f"plaintext transport acknowledged: {self.acknowledged}"
 
 
+class HostAccount(models.Model):
+    """One local account as last reported by a host agent.
+
+    A report replaces the host's rows wholesale. ``uid`` is a string because
+    Linux reports numeric ids while Windows reports a SID. ``keys`` normally
+    holds a list of fingerprint/comment objects; an unreadable authorized_keys
+    file is represented by ``{"items": [], "unreadable": true}`` so that state
+    is not confused with an empty file.
+    """
+
+    objects = SiteScopedManager(path="host__", app="inventory")
+
+    host = models.ForeignKey(Host, on_delete=models.CASCADE, related_name="accounts")
+    name = models.CharField(max_length=255)
+    uid = models.CharField(max_length=128)
+    admin = models.BooleanField(default=False)
+    disabled = models.BooleanField(null=True, blank=True, default=None)
+    shell = models.CharField(max_length=255, blank=True)
+    last_login = models.DateTimeField(null=True, blank=True)
+    keys = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["host", "name"], name="host_account_once"),
+        ]
+        indexes = [
+            models.Index(fields=["name"]),
+            models.Index(fields=["admin"]),
+        ]
+
+    def __str__(self):
+        return f"{self.name} on {self.host.hostname}"
+
+
 class HostInventory(models.Model):
     """Hardware inventory snapshot for a host.
 

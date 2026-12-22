@@ -854,6 +854,12 @@ def checkin(request):
     if "security_posture" in data:
         from apps.hosts.security_posture import ingest_security_posture
         ingest_security_posture(host, data.get("security_posture"))
+    # Local accounts are a whole-host snapshot. An absent key belongs to an old
+    # agent and leaves the previous inventory alone; a present empty list is a
+    # real report that the host has no accounts to show.
+    if "accounts_inventory" in data:
+        from apps.hosts.account_inventory import ingest_accounts
+        ingest_accounts(host, data.get("accounts_inventory"))
     # Disk health (102.1), on the agent's own slow clock: absent keeps the last.
     if "storage_health" in data:
         from apps.hosts.storage_health import ingest_storage_health

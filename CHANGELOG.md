@@ -176,6 +176,11 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **Backup jobs that report in:** any backup tool that can call a URL reports each run to Vigil (Backups page).
   A reported failure alerts at once, and so does a backup that has not succeeded in time. Each job has its own token,
   shown once and stored as a hash; a new token ends the old one.
+- **Windows Server Backup and restic report themselves:** list them under `backup_watch` in a host's `agent.yml`, with the
+  job's id and token, and the agent sends each job the time and result of its last run.
+- **Accounts page:** where each local account exists across your hosts, who is an admin there, and the fingerprints of the SSH
+  keys that open it. Agents from 2027.1 report this once an hour. Admins can disable, enable or delete an account with a
+  two-factor code. Disabling also stops SSH key logins. Root and the admin account Vigil manages can't be changed there.
 - **SSH keys:** a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag.
   Vigil keeps its keys in a marked block of `authorized_keys`, leaves the user's own lines alone unless told otherwise,
   puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an

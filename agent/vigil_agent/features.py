@@ -46,6 +46,10 @@ import sys
 # leaves it out (see ``advertised``).
 # security_posture (2027.1.0): this agent reports antivirus, disk encryption
 # and local administrator membership as ``security_posture`` on its check-in.
+# accounts_inventory (acct.3): this agent reports local accounts and SSH key
+# fingerprints as ``accounts_inventory`` on its hourly check-in refresh.
+# backup_watch (#102.3): this agent reads agent-local Windows Server Backup and
+# restic status and reports it to the corresponding job heartbeat.
 # edge_proxy (dom.1, 2027.1): this agent can run ``edge_apply`` — join routed
 # stack services to the vigil-edge network and load a Caddy config through
 # the admin unix socket.
@@ -80,13 +84,13 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "wol_sender",
             "device_lock", "device_wipe_windows",
             "recovery_escrow",
-            "service_watch", "security_posture",
+            "service_watch", "security_posture", "accounts_inventory",
             "edge_proxy", "edge_dns",
             "file_transfer", "file_pull",
             "container_update",
             "log_ship", "log_tail", "macos_updates",
             "file_browse", "event_watch",
-            "agent_key", "storage_health")
+            "agent_key", "storage_health", "backup_watch")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose

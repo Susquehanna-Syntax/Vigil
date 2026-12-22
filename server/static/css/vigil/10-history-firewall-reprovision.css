@@ -565,7 +565,7 @@ input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
    rows with the actions at the right edge. */
 .view-head { display: flex; align-items: center; justify-content: space-between; gap: 16px 32px; flex-wrap: wrap; margin: 28px 0 20px; }
 .view-head p { margin: 0; max-width: 62ch; color: var(--text-2); font-size: 14px; line-height: 1.55; }
-.view-head input { width: 260px; max-width: 100%; }
+.view-head input:not([type=checkbox]) { width: 260px; max-width: 100%; }
 .table-roomy { font-size: 13.5px; }
 .table-roomy th { padding: 10px 14px; }
 .table-roomy td { padding: 16px 14px; vertical-align: middle; }
@@ -604,3 +604,9 @@ button.files-name:hover { text-decoration: underline; }
 .files-hosts label[hidden] { display: none; }
 .files-more { margin: 4px 0 18px; font-size: 13.5px; color: var(--text-2); }
 .files-more summary { cursor: pointer; margin-bottom: 12px; }
+.table-roomy .accounts-open > td:last-child { padding: 4px 14px 24px 40px; text-align: left; white-space: normal; }
+.accounts-keys { margin: 12px 0 0; padding: 0; list-style: none; }
+.accounts-keys li { padding: 8px 0; overflow-wrap: anywhere; }
+#accounts-table tr > :last-child { text-align: left; }
+.accounts-open .stack-card + .stack-card { margin-top: 16px; }
+.accounts-open .stack-card-name .state-chip { margin-left: 8px; }

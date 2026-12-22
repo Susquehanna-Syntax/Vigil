@@ -54,6 +54,7 @@ AGENT_ACTIONS = frozenset({
     "delete_cron_job",
     "delete_path",
     "delete_user",
+    "set_user_disabled",
     "disable_firewall",
     "disable_service",
     "docker_compose_down",

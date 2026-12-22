@@ -279,3 +279,42 @@ class AccountsUpgradeSerializer(serializers.Serializer):
     licensed = serializers.BooleanField()
     detail = serializers.CharField()
     upgrade_url = serializers.URLField()
+
+
+class AccountsLocalKeySerializer(serializers.Serializer):
+    fingerprint = serializers.CharField()
+    comment = serializers.CharField(allow_blank=True)
+    managed = serializers.BooleanField()
+    set_names = serializers.ListField(child=serializers.CharField())
+
+
+class AccountsLocalHostSerializer(serializers.Serializer):
+    host = serializers.CharField()
+    hostname = serializers.CharField()
+    name = serializers.CharField()
+    uid = serializers.CharField()
+    admin = serializers.BooleanField()
+    disabled = serializers.BooleanField(allow_null=True)
+    shell = serializers.CharField(allow_blank=True)
+    last_login = serializers.DateTimeField(allow_null=True)
+    keys = AccountsLocalKeySerializer(many=True)
+    keys_unreadable = serializers.BooleanField()
+    managed = serializers.BooleanField()
+    protected = serializers.BooleanField()
+    can_manage = serializers.BooleanField()
+    can_delete = serializers.BooleanField()
+
+
+class AccountsLocalGroupSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    admin = serializers.BooleanField()
+    hosts = AccountsLocalHostSerializer(many=True)
+
+
+class AccountsLocalListSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    results = AccountsLocalGroupSerializer(many=True)
+
+
+class AccountsLocalActionSerializer(serializers.Serializer):
+    task = serializers.CharField()

@@ -241,6 +241,7 @@ def checkin(
     check_results: list[dict] | None = None,
     scan_result: dict | None = None,
     security_posture: dict | None = None,
+    accounts_inventory: list[dict] | None = None,
     storage_health: dict | None = None,
     verify_key=None,
     pq_key=None,
@@ -345,6 +346,8 @@ def checkin(
     # the posture it already has.
     if security_posture:
         payload["security_posture"] = security_posture
+    if accounts_inventory is not None:
+        payload["accounts_inventory"] = accounts_inventory
     if storage_health:
         payload["storage_health"] = storage_health
     url = f"{config.server_url}/api/v1/checkin"

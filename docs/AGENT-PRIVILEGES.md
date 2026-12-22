@@ -171,6 +171,21 @@ reads and writes volumes through a small container that has no network, only the
 are read, and can run one command inside one of the stack's own services before and
 after. See [volume-backups.md](volume-backups.md).
 
+## Native backup status (2027.1)
+
+`backup_watch` is an agent-local, read-only list for Windows Server Backup and
+restic heartbeat reports. It does not execute backup or restore tasks and does
+not change the agent mode. The agent reads the last run and POSTs it to the
+job's report endpoint; the server decides whether the run is late.
+
+Windows Server Backup must be installed for `windows_server_backup` entries. If
+it is absent, the agent reports nothing. Restic entries need the `restic`
+executable, access to the configured repository, and read access to an absolute
+`password_file`. The agent supplies that file through `RESTIC_PASSWORD_FILE`;
+it never places the password in argv. Job tokens belong in `agent.yml` (mode
+0600 on Linux), and the installer must not echo them to logs. See
+`agent/config.example.yml` for the entry shape and reporting interval.
+
 ## Switching modes
 
 Edit `mode:` in `agent.yml`, then **re-run the installer**:
