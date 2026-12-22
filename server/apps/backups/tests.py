@@ -216,6 +216,8 @@ class JobTests(_Base):
             answers = [client.post(JOBS, self.body(), format="json"), client.patch(one, {"name": "x"}, format="json"),
                        client.post(f"{one}rotate/"), client.delete(one)]
         self.assertEqual({a.status_code for a in answers}, {403})
+        with patch("apps.backups.views.is_admin_of", return_value=False):
+            self.assertEqual(client.get(JOBS).json(), [])
         self.assertEqual(BackupJob.objects.get().token_hash, self.job.token_hash)
 
     def test_limits(self):

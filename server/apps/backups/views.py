@@ -16,7 +16,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
-from apps.accounts.permissions import IsAdmin, not_admin_of
+from apps.accounts.permissions import IsAdmin, is_admin_of, not_admin_of
 from apps.hosts.models import Host
 from vigil import hooks, scoping
 
@@ -68,7 +68,10 @@ def report(request, job_id):
 @permission_classes([IsAuthenticated, IsAdmin])
 def jobs(request):
     if request.method == "GET":
-        return Response(BackupJobSerializer(BackupJob.objects.select_related("host"), many=True).data)
+        found = list(BackupJob.objects.select_related("host"))
+        scoping.prime_site_ids([job.host for job in found])
+        mine = [job for job in found if is_admin_of(request.user, job.host)]
+        return Response(BackupJobSerializer(mine, many=True).data)
     body = BackupJobSerializer(data=request.data)
     body.fields["host"].queryset = Host.objects.all()   # those of the caller's sites
     body.is_valid(raise_exception=True)
