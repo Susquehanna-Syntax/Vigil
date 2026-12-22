@@ -122,3 +122,14 @@ class ProblemPlaceTests(SimpleTestCase):
         started = time.monotonic()
         self.assertEqual(self._problems(bomb + "services:\n  web:\n    privileged: true\n")[0][0], "error")
         self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_crafted_file_is_checked_in_step_with_its_size(self):
+        start = "services:\n  web:\n    image: a\n    command: "
+        many = " ".join(f"$V{n}" for n in range(25000))
+        for text in (start + many, start + "${A-" * 45000, "a: ${B}\n" * 2_000_000, start + "[" * 150_000):
+            started = time.monotonic()
+            answer = describe_compose(text)
+            self.assertLess(time.monotonic() - started, 5)
+        self.assertFalse(answer["ok"])
+        self.assertEqual(len(describe_compose(start + many)["problems"]), 25000)
+        self.assertEqual(describe_compose("a: ${B}\n" * 200_000)["env_refs"], [])

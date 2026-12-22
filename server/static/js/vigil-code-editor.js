@@ -4,7 +4,7 @@
 
 /* ── Colouring, one line at a time ───────────────────────────────────── */
 
-const _CE_VARIABLE = /\$\{[A-Za-z_][^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*/g;
+const _CE_VARIABLE = /\$\{[A-Za-z_][^}]{0,1000}\}|\$[A-Za-z_][A-Za-z0-9_]*/g;
 
 /** *text* as one coloured piece, with the variables in it standing out. */
 function _cePiece(cls, text) {

@@ -45,7 +45,7 @@ test('no line loses a character or passes on markup', () => {
 
 test('a hostile line does not stall the page', () => {
   const started = Date.now();
-  for (const text of ['- '.repeat(20000), 'a'.repeat(50000), '"'.repeat(20001), ' '.repeat(50000) + 'x', '$'.repeat(20000), '!'.repeat(20000)]) line(text);
+  for (const text of ['- '.repeat(20000), 'a'.repeat(50000), '"'.repeat(20001), ' '.repeat(50000) + 'x', '$'.repeat(20000), '${a'.repeat(20000), '!'.repeat(20000)]) line(text);
   assert.ok(Date.now() - started < 1500);
 });
 

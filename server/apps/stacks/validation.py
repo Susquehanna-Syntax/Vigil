@@ -11,6 +11,7 @@ compose accepts is the operator's call.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 
 import yaml
 
@@ -191,6 +192,8 @@ def _parse_compose(text: str) -> dict:
         if mark is not None:
             err.line, err.column = mark.line + 1, mark.column + 1
         raise err from exc
+    except RecursionError:
+        raise StackError("the compose file is nested too deeply") from None
     if not isinstance(doc, dict) or not isinstance(doc.get("services"), dict) or not doc["services"]:
         raise StackError("the compose file needs a services: mapping with at least one service")
     for key in doc:
@@ -408,28 +411,31 @@ def validate_compose(text: str) -> dict:
 
 #: ``${VAR}`` / ``${VAR:-default}`` / ``$VAR``. Group 2 is a clause — a
 #: default or an error form — and either one settles the reference.
+# The clause is bounded: without a closing brace, each ${ would otherwise read
+# to the end of the file.
 _ENV_REF = re.compile(
-    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-?][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)"
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-?][^}]{0,1000})?\}|\$([A-Za-z_][A-Za-z0-9_]*)"
 )
 
 
-def _env_refs(text: str) -> tuple[list[str], list[str]]:
-    """(every reference, the ones that need a value) — sorted, unique.
+def _env_refs(text: str) -> tuple[dict[str, int], dict[str, int]]:
+    """(every reference, the ones that need a value), each with the place in
+    *text* it is first made; sorted by name.
 
     A reference whose match starts just after the first ``$`` of a ``$$`` is
     an escaped dollar sign — ``$$FOO`` is a literal ``$`` followed by text,
     and never something to satisfy. Only the bare ``$VAR`` / ``${VAR}`` forms
-    land in the second list; see ``describe_compose`` for why a clause of any
+    land in the second one; see ``describe_compose`` for why a clause of any
     kind settles a reference."""
-    all_names, needed = set(), set()
+    refs, needed = {}, {}
     for match in _ENV_REF.finditer(text):
         if text[match.start() - 1:match.start()] == "$":
             continue
         name = match.group(1) or match.group(3)
-        all_names.add(name)
+        refs.setdefault(name, match.start())
         if match.group(1) is None or match.group(2) is None:
-            needed.add(name)
-    return sorted(all_names), sorted(needed)
+            needed.setdefault(name, match.start())
+    return dict(sorted(refs.items())), dict(sorted(needed.items()))
 
 
 def _place_of(text: str, message: str) -> tuple[int | None, int | None]:
@@ -446,7 +452,7 @@ def _place_of(text: str, message: str) -> tuple[int | None, int | None]:
 
     try:
         root = yaml.compose(text, Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         return None, None
     # What it names: "service 'web': cap_add: ALL is not allowed".
     subject = re.match(r"(service|volume|secret|config) (['\"])(.*?)\2:?\s*(.*)", message, re.S)
@@ -470,13 +476,15 @@ def _place_of(text: str, message: str) -> tuple[int | None, int | None]:
     return found.start_mark.line + 1, found.start_mark.column + 1
 
 
-def _place_of_ref(text: str, name: str) -> tuple[int | None, int | None]:
-    """The first place *text* uses the variable *name*."""
-    for match in _ENV_REF.finditer(text):
-        if name in (match.group(1), match.group(3)) and text[match.start() - 1:match.start()] != "$":
-            start = match.start()
-            return text.count("\n", 0, start) + 1, start - (text.rfind("\n", 0, start) + 1) + 1
-    return None, None
+def _missing_problems(text: str, missing: dict[str, int]) -> list[dict]:
+    """A warning at the place of each reference in *missing*."""
+    ends = [i for i, char in enumerate(text) if char == "\n"]
+    problems = []
+    for name, start in missing.items():
+        line = bisect_left(ends, start)
+        column = start - (ends[line - 1] if line else -1)
+        problems.append(_problem("warning", f"{name} is used but not set", (line + 1, column)))
+    return problems
 
 
 def _reads_env_file(services: dict) -> bool:
@@ -506,9 +514,11 @@ def describe_compose(text: str, env_keys=()) -> dict:
     try:
         doc = validate_compose(text)
     except StackError as exc:
+        if len(text or "") > MAX_COMPOSE:
+            text = ""   # refused for its size, so nothing else reads it either
         place = (exc.line, exc.column) if exc.line else _place_of(text, str(exc))
         return {"ok": False, "error": str(exc), "line": place[0], "services": [],
-                "env_refs": _env_refs(text)[0], "missing_env": [], "unused_env": [],
+                "env_refs": list(_env_refs(text)[0]), "missing_env": [], "unused_env": [],
                 "problems": [_problem("error", str(exc), place)]}
     services = [{"name": str(name), "image": str(svc.get("image") or ""),
                  "ports": [str(p) for p in (svc.get("ports") or [])],
@@ -516,11 +526,11 @@ def describe_compose(text: str, env_keys=()) -> dict:
                 for name, svc in doc["services"].items()]
     refs, needed = _env_refs(text)
     known = {str(k) for k in env_keys if isinstance(k, str)}
-    missing = [r for r in needed if r not in known]
+    missing = {name: start for name, start in needed.items() if name not in known}
     unused = [] if _reads_env_file(doc["services"]) else sorted(known - set(refs))
     return {"ok": True, "error": "", "line": None, "services": services,
-            "env_refs": refs, "missing_env": missing, "unused_env": unused,
-            "problems": [_problem("warning", f"{r} is used but not set", _place_of_ref(text, r)) for r in missing]
+            "env_refs": list(refs), "missing_env": list(missing), "unused_env": unused,
+            "problems": _missing_problems(text, missing)
                         + [_problem("info", f"{k} is set but not used") for k in unused]}
 
 
