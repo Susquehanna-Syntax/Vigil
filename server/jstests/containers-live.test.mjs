@@ -114,13 +114,17 @@ test('a dropped channel never leaves old rows up as live', async () => {
 
 test('coming back in time lists again', async () => {
   const p = await open();
+  const cleared = [];
+  p.ctx.setTimeout = () => 'give up';
+  p.ctx.clearTimeout = (id) => cleared.push(id);
   p.channel.status('reconnecting');
+  p.ctx.setTimeout = setTimeout;
   p.channel.answer = async () => [row('solo')];
   p.channel.status('live');
   await tick();
   assert.equal(p.pill(), 'Live');
   assert.deepEqual(p.names(), ['solo']);
-  assert.equal(p.ctx.$('_ctrLive.lostTimer'), null);
+  assert.deepEqual(cleared, ['give up'], 'or a live page would drop to the snapshot');
   p.ctx.$('_ctrCloseLive()');
 });
 

@@ -120,11 +120,9 @@ test('kill asks in the row first', async () => {
   p.done();
 });
 
-test('a paused container offers Unpause, and Pause and Kill sit under More', async () => {
+test('a paused container offers Unpause; Pause, Kill and Remove are in the menu', async () => {
   const p = await live();
-  assert.doesNotMatch(p.acts('db'), /data-ctr-op/);
-  p.ctx.$("_ctrLive.more = 'db'; _ctrRedraw()");
-  assert.match(p.acts('db'), /data-ctr-op="pause".*data-ctr-op="kill"/s);
+  assert.match(p.acts('db'), /data-ctr-op="pause" data-ctr-menu hidden.*data-ctr-op="kill" data-ctr-menu hidden.*data-ctr-remove data-ctr-menu hidden/s);
   await p.event('db', 'pause');
   assert.match(p.acts('db'), /data-ctr-op="unpause"/);
   assert.doesNotMatch(p.acts('db'), /Start container/);
@@ -187,7 +185,7 @@ test('a hidden row is never touched, and the ticks outlive an update', async () 
 test('who may only look sees no way to change anything', async () => {
   for (const isLive of [true, false]) {
     const p = await live({ probe: { live: isLive, reason: isLive ? '' : 'offline', can_change: false } });
-    assert.doesNotMatch(p.acts('web'), /data-ctr-(act|update|op|rollback|more)/);
+    assert.doesNotMatch(p.acts('web'), /data-ctr-(act|update|op|rollback|remove)/);
     assert.match(p.acts('web'), /data-ctr-logs/);
     assert.deepEqual([...p.ctx.$('_ctrShown()')], []);
     assert.equal(p.ctx.$('_ctrCanAct()'), false);
@@ -199,6 +197,42 @@ test('a host that is not live keeps the tasks', async () => {
   const p = await live({ probe: { live: false, reason: 'offline', can_change: true } });
   assert.match(p.acts('web'), /data-ctr-act="Restart container"/);
   assert.match(p.acts('web'), /data-ctr-update/);
-  assert.doesNotMatch(p.acts('web'), /data-ctr-more/);
+  assert.doesNotMatch(p.acts('web'), /data-ctr-op/);
+  assert.match(p.acts('web'), /data-ctr-remove/);
   assert.deepEqual([...p.ctx.$('_ctrShown()')], []);
+});
+
+test('what does not fit on one line goes under the dots', async () => {
+  const p = await live({ probe: { live: false, reason: 'offline', can_change: true } });
+  // The stub has no layout: a box of buttons 50 wide each, given some room.
+  const box = (room, menuOnly) => p.ctx.$(`(() => {
+    const box = document.createElement('div');
+    box.clientWidth = ${room};
+    for (const words of ['Restart', 'Stop', 'Shell', 'Logs', ${menuOnly ? "'Kill'," : ''} '⋯']) {
+      const b = document.createElement('button');
+      b.textContent = words;
+      b.offsetWidth = 50;
+      if (words === 'Kill') b.setAttribute('data-ctr-menu', '');
+      box.appendChild(b);
+    }
+    _ctrDom = { blocks: new Map(), rows: new Map([['x', { acts: { querySelector: () => box } }]]) };
+    _ctrFit();
+    return box.children.filter(b => !b.hidden).map(b => b.textContent).join(' ');
+  })()`);
+  assert.equal(box(212, false), 'Restart Stop Shell Logs', 'exactly fits: no dots');
+  assert.equal(box(211, false), 'Restart Stop ⋯', 'the dots need room too');
+  assert.equal(box(1000, true), 'Restart Stop Shell Logs ⋯', 'some things are only in the menu');
+  assert.equal(box(110, true), 'Restart ⋯');
+  assert.equal(box(20, true), '⋯');
+});
+
+test('only a container that is gone can be forgotten', async () => {
+  const p = await live({ probe: { live: false, reason: 'offline', can_change: true } });
+  const run = (container, state) => ({ container, state, policy: 'nightly' });
+  const forgettable = () => [...p.ctx.document.getElementById('ctr-updates').innerHTML.matchAll(/data-ctr-forget="([^"]*)"/g)].map((m) => m[1]);
+  p.ctx.runs = [run('db', 'failed'), run('old', 'succeeded'), run('busy', 'running')];
+  p.ctx.$('ctrState.raw.runs = runs; _renderUpdateHistory()');
+  assert.deepEqual(forgettable(), ['old']);
+  p.ctx.$('ctrState.canChange = false; _renderUpdateHistory()');
+  assert.deepEqual(forgettable(), []);
 });

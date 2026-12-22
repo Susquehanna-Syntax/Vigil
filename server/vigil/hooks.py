@@ -58,6 +58,8 @@ KNOWN_EVENTS = frozenset({
     "stack_saved",          # payload: stack, user, revision
     "git_credential_added", # payload: credential, user
     "stack_env_revealed",   # payload: stack, user
+    "stack_deleted",        # payload: stack, user (its row is already gone)
+    "container_history_forgotten",  # payload: host, user, container (a name)
     "stack_deployed",       # payload: stack, user, task
     "stack_revisions_pruned",  # payload: stack, user, numbers
     # The managed edge proxy and its routes (dom.1). Audit subscribes.

@@ -77,7 +77,7 @@ function page(urlMap) {
     showLoadFailure: () => {},
     loadingHtml: () => 'loading',
     pollingInterval: () => 0, apiJson: async () => ({}), showToast: () => {},
-    navigateTo: () => {}, window: {},
+    navigateTo: () => {}, window: { addEventListener() {} },
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(JS_DIR, 'vigil-containers.js'), 'utf8'), ctx);

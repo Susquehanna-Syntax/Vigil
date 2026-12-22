@@ -349,6 +349,7 @@ function _ctrDraw(hostId, wrap) {
         <span class="docker-stack-count">0 ${escHtml(noun)}</span>
         <span class="ctr-state stopped">${t('down')}</span>
         <span class="chip chip-muted apps-src">${escHtml(s.ownership)}</span>
+        ${typeof managedStackDeleteButton === 'function' ? managedStackDeleteButton(s.project) : ''}
       </div>
       <div class="docker-empty">${escHtml(t("No containers reported. Just deployed? They appear after the host's next check-in. Otherwise it was taken down or its containers were removed; Edit it to deploy it again."))}</div>` });
   }
@@ -392,35 +393,140 @@ function _ctrCells(hostId, c) {
     name: `${pick}<div class="ctr-name">${escHtml(c.name || '')}</div>${svc}${pol}`,
     image: escHtml(c.image || ''),
     state: (doing ? `<span class="ctr-state partial">${escHtml(CTR_OPS[doing.op].doing())}</span>` : `${_ctrStateBadge(c)}${_ctrHealthBadge(c)}`)
+      + (c.rolled_back ? ` <span class="chip apps-chip-warn" title="${escAttr(t('Pinned to {image} — the next update clears it', { image: c.rolled_back }))}">${t('rolled back')}</span>` : '')
       + (failed ? `<div class="ctr-failed">${escHtml(failed)}</div>` : ''),
     acts: _ctrActs(c, target, live),
   };
 }
 
-/** The buttons of one row: what may be done to it, by this user, on this host. */
+/** The buttons of one row: what may be done to it, by this user, on this host.
+ *  Those that do not fit on one line, and every data-ctr-menu one, are listed
+ *  under the three dots (_ctrFit). */
 function _ctrActs(c, target, live) {
   if (live && live.asking === c.name) {
     return `<div class="ctr-ask" role="group" aria-label="${escAttr(t('Kill {name}?', { name: c.name }))}">${escHtml(t('Kill it without letting it shut down?'))}
         <button class="btn btn-xs btn-outline" data-ctr-ask="no">${t('Cancel')}</button>
         <button class="btn btn-xs btn-danger" data-ctr-ask="kill" ${target}>${t('Kill')}</button></div>`;
   }
-  const paused = (c.state || '').toLowerCase() === 'paused';
-  // Pause and kill have no task behind them, so they are there only when live.
-  const act = (op, label) => `<button class="btn btn-xs btn-outline" data-ctr-op="${op}" ${target}>${label}</button>`;
-  const more = live && _ctrIsRunning(c)
-    ? `<button class="btn btn-xs btn-outline" data-ctr-more ${target} aria-expanded="${live.more === c.name}">${t('More')}</button>${live.more === c.name ? act('pause', t('Pause')) + act('kill', t('Kill')) : ''}` : '';
-  const change = ctrState.canChange === false ? '' : `${c.outdated ? `<button class="btn btn-xs btn-accent" data-ctr-update ${target} title="${escAttr(t('A newer image is available'))}">${t('Update')}</button>` : ''}
-          ${live && paused ? act('unpause', t('Unpause')) : _ctrIsRunning(c)
-            ? `<button class="btn btn-xs btn-outline" data-ctr-act="Restart container" ${target}>${t('Restart')}</button>
-               <button class="btn btn-xs btn-outline" data-ctr-act="Stop container" ${target}>${t('Stop')}</button>`
-            : `<button class="btn btn-xs btn-outline" data-ctr-act="Start container" ${target}>${t('Start')}</button>`}`;
-  return `${change}
-          <button class="btn btn-xs btn-outline" data-ctr-shell ${target} title="${escAttr(t('Open a shell in this container'))}">${t('Shell')}</button>
-          <button class="btn btn-xs btn-outline" data-ctr-logs ${target}>${t('Logs')}</button>
-          ${more}
-          ${ctrState.canChange !== false && c.previous_image && !c.rolled_back ? `<button class="btn btn-xs btn-outline" data-ctr-rollback ${target} data-image="${escAttr(c.previous_image)}" title="${escAttr(t('Go back to {image}', { image: c.previous_image }))}">${t('Roll back')}</button>` : ''}
-          ${c.rolled_back ? `<span class="chip apps-chip-warn" title="${escAttr(t('Pinned to {image} — the next update clears it', { image: c.rolled_back }))}">${t('rolled back')}</span>` : ''}`;
+  const mayChange = ctrState.canChange !== false;
+  const running = _ctrIsRunning(c);
+  const button = (attrs, label, title = '') => `<button class="btn btn-xs btn-outline" ${attrs} ${target}${title ? ` title="${escAttr(title)}"` : ''}>${label}</button>`;
+  const inMenu = (attrs, label, title) => button(`${attrs} data-ctr-menu hidden`, label, title);
+  const buttons = [];
+  if (mayChange) {
+    if (c.outdated) buttons.push(`<button class="btn btn-xs btn-accent" data-ctr-update ${target} title="${escAttr(t('A newer image is available'))}">${t('Update')}</button>`);
+    if (live && (c.state || '').toLowerCase() === 'paused') buttons.push(button('data-ctr-op="unpause"', t('Unpause')));
+    else if (running) buttons.push(button('data-ctr-act="Restart container"', t('Restart')), button('data-ctr-act="Stop container"', t('Stop')));
+    else buttons.push(button('data-ctr-act="Start container"', t('Start')));
+  }
+  buttons.push(button('data-ctr-shell', t('Shell'), t('Open a shell in this container')), button('data-ctr-logs', t('Logs')));
+  if (mayChange) {
+    if (c.previous_image && !c.rolled_back) {
+      buttons.push(inMenu(`data-ctr-rollback data-image="${escAttr(c.previous_image)}"`, t('Roll back'), t('Go back to {image}', { image: c.previous_image })));
+    }
+    // Pause and kill have no task behind them, so they are there only when live.
+    if (live && running) buttons.push(inMenu('data-ctr-op="pause"', t('Pause')), inMenu('data-ctr-op="kill"', t('Kill')));
+    buttons.push(inMenu('data-ctr-remove', t('Remove permanently'), t('Delete it from the host, with its history here')));
+  }
+  return `<div class="ctr-acts">${buttons.join('')}<button class="btn btn-xs btn-outline" data-ctr-dots aria-haspopup="menu" aria-expanded="false" aria-label="${escAttr(t('More actions for {name}', { name: c.name || '' }))}">⋯</button></div>`;
 }
+
+/** A button's width by its words: rows share them, so each is measured once.
+ *  @type {Map<string, number>} */
+const _ctrWidths = new Map();
+const CTR_ACT_GAP = 4;   // .ctr-acts gap
+
+/** Put the buttons that do not fit on one line under the three dots. */
+function _ctrFit() {
+  if (!_ctrDom) return;
+  const rows = [..._ctrDom.rows.values()].map(row => ({ row, box: row.acts.querySelector('.ctr-acts') })).filter(({ box }) => box);
+  const room = rows.length ? rows[0].box.clientWidth : 0;   // every table has the same columns
+  if (!room) return;   // another tab is open; drawing this one again comes back here
+  const todo = rows.filter(({ row, box }) => row.fitted !== box || row.room !== room)
+    .map(({ row, box }) => ({ row, box, all: /** @type {HTMLElement[]} */ ([...box.children]) }));
+  const fits = (el) => el.getAttribute('data-ctr-menu') === null;
+  // All writes, then all reads, then all writes: one layout, however many rows.
+  for (const { all } of todo) for (const el of all) el.hidden = !fits(el);
+  for (const { all } of todo) for (const el of all) if (fits(el) && !_ctrWidths.has(el.textContent)) _ctrWidths.set(el.textContent, el.offsetWidth);
+  for (const { row, box, all } of todo) {
+    const dots = all[all.length - 1];
+    const inline = all.slice(0, -1).filter(fits);
+    const width = (els) => els.reduce((sum, el) => sum + _ctrWidths.get(el.textContent) + CTR_ACT_GAP, -CTR_ACT_GAP);
+    let shown = inline.length;
+    dots.hidden = shown === all.length - 1 && width(inline) <= room;
+    while (!dots.hidden && shown > 0 && width([...inline.slice(0, shown), dots]) > room) shown -= 1;
+    inline.forEach((el, i) => { el.hidden = i >= shown; });
+    row.fitted = box;
+    row.room = room;
+  }
+}
+let _ctrFitTimer = null;
+window.addEventListener('resize', () => { clearTimeout(_ctrFitTimer); _ctrFitTimer = setTimeout(_ctrFit, 80); _ctrCloseMenu(); });
+
+/* The menu holds copies of the hidden buttons, so the page's own click handlers
+   act on them. It hangs off <body>: a table cell would cut it off. */
+/** @type {{el: HTMLElement, dots: HTMLElement, top: number}|null} */
+let _ctrMenu = null;
+
+function _ctrCloseMenu() {
+  if (!_ctrMenu) return;
+  const { el, dots } = _ctrMenu;
+  _ctrMenu = null;
+  const focused = el.contains(document.activeElement);
+  el.remove();
+  dots.setAttribute('aria-expanded', 'false');
+  if (focused) dots.focus({ preventScroll: true });
+}
+
+function _ctrOpenMenu(dots) {
+  _ctrCloseMenu();
+  const el = document.createElement('div');
+  el.className = 'ctr-menu';
+  el.setAttribute('role', 'menu');
+  for (const button of dots.parentElement.children) {
+    if (!button.hidden || button === dots) continue;
+    const item = button.cloneNode(true);
+    item.hidden = false;
+    item.className = 'ctr-menu-item';
+    item.setAttribute('role', 'menuitem');
+    el.appendChild(item);
+  }
+  document.body.appendChild(el);
+  const at = dots.getBoundingClientRect();
+  const below = at.bottom + 4 + el.offsetHeight <= window.innerHeight;
+  el.style.top = `${below ? at.bottom + 4 : Math.max(4, at.top - 4 - el.offsetHeight)}px`;
+  el.style.left = `${Math.max(4, at.right - el.offsetWidth)}px`;
+  dots.setAttribute('aria-expanded', 'true');
+  _ctrMenu = { el, dots, top: at.top };
+  // Closed before the page's handlers run, so one that moves the focus has the last word.
+  el.addEventListener('click', _ctrCloseMenu);
+  el.addEventListener('keydown', (ev) => {
+    const items = /** @type {HTMLElement[]} */ ([...el.children]);
+    const i = items.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: -1 }[ev.key];
+    if (to !== undefined) {
+      ev.preventDefault();
+      items[(to + items.length) % items.length].focus();
+    } else if (ev.key === 'Escape' || ev.key === 'Tab') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      _ctrCloseMenu();
+    }
+  });
+  /** @type {HTMLElement} */ (el.firstElementChild).focus();
+}
+delegateClick('[data-ctr-dots]', (dots) => {
+  if (_ctrMenu && _ctrMenu.dots === dots) _ctrCloseMenu();
+  else _ctrOpenMenu(dots);
+});
+document.addEventListener('click', (ev) => {
+  const target = /** @type {HTMLElement} */ (ev.target);
+  if (_ctrMenu && !target.closest('[data-ctr-dots]')) _ctrCloseMenu();
+});
+// The menu does not follow its row, so it goes when the row does.
+document.addEventListener('scroll', () => {
+  if (_ctrMenu && Math.abs(_ctrMenu.dots.getBoundingClientRect().top - _ctrMenu.top) > 8) _ctrCloseMenu();
+}, true);
 
 function _ctrIsRunning(c) { return (c.state || '').toLowerCase() === 'running'; }
 
@@ -481,6 +587,7 @@ function _ctrPaint(wrap, blocks) {
     }));
   }
   _ctrPlace(wrap, blocks.map((block) => _ctrDom.blocks.get(block.key).el));
+  _ctrFit();
   refocus();
   _ctrDrawBulk();
 }
@@ -539,7 +646,7 @@ function _ctrPaintRow(row, c) {
   const cells = _ctrCells(containersHostId, c);
   for (const cell of ['name', 'image', 'state', 'acts']) _ctrSetHtml(row[cell], cells[cell]);
   const busy = !!_ctrLive && _ctrLive.busy.has(c.name);
-  for (const button of row.acts.querySelectorAll('[data-ctr-act], [data-ctr-op], [data-ctr-update], [data-ctr-more]')) button.disabled = busy;
+  for (const button of row.acts.querySelectorAll('[data-ctr-act], [data-ctr-op], [data-ctr-update], [data-ctr-remove]')) button.disabled = busy;
   const pick = row.name.querySelector('.ctr-pick');
   if (pick) pick.checked = ctrState.picked.has(c.name);
   _ctrPaintStats(row, c);
@@ -571,7 +678,7 @@ function _ctrHoldFocus(wrap) {
   const words = was.textContent;
   return () => {
     if (document.activeElement === was) return;
-    const buttons = /** @type {HTMLElement[]} */ ([...home.querySelectorAll('button')]);
+    const buttons = /** @type {HTMLElement[]} */ ([...home.querySelectorAll('button')]).filter(b => !b.hidden);
     const next = wrap.contains(was) ? was : buttons.find(b => b.textContent === words) || buttons[0];
     if (next) next.focus({ preventScroll: true });
   };
@@ -636,6 +743,24 @@ delegateClick('[data-ctr-rollback]', (btn) => {
   openBuiltinTask('Roll back container', btn.dataset.host,  // i18n-ignore
     { container_name: btn.dataset.name, image: btn.dataset.image });
 });
+// High-risk, so a task everywhere: a code, a one-minute hold, a record of who.
+delegateClick('[data-ctr-remove]', async (btn) => {
+  const sure = await confirmModal(t('This deletes {name} from the host with its unnamed volumes, then its history here. Named volumes stay. If it belongs to a stack, the next deploy of that stack brings it back.', { name: btn.dataset.name }),
+    { title: t('Remove this container for good?'), danger: true, confirmText: t('Continue') });
+  if (!sure) return;
+  openBuiltinTask('Remove container', btn.dataset.host, { container_name: btn.dataset.name });  // i18n-ignore: task name
+});
+// What is left of a container that is gone: its lines on the Updates tab.
+delegateClick('[data-ctr-forget]', async (btn) => {
+  const name = btn.dataset.ctrForget;
+  const sure = await confirmModal(t('Delete the update history, past images and rollback point Vigil keeps for {name}? This cannot be undone.', { name }),
+    { title: t('Forget this container?'), danger: true, confirmText: t('Forget') });
+  if (!sure) return;
+  try {
+    await apiJson(`/api/v1/hosts/${encodeURIComponent(containersHostId)}/containers/history/?name=${encodeURIComponent(name)}`, { method: 'DELETE' });
+    refreshContainers();
+  } catch (e) { showToast(e.message, 'error'); }
+});
 delegateClick('[data-ctr-logs]', (btn) => openContainerLogs(btn.dataset.host, btn.dataset.name));
 // The same terminal dialog the Connect menu opens. The container's name is
 // what the agent shells into; the host id is where the session starts.
@@ -670,7 +795,7 @@ const CTR_LIST_MS = 1000;
 /** The open channel, or null.
  *  @type {{channel: any, up: boolean, rows: Map<string, any>|null, stats: Map<string, any>,
  *  listing: boolean, missed: boolean, listedAt: number, listTimer: any, lostTimer: any, frame: any, drawing: boolean,
- *  busy: Map<string, {op: string, answered: boolean}>, failed: Map<string, string>, asking: string, more: string,
+ *  busy: Map<string, {op: string, answered: boolean}>, failed: Map<string, string>, asking: string,
  *  unlockedUntil: number, unlocking: Promise<boolean>|null, running: number}|null} */
 let _ctrLive = null;
 
@@ -691,7 +816,7 @@ async function _ctrGoLive() {
   }
   if (!answer.live) { _ctrPill('snapshot', _ctrWhyNot(answer.reason)); return; }
   const live = _ctrLive = { channel: connectDockerLive(hostId), up: false,
-    busy: new Map(), failed: new Map(), asking: '', more: '', unlockedUntil: 0, unlocking: null, running: 0, rows: null, stats: new Map(),
+    busy: new Map(), failed: new Map(), asking: '', unlockedUntil: 0, unlocking: null, running: 0, rows: null, stats: new Map(),
     listing: false, missed: false, listedAt: 0, listTimer: null, lostTimer: null, frame: null, drawing: false };
   // A late answer of a channel that is closed by now goes nowhere.
   const current = (fn) => (arg) => { if (_ctrLive === live) fn(arg); };
@@ -973,11 +1098,6 @@ delegateClick('#ctr-bulk-clear', () => {
   _ctrRedraw();
 });
 delegateClick('[data-ctr-bulk]', (btn) => { if (_ctrCanAct()) _ctrBulk(btn.dataset.ctrBulk); });
-delegateClick('[data-ctr-more]', (btn) => {
-  if (!_ctrLive) return;
-  _ctrLive.more = _ctrLive.more === btn.dataset.name ? '' : btn.dataset.name;
-  _ctrRedraw();
-});
 delegateClick('[data-ctr-op]', (btn) => {
   if (!_ctrCanAct()) return;
   if (btn.dataset.ctrOp !== 'kill') { _ctrDo(btn.dataset.ctrOp, btn.dataset.name); return; }
@@ -1390,6 +1510,8 @@ function _renderUpdateHistory() {
       : escHtml(t('No container updates yet — they appear when an auto-update policy runs.'))}</div>`;
     return;
   }
+  const here = new Set(_ctrRows().map(c => c.name));
+  const gone = (run) => ctrState.canChange !== false && !here.has(run.container) && !['queued', 'running'].includes(run.state);
   const when = (/** @type {string} */ iso) => String(iso || '').slice(0, 16).replace('T', ' ');
   el.innerHTML = `<table class="ctr-table">
     <thead><tr><th>${t('Container')}</th><th>${t('Policy')}</th><th>${t('State')}</th>
@@ -1397,7 +1519,7 @@ function _renderUpdateHistory() {
     const digest = `${(r.old_image_digest || '').slice(7, 19)} → ${(r.new_image_digest || '').slice(7, 19)}`;
     const lastLine = r.log ? String(r.log).trim().split('\n').pop() : '';
     return `<tr>
-      <td>${escHtml(r.container)}</td>
+      <td>${escHtml(r.container)}${gone(r) ? ` <button class="btn btn-xs btn-outline" data-ctr-forget="${escAttr(r.container)}" title="${escAttr(t('It is no longer on this host. Delete its history here.'))}">${t('Forget')}</button>` : ''}</td>
       <td>${escHtml(r.policy)}</td>
       <td><span class="ctr-state ${escAttr(r.state)}">${escHtml(_ctrRunWord(r.state))}</span></td>
       <td class="ctr-image" title="${escAttr(r.log || '')}">${escHtml(digest)}${lastLine ? `<div class="ctr-svc">${escHtml(lastLine)}</div>` : ''}</td>

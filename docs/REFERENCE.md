@@ -553,7 +553,7 @@ All 53 primitives are defined in `server/apps/tasks/spec.py` and executed in `ag
 | `restart_container` | `container_name` | — |
 | `start_container` | `container_name` | — |
 | `stop_container` | `container_name` | — |
-| `remove_container` | `container_name` | — |
+| `remove_container` | `container_name` | `volumes`, `forget` |
 | `pull_image` | `image` | — |
 | `recreate_container` | `container_name` | `image` |
 | `docker_compose_up` | `compose_file` | `services` |

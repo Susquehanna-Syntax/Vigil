@@ -1202,6 +1202,10 @@ class HostsWipeRequestedSerializer(serializers.Serializer):
 
 
 
+class HostsContainerHistoryDeletedSerializer(serializers.Serializer):
+    deleted = serializers.IntegerField(help_text="How many records were deleted.")
+
+
 class HostsDockerLiveSerializer(serializers.Serializer):
     """Whether a host's Containers page can use the live socket (dx.2)."""
     live = serializers.BooleanField()

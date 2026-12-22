@@ -88,6 +88,19 @@
 .ctr-viewbar .form-control { width: auto; padding: 5px 10px; font-size: 12px; }
 .ctr-pick { float: left; margin: 2px 9px 0 0; accent-color: var(--mint-ink); }
 .ctr-failed { margin-top: 4px; font-size: 11px; color: var(--coral-ink); white-space: normal; overflow-wrap: anywhere; }
+.ctr-acts { display: flex; gap: 4px; justify-content: flex-end; white-space: nowrap; }
+.ctr-acts .btn { flex: none; }
+.ctr-menu {
+  position: fixed; z-index: 60; min-width: 160px; padding: 6px;
+  background: var(--s2); border: 1px solid var(--border); border-radius: var(--r-md);
+}
+.ctr-menu-item {
+  display: block; width: 100%; padding: 8px 12px; border: 0; border-radius: var(--r-sm);
+  background: none; color: var(--text-1); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.ctr-menu-item:hover, .ctr-menu-item:focus-visible { background: var(--s3); }
+.ctr-menu-item:disabled { opacity: .5; cursor: default; }
+.ctr-menu-item[data-ctr-remove], .ctr-menu-item[data-ctr-op="kill"] { color: var(--coral-ink); }
 .ctr-ask { font-size: 12px; color: var(--text-1); }
 .ctr-bulk {
   position: sticky; top: 8px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;

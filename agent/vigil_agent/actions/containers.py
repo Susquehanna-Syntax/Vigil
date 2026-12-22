@@ -585,7 +585,10 @@ def _container_update(params: dict, config: AgentConfig) -> str:
 
 def _remove_container(params: dict, _config: AgentConfig) -> str:
     name = _validate_name(params.get("container_name", ""), "container name")
-    _engine().delete(f"/containers/{name}", query={"force": "true"})
+    query = {"force": "true"}
+    if _flag(params, "volumes"):
+        query["v"] = "true"   # the engine drops unnamed volumes only, never a named one
+    _engine().delete(f"/containers/{name}", query=query)
     collector.request_docker_recheck()
     return ActionOutput(f"removed {name}", {"removed": True})
 

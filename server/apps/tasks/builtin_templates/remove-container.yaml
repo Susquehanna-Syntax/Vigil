@@ -1,0 +1,21 @@
+name: Remove container
+description: |
+  Delete one container for good, running or not, with the unnamed volumes only it
+  used. Once it is gone, Vigil also drops its update history, its rollback point and
+  the images recorded for it. Named volumes, images and backups stay. A container of
+  a stack comes back when that stack is next deployed. This cannot be undone.
+risk: high
+author: Vigil
+created: 2026-12-21
+inputs:
+  - id: container_name
+    type: text
+    label: Container
+    required: true
+actions:
+  - id: remove
+    type: remove_container
+    params:
+      container_name: "${{ inputs.container_name }}"
+      volumes: "true"
+      forget: "true"

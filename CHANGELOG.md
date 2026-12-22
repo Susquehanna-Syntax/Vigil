@@ -166,6 +166,11 @@ patch release fixes things. Business-only items say so; everything else is in ev
   - **Instant actions:** there, start, stop, restart, update, pause and kill happen at once instead of at the next check-in,
     for one container or for every one you tick. One authenticator code unlocks changes on that host for 15 minutes.
     High-risk changes, such as removing a container or a volume, are still tasks, with their code and one-minute hold.
+  - **Tidy rows:** a container's buttons stay on one line; those that do not fit are under a three-dot menu.
+  - **Remove permanently:** deletes a container and its unnamed volumes from the host and, once it is gone, its update
+    history, rollback point and past images from Vigil. **Forget**, on the Updates tab, clears up after a container that
+    went some other way, and a stack that is down can be deleted with its compose file, `.env` and every revision. Named
+    volumes are never touched.
 - **Disk health** (issue #102): agents read SMART state (through `smartctl`, if smartmontools is installed), Linux
   software RAID and Windows disks and storage pools about once an hour. The host drawer shows each disk, and Vigil raises
   a critical alert for a failing disk or a degraded array and a warning for lost sectors. A disk that can't be read says

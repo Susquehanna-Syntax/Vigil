@@ -71,6 +71,8 @@ urlpatterns = [
     path("<uuid:host_id>/docker/live/", docker_views.host_docker_live, name="host-docker-live"),
     path("docker-summary/", docker_views.host_docker_summary, name="host-docker-summary"),
     path("<uuid:host_id>/inventory/", views.inventory_detail, name="inventory-detail"),
+    path("<uuid:host_id>/containers/history/", docker_views.host_container_history,
+         name="host-container-history"),
     path("<uuid:host_id>/containers/", views.host_containers, name="host-containers"),
     path("<uuid:host_id>/stacks/", views.host_stacks, name="host-stacks"),
     path("<uuid:host_id>/containers/<str:name>/logs/", logtail.open_logs, name="host-container-logs"),

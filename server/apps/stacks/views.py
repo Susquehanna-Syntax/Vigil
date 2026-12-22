@@ -311,7 +311,15 @@ def stack_detail(request, stack_id):
                 {"detail": f"{kept} volume backup(s) of this stack could not be opened any more: "
                  "delete its backup policies first"},
                 status=status.HTTP_409_CONFLICT)
+        from apps.hosts.models import ContainerStack
+
+        seen = ContainerStack.objects.filter(host=stack.host, project=stack.name)
+        if stack.host.docker_containers.filter(stack=stack.name).exists():
+            seen.update(ownership=ContainerStack.Ownership.EXTERNAL)
+        else:
+            seen.delete()   # or a stack that is down stays listed as Vigil's for ever
         stack.delete()
+        hooks.emit("stack_deleted", stack=stack, user=request.user)
         return Response(status=status.HTTP_204_NO_CONTENT)
     if "git" in request.data:
         # New repository settings take effect by pulling them.
