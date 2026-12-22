@@ -38,7 +38,9 @@ _COMMAND_TIMEOUT = 30
 #: The largest file a rule reads.
 _MAX_FILE = 32 * 1024 * 1024
 _MAX_RULES = 100
-_SYSCTL_KEY = re.compile(r"^[A-Za-z0-9_.-]+$")
+# None of these may start like an option of the command it is passed to.
+_SYSCTL_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_ACCOUNT_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9@._-]{0,254}$")
 _SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
 # Keep this in step with the server's rule schema.  These values are passed
 # as argv entries (or a quoted PowerShell literal), never through a shell.
@@ -88,6 +90,9 @@ def _path_for_rule(raw) -> tuple[Path, bool]:
     planted at its path points to."""
     if not isinstance(raw, str) or not os.path.isabs(raw):
         raise ValueError("path must be absolute")
+    # A Windows network path: just looking at one signs in to that server.
+    if re.match(r"[\\/]{2}", raw):
+        raise ValueError("path must be on this machine")
     # normpath drops a trailing slash, which would open the target of a link.
     wanted = Path(os.path.normpath(raw))
     if not wanted.name:
@@ -259,7 +264,7 @@ def _sysctl(params: dict) -> tuple[str, dict]:
         raise ValueError("value is required")
     # Some keys hold several numbers, printed with tabs between them.
     expected = " ".join(str(params["value"]).split())
-    actual = " ".join(ex._run(["sysctl", "-n", key], timeout=_COMMAND_TIMEOUT).split())
+    actual = " ".join(ex._run(["sysctl", "-n", "--", key], timeout=_COMMAND_TIMEOUT).split())
     observed = {"key": key, "value": actual}
     return ("compliant" if actual == expected else "drift"), observed
 
@@ -455,20 +460,22 @@ def _registry_value(params: dict) -> tuple[str, dict]:
 
 
 def _account_name(params: dict) -> str:
-    return _rule_name(params)
+    name = _required_text(params, "name")
+    if not _ACCOUNT_NAME.fullmatch(name):
+        raise ValueError("invalid name")
+    return name
 
 
 def _user_present(params: dict) -> tuple[str, dict]:
     name = _account_name(params)
     if _os_name() == "windows":
-        result = _process(["net", "user", name])
-        output = (result.stdout + result.stderr).lower()
-        if result.returncode == 0:
-            present = True
-        elif result.returncode == 2 or "not found" in output:
-            present = False
-        else:
-            raise RuntimeError(output.strip()[:500] or "could not read account")
+        result = _process(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                           "$ErrorActionPreference='Stop'; "
+                           f"@(Get-LocalUser | Where-Object {{ $_.Name -eq '{name}' }}).Count"])
+        found = result.stdout.strip()
+        if result.returncode != 0 or not found.isdecimal():
+            raise RuntimeError(result.stderr.strip()[:500] or "could not read accounts")
+        present = found != "0"
     elif pwd is not None:
         try:
             pwd.getpwnam(name)

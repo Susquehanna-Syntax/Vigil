@@ -18,7 +18,9 @@ _CRON_RE = re.compile(r"^[0-9*,/-]{1,64}$")
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _OCTAL_RE = re.compile(r"^0?[0-7]{3,4}$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:+/-]{0,254}$")
-_SYSCTL_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+# None of these may start like an option of the command the agent passes it to.
+_SYSCTL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_ACCOUNT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9@._-]{0,254}$")
 _REGISTRY_TYPES = {
     "REG_NONE", "REG_SZ", "REG_EXPAND_SZ", "REG_BINARY", "REG_DWORD",
     "REG_DWORD_BIG_ENDIAN", "REG_LINK", "REG_MULTI_SZ", "REG_QWORD",
@@ -55,16 +57,17 @@ def _bool(params: dict, key: str, default=None):
     return value
 
 
-def _name(params: dict, key: str = "name") -> str:
+def _name(params: dict, key: str = "name", allowed=_NAME_RE) -> str:
     value = _string(params, key)
-    if not _NAME_RE.fullmatch(value):
+    if not allowed.fullmatch(value):
         raise BaselineError(f"{key} contains unsupported characters")
     return value
 
 
 def _path(params: dict) -> str:
     value = _string(params, "path")
-    if not (value.startswith("/") or re.match(r"[A-Za-z]:[\\/]", value)):
+    # Not //server/share: looking at a network path signs in to that server.
+    if not re.match(r"/(?![\\/])|[A-Za-z]:[\\/]", value):
         raise BaselineError("path must be a full path, such as /etc/hosts or C:\\config.ini")
     return value
 
@@ -158,7 +161,7 @@ def clean_rule(kind: Any, params: Any, *, order: int = 0, os: str = "any") -> di
             raise BaselineError("data is required")
     elif kind in ("user_present", "user_absent"):
         _unknown(params, {"name"})
-        _name(params)
+        _name(params, allowed=_ACCOUNT_RE)
     elif kind == "firewall_enabled":
         _unknown(params, set())
     else:

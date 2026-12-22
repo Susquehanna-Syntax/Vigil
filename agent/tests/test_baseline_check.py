@@ -238,6 +238,31 @@ class BaselineCommandTests(unittest.TestCase):
         with answer('{\n\t"Label" = "com.x";\n\t"LastExitStatus" = 0;\n};\n'):
             self.assertEqual(_one("service", {**want, "name": "com.x"}, platform="darwin")["state"], "drift")
 
+    def test_a_rule_never_becomes_an_option_of_a_command(self):
+        with patch.object(baselines.ex, "_run") as run, patch.object(baselines, "_process") as process:
+            for key in ("--system", "-w", "-p"):
+                self.assertEqual(_one("sysctl", {"key": key, "value": "1"})["state"], "error")
+            for name in ("bob/delete", "-x", "a'b", "a b"):
+                self.assertEqual(_one("user_absent", {"name": name}, platform="win32")["state"], "error")
+        run.assert_not_called()
+        process.assert_not_called()
+
+    def test_a_network_path_is_not_looked_at(self):
+        with patch.object(baselines.os, "lstat", side_effect=AssertionError("looked")), \
+                patch.object(baselines.ex, "_validate_path", side_effect=AssertionError("looked")):
+            for path in ("//server/share/x", "\\\\server\\share\\x", "\\\\?\\UNC\\server\\share\\x"):
+                result = _one("file_absent", {"path": path})
+                self.assertEqual(result["state"], "error")
+                self.assertNotIn("looked", result["observed"]["error"])
+
+    def test_a_windows_account(self):
+        def answer(text, code=0):
+            return patch.object(baselines, "_process", return_value=SimpleNamespace(
+                returncode=code, stdout=text, stderr="denied"))
+        for text, code, state in (("1\n", 0, "compliant"), ("0\n", 0, "drift"), ("", 1, "error")):
+            with answer(text, code):
+                self.assertEqual(_one("user_present", {"name": "ops"}, platform="win32")["state"], state)
+
     def test_the_registrys_credentials_are_not_read(self):
         with patch.dict(sys.modules, {"winreg": _FakeWinreg()}):
             for path in ("SAM\\SAM", "\\security\\Policy"):
