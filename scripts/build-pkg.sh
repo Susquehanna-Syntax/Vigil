@@ -88,7 +88,7 @@ COMPONENT_PKG="$WORK_DIR/vigil-agent-component.pkg"
 
 PKGBUILD_CMD=(pkgbuild --root "$PAYLOAD_DIR" --identifier "$IDENTIFIER"
     --version "$VERSION" --install-location / --scripts "$SCRIPTS"
-    --owner root --group wheel "$COMPONENT_PKG")
+    --ownership recommended "$COMPONENT_PKG")
 PRODUCTBUILD_CMD=(productbuild --package "$COMPONENT_PKG" --identifier "$IDENTIFIER"
     --version "$VERSION" "$OUT")
 
