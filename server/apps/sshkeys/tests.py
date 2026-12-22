@@ -240,6 +240,15 @@ class ApiTests(_Case):
                          client.patch(one, {"enabled": False}, format="json"), client.delete(one)):
                 self.assertEqual(call.status_code, 403)
 
+    def test_only_placements_on_hosts_the_caller_is_an_admin_of(self):
+        client = self.client_as()
+        for name in ("mine", "theirs"):
+            SshKeyPlacement.objects.create(host=self.make_host(name, name * 10), set_id=self.set.pk, set_name="ops",
+                                           user="sam")
+        with patch("apps.sshkeys.views.is_admin_of", side_effect=lambda _user, host: host.hostname == "mine"):
+            rows = client.get(self.url).json()["placements"]
+        self.assertEqual([row["hostname"] for row in rows], ["mine"])
+
     def test_what_the_page_says(self):
         client = self.client_as()
 

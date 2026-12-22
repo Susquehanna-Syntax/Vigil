@@ -14,7 +14,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdmin
+from apps.accounts.permissions import IsAdmin, is_admin_of
 from vigil import hooks, scoping
 
 from .api_schema import SshKeysErrorSerializer, SshKeySetSerializer, SshKeySetsSerializer
@@ -66,9 +66,10 @@ def _placement(row, sets) -> dict:
 def key_sets(request):
     if request.method == "GET":
         sets = {s.pk: s for s in SshKeySet.objects.all()}
-        rows = SshKeyPlacement.objects.select_related("host").order_by("set_name", "host__hostname")
+        rows = list(SshKeyPlacement.objects.select_related("host").order_by("set_name", "host__hostname"))
+        scoping.prime_site_ids([row.host for row in rows])
         return Response({"sets": SshKeySetSerializer(sets.values(), many=True).data,
-                         "placements": [_placement(r, sets) for r in rows]})
+                         "placements": [_placement(r, sets) for r in rows if is_admin_of(request.user, r.host)]})
     body = SshKeySetSerializer(data=request.data)
     body.is_valid(raise_exception=True)
     if denied := _change_denied(request):
