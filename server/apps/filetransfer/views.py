@@ -42,7 +42,7 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdmin
+from apps.accounts.permissions import IsAdmin, not_admin_of
 from vigil import scoping
 
 from .api_schema import (
@@ -252,7 +252,7 @@ def push_files(request):
     if len(hosts) != len(ids):
         return Response({"error": "One or more hosts were not found"},
                         status=status.HTTP_404_NOT_FOUND)
-    if denied := run_denied(request.user, hosts):
+    if denied := run_denied(request.user, hosts) or not_admin_of(request.user, hosts):
         return denied
 
     # Only a host whose agent has actually spoken refuses outright: an
@@ -395,7 +395,7 @@ def pull_file(request):
         return Response({"error": "One or more hosts were not found"},
                         status=status.HTTP_404_NOT_FOUND)
     host = hosts[0]
-    if denied := run_denied(request.user, hosts):
+    if denied := run_denied(request.user, hosts) or not_admin_of(request.user, hosts):
         return denied
 
     # Same rule as the push: only an agent that has actually spoken refuses
@@ -562,6 +562,8 @@ def download_upload(request, upload_id):
     if upload is None:
         return Response({"detail": "upload not found"},
                         status=status.HTTP_404_NOT_FOUND)
+    if denied := not_admin_of(request.user, [upload.host]):
+        return denied
     try:
         fh = upload.blob.open("rb")
     except (FileNotFoundError, OSError):

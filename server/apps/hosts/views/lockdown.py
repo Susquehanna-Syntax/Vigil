@@ -102,9 +102,8 @@ def _already_queued(task):
 def _is_admin(request, host) -> bool:
     """Wipes are admins only — request and approval both. ``can()`` above
     answers "may drive the agent"; this answers "may end a machine"."""
-    from apps.accounts.models import Role
-    from apps.accounts.permissions import OWNER, role_of
-    return role_of(request.user, scoping.scope_of(host)) in (Role.ADMIN, OWNER)
+    from apps.accounts.permissions import is_admin_of
+    return is_admin_of(request.user, host)
 
 
 def _lock_params(host, message) -> dict:
