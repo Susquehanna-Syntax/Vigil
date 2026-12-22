@@ -231,7 +231,9 @@ code.code-tight-sm {
 /* YAML syntax coloring (display-only, in code blocks) */
 .y-key { color: var(--sky-ink); }
 .y-str { color: var(--mint-ink); }
-.y-num { color: var(--peach-ink); }
+.y-num, .y-bool { color: var(--peach-ink); }
+.y-anchor { color: var(--lavender-ink); }
+.y-var { color: var(--lavender-ink); font-weight: 600; }
 .y-dash, .y-punc { color: var(--text-3); }
 .y-comment { color: var(--text-3); font-style: italic; }
 .ai-sug-yaml, .bl-call pre { color: var(--text-1); }

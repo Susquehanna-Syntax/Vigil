@@ -181,6 +181,14 @@ class StacksComposeServiceSerializer(serializers.Serializer):
     build = serializers.BooleanField()
 
 
+class StacksProblemSerializer(serializers.Serializer):
+    # Not a choice field: two apps' severities would share one named enum.
+    severity = serializers.CharField(help_text="``error``, ``warning`` or ``info``.")
+    message = serializers.CharField()
+    line = serializers.IntegerField(allow_null=True, help_text="From 1; null when it has no one place.")
+    column = serializers.IntegerField(allow_null=True)
+
+
 class StacksComposeDescriptionSerializer(serializers.Serializer):
     """``describe_compose``'s answer, valid or not: on a refusal ``ok`` is
     false, ``error`` the full reason and ``line`` the line it refused (null
@@ -198,6 +206,11 @@ class StacksComposeDescriptionSerializer(serializers.Serializer):
         child=serializers.CharField(),
         help_text="Bare references nothing supplies a value for.",
     )
+    unused_env = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Keys of the .env nothing in the file uses.",
+    )
+    problems = StacksProblemSerializer(many=True)
 
 
 class StacksRevisionSerializer(serializers.Serializer):
@@ -212,6 +225,10 @@ class StacksRevisionSerializer(serializers.Serializer):
     current = serializers.BooleanField()
     deployed = serializers.BooleanField()
     env_keys = serializers.ListField(child=serializers.CharField())
+    env_changed = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Keys it shares with the current .env whose value differs.",
+    )
     created_by = serializers.CharField(allow_null=True)
     created_at = serializers.DateTimeField()
 

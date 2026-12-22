@@ -26,6 +26,8 @@ from .api_schema import (
     StacksStackSerializer,
     StacksTaskSerializer,
 )
+from apps.hosts.crypto import decrypt_secret
+
 from .models import ManagedStack, StackRevision
 from .validation import NAME_RE, StackError, parse_env, validate_compose
 
@@ -172,6 +174,47 @@ class StackApiTests(TestCase):
         c = APIClient()
         c.force_authenticate(viewer)
         self.assertEqual(c.get("/api/v1/stacks/").status_code, 403)
+
+
+class StackRestoreTests(TestCase):
+    """Going back to a revision, and what the list says about its .env."""
+
+    setUp = StackApiTests.setUp
+    _create = StackApiTests._create
+
+    def test_both_files_come_back_without_showing_a_value(self):
+        sid = self._create().json()["id"]
+        base = f"/api/v1/stacks/{sid}/"
+        self.client_api.put(base, {"compose_yaml": COMPOSE + "# two\n", "env": [
+            {"key": "API_KEY", "value": "second"}, {"key": "NEW", "value": "1"}]}, format="json")
+        listing = self.client_api.get(f"{base}revisions/")
+        first = next(r for r in listing.json()["results"] if r["number"] == 1)
+        self.assertEqual(sorted(first["env_keys"]), ["API_KEY", "TZ"])
+        self.assertEqual(first["env_changed"], ["API_KEY"], "TZ is gone, not changed")
+        resp = self.client_api.post(f"{base}revisions/1/restore/")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        for body in (listing, resp):
+            self.assertNotContains(body, "hunter2", status_code=body.status_code)
+            self.assertNotContains(body, "second", status_code=body.status_code)
+        stack = ManagedStack.objects.get(pk=sid)
+        self.assertEqual((stack.revision, stack.compose_yaml), (3, COMPOSE))
+        self.assertIn(b"hunter2", decrypt_secret(bytes(stack.env_encrypted)).encode())
+        self.assertEqual(stack.revisions.get(number=3).note, "back to r1")
+
+    def test_a_revision_the_rules_now_refuse_stays_in_the_past(self):
+        sid = self._create().json()["id"]
+        stack = ManagedStack.objects.get(pk=sid)
+        stack.revisions.create(number=99, compose_yaml="services:\n  a:\n    image: x\n    privileged: true\n")
+        resp = self.client_api.post(f"/api/v1/stacks/{sid}/revisions/99/restore/")
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(self.client_api.post(f"/api/v1/stacks/{sid}/revisions/50/restore/").status_code, 404)
+        stack.refresh_from_db()
+        self.assertEqual(stack.revision, 1)
+
+    def test_a_stack_from_git_goes_back_in_git(self):
+        sid = self._create().json()["id"]
+        ManagedStack.objects.filter(pk=sid).update(git_url="https://github.com/acme/app.git")
+        self.assertEqual(self.client_api.post(f"/api/v1/stacks/{sid}/revisions/1/restore/").status_code, 400)
 
 
 class StackDeployTests(TestCase):

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './harness.mjs';
 
-const w = load('vigil-utils.js', 'vigil-stacks.js', 'vigil-stack-backups.js');
+const w = load('vigil-utils.js', 'vigil-code-editor.js', 'vigil-stacks.js', 'vigil-stack-backups.js');
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 const FORM = {

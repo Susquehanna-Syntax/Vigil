@@ -146,6 +146,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **Prune…** shows what would go and how much space that frees before you confirm, and can clear the build cache.
 - **Pull image…** fetches an image. Removing or pruning volumes stays a task with its own 2FA code and one-minute wait.
 
+**On a phone**
+- The sidebar starts folded, so pages have room.
+
 **Schedules and alerts**
 - Automations, playbooks and policies keep a task's schedule window and retries (#112).
 - An overnight window belongs to the day it opens: Friday 23:00 to 03:00 covers early Saturday, not early Friday. An end
@@ -245,6 +248,12 @@ patch release fixes things. Business-only items say so; everything else is in ev
   check-in.
 
 **Stack editor**
+- Problems are marked on their line, with a list below the file that takes you there. It also says which `.env` variables
+  nothing uses.
+- Ctrl+F finds text in the compose file, Tab moves the picked lines in or out, and long files stay quick to type in.
+- **Changes** compares the files with any saved revision side by side. For the `.env` it names what differs, never a
+  value. **Go back to it…** saves that revision's compose file and `.env` as the next one.
+- **Deployment** follows a deploy until it ends, with the state of each container.
 - The `.env` variables sit under the compose file, at full width, and **Import .env file** fills them in from a file. A
   name already listed gets the file's value, the rest stay as they are, and nothing is stored until you save.
 

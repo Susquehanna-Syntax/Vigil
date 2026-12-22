@@ -55,8 +55,9 @@
       if (localStorage.getItem('vigil-reduce-motion') === '1') {
         document.documentElement.classList.add('rm-sim');
       }
-      // Expanded unless the user folded it: the groups need their names.
-      if (localStorage.getItem('vigil-sidebar') !== 'collapsed') {
+      // Expanded unless the user folded it: the groups need their names. On a
+      // phone it would leave no room for the page, so there it starts folded.
+      if (localStorage.getItem('vigil-sidebar') !== 'collapsed' && !matchMedia('(max-width: 760px)').matches) {
         document.documentElement.setAttribute('data-sidebar', 'expanded');
       }
     } catch (e) {}
@@ -1099,8 +1100,12 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-policies.js' %}"></script>
 <!-- vigil-baselines.js — Baselines page: rules for a group of hosts, and which hosts drifted -->
 <script src="{% static 'js/vigil-baselines.js' %}"></script>
+<!-- vigil-code-editor.js — a code editor: colours, line numbers, find, indenting -->
+<script src="{% static 'js/vigil-code-editor.js' %}"></script>
 <!-- vigil-stacks.js — Vigil-managed compose stacks on a host: editor, masked .env, revisions, deploy (M11) -->
 <script src="{% static 'js/vigil-stacks.js' %}"></script>
+<!-- vigil-stack-review.js — The stack editor's Changes and Deployment tabs -->
+<script src="{% static 'js/vigil-stack-review.js' %}"></script>
 <!-- vigil-stack-backups.js — The stack editor's Backups tab: policies, backups, restores, downloads (vbk) -->
 <script src="{% static 'js/vigil-stack-backups.js' %}"></script>
 <!-- vigil-search.js — Search everything: the sidebar page, Ctrl+K, one API over every kind (QA-25) -->

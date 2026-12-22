@@ -40,8 +40,9 @@ def _bind_forbidden(source: str) -> bool:
 
 
 class StackError(ValueError):
-    #: 1-based line of a YAML error, when the parser reported one.
+    #: 1-based place of a YAML error, when the parser reported one.
     line = None
+    column = None
 
 
 #: The one host path an env_file may name from outside its stack folder:
@@ -187,7 +188,8 @@ def validate_compose(text: str) -> dict:
     except yaml.YAMLError as exc:
         err = StackError(f"the compose file is not valid YAML: {exc}")
         mark = getattr(exc, "problem_mark", None)
-        err.line = mark.line + 1 if mark is not None else None
+        if mark is not None:
+            err.line, err.column = mark.line + 1, mark.column + 1
         raise err from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("services"), dict) or not doc["services"]:
         raise StackError("the compose file needs a services: mapping with at least one service")
@@ -338,6 +340,62 @@ def _env_refs(text: str) -> tuple[list[str], list[str]]:
     return sorted(all_names), sorted(needed)
 
 
+def _place_of(text: str, message: str) -> tuple[int | None, int | None]:
+    """Where a refusal of ``validate_compose`` points, as (line, column): the
+    key it names inside the service (or volume, …) it names, else that service.
+
+    Read from the YAML nodes, which carry their place and share what an anchor
+    repeats, so a crafted file costs no more here than its own length."""
+    def pairs(node):
+        return node.value if isinstance(node, yaml.MappingNode) else []
+
+    def words(key_node):
+        return key_node.value if isinstance(key_node, yaml.ScalarNode) else ""
+
+    try:
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        return None, None
+    # What it names: "service 'web': cap_add: ALL is not allowed".
+    subject = re.match(r"(service|volume|secret|config) (['\"])(.*?)\2:?\s*(.*)", message, re.S)
+    found, rest = None, message
+    if subject:
+        rest = subject.group(4)
+        for section, items in pairs(root):
+            if words(section) != subject.group(1) + "s":
+                continue
+            for key, value in pairs(items):
+                if words(key) == subject.group(3):
+                    found, root = key, value
+    named = set(re.findall(r"[A-Za-z_][\w-]*", rest))
+    if found is not None or not subject:
+        for key, _value in pairs(root):
+            if words(key) in named:
+                found = key
+                break
+    if found is None:
+        return None, None
+    return found.start_mark.line + 1, found.start_mark.column + 1
+
+
+def _place_of_ref(text: str, name: str) -> tuple[int | None, int | None]:
+    """The first place *text* uses the variable *name*."""
+    for match in _ENV_REF.finditer(text):
+        if name in (match.group(1), match.group(3)) and text[match.start() - 1:match.start()] != "$":
+            start = match.start()
+            return text.count("\n", 0, start) + 1, start - (text.rfind("\n", 0, start) + 1) + 1
+    return None, None
+
+
+def _reads_env_file(services: dict) -> bool:
+    """Whether a service takes the whole .env, so any key in it may be used."""
+    return any(svc.get("env_file") for svc in services.values())
+
+
+def _problem(severity: str, message: str, place=(None, None)) -> dict:
+    return {"severity": severity, "message": message, "line": place[0], "column": place[1]}
+
+
 def describe_compose(text: str, env_keys=()) -> dict:
     """What the editor's side panel shows for this text, valid or not.
 
@@ -356,16 +414,22 @@ def describe_compose(text: str, env_keys=()) -> dict:
     try:
         doc = validate_compose(text)
     except StackError as exc:
-        return {"ok": False, "error": str(exc), "line": exc.line, "services": [],
-                "env_refs": _env_refs(text)[0], "missing_env": []}
+        place = (exc.line, exc.column) if exc.line else _place_of(text, str(exc))
+        return {"ok": False, "error": str(exc), "line": place[0], "services": [],
+                "env_refs": _env_refs(text)[0], "missing_env": [], "unused_env": [],
+                "problems": [_problem("error", str(exc), place)]}
     services = [{"name": str(name), "image": str(svc.get("image") or ""),
                  "ports": [str(p) for p in (svc.get("ports") or [])],
                  "build": svc.get("build") is not None}
                 for name, svc in doc["services"].items()]
     refs, needed = _env_refs(text)
     known = {str(k) for k in env_keys if isinstance(k, str)}
+    missing = [r for r in needed if r not in known]
+    unused = [] if _reads_env_file(doc["services"]) else sorted(known - set(refs))
     return {"ok": True, "error": "", "line": None, "services": services,
-            "env_refs": refs, "missing_env": [r for r in needed if r not in known]}
+            "env_refs": refs, "missing_env": missing, "unused_env": unused,
+            "problems": [_problem("warning", f"{r} is used but not set", _place_of_ref(text, r)) for r in missing]
+                        + [_problem("info", f"{k} is set but not used") for k in unused]}
 
 
 def parse_env(text: str) -> list[tuple[str, str]]:

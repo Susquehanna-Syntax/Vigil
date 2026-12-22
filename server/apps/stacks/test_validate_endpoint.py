@@ -1,8 +1,11 @@
 """QA-19: POST /api/v1/stacks/validate/ — the stack editor's live validator."""
+import time
+
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from apps.accounts.models import Role, UserProfile
+from apps.stacks.validation import describe_compose
 
 GOOD = """services:
   web:
@@ -76,3 +79,46 @@ class ValidateEndpointTests(TestCase):
         self.assertTrue(body["ok"])
         self.assertEqual(body["env_refs"], [])
         self.assertEqual(body["missing_env"], [])
+
+
+class ProblemPlaceTests(SimpleTestCase):
+    """What the editor marks in its gutter."""
+
+    def _problems(self, text, keys=()):
+        return [(p["severity"], p["line"], p["column"]) for p in describe_compose(text, keys)["problems"]]
+
+    def test_a_refusal_points_at_the_key_it_names(self):
+        text = "services:\n  db:\n    image: a\n  web:\n    image: b\n    privileged: true\n"
+        self.assertEqual(self._problems(text), [("error", 6, 5)])
+
+    def test_a_refusal_with_no_key_points_at_the_service(self):
+        self.assertEqual(self._problems("services:\n  db:\n    image: a\n  web: nginx\n"), [("error", 4, 3)])
+
+    def test_a_top_level_key(self):
+        text = "services:\n  web:\n    image: a\ninclude:\n  - other.yaml\n"
+        self.assertEqual(self._problems(text), [("error", 4, 1)])
+
+    def test_bad_yaml_has_a_column(self):
+        severity, line, column = self._problems("services:\n  web:\n    image: 'a\n")[0]
+        self.assertEqual(severity, "error")
+        self.assertGreaterEqual(line, 3)
+        self.assertGreaterEqual(column, 1)
+
+    def test_a_missing_variable_points_at_its_first_real_use(self):
+        text = "services:\n  web:\n    image: a\n    command: echo $$TAG\n    hostname: h-${TAG}\n"
+        self.assertEqual(self._problems(text), [("warning", 5, 17)])
+
+    def test_unused_variables_are_only_noted(self):
+        self.assertEqual(self._problems(GOOD, ["DB_PASSWORD", "OLD"]), [("info", None, None)])
+        self.assertEqual(describe_compose(GOOD, ["DB_PASSWORD", "OLD"])["unused_env"], ["OLD"])
+
+    def test_a_service_that_reads_the_env_file_uses_all_of_it(self):
+        text = "services:\n  web:\n    image: a\n    env_file: .env\n"
+        self.assertEqual(describe_compose(text, ["ANY"])["unused_env"], [])
+
+    def test_repeated_anchors_stay_cheap(self):
+        bomb = "x-a: &a [1]\n" + "".join(
+            f"x-{n}: &n{n} [{', '.join([f'*n{n - 1}' if n else '*a'] * 9)}]\n" for n in range(40))
+        started = time.monotonic()
+        self.assertEqual(self._problems(bomb + "services:\n  web:\n    privileged: true\n")[0][0], "error")
+        self.assertLess(time.monotonic() - started, 5)
