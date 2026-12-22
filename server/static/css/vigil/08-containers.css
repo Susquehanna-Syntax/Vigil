@@ -86,6 +86,15 @@
 .ctr-bar > div { height: 100%; width: 0; background: var(--mint-ink); }
 .ctr-viewbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 12px; color: var(--text-3); }
 .ctr-viewbar .form-control { width: auto; padding: 5px 10px; font-size: 12px; }
+.ctr-pick { float: left; margin: 2px 9px 0 0; accent-color: var(--mint-ink); }
+.ctr-failed { margin-top: 4px; font-size: 11px; color: var(--coral-ink); white-space: normal; overflow-wrap: anywhere; }
+.ctr-ask { font-size: 12px; color: var(--text-1); }
+.ctr-bulk {
+  position: sticky; top: 8px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 12px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--s2); font-size: 12px; color: var(--text-1);
+}
+.ctr-bulk[hidden] { display: none; }
 .ctr-live-pill { margin-left: 10px; text-transform: none; }
 .ctr-state {
   display: inline-block;

@@ -27,7 +27,10 @@ let containersHostId = null;
  *  hosts: {id: string, hostname: string, containers: number|null, running: number|null, engine?: string}[]|null,
  *  raw: {hostId: any, containers: any[], stacks: any[], runs: any[]}|null,
  *  docker: any}} */
-const ctrState = { tab: 'containers', q: '', chip: '', hosts: null, raw: null, docker: null };
+/** canChange: whether this user may run tasks on the host (undefined until the server says).
+ *  picked: the names ticked for a bulk action; a name outlives an update, an id does not. */
+const ctrState = { tab: 'containers', q: '', chip: '', hosts: null, raw: null, docker: null,
+  canChange: undefined, picked: new Set() };
 
 /* ── Host selection ──────────────────────────────────────────────────── */
 /** @param {boolean=} force @returns {Promise<{id: string, hostname: string, containers: number|null, running: number|null, engine?: string}[]>} */
@@ -56,6 +59,8 @@ function selectContainersHost(hostId) {
   if (containersHostId !== (hostId || null)) {
     ctrState.raw = null;
     ctrState.docker = null;
+    ctrState.canChange = undefined;
+    ctrState.picked.clear();
     _ctrCloseLive();
     _ctrPill('');
   }
@@ -379,20 +384,42 @@ function _ctrCells(hostId, c) {
   const pol = c.update_policy
     ? `<span class="chip chip-muted ctr-pol" title="${escAttr(t('{mode} — policy {name}', { mode: c.update_policy.mode, name: c.update_policy.name }))}${c.update_policy.needs_agent ? escAttr(' · ' + t('needs agent 2027.1')) : ''}">${escHtml(c.update_policy.name)}${c.update_policy.needs_agent ? ` · ${escHtml(t('needs agent 2027.1'))}` : ''}</span>` : '';
   const target = `data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}"`;
+  const live = _ctrCanAct() ? _ctrLive : null;
+  const pick = live ? `<input type="checkbox" class="ctr-pick" data-ctr-pick="${escAttr(c.name)}" aria-label="${escAttr(t('Select {name}', { name: c.name }))}">` : '';
+  const doing = live && live.busy.get(c.name);
+  const failed = live && live.failed.get(c.name);
   return {
-    name: `<div class="ctr-name">${escHtml(c.name || '')}</div>${svc}${pol}`,
+    name: `${pick}<div class="ctr-name">${escHtml(c.name || '')}</div>${svc}${pol}`,
     image: escHtml(c.image || ''),
-    state: `${_ctrStateBadge(c)}${_ctrHealthBadge(c)}`,
-    acts: `${c.outdated ? `<button class="btn btn-xs btn-accent" data-ctr-update ${target} title="${escAttr(t('A newer image is available'))}">${t('Update')}</button>` : ''}
-          ${_ctrIsRunning(c)
+    state: (doing ? `<span class="ctr-state partial">${escHtml(CTR_OPS[doing.op].doing())}</span>` : `${_ctrStateBadge(c)}${_ctrHealthBadge(c)}`)
+      + (failed ? `<div class="ctr-failed">${escHtml(failed)}</div>` : ''),
+    acts: _ctrActs(c, target, live),
+  };
+}
+
+/** The buttons of one row: what may be done to it, by this user, on this host. */
+function _ctrActs(c, target, live) {
+  if (live && live.asking === c.name) {
+    return `<div class="ctr-ask" role="group" aria-label="${escAttr(t('Kill {name}?', { name: c.name }))}">${escHtml(t('Kill it without letting it shut down?'))}
+        <button class="btn btn-xs btn-outline" data-ctr-ask="no">${t('Cancel')}</button>
+        <button class="btn btn-xs btn-danger" data-ctr-ask="kill" ${target}>${t('Kill')}</button></div>`;
+  }
+  const paused = (c.state || '').toLowerCase() === 'paused';
+  // Pause and kill have no task behind them, so they are there only when live.
+  const act = (op, label) => `<button class="btn btn-xs btn-outline" data-ctr-op="${op}" ${target}>${label}</button>`;
+  const more = live && _ctrIsRunning(c)
+    ? `<button class="btn btn-xs btn-outline" data-ctr-more ${target} aria-expanded="${live.more === c.name}">${t('More')}</button>${live.more === c.name ? act('pause', t('Pause')) + act('kill', t('Kill')) : ''}` : '';
+  const change = ctrState.canChange === false ? '' : `${c.outdated ? `<button class="btn btn-xs btn-accent" data-ctr-update ${target} title="${escAttr(t('A newer image is available'))}">${t('Update')}</button>` : ''}
+          ${live && paused ? act('unpause', t('Unpause')) : _ctrIsRunning(c)
             ? `<button class="btn btn-xs btn-outline" data-ctr-act="Restart container" ${target}>${t('Restart')}</button>
                <button class="btn btn-xs btn-outline" data-ctr-act="Stop container" ${target}>${t('Stop')}</button>`
-            : `<button class="btn btn-xs btn-outline" data-ctr-act="Start container" ${target}>${t('Start')}</button>`}
+            : `<button class="btn btn-xs btn-outline" data-ctr-act="Start container" ${target}>${t('Start')}</button>`}`;
+  return `${change}
           <button class="btn btn-xs btn-outline" data-ctr-shell ${target} title="${escAttr(t('Open a shell in this container'))}">${t('Shell')}</button>
           <button class="btn btn-xs btn-outline" data-ctr-logs ${target}>${t('Logs')}</button>
-          ${c.previous_image && !c.rolled_back ? `<button class="btn btn-xs btn-outline" data-ctr-rollback ${target} data-image="${escAttr(c.previous_image)}" title="${escAttr(t('Go back to {image}', { image: c.previous_image }))}">${t('Roll back')}</button>` : ''}
-          ${c.rolled_back ? `<span class="chip apps-chip-warn" title="${escAttr(t('Pinned to {image} — the next update clears it', { image: c.rolled_back }))}">${t('rolled back')}</span>` : ''}`,
-  };
+          ${more}
+          ${ctrState.canChange !== false && c.previous_image && !c.rolled_back ? `<button class="btn btn-xs btn-outline" data-ctr-rollback ${target} data-image="${escAttr(c.previous_image)}" title="${escAttr(t('Go back to {image}', { image: c.previous_image }))}">${t('Roll back')}</button>` : ''}
+          ${c.rolled_back ? `<span class="chip apps-chip-warn" title="${escAttr(t('Pinned to {image} — the next update clears it', { image: c.rolled_back }))}">${t('rolled back')}</span>` : ''}`;
 }
 
 function _ctrIsRunning(c) { return (c.state || '').toLowerCase() === 'running'; }
@@ -455,6 +482,7 @@ function _ctrPaint(wrap, blocks) {
   }
   _ctrPlace(wrap, blocks.map((block) => _ctrDom.blocks.get(block.key).el));
   refocus();
+  _ctrDrawBulk();
 }
 
 function _ctrNewBlock(block) {
@@ -510,6 +538,10 @@ function _ctrNewRow(id) {
 function _ctrPaintRow(row, c) {
   const cells = _ctrCells(containersHostId, c);
   for (const cell of ['name', 'image', 'state', 'acts']) _ctrSetHtml(row[cell], cells[cell]);
+  const busy = !!_ctrLive && _ctrLive.busy.has(c.name);
+  for (const button of row.acts.querySelectorAll('[data-ctr-act], [data-ctr-op], [data-ctr-update], [data-ctr-more]')) button.disabled = busy;
+  const pick = row.name.querySelector('.ctr-pick');
+  if (pick) pick.checked = ctrState.picked.has(c.name);
   _ctrPaintStats(row, c);
 }
 
@@ -592,9 +624,12 @@ function _ctrRedraw() {
 
 /* ── Buttons ─────────────────────────────────────────────────────────── */
 delegateClick('[data-ctr-update]', (btn) => {
+  if (_ctrCanAct()) { _ctrDo('update', btn.dataset.name); return; }
   if (typeof openUpdateContainer === 'function') openUpdateContainer(btn.dataset.host, btn.dataset.name);
 });
 delegateClick('[data-ctr-act]', (btn) => {
+  const op = Object.keys(CTR_OPS).find(name => CTR_OPS[name].task === btn.dataset.ctrAct);
+  if (_ctrCanAct()) { _ctrDo(op, btn.dataset.name); return; }
   openBuiltinTask(btn.dataset.ctrAct, btn.dataset.host, { container_name: btn.dataset.name });
 });
 delegateClick('[data-ctr-rollback]', (btn) => {
@@ -634,7 +669,9 @@ const CTR_LIST_MS = 1000;
 
 /** The open channel, or null.
  *  @type {{channel: any, up: boolean, rows: Map<string, any>|null, stats: Map<string, any>,
- *  listing: boolean, missed: boolean, listedAt: number, listTimer: any, lostTimer: any, frame: any, drawing: boolean}|null} */
+ *  listing: boolean, missed: boolean, listedAt: number, listTimer: any, lostTimer: any, frame: any, drawing: boolean,
+ *  busy: Map<string, {op: string, answered: boolean}>, failed: Map<string, string>, asking: string, more: string,
+ *  unlockedUntil: number, unlocking: Promise<boolean>|null, running: number}|null} */
 let _ctrLive = null;
 
 /** Open the channel to the chosen host, unless it has none or one is open. */
@@ -648,8 +685,13 @@ async function _ctrGoLive() {
     answer = { live: false, reason: e.message };
   }
   if (hostId !== containersHostId || _ctrLive || !_ctrPageShown()) return;
+  if (ctrState.canChange !== answer.can_change) {
+    ctrState.canChange = answer.can_change;
+    _ctrRedraw();
+  }
   if (!answer.live) { _ctrPill('snapshot', _ctrWhyNot(answer.reason)); return; }
-  const live = _ctrLive = { channel: connectDockerLive(hostId), up: false, rows: null, stats: new Map(),
+  const live = _ctrLive = { channel: connectDockerLive(hostId), up: false,
+    busy: new Map(), failed: new Map(), asking: '', more: '', unlockedUntil: 0, unlocking: null, running: 0, rows: null, stats: new Map(),
     listing: false, missed: false, listedAt: 0, listTimer: null, lostTimer: null, frame: null, drawing: false };
   // A late answer of a channel that is closed by now goes nowhere.
   const current = (fn) => (arg) => { if (_ctrLive === live) fn(arg); };
@@ -689,6 +731,7 @@ function _ctrDropLive(reason) {
 
 function _ctrOnStatus(live, status) {
   live.up = status === 'live';
+  live.unlockedUntil = 0;   // each socket is unlocked for itself
   if (live.up) {
     clearTimeout(live.lostTimer);
     live.lostTimer = null;
@@ -703,10 +746,12 @@ function _ctrList(live) {
   live.listing = true;
   live.missed = false;
   live.listedAt = Date.now();
+  const settled = [...live.busy].filter(([, doing]) => doing.answered).map(([name]) => name);
   live.channel.request('list', {}).then((rows) => {
     if (_ctrLive !== live) return;
     live.listing = false;
     live.rows = new Map(rows.map(row => [row.id, row]));
+    for (const name of settled) live.busy.delete(name);
     _ctrPill('live');
     _ctrDrawSoon(live);
     if (live.missed) _ctrListSoon(live);
@@ -747,6 +792,8 @@ function _ctrOnEvent(live, ev) {
     }[action];
     if (!change) return;   // exec_start and the like change nothing here
     live.rows.set(ev.id, { ...row, ...change });
+    const doing = live.busy.get(row.name);
+    if (doing && CTR_OPS[doing.op].settles === action) live.busy.delete(row.name);
     if (change.state) live.stats.delete(ev.id);
   }
   _ctrDrawSoon(live);
@@ -773,6 +820,182 @@ function _ctrDrawSoon(live) {
     if (_ctrLive === live) _ctrRedraw();
   });
 }
+
+/* ── Changes on a live host (dx.3d) ──────────────────────────────────────
+   The agent is told at once, over the channel. The server asks for one code
+   per socket and quarter of an hour (docker_ws.py), and leaves high-risk
+   changes to tasks. `settles` is the engine event that says it is done. */
+const CTR_OPS = {
+  start: { task: 'Start container', settles: 'start', doing: () => t('starting…') },          // i18n-ignore: task name
+  stop: { task: 'Stop container', settles: 'die', doing: () => t('stopping…') },              // i18n-ignore: task name
+  restart: { task: 'Restart container', settles: 'start', doing: () => t('restarting…') },    // i18n-ignore: task name
+  update: { task: '', settles: '', doing: () => t('updating…') },
+  pause: { task: '', settles: 'pause', doing: () => t('pausing…') },
+  unpause: { task: '', settles: 'unpause', doing: () => t('unpausing…') },
+  kill: { task: '', settles: 'die', doing: () => t('killing…') },
+};
+const CTR_BULK_AT_ONCE = 4;
+const CTR_RATE_WAIT_MS = 2000;
+
+/** Whether this user can change containers here over the channel right now. */
+function _ctrCanAct() {
+  return !!(_ctrLive && _ctrLive.up && _ctrLive.rows && ctrState.canChange);
+}
+
+/** Ask for a code unless this socket is unlocked; false when none was given. */
+function _ctrUnlock(live) {
+  if (Date.now() < live.unlockedUntil) return Promise.resolve(true);
+  live.unlocking ||= (async () => {
+    const totp = await totpPrompt(t('This lets you change containers on this host for 15 minutes.'),
+      { title: t('Unlock live changes'), confirmText: t('Unlock') });
+    if (!totp || _ctrLive !== live) return false;
+    try {
+      const { seconds } = await live.channel.request('unlock', { totp });
+      live.unlockedUntil = Date.now() + seconds * 1000;
+      return true;
+    } catch (e) {
+      showToast(e.message, 'error');
+      return false;
+    }
+  })().finally(() => { live.unlocking = null; });
+  return live.unlocking;
+}
+
+/** Do *op* to one container and return why it failed, or ''. The row shows it
+ *  until the engine's event or, after the answer, the next list. */
+async function _ctrRun(live, op, name) {
+  if (live.busy.has(name)) return t('something else is being done to it');
+  const doing = { op, answered: false };
+  live.busy.set(name, doing);
+  live.failed.delete(name);
+  _ctrRedraw();
+  let error = '';
+  for (;;) {
+    try {
+      await live.channel.request(op, { container_name: name });
+      break;
+    } catch (e) {
+      if (_ctrLive === live && live.up) {
+        if (e.message === 'rate limited') { await new Promise(r => { setTimeout(r, CTR_RATE_WAIT_MS); }); continue; }
+        if (e.message === 'locked') {
+          live.unlockedUntil = 0;
+          if (await _ctrUnlock(live)) continue;
+        }
+      }
+      error = e.message;
+      break;
+    }
+  }
+  if (_ctrLive !== live) return error;
+  // The event may have settled it already, and a newer change begun.
+  if (error && live.busy.get(name) === doing) live.busy.delete(name);
+  if (!error) {
+    doing.answered = true;
+    if (live.busy.get(name) === doing) _ctrListSoon(live);
+  }
+  _ctrRedraw();
+  return error;
+}
+
+async function _ctrDo(op, name) {
+  const live = _ctrLive;
+  if (!await _ctrUnlock(live)) return;
+  const error = await _ctrRun(live, op, name);
+  if (error) showToast(t('{name}: {error}', { name, error }), 'error');
+}
+
+/** *op* on every picked container that is shown, a few at a time. */
+async function _ctrBulk(op) {
+  const live = _ctrLive;
+  const names = _ctrPicked();
+  if (!names.length || !await _ctrUnlock(live) || _ctrLive !== live) return;
+  const total = names.length;
+  live.failed.clear();
+  live.running = total;
+  let failures = 0;
+  const work = async () => {
+    for (let name = names.shift(); name !== undefined; name = names.shift()) {
+      // After a drop the rest is not sent: nobody has unlocked the new socket.
+      const error = _ctrLive === live && live.up ? await _ctrRun(live, op, name) : t('the live connection was lost');
+      if (error) { failures += 1; live.failed.set(name, error); }
+      live.running -= 1;
+      if (_ctrLive === live) _ctrRedraw();
+    }
+  };
+  await Promise.all(Array.from({ length: CTR_BULK_AT_ONCE }, work));
+  if (failures) showToast(t('{failed} of {total} containers failed', { failed: failures, total }), 'error');
+  else showToast(tn('Done: {n} container', 'Done: {n} containers', total), 'success');
+}
+
+/** The names that can be picked: every row shown, in order. */
+function _ctrShown() {
+  return _ctrDom && _ctrCanAct() ? [..._ctrDom.rows.values()].map(row => row.c.name) : [];
+}
+
+/** What a bulk action would touch: never a row the filter hides. */
+function _ctrPicked() { return _ctrShown().filter(name => ctrState.picked.has(name)); }
+
+function _ctrDrawBulk() {
+  const bar = document.getElementById('ctr-bulk');
+  const all = document.getElementById('ctr-pick-all');
+  if (!bar || !all) return;
+  const live = _ctrCanAct() ? _ctrLive : null;
+  const picked = _ctrPicked().length;
+  all.hidden = !live;
+  bar.hidden = !live || !(picked || live.running);
+  if (bar.hidden) return;
+  document.getElementById('ctr-bulk-count').textContent = live.running
+    ? tn('{n} container to go', '{n} containers to go', live.running) : t('{n} selected', { n: picked });
+  for (const button of /** @type {NodeListOf<HTMLButtonElement>} */ (bar.querySelectorAll('[data-ctr-bulk]'))) button.disabled = !!live.running;
+}
+
+let _ctrLastPick = '';
+delegateClick('[data-ctr-pick]', (el, ev) => {
+  const box = /** @type {HTMLInputElement} */ (el);
+  const name = box.dataset.ctrPick;
+  const shown = _ctrShown();
+  const [from, to] = [ev.shiftKey ? shown.indexOf(_ctrLastPick) : -1, shown.indexOf(name)];
+  const range = from < 0 ? [name] : shown.slice(Math.min(from, to), Math.max(from, to) + 1);
+  for (const one of range) {
+    if (box.checked) ctrState.picked.add(one);
+    else ctrState.picked.delete(one);
+  }
+  _ctrLastPick = name;
+  _ctrRedraw();
+});
+delegateClick('#ctr-pick-all', () => {
+  for (const name of _ctrShown()) ctrState.picked.add(name);
+  _ctrRedraw();
+});
+delegateClick('#ctr-bulk-clear', () => {
+  ctrState.picked.clear();
+  if (_ctrLive) _ctrLive.failed.clear();
+  _ctrRedraw();
+});
+delegateClick('[data-ctr-bulk]', (btn) => { if (_ctrCanAct()) _ctrBulk(btn.dataset.ctrBulk); });
+delegateClick('[data-ctr-more]', (btn) => {
+  if (!_ctrLive) return;
+  _ctrLive.more = _ctrLive.more === btn.dataset.name ? '' : btn.dataset.name;
+  _ctrRedraw();
+});
+delegateClick('[data-ctr-op]', (btn) => {
+  if (!_ctrCanAct()) return;
+  if (btn.dataset.ctrOp !== 'kill') { _ctrDo(btn.dataset.ctrOp, btn.dataset.name); return; }
+  _ctrLive.asking = btn.dataset.name;
+  _ctrRedraw();
+  /** @type {HTMLElement} */ (document.querySelector('[data-ctr-ask="no"]')).focus();
+});
+delegateClick('[data-ctr-ask]', (btn) => {
+  if (!_ctrLive) return;
+  _ctrLive.asking = '';
+  _ctrRedraw();
+  if (btn.dataset.ctrAsk === 'kill' && _ctrCanAct()) _ctrDo('kill', btn.dataset.name);
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape' || !_ctrLive || !_ctrLive.asking || document.querySelector('.modal.open')) return;
+  _ctrLive.asking = '';
+  _ctrRedraw();
+});
 
 /** @param {'live'|'reconnecting'|'snapshot'|''} mode @param {string=} why */
 function _ctrPill(mode, why) {

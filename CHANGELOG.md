@@ -163,6 +163,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **Live Containers page:** on a host whose agent offers it, containers appear, stop and change on the page as they do on
   the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is
   showing and why. The list can be sorted, shown without its stacks, and filtered by state.
+  - **Instant actions:** there, start, stop, restart, update, pause and kill happen at once instead of at the next check-in,
+    for one container or for every one you tick. One authenticator code unlocks changes on that host for 15 minutes.
+    High-risk changes, such as removing a container or a volume, are still tasks, with their code and one-minute hold.
 - **Disk health** (issue #102): agents read SMART state (through `smartctl`, if smartmontools is installed), Linux
   software RAID and Windows disks and storage pools about once an hour. The host drawer shows each disk, and Vigil raises
   a critical alert for a failing disk or a degraded array and a warning for lost sectors. A disk that can't be read says

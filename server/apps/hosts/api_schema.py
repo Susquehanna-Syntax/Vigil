@@ -1206,6 +1206,7 @@ class HostsDockerLiveSerializer(serializers.Serializer):
     """Whether a host's Containers page can use the live socket (dx.2)."""
     live = serializers.BooleanField()
     reason = serializers.ChoiceField(choices=["", "offline", "agent_unsupported"])
+    can_change = serializers.BooleanField(help_text="Whether you may run tasks on this host.")
 
 
 class SecurityRequirementSerializer(serializers.Serializer):

@@ -96,11 +96,13 @@ def docker_live_state(host) -> dict:
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def host_docker_live(request, host_id):
-    """`{"live": bool, "reason": "" | "offline" | "agent_unsupported"}`."""
+    """`{"live": bool, "reason": "" | "offline" | "agent_unsupported", "can_change": bool}`."""
+    from apps.tasks.authz import _can_run
+
     host, denied = scoping.host_or_404(request, host_id)
     if denied:
         return denied
-    return Response(docker_live_state(host))
+    return Response({**docker_live_state(host), "can_change": _can_run(request.user, host)})
 
 
 @extend_schema(responses={200: HostsDockerHostSummarySerializer(many=True)})

@@ -121,17 +121,21 @@ class DockerLiveEndpointTests(TestCase):
     def test_an_online_host_with_the_feature_is_live(self):
         resp = self.get(self._host())
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json(), {"live": True, "reason": ""})
+        self.assertEqual(resp.json(), {"live": True, "reason": "", "can_change": True})
 
     def test_an_offline_host_is_not(self):
         self.assertEqual(self.get(self._host(status=Host.Status.OFFLINE)).json(),
-                         {"live": False, "reason": "offline"})
+                         {"live": False, "reason": "offline", "can_change": True})
 
     def test_an_agent_without_the_feature_is_not(self):
         self.assertEqual(self.get(self._host(agent_features=["signed_v2"])).json(),
-                         {"live": False, "reason": "agent_unsupported"})
+                         {"live": False, "reason": "agent_unsupported", "can_change": True})
         self.assertEqual(self.get(self._host(hostname="d2", agent_token="f" * 64, agent_features=[])).json(),
-                         {"live": False, "reason": "agent_unsupported"})
+                         {"live": False, "reason": "agent_unsupported", "can_change": True})
+
+    def test_a_viewer_is_told_they_may_not_change_anything(self):
+        self.client.force_authenticate(_user("val", Role.VIEWER))
+        self.assertIs(self.get(self._host()).json()["can_change"], False)
 
     def test_anonymous_callers_are_refused(self):
         host = self._host()
