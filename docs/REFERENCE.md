@@ -186,6 +186,7 @@ disk as the database is a copy, not a backup.
 | `VIGIL_SIGNING_KEY_SEED` | _(empty)_ | Base64 Ed25519 seed — required for task deployment |
 | `VIGIL_TIMEZONE` | `UTC` | IANA timezone for schedule window evaluation (e.g. `America/New_York`) |
 | `VIGIL_METRIC_RETENTION_DAYS` | `30` | Days of raw metric history to keep |
+| `VIGIL_WARRANTY_ALERT_DAYS` | `60` | Business: days before a host's warranty ends to raise an info alert. `0` turns it off. Also under Settings |
 | `VIGIL_ALERT_RETENTION_DAYS` | `90` | Days to keep *resolved* alerts. Firing and acknowledged alerts are never pruned. `0` disables pruning |
 | `VIGIL_MAX_REQUEST_BODY_BYTES` | `8388608` (8 MB) | Largest request body Django will accept. Task results are the big payload — a Trivy scan report. Raising Django's 2.5 MB default matters because the limit is enforced before any view runs: an oversized result fails the whole POST with a bare `400` nothing can annotate, and the task stays `DISPATCHED` forever |
 | `VIGIL_AGENT_VERSION` | _(ignored)_ | **No longer used.** The expected agent version is detected from the agent bundled in the build. Leaving it set is harmless — the server logs a note at startup and carries on |

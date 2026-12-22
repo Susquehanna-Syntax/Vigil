@@ -71,6 +71,11 @@ A managed or full_control host runs as `LocalSystem` and answers all three.
 No posture probe reads a recovery key at any privilege level: the BitLocker
 query selects only `MountPoint`, `EncryptionMethod` and `ProtectionStatus`.
 
+**Disk health needs root.** `smartctl` (from smartmontools, which the agent
+uses if it is installed and never installs) can only ask a disk as root, so a
+monitor-mode host shows its disks as "unknown". That raises no alert. RAID state
+from `/proc/mdstat` works in every mode, and so do Windows' own disk states.
+
 **Reprovision cannot stage.** `ProtectSystem=strict` makes `/boot` read-only
 *even for root*, so a rebuild fails at the staging step:
 

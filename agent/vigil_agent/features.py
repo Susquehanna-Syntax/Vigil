@@ -86,7 +86,7 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "container_update",
             "log_ship", "log_tail", "macos_updates",
             "file_browse", "event_watch",
-            "agent_key")
+            "agent_key", "storage_health")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose

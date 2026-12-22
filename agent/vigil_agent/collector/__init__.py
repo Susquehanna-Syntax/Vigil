@@ -67,6 +67,7 @@ from .inventory import (
     collect_inventory,
 )
 from .security_posture import collect_security_posture
+from .storage_health import collect_storage_health
 from .docker_engine import (
     _DOCKER_SOCKET,
     _UnixHTTPConnection,

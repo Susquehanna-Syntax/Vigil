@@ -38,6 +38,7 @@ urlpatterns = [
     path("security/requirements/<uuid:requirement_id>/", views.security_requirement_detail,
          name="security-requirement-detail"),
     path("security/posture.csv", views.security_posture_csv, name="security-posture-csv"),
+    path("lifecycle.csv", views.lifecycle_csv, name="lifecycle-csv"),
     path("<uuid:host_id>/firewall/", views.host_firewall, name="host-firewall"),
     path("<uuid:host_id>/firewall/refresh/", views.host_firewall_refresh,
          name="host-firewall-refresh"),

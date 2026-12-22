@@ -160,6 +160,13 @@ patch release fixes things. Business-only items say so; everything else is in ev
   events to count (log, levels, event ids, provider, window), and each count comes back as an `eventlog / count` metric
   labelled with the rule's name. An alert rule's new `labels` field picks one series. The Security log is read only where
   the host's own `agent.yml` sets `allow_security_log: true`. Needs agent 2027.1 (`event_watch`).
+- **Disk health** (issue #102): agents read SMART state (through `smartctl`, if smartmontools is installed), Linux
+  software RAID and Windows disks and storage pools about once an hour. The host drawer shows each disk, and Vigil raises
+  a critical alert for a failing disk or a degraded array and a warning for lost sectors. A disk that can't be read says
+  "unknown", never "healthy"; asking disks needs root, so on monitor-mode hosts they stay unknown. Sleeping disks are not
+  woken. Needs agent 2027.1 (`storage_health`).
+- **Warranty alerts and export** (issue #107, Business): an info alert 60 days before a host's warranty ends
+  (`VIGIL_WARRANTY_ALERT_DAYS`), and every host's warranty as CSV, for admins, under Settings.
 - **Warranty lookup from the vendor** (issue #107, Business): a host's warranty end date is filled weekly, or on demand
   from its lifecycle record, from Dell (TechDirect) or Lenovo once their keys are set in Settings. With no keys nothing is
   sent to any vendor. HP, Apple, Microsoft and Framework offer no API Vigil can use, so those hosts show `unsupported`;
