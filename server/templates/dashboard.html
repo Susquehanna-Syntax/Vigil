@@ -77,6 +77,7 @@
   {% include "pages/_backups.html" %}
   {% include "pages/_files.html" %}
   {% endif %}
+  {% if remote_control %}{% include "pages/_remote.html" %}{% endif %}
 
   {# Logs page — shipped log lines, search, rules and retention #}
   {# Logic: static/js/vigil-logs.js | Data: client-side fetch /api/v1/logs/ #}

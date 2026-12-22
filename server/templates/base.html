@@ -151,6 +151,14 @@
           </button>
         </div>
         {% endif %}
+        {% if remote_control %}
+        <div class="sb-item" data-sb-item="remote">
+          <button type="button" class="sidebar-icon" data-page="remote"
+            data-tip="{% translate "Remote control" %}" aria-label="{% translate "Remote control" %}">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+          </button>
+        </div>
+        {% endif %}
         <div class="sb-item" data-sb-item="inventory">
           <button type="button" class="sidebar-icon" data-page="inventory"
             data-tip="{% translate "Inventory" %}" aria-label="{% translate "Inventory" %}">
@@ -1289,6 +1297,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-backup-jobs.js' %}"></script>
 <!-- vigil-files.js — Files page: browse a host, send and fetch files -->
 <script src="{% static 'js/vigil-files.js' %}"></script>
+<!-- vigil-rustdesk.js — Remote control page: ask to share a person's screen through RustDesk -->
+<script src="{% static 'js/vigil-rustdesk.js' %}"></script>
 <!-- vigil-ssh-keys.js — SSH key sets, on the Credentials page -->
 <script src="{% static 'js/vigil-ssh-keys.js' %}"></script>
 <!-- vigil-inventory.js — inventory table, column editor, AD sync, CSV export (wraps navigateTo) -->

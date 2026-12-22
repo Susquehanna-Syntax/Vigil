@@ -673,3 +673,71 @@ class RustdeskSecondFactorTests(TestCase):
                 password_hash="0" * 64, expires_at=now() + timedelta(minutes=10))
         with TWO_FACTOR_OK:
             self.assertEqual(self.post(totp="000000").status_code, 201)
+
+
+@ENABLED
+@override_settings(VIGIL_SESSION_BUS="memory")
+class RemoteControlPageTests(CodeWavedThrough, TestCase):
+    URL = "/api/v1/remote/rustdesk/sessions/"
+
+    def setUp(self):
+        self.host = self.make_host("desk-1", "a", agent_features=["rustdesk"], agent_pubkey=AGENT_PUBKEY)
+        self.admin = make_user("root", Role.ADMIN)
+        self.client = APIClient()
+        self.client.force_authenticate(self.admin)
+
+    def make_host(self, name, token, **fields):
+        return Host.objects.create(hostname=name, agent_token=token * 64, status=Host.Status.ONLINE,
+                                   mode=Host.Mode.MANAGED, **fields)
+
+    def as_user(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client
+
+    def test_it_lists_hosts_with_what_is_missing_and_never_a_password(self):
+        self.make_host("old-1", "b")
+        password = self.client.post(self.URL, {"host": str(self.host.id)}, format="json").json()["password"]
+        response = self.client.get(self.URL)
+        page = response.json()
+        why = {host["hostname"]: host["why"] for host in page["hosts"]}
+        self.assertEqual(why["desk-1"], "")
+        self.assertIn("agent 2027.1", why["old-1"])
+        self.assertEqual((page["relay"], page["not_ready"]), ("rd.example.com", ""))
+        self.assertEqual(page["sessions"][0]["hostname"], "desk-1")
+        self.assertNotIn("password", page["sessions"][0])
+        for secret in (password, hashlib.sha256(password.encode()).hexdigest(), "relay-public-key"):
+            self.assertNotIn(secret, response.content.decode())
+
+    def test_others_see_their_own_sessions_only(self):
+        self.client.post(self.URL, {"host": str(self.host.id)}, format="json")
+        operator = make_user("op", Role.OPERATOR)
+        self.assertEqual(self.as_user(operator).get(self.URL).json()["sessions"], [])
+        RustdeskSession.objects.update(requested_by=operator)
+        self.assertEqual(len(self.as_user(operator).get(self.URL).json()["sessions"]), 1)
+        self.assertEqual(len(self.client.get(self.URL).json()["sessions"]), 1)
+
+    def test_a_viewer_is_offered_no_host(self):
+        viewer = self.as_user(make_user("eyes", Role.VIEWER))
+        self.assertEqual(viewer.get(self.URL).json()["hosts"], [])
+
+    def test_an_admin_of_one_site_does_not_see_another_sites_sessions(self):
+        here, there = (Site.objects.create(name=n, slug=n.lower()) for n in ("Here", "There"))
+        HostSiteAssignment.objects.create(host=self.host, site=there)
+        self.client.post(self.URL, {"host": str(self.host.id)}, format="json")
+        person = make_user("local", Role.VIEWER)
+        UserSiteRole.objects.create(user=person, site=here, role=Role.ADMIN)
+        UserSiteRole.objects.create(user=person, site=there, role=Role.VIEWER)
+        page = self.as_user(person).get(self.URL).json()
+        self.assertEqual((page["sessions"], page["hosts"]), ([], []))
+
+    def test_the_connect_menu_offers_it_only_where_it_is_on(self):
+        def option():
+            return self.client.get("/api/v1/sessions/options/", {"host": str(self.host.id)}).json().get("rustdesk")
+
+        self.assertEqual(option(), {"available": True, "reason": ""})
+        Host.objects.update(agent_features=[])
+        self.assertFalse(option()["available"])
+        with override_settings(RUSTDESK_ENABLED=False):
+            self.assertIsNone(option())
+            self.assertIn("not enabled", self.client.get(self.URL).json()["not_ready"])

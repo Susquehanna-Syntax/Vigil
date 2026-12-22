@@ -67,7 +67,7 @@ def _name(params: dict, key: str = "name", allowed=_NAME_RE) -> str:
 def _path(params: dict) -> str:
     value = _string(params, "path")
     # Not //server/share: looking at a network path signs in to that server.
-    if not re.match(r"/(?![\\/])|[A-Za-z]:[\\/]", value):
+    if not re.match(r"/(?![\\/?])|[A-Za-z]:[\\/]", value):
         raise BaselineError("path must be a full path, such as /etc/hosts or C:\\config.ini")
     return value
 

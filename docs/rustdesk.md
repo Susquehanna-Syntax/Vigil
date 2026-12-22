@@ -11,10 +11,8 @@ ID and relay server (`hbbs` + `hbbr`) as a container next to Vigil, behind a
 compose profile. A default install starts nothing new and tells agents
 nothing about RustDesk.
 
-> **Status.** The relay, the server's session API and the agent's side are
-> here: a one-time id and password, the question to the person at the screen, and
-> an audit row for every step, behind a 2FA code. The technician's screen in the
-> dashboard follows; until then sessions are started through the API.
+Sessions are started on the **Remote control** page, or from a host's Connect
+menu. The page appears for people who may open shells, once RustDesk is on.
 
 ## Enable it
 
@@ -133,6 +131,7 @@ remote_rustdesk:
 ## What happens in a session
 
 1. The technician asks for a session with a 2FA code, and gets the id and password.
+   Their own RustDesk client must be set to this relay and its public key (step 2 above).
 2. The agent asks the person at the screen, naming the technician. The answer is no
    unless they press **Allow** within 60 seconds. If nobody is signed in, or the
    screen is locked, the session fails or is refused.

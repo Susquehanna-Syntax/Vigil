@@ -74,6 +74,8 @@ class RemoteSessionOptionsSerializer(serializers.Serializer):
     shell = RemoteSessionOptionSerializer()
     container = RemoteSessionOptionSerializer()
     rdp = RemoteSessionOptionSerializer()
+    rustdesk = RemoteSessionOptionSerializer(
+        required=False, help_text="Only where RustDesk is turned on")
 
 
 class RemoteSessionCloseSerializer(serializers.Serializer):
@@ -125,6 +127,7 @@ class RustdeskSessionStatusSerializer(serializers.Serializer):
 
     id = serializers.CharField()
     host = serializers.CharField()
+    hostname = serializers.CharField()
     username = serializers.CharField(allow_blank=True)
     # Not a ChoiceField, for the reason ``RemoteSessionSerializer.kind`` gives:
     # another serializer here already owns the ``state`` enum name, and sharing
@@ -143,6 +146,20 @@ class RustdeskSessionCreatedSerializer(RustdeskSessionStatusSerializer):
 
     password = serializers.CharField(
         help_text="The one-time password. Returned by this response and by nothing else.")
+
+
+class RustdeskHostSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    hostname = serializers.CharField()
+    why = serializers.CharField(allow_blank=True, help_text="Why no session can start there now")
+
+
+class RustdeskOverviewSerializer(serializers.Serializer):
+    not_ready = serializers.CharField(allow_blank=True,
+                                      help_text="Why this install offers no session")
+    relay = serializers.CharField(allow_blank=True)
+    hosts = RustdeskHostSerializer(many=True)
+    sessions = RustdeskSessionStatusSerializer(many=True)
 
 
 class RustdeskAgentStateSerializer(serializers.Serializer):

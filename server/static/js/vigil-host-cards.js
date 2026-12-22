@@ -1976,6 +1976,10 @@ async function openConnectMenu(hostId, hostname, anchorEl) {
       .then(() => { if (typeof openRdpSession === 'function') openRdpSession(hostId); })
       .catch((err) => showToast(err.message, 'error'));
   });
+  // Only where RustDesk is turned on; the page has what the technician needs.
+  if (opts.rustdesk) {
+    addRow(t('Remote control (RustDesk)'), opts.rustdesk, () => { navigateTo('remote'); startRustdesk(hostId, opts.host); });
+  }
   if (opts.is_windows) {
     addRow(t('Download .rdp file'), always,
       () => downloadHostRdp(hostId, hostname || opts.host));

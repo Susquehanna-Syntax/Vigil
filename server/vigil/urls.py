@@ -195,6 +195,7 @@ def dashboard(request, open_pane=""):
         "wizards_can_view": can(request.user, None, "wizards", "view"),
         "wizards_can_manage": can_manage_wizards(request.user),
         "is_admin": role_of(request.user) in (Role.ADMIN, OWNER),
+        "remote_control": bool(setting("RUSTDESK_ENABLED")) and can(request.user, None, "hosts", "shell"),
         "is_instance_admin": scoping.is_instance_admin(request.user),
         "wizards_can_run": can(request.user, None, "wizards", "run"),
     })

@@ -304,7 +304,14 @@ def session_options(request):
         return denied
     site = scoping.scope_of(host)
     family = os_family(host.os)
+    from . import rustdesk
+
+    offers = {}
+    if rustdesk.setting("RUSTDESK_ENABLED"):
+        reason = PERM_DENIED if not can(request.user, site, "hosts", "shell") else ""
+        offers["rustdesk"] = {"available": False, "reason": reason} if reason else rustdesk.option(host)
     return Response({
+        **offers,
         "host": host.hostname,
         "is_windows": family == "windows",
         "os_family": family,

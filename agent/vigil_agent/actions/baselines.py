@@ -90,11 +90,13 @@ def _path_for_rule(raw) -> tuple[Path, bool]:
     planted at its path points to."""
     if not isinstance(raw, str) or not os.path.isabs(raw):
         raise ValueError("path must be absolute")
-    # A Windows network path: just looking at one signs in to that server.
-    if re.match(r"[\\/]{2}", raw):
-        raise ValueError("path must be on this machine")
     # normpath drops a trailing slash, which would open the target of a link.
     wanted = Path(os.path.normpath(raw))
+    # On Windows a drive letter and nothing else: just looking at a network
+    # path (\\server, //server, /??/UNC/server) signs in to that server.
+    local = r"[A-Za-z]:[\\/]" if _os_name() == "windows" else r"/(?!/)"
+    if not re.match(local, str(wanted)):
+        raise ValueError("path must be on this machine")
     if not wanted.name:
         raise ValueError("path must name a file")
     path = ex._validate_path(str(wanted.parent), "path") / wanted.name

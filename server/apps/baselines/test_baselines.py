@@ -59,6 +59,7 @@ class RuleValidationTests(TestCase):
             ("file_absent", {"path": "etc/hosts"}),
             ("file_absent", {"path": "//server/share/x"}),
             ("file_absent", {"path": "\\\\server\\share\\x"}),
+            ("file_absent", {"path": "/??/UNC/server/share/x"}),
             ("sysctl", {"key": "--system", "value": "1"}),
             ("sysctl", {"key": "-w", "value": "1"}),
             ("user_absent", {"name": "bob/delete"}),

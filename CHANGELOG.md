@@ -87,6 +87,8 @@ patch release fixes things. Business-only items say so; everything else is in ev
   yourself. That person is asked every time, sees a notice for as long as the session lasts, and can end it.
 - A host offers it only when its own `agent.yml` says so (`remote_rustdesk`). RustDesk runs for the length of a session
   and is never installed as a service. The one-time password is encrypted to the host's own key.
+- The **Remote control** page asks for a session, shows its ID and password once, follows it live and lists past ones.
+  A host's Connect menu leads there too. Admins see every session on their sites, others their own.
 - Starting a session takes a 2FA code, and every step is in the audit log. Setup: `docs/rustdesk.md`.
 
 **HTTPS in one setting** (issue #70)

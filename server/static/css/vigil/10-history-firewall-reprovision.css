@@ -622,3 +622,7 @@ button.files-name:hover { text-decoration: underline; }
 .table-roomy .baseline-open > td:last-child { padding: 0 14px 20px 40px; text-align: left; white-space: normal; }
 .table-baseline tr > :last-child { text-align: left; }
 [data-rule] .baseline-fields { margin-top: 18px; }
+.rustdesk-past { margin: 40px 0 14px; }
+.rustdesk-secrets { display: flex; flex-wrap: wrap; gap: 16px 48px; margin: 20px 0 14px; }
+.rustdesk-secret { display: flex; align-items: center; gap: 14px; font-size: 22px; letter-spacing: .04em; color: var(--text-1); }
+#rustdesk-now .files-actions { margin-top: 18px; }

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import ntpath
 import os
 import sys
 import tempfile
@@ -254,6 +255,13 @@ class BaselineCommandTests(unittest.TestCase):
                 result = _one("file_absent", {"path": path})
                 self.assertEqual(result["state"], "error")
                 self.assertNotIn("looked", result["observed"]["error"])
+            # As Windows reads them, after its own tidying of the path.
+            with patch.object(baselines.os, "path", ntpath):
+                for path in ("/??/UNC/server/share/x", "\\??\\UNC\\server\\share\\x", "/./??/UNC/s/x",
+                             "\\\\.\\pipe\\x", "/etc/hosts", "\\\\server\\share\\x"):
+                    result = _one("file_absent", {"path": path}, platform="win32")
+                    self.assertEqual(result["state"], "error", path)
+                    self.assertNotIn("looked", result["observed"]["error"])
 
     def test_a_windows_account(self):
         def answer(text, code=0):
