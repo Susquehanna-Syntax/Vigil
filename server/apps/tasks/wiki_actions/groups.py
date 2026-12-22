@@ -26,7 +26,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
         "edge_apply",
         "container_update",
         "docker_disk_usage", "image_remove", "image_prune", "volume_remove", "volume_prune",
-        "network_remove", "network_prune",
+        "network_remove", "network_prune", "build_cache_prune",
     ]),
     ("files", "Files and directories", [
         "write_file", "create_directory", "delete_path", "copy_file",

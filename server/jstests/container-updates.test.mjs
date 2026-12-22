@@ -81,6 +81,7 @@ function page(urlMap) {
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(JS_DIR, 'vigil-containers.js'), 'utf8'), ctx);
+  vm.runInContext(fs.readFileSync(path.join(JS_DIR, 'vigil-container-resources.js'), 'utf8'), ctx);
   return { ctx, byId };
 }
 

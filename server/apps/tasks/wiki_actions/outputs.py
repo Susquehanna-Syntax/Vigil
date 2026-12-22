@@ -77,6 +77,7 @@ OUTPUT_NOTES: dict[str, dict[str, str]] = {
     "volume_prune": {"removed": "How many volumes were removed.", "space_reclaimed": "Bytes freed."},
     "network_remove": {"removed": "True once the network is gone."},
     "network_prune": {"removed": "How many networks were removed.", "space_reclaimed": "Always 0: networks take no space."},
+    "build_cache_prune": {"removed": "How many build cache entries were removed.", "space_reclaimed": "Bytes freed."},
     "stack_update": {"project": "The stack that was updated."},
     "app_ensure": {
         "changed": "True when the step did something; false when the host already matched, which is what a second run reports.",

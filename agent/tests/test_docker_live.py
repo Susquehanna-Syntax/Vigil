@@ -77,6 +77,18 @@ class FakeEngine:
         yield self.streams.get(path.split("?")[0], FakeResp([], self.hold))
 
 
+class ResourceEngine(FakeEngine):
+    """Engine replies for the image, volume and network dashboard reads."""
+
+    def __init__(self):
+        super().__init__()
+        self.replies = {}
+
+    def get(self, path, query=None, **_kw):
+        self.calls.append(("GET", path, query))
+        return self.replies.get(path, {})
+
+
 class FleetEngine(FakeEngine):
     """A fake engine that also answers the fleet ``stats`` calls: one
     non-streaming sample per container, and the running list to round."""
@@ -212,6 +224,99 @@ class ReadTests(_Live):
         self.assertFalse(self.ask(1, "inspect", kind="secret", ref="x")["ok"])
 
 
+class ResourceReadTests(_Live):
+    def setUp(self):
+        super().setUp()
+        self.engine = ResourceEngine()
+        self.live._engine = self.engine
+        self.addCleanup(self.engine.hold.set)
+        image_id = "sha256:" + "a" * 64
+        container_id = "c" * 64
+        self.engine.replies = {
+            "/images/json": [
+                {"Id": image_id, "RepoTags": ["nginx:1.25"],
+                 "RepoDigests": ["nginx@sha256:" + "d" * 64],
+                 "Size": 1234, "SharedSize": 234, "Created": 1700000000},
+                {"Id": "sha256:" + "b" * 64, "RepoTags": ["<none>:<none>"],
+                 "Size": 50, "Created": 1700000001},
+            ],
+            "/containers/json": [{
+                "Id": container_id, "Names": ["/web"], "Image": "nginx:1.25",
+                "ImageID": image_id, "State": "running",
+                "Mounts": [{"Type": "volume", "Name": "data",
+                            "Destination": "/var/lib/data", "RW": False}],
+                "NetworkSettings": {"Networks": {"shop_default": {
+                    "IPAddress": "172.18.0.2"}}},
+            }],
+            "/containers/web/json": {
+                "Id": container_id, "Name": "/web", "Image": image_id,
+                "Config": {"Image": "nginx:1.25"}, "State": {"Status": "running"},
+                "Mounts": [{"Type": "volume", "Name": "data",
+                            "Destination": "/var/lib/data", "RW": False}],
+                "NetworkSettings": {"Networks": {"shop_default": {
+                    "IPAddress": "172.18.0.2"}}},
+            },
+            "/volumes": {"Volumes": [{
+                "Name": "data", "Driver": "local", "CreatedAt": "2023-11-14T22:13:20Z",
+                "Mountpoint": "/var/lib/docker/volumes/data/_data",
+                "Labels": {"com.docker.compose.project": "shop"},
+            }]},
+            "/system/df": {"Volumes": [{
+                "Name": "data", "UsageData": {"Size": 700, "RefCount": 1},
+            }]},
+            "/networks": [{
+                "Id": "n1", "Name": "shop_default", "Driver": "bridge", "Scope": "local",
+                "Internal": False, "IPAM": {"Config": [{"Subnet": "172.18.0.0/16"}]},
+                "Labels": {"com.docker.compose.project": "shop"},
+            }],
+            "/networks/shop_default": {"Containers": {container_id: {
+                "Name": "web", "IPv4Address": "172.18.0.2/16"}}},
+        }
+
+    def test_images_are_dashboard_rows_with_container_usage(self):
+        rows = self.ask(1, "images")["data"]
+        self.assertEqual(rows[0]["short_id"], "a" * 12)
+        self.assertEqual(rows[0]["tags"], ["nginx:1.25"])
+        self.assertEqual(rows[0]["digests"], ["nginx@sha256:" + "d" * 64])
+        self.assertEqual(rows[0]["size"], 1234)
+        self.assertEqual(rows[0]["shared_size"], 234)
+        self.assertEqual(rows[0]["created"], "2023-11-14T22:13:20+00:00")
+        self.assertEqual(rows[0]["used_by"], ["web"])
+        self.assertFalse(rows[0]["dangling"])
+        self.assertEqual(rows[1]["tags"], [])
+        self.assertEqual(rows[1]["used_by"], [])
+        self.assertTrue(rows[1]["dangling"])
+
+    def test_a_moved_tag_is_not_in_use_by_the_old_container(self):
+        old, new = self.engine.replies["/images/json"]
+        old["RepoTags"], new["RepoTags"] = [], ["nginx:1.25"]
+        rows = self.ask(1, "images")["data"]
+        self.assertEqual([row["used_by"] for row in rows], [["web"], []])
+
+    def test_volumes_and_networks_are_dashboard_rows_with_usage(self):
+        volume = self.ask(1, "volumes")["data"][0]
+        self.assertEqual(volume["name"], "data")
+        self.assertEqual(volume["driver"], "local")
+        self.assertEqual(volume["stack"], "shop")
+        self.assertIsNone(volume["size"], "a list never waits for the engine to measure")
+        self.assertNotIn("/system/df", [call[1] for call in self.engine.calls])
+        self.assertEqual(volume["used_by"], [{
+            "container": "web", "destination": "/var/lib/data", "rw": False,
+        }])
+
+        network = self.ask(2, "networks")["data"][0]
+        self.assertEqual(network["id"], "n1")
+        self.assertEqual(network["name"], "shop_default")
+        self.assertEqual(network["driver"], "bridge")
+        self.assertEqual(network["scope"], "local")
+        self.assertEqual(network["subnets"], ["172.18.0.0/16"])
+        self.assertEqual(network["stack"], "shop")
+        self.assertFalse(network["builtin"])
+        self.assertEqual(network["containers"], [{
+            "container": "web", "ip": "172.18.0.2", "state": "running",
+        }])
+
+
 class MutationTests(_Live):
     def run_op(self, op, args, auth="valid", rid=1):
         if auth == "valid":
@@ -272,6 +377,24 @@ class MutationTests(_Live):
         _reply, act = self.run_op("prune", args)
         self.assertEqual(act.call_args[0][0], "volume_prune")
 
+    def test_resource_remove_ops_use_the_task_path(self):
+        cases = (
+            ("remove_image", {"image": "nginx:1.25"}, "image_remove"),
+            ("remove_volume", {"volume": "data"}, "volume_remove"),
+            ("remove_network", {"network": "shop_default"}, "network_remove"),
+        )
+        for rid, (op, args, action) in enumerate(cases, start=1):
+            with self.subTest(op=op):
+                reply, act = self.run_op(op, args, rid=rid)
+                self.assertTrue(reply["ok"], reply)
+                act.assert_called_once_with(action, args, self.config)
+
+    def test_build_cache_prune_maps_to_the_kind_action(self):
+        args = {"kind": "build_cache"}
+        reply, act = self.run_op("prune", args)
+        self.assertTrue(reply["ok"], reply)
+        act.assert_called_once_with("build_cache_prune", args, self.config)
+
 
 class AllowlistTests(_Live):
     mode = "managed"
@@ -295,6 +418,13 @@ class AllowlistTests(_Live):
             self.assertFalse(self.ask(1, "logs", target="web", tail=10)["ok"])
             self.assertFalse(self.ask(2, "df")["ok"])
         fetch.assert_not_called()
+
+    def test_resource_removals_need_their_own_allowlist_entries(self):
+        args = {"image": "nginx:1.25"}
+        with mock.patch.object(executor, "execute_action", return_value="ok") as act:
+            reply = self.ask(3, "remove_image", args=args, auth=_auth("remove_image", args))
+        self.assertFalse(reply["ok"], reply)
+        act.assert_not_called()
 
 
 class StopAllowlistTests(_Live):

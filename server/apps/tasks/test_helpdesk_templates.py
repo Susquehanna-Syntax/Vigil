@@ -78,8 +78,9 @@ CONVENTION_ACTIONS = {"write_file", "execute_script"}
 
 #: 26 built-in templates before phase 106.1, plus the one it adds, plus
 #: the four inline-script templates phase 106.2 adds, plus the three
-#: macOS templates phase 106.3 adds, plus "Remove container".
-EXPECTED_BUILTIN_COUNT = 35
+#: macOS templates phase 106.3 adds, plus "Remove container", and the three
+#: that pull an image, prune build cache and prune several kinds at once.
+EXPECTED_BUILTIN_COUNT = 38
 
 _MIGRATION = importlib.import_module(
     "apps.tasks.migrations.0045_seed_helpdesk_templates"

@@ -571,6 +571,7 @@ class HostDockerUsage(models.Model):
     volumes_reclaimable = models.BigIntegerField(default=0)
     build_cache_size = models.BigIntegerField(default=0)
     build_cache_reclaimable = models.BigIntegerField(default=0)
+    build_cache_count = models.PositiveIntegerField(default=0)
     #: {volume name: bytes or null}
     volume_sizes = models.JSONField(default=dict, blank=True)
     #: {image id: containers using it}

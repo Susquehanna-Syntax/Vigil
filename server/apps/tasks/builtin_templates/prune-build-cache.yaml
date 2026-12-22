@@ -1,0 +1,11 @@
+name: Prune build cache
+description: |
+  Remove build cache entries the engine is not using and report the space
+  reclaimed. This cannot be undone.
+risk: standard
+author: Vigil
+created: 2026-12-22
+actions:
+  - id: prune
+    type: build_cache_prune
+    params: {}

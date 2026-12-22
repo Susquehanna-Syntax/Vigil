@@ -44,6 +44,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from nacl.exceptions import BadSignatureError
 
@@ -168,7 +169,7 @@ _VERB_ONLY = {"kill": "kill", "pause": "pause", "unpause": "unpause"}
 
 #: ``prune`` says what to prune the way the page names it; the actions are per-kind.
 _PRUNE_ACTION = {"images": "image_prune", "volumes": "volume_prune",
-                 "networks": "network_prune"}
+                 "networks": "network_prune", "build_cache": "build_cache_prune"}
 
 
 def _action_for(op: str, args: dict) -> str:
@@ -336,24 +337,234 @@ def _tail(value) -> int:
     return tail
 
 
-def _network_rows(eng, rows) -> list[dict]:
-    """The network list plus which containers are on each. Only the per-network
-    inspect names them, and the page's "used by" column is the reason to pay for
-    one inspect per row instead of showing a list nobody can act on."""
+_BUILTIN_NETWORKS = frozenset({"bridge", "host", "none", "podman"})
+
+
+def _container_name(row: dict) -> str:
+    names = row.get("Names") or []
+    if names:
+        return str(names[0]).lstrip("/")
+    return str(row.get("Name") or "").lstrip("/") or str(row.get("Id") or "")[:12]
+
+
+def _created(value):
+    """Docker's unix timestamp as the ISO value the dashboard's timeAgo expects."""
+    if value in (None, ""):
+        return None
+    try:
+        return datetime.fromtimestamp(int(value), timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return str(value)
+
+
+def _image_keys(value) -> set[str]:
+    """The forms in which a container can name an image."""
+    text = str(value or "")
+    if not text:
+        return set()
+    keys = {text}
+    if text.startswith("sha256:"):
+        hex_id = text[7:]
+        keys.update((hex_id, hex_id[:12]))
+    return keys
+
+
+def _add_usage(mapping: dict, key: str, value) -> None:
+    if key:
+        mapping.setdefault(key, []).append(value)
+
+
+def _container_usage(eng) -> dict:
+    """Container edges used by all three resource tables.
+
+    The list endpoint normally carries ImageID, Mounts and NetworkSettings, so
+    this is one call. Older/minimal engine replies may omit those fields; an
+    inspect fills only that gap, and a vanished container simply contributes no
+    edge rather than making the whole resource read fail.
+    """
+    rows = eng.get("/containers/json", query={"all": "1"}) or []
+    if not isinstance(rows, list):
+        raise RuntimeError("the engine did not answer the container list")
+    usage = {"images": {}, "volumes": {}, "networks": {}, "network_states": {}}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = _container_name(row)
+        if not name:
+            continue
+        detail = row
+        if not row.get("ImageID") or "Mounts" not in row or "NetworkSettings" not in row:
+            try:
+                inspected = eng.get(f"/containers/{_ref(name, 'container name')}/json") or {}
+                if isinstance(inspected, dict):
+                    detail = {**row, **inspected}
+            except Exception as exc:  # noqa: BLE001 — one vanished container is not no containers
+                logger.debug("live inspect of container %s failed: %s", name, exc)
+        state = detail.get("State") or row.get("State") or ""
+        if isinstance(state, dict):
+            state = state.get("Status") or state.get("Running") or ""
+        state = str(state or "").lower()
+        config = detail.get("Config") or {}
+        # The id says which image it runs. The name only stands in for a missing
+        # id: a tag may have moved to a newer image since the container started.
+        refs = [ref for ref in (row.get("ImageID"), detail.get("ImageID")) if ref] or (
+            row.get("Image"), detail.get("Image"),
+            config.get("Image") if isinstance(config, dict) else None)
+        for ref in refs:
+            for key in _image_keys(ref):
+                _add_usage(usage["images"], key, name)
+        mounts = detail.get("Mounts")
+        if mounts is None:
+            mounts = row.get("Mounts") or []
+        for mount in mounts if isinstance(mounts, list) else []:
+            if not isinstance(mount, dict):
+                continue
+            # Named volumes have a Name; older replies may omit Type.
+            if str(mount.get("Type") or "").lower() != "volume" and not mount.get("Name"):
+                continue
+            volume = str(mount.get("Name") or "")
+            if volume:
+                _add_usage(usage["volumes"], volume, {
+                    "container": name,
+                    "destination": str(mount.get("Destination") or ""),
+                    "rw": bool(mount.get("RW", True)),
+                })
+        network_settings = detail.get("NetworkSettings") or {}
+        networks = ((network_settings.get("Networks") or {})
+                    if isinstance(network_settings, dict) else {})
+        usage["network_states"][name] = state
+        for network, settings in networks.items() if isinstance(networks, dict) else []:
+            settings = settings if isinstance(settings, dict) else {}
+            ip = str(settings.get("IPAddress") or settings.get("IPv4Address") or "").split("/")[0]
+            _add_usage(usage["networks"], str(network), {
+                "container": name, "ip": ip, "state": state,
+            })
+    # A container can have the same image under several names; do not show it
+    # more than once in an image's used-by column.
+    for key, names in usage["images"].items():
+        usage["images"][key] = list(dict.fromkeys(names))
+    return usage
+
+
+def _image_rows(eng, rows, usage: dict | None = None) -> list[dict]:
+    """Images in the same shape as the task-path snapshot's image rows."""
+    usage = usage if usage is not None else _container_usage(eng)
     out = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
-        net = dict(row)
+        image_id = str(row.get("Id") or "")
+        tags = [str(tag)[:255] for tag in (row.get("RepoTags") or [])
+                if tag and tag != "<none>:<none>"][:16]
+        digests = [str(digest)[:300] for digest in (row.get("RepoDigests") or [])][:4]
+        keys = _image_keys(image_id)
+        for value in (*tags, *digests):
+            keys.update(_image_keys(value))
+        used_by = []
+        for key in keys:
+            for name in usage["images"].get(key, []):
+                if name not in used_by:
+                    used_by.append(name)
+        used_by.sort()
+        out.append({
+            "id": image_id[:80],
+            "short_id": image_id.split(":", 1)[-1][:12],
+            "tags": tags,
+            "digests": digests,
+            "size": int(row.get("Size") or 0),
+            "shared_size": max(0, int(row.get("SharedSize") or 0)),
+            "created": _created(row.get("Created")),
+            "used_by": used_by,
+            "dangling": not tags,
+        })
+        if len(out) >= 2000:
+            break
+    return out
+
+
+def _volume_rows(eng, rows, usage: dict | None = None) -> list[dict]:
+    """Volumes with mount destinations and read/write flags for the dashboard."""
+    usage = usage if usage is not None else _container_usage(eng)
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("Name") or "")[:255]
+        labels = row.get("Labels") or {}
+        usage_data = row.get("UsageData") or {}
+        size = usage_data.get("Size") if isinstance(usage_data, dict) else None
+        out.append({
+            "name": name,
+            "driver": str(row.get("Driver") or "")[:64],
+            "stack": str(labels.get(_COMPOSE_PROJECT_LABEL, ""))[:200]
+                     if isinstance(labels, dict) else "",
+            "mountpoint": str(row.get("Mountpoint") or "")[:500],
+            "created": str(row.get("CreatedAt") or "")[:40],
+            "size": size if isinstance(size, int) and size >= 0 else None,
+            "used_by": usage["volumes"].get(name, []),
+        })
+        if len(out) >= 2000:
+            break
+    return out
+
+
+def _network_rows(eng, rows, usage: dict | None = None) -> list[dict]:
+    """Networks with their attached containers and dashboard metadata.
+
+    The per-network inspect remains the authority for attachment details; the
+    container list supplies state and covers engines whose inspect omits an
+    attachment that the list already showed.
+    """
+    usage = usage if usage is not None else _container_usage(eng)
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
         name = str(row.get("Name") or "")
         detail = {}
         try:
             detail = eng.get(f"/networks/{_ref(name, 'network name')}") or {}
         except Exception as exc:  # noqa: BLE001 — one vanished network is not no networks
             logger.debug("live inspect of network %s failed: %s", name, exc)
-        net["used_by"] = [{"id": str(cid)[:64], "name": str((c or {}).get("Name") or "")}
-                          for cid, c in (detail.get("Containers") or {}).items()]
-        out.append(net)
+        attached = ((detail.get("Containers") or {})
+                    if isinstance(detail, dict) else {})
+        containers = []
+        ids = {}
+        seen = set()
+        if isinstance(attached, dict):
+            for cid, container in attached.items():
+                container = container if isinstance(container, dict) else {}
+                container_name = str(container.get("Name") or "").lstrip("/") or str(cid)[:12]
+                ip = str(container.get("IPv4Address") or container.get("IPAddress") or "").split("/")[0]
+                state = str(container.get("State") or usage["network_states"].get(container_name) or "").lower()
+                containers.append({"container": container_name, "ip": ip, "state": state})
+                ids[container_name] = str(cid)[:64]
+                seen.add(container_name)
+        for entry in usage["networks"].get(name, []):
+            if entry["container"] not in seen:
+                containers.append({key: entry[key] for key in ("container", "ip", "state")})
+                seen.add(entry["container"])
+        labels = row.get("Labels") or {}
+        subnets = [str(config.get("Subnet") or "")[:64]
+                   for config in ((row.get("IPAM") or {}).get("Config") or [])
+                   if isinstance(config, dict)][:8]
+        out.append({
+            "id": str(row.get("Id") or "")[:64],
+            "name": name[:255],
+            "driver": str(row.get("Driver") or "")[:64],
+            "scope": str(row.get("Scope") or "")[:16],
+            "internal": bool(row.get("Internal")),
+            "subnets": subnets,
+            "stack": str(labels.get(_COMPOSE_PROJECT_LABEL, ""))[:200]
+                     if isinstance(labels, dict) else "",
+            "builtin": name in _BUILTIN_NETWORKS,
+            "containers": containers,
+            # Keep the original live-channel field for callers from dx.1.
+            "used_by": [{"id": ids.get(entry["container"], ""), "name": entry["container"]}
+                        for entry in containers],
+        })
+        if len(out) >= 500:
+            break
     return out
 
 
@@ -720,15 +931,22 @@ class DockerLive:
             self._logs(request_id, request)
             return
         if op == "images":
-            self._reply(request_id, self._client().get("/images/json") or [])
+            eng = self._client()
+            self._reply(request_id, _image_rows(eng, eng.get("/images/json") or []))
             return
         if op == "volumes":
-            payload = self._client().get("/volumes") or {}
-            self._reply(request_id, payload.get("Volumes") or [])
+            eng = self._client()
+            payload = eng.get("/volumes") or {}
+            if not isinstance(payload, dict):
+                raise RuntimeError("the engine did not answer the volume list")
+            # Sizes come from ``df``, which walks every volume, so a list never
+            # waits for them: the page asks for that when somebody wants it.
+            self._reply(request_id, _volume_rows(eng, payload.get("Volumes") or []))
             return
         if op == "networks":
             eng = self._client()
-            self._reply(request_id, _network_rows(eng, eng.get("/networks")))
+            usage = _container_usage(eng)
+            self._reply(request_id, _network_rows(eng, eng.get("/networks"), usage))
             return
         if op == "df":
             self._require_task_action("docker_disk_usage")

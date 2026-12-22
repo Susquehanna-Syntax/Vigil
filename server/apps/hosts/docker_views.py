@@ -77,7 +77,7 @@ def host_docker(request, host_id):
         "snapshot_at": host.docker_snapshot_at.isoformat() if host.docker_snapshot_at else None,
         "usage": ({k: getattr(usage, k) for k in (
             "images_size", "images_reclaimable", "containers_size", "volumes_size", "volumes_reclaimable",
-            "build_cache_size", "build_cache_reclaimable")} | {"read_at": usage.read_at.isoformat()}
+            "build_cache_size", "build_cache_reclaimable", "build_cache_count")} | {"read_at": usage.read_at.isoformat()}
                   if usage else None),
         "images": images, "volumes": volumes, "networks": networks,
     })

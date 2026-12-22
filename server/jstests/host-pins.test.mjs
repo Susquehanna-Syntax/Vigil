@@ -190,7 +190,7 @@ test('the old store key is touched only by the import path', () => {
 test('getPins still answers for the scripts that read the bar', async () => {
   // vigil-monitor.js auto-selects the first pin and vigil-containers.js lists
   // them: both call getPins, so it has to survive the move to the server.
-  for (const file of ['vigil-monitor.js', 'vigil-containers.js']) {
+  for (const file of ['vigil-monitor.js', 'vigil-containers.js', 'vigil-container-resources.js']) {
     const src = fs.readFileSync(path.join(JS_DIR, file), 'utf8');
     if (src.includes('getPins(')) assert.ok(SRC.includes('function getPins('), `${file} calls getPins`);
   }

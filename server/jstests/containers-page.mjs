@@ -51,8 +51,9 @@ export async function open({ probe = { live: true, reason: '', can_change: true 
     if (url.endsWith('/stacks/')) return stacks;
     return url.includes('update-runs') ? { runs: [] } : { images: [], volumes: [], networks: [], usage: null };
   } });
-  const source = fs.readFileSync(new URL('../static/js/vigil-containers.js', import.meta.url), 'utf8');
-  vm.runInContext(source, ctx);
+  for (const file of ['vigil-containers.js', 'vigil-container-resources.js']) {
+    vm.runInContext(fs.readFileSync(new URL(`../static/js/${file}`, import.meta.url), 'utf8'), ctx);
+  }
   ctx.$('_ctrLoadView()');
   page.rows = () => ctx.document.querySelectorAll('.ctr-row');
   page.names = () => page.rows().map((r) => r.children[0].innerHTML.match(/ctr-name">(?:<button[^>]*>)?([^<]*)/)[1]);

@@ -3900,6 +3900,16 @@ vigil login --url https://vigil.example.com</pre></div>
   - <span class="hl-key">id</span>: <span class="hl-string">network-prune</span>
     <span class="hl-key">type</span>: <span class="hl-string">network_prune</span></pre></div>
 </div></details>
+<details class="action" id="action-build_cache_prune" data-group="container" data-risk="standard" data-keywords="build_cache_prune"><summary><code class="action-name">build_cache_prune</code><span class="risk risk-std">standard</span><span class="action-label">Prune unused build cache</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>removed</code></td><td>int</td><td>How many build cache entries were removed.</td></tr><tr><td><code>space_reclaimed</code></td><td>int</td><td>Bytes freed.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Prune unused build cache</span>
+<span class="hl-key">description</span>: <span class="hl-string">Prune unused build cache on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">standard</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">build-cache-prune</span>
+    <span class="hl-key">type</span>: <span class="hl-string">build_cache_prune</span></pre></div>
+</div></details>
 </div>
 <div class="action-group" data-group="files">
 <h4 class="action-group-title">Files and directories</h4>

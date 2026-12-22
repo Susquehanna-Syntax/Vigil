@@ -23,6 +23,7 @@ AGENT_ACTIONS = frozenset({
     "volume_prune",
     "network_remove",
     "network_prune",
+    "build_cache_prune",
     "image_remove",
     "image_prune",
     "docker_disk_usage",
