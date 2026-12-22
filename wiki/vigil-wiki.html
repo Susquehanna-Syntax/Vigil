@@ -1055,6 +1055,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
       </ul>
       <p class="prose"><strong>Upgrades</strong></p>
       <ul class="prose">
+        <li>The oldest supported agent is now 2026.16.0. Older ones are marked and raise an alert, and keep working.</li>
         <li>Fresh installs run 16 squashed migrations in place of 154 for tasks, hosts, playbooks, vulnerabilities, automations and alerts. Existing installs upgrade as before. The replaced migration files stay in 2027.1 and are removed in 2027.2, so upgrade to 2027.1 before 2027.2.</li>
       </ul>
 

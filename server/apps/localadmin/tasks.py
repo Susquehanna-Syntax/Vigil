@@ -37,5 +37,5 @@ def rotate_due():
             except RotationRefused as exc:
                 logger.info("local admin: %s: %s", host.hostname, exc)
             except Exception:
-                logger.exception("local admin: could not queue a new password for %s", host.hostname)
+                logger.exception("local admin: could not queue a change for %s", host.hostname)
         return f"{queued} new local admin password(s) queued"

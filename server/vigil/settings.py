@@ -1049,7 +1049,7 @@ def _env_agent_min_supported(default: str) -> str:
 #: (`_REBOOT_GATE_MIN_AGENT_VERSION`, the feature gate) stay deliberately
 #: independent of this number. Bump one line per release alongside the agent;
 #: check-in reports it to every agent as `agent_support`.
-VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.15.0")
+VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.16.0")
 
 #: True when an operator still has VIGIL_AGENT_VERSION set. It is deliberately
 #: ignored now — honouring it is what let a stale compose default pin the whole

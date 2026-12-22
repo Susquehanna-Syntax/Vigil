@@ -46,7 +46,7 @@ class KeyTests(SimpleTestCase):
 
     def test_keys_that_are_not(self):
         blob = KEY.split()[1]
-        weak = public(rsa.generate_private_key(65537, 2048))
+        weak = public(rsa.generate_private_key(65537, 2048))  # nosemgrep: insufficient-rsa-key-size -- must be refused
         for bad, why in ((weak, "3072"), ('command="x" ' + KEY, "options"), ("ssh-dss " + blob, "type"),
                          ("ssh-rsa " + blob, "match"), ("ssh-ed25519 !!!!", "base64"),
                          ("ssh-ed25519 " + base64.b64encode(b"\0\0\0\xffabc").decode(), "short"),

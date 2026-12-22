@@ -20,6 +20,7 @@ be done on it that this message could name, so the UI carries that case as
 """
 from unittest import mock
 
+from django.conf import settings
 from django.test import TestCase, override_settings
 
 from apps.hosts.models import Host
@@ -63,7 +64,7 @@ class AgentWindowAlertTests(TestCase):
     def test_upgrading_the_host_resolves_the_alert(self):
         host = _host("old-03", "2026.8.1")
         check_agent_window()
-        host.agent_version = "2026.15.0"   # the window's minimum: inclusive
+        host.agent_version = settings.VIGIL_AGENT_MIN_SUPPORTED   # the window's minimum: inclusive
         host.save(update_fields=["agent_version"])
         check_agent_window()
         self.assertFalse(self._window_alerts(host).exists())
@@ -92,7 +93,7 @@ class AgentWindowAlertTests(TestCase):
         self.assertFalse(self._window_alerts(host).exists())
 
     def test_a_host_at_the_minimum_raises_nothing(self):
-        host = _host("boundary", "2026.15.0")
+        host = _host("boundary", settings.VIGIL_AGENT_MIN_SUPPORTED)
         check_agent_window()
         self.assertFalse(self._window_alerts(host).exists())
 

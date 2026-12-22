@@ -265,6 +265,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
   from an unpack folder it cannot write or execute logs one warning at start-up. Windows and macOS are unchanged.
 
 **Upgrades**
+- The oldest supported agent is now 2026.16.0. Older ones are marked and raise an alert, and keep working.
 - Fresh installs run 16 squashed migrations in place of 154 for tasks, hosts, playbooks, vulnerabilities, automations
   and alerts. Existing installs upgrade as before. The replaced migration files stay in 2027.1 and are removed in
   2027.2, so upgrade to 2027.1 before 2027.2.

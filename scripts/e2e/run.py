@@ -217,11 +217,22 @@ def dialog_band(s: Session):
     assert s.page.evaluate(band, "confirm") == "rose"
     s.page.keyboard.press("Escape")
     s.page.wait_for_selector("#confirm-modal:not(.open)", state="attached")
-    # The host drawer fits a phone, so the host's name is on screen.
+
+
+@flow("a host's page fits a phone")
+def host_page_phone(s: Session):
     size = s.page.viewport_size
     s.page.set_viewport_size({"width": 390, "height": 780})
-    assert s.page.evaluate("document.getElementById('detail-panel').offsetWidth") <= 390
-    s.page.set_viewport_size(size)
+    try:
+        hosts = s.api("/api/v1/hosts/")
+        hosts = hosts.get("results", hosts) if isinstance(hosts, dict) else hosts
+        s.page.evaluate("id => openHostPage(id)", hosts[0]["id"])
+        s.page.wait_for_selector("#page-host.active")
+        s.page.wait_for_load_state("networkidle")
+        wide = s.page.evaluate("document.documentElement.scrollWidth")
+        assert wide <= 390, f"the page is {wide}px wide"
+    finally:
+        s.page.set_viewport_size(size)
 
 
 @flow("every page passes axe (WCAG 2.1 AA), apart from the baseline")
@@ -452,6 +463,7 @@ def main():
         admin = Session(browser, "e2e-admin").login()
         every_page(admin)
         dialog_band(admin)
+        host_page_phone(admin)
         axe_pages(admin)
         keyboard_tabs(admin)
         approve_host(admin)
