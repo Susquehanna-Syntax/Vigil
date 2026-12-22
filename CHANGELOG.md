@@ -71,6 +71,17 @@ patch release fixes things. Business-only items say so; everything else is in ev
   check-ins of agents that no longer send a token.
 - A host rebuilt by Vigil enrols its new key by itself.
 
+**HTTPS in one setting** (issue #70)
+- `VIGIL_TLS_MODE` is `off` or `proxy`, and gives the six HTTPS variables their values. Unset, it follows `VIGIL_PUBLIC_URL`. A
+  variable you set yourself still wins, and `docker-compose.yml` now passes all six to the container.
+- **Changed for an `https://` public URL**: Vigil now trusts the proxy's forwarded headers, marks its cookies Secure, redirects
+  plain HTTP that came through the proxy and sends one day of HSTS, without being told to. **Sign in at the public address from
+  now on**: a sign-in at `http://<LAN address>:9200` no longer sticks. `VIGIL_SECURE_COOKIES=false` or `VIGIL_TLS_MODE=off` keeps it.
+- Agents, relays and the health check are never redirected by the mode, so agents on a LAN address keep checking in.
+
+**Fixed: getting a file back from a host through a relay**
+- The agent sent the file in a way relays refuse. Hosts behind a relay need the 2027.1 agent for this.
+
 **Breaking: file tasks stay out of folders other users can change**
 - `write_file`, `create_directory`, `delete_path`, `copy_file`, `move_file` and `set_permissions` refuse a path inside
   a folder someone other than root can write (home folders, `/tmp`, group-writable shares) and a path through a symbolic

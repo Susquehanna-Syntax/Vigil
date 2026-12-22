@@ -6,21 +6,40 @@ entirely about exposing the **server** at an address reachable from wherever the
 agents (and your browser) are — a public hostname or a VPN/overlay address. The
 agent and dashboard don't change; you point them at the new URL.
 
-There is exactly one Vigil-side knob plus one safety flag:
+Set one variable:
 
-| Variable | What it does |
-|---|---|
-| `VIGIL_PUBLIC_URL` | The external URL Vigil is reached at, e.g. `https://vigil.example.com`. Its host is added to `ALLOWED_HOSTS` and its origin to `CSRF_TRUSTED_ORIGINS` automatically, so you set one variable instead of three. |
-| `VIGIL_TRUST_PROXY` | `true` when a proxy/tunnel terminates TLS in front of Vigil. Django then trusts `X-Forwarded-Proto`/`X-Forwarded-Host`, so `request.is_secure()`, secure cookies, and the login redirect allow-list all see the real public scheme and host. |
+```dotenv
+VIGIL_PUBLIC_URL=https://vigil.example.com
+```
 
-> **Security note on `VIGIL_TRUST_PROXY`.** Only turn it on when the proxy or
-> tunnel is the *only* route to Vigil and always rewrites the forwarded headers.
-> The shipped `docker-compose.yml` still publishes `9200:8000` for LAN use, so
-> if you rely on a tunnel exclusively, remove that `ports:` mapping (or firewall
-> it) before enabling the flag — otherwise a client reaching the container
-> directly could spoof `X-Forwarded-Proto`.
+Its host is added to `ALLOWED_HOSTS` and its origin to `CSRF_TRUSTED_ORIGINS`. An
+`https://` URL also says that a proxy or tunnel ends TLS in front of Vigil, which
+turns on `VIGIL_TLS_MODE=proxy`. With an `http://` URL, or none, the mode is `off`.
+You can also set the mode yourself.
 
-Also set `VIGIL_SECURE_COOKIES=true` once you're serving over HTTPS.
+| Variable | `off` | `proxy` | What it does |
+|---|---|---|---|
+| `VIGIL_TRUST_PROXY` | `false` | `true` | Believe `X-Forwarded-Proto` and `X-Forwarded-Host` |
+| `VIGIL_SECURE_COOKIES` | `false` | `true` | Browsers send the sign-in cookie over HTTPS only |
+| `VIGIL_SSL_REDIRECT` | `false` | `true` | Redirect `http://` to `https://` |
+| `VIGIL_HSTS_SECONDS` | `0` | `86400` | How long browsers refuse plain HTTP to this host |
+| `VIGIL_HSTS_INCLUDE_SUBDOMAINS` | `false` | `false` | Extend that to every subdomain |
+| `VIGIL_HSTS_PRELOAD` | `false` | `false` | Allow browsers to preload it |
+
+A variable you set yourself wins over the mode.
+
+- **Sign in at the public address.** Secure cookies are not sent over plain HTTP, so
+  signing in at `http://<LAN address>:9200` stops working. To keep it, set
+  `VIGIL_SECURE_COOKIES=false`.
+- **Agents may stay on the LAN address.** The mode's redirect skips them, the health
+  check, relays, and any request without `X-Forwarded-Proto`.
+- **Raise `VIGIL_HSTS_SECONDS` only once your certificate is known to renew.** Browsers
+  that saw it refuse plain HTTP for that long, whatever you change afterwards.
+
+> **Security note.** The proxy or tunnel should be the only route to Vigil, and must
+> always set the forwarded headers itself. The shipped `docker-compose.yml` still
+> publishes `9200:8000` for LAN use. If nothing on your LAN needs it, remove that
+> `ports:` mapping or firewall it.
 
 Point the agent at the same URL: in the agent's `agent.yml`, set the server URL
 to your `VIGIL_PUBLIC_URL`. New enrollments need no thought — once
@@ -49,8 +68,6 @@ with TLS handled by Cloudflare and **no inbound ports** opened on your network.
    ```dotenv
    TUNNEL_TOKEN=eyJhIjoi...           # from step 1
    VIGIL_PUBLIC_URL=https://vigil.example.com
-   VIGIL_TRUST_PROXY=true
-   VIGIL_SECURE_COOKIES=true
    ```
 4. Start the stack with the tunnel profile:
    ```bash
@@ -77,11 +94,9 @@ reach Vigil — nothing is published to the public internet.
 3. In `.env`:
    ```dotenv
    VIGIL_PUBLIC_URL=https://vigil-host.tailnet-1234.ts.net
-   VIGIL_TRUST_PROXY=true          # Tailscale Serve terminates TLS and forwards HTTP
-   VIGIL_SECURE_COOKIES=true
    ```
    (If you use plain HTTP on the tailnet IP instead, set
-   `VIGIL_PUBLIC_URL=http://100.x.y.z:9200` and leave `VIGIL_TRUST_PROXY=false`.)
+   `VIGIL_PUBLIC_URL=http://100.x.y.z:9200`, which leaves the TLS mode `off`.)
 4. `docker compose up -d`. Install agents on tailnet hosts pointing at the
    `ts.net` URL.
 
@@ -104,8 +119,6 @@ If you already run a reverse proxy that terminates TLS:
 2. In `.env`:
    ```dotenv
    VIGIL_PUBLIC_URL=https://vigil.example.com
-   VIGIL_TRUST_PROXY=true
-   VIGIL_SECURE_COOKIES=true
    ```
 3. `docker compose up -d`.
 

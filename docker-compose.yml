@@ -147,11 +147,18 @@ services:
       # exposed until an operator names a token.
       VIGIL_METRICS_TOKEN: ${VIGIL_METRICS_TOKEN:-}
       # Remote access (see docs/REMOTE-ACCESS.md). Set VIGIL_PUBLIC_URL to your
-      # external URL and VIGIL_TRUST_PROXY=true when serving through Cloudflare
-      # Tunnel / Tailscale / a reverse proxy. Both default to off (LAN-only).
+      # external URL. An https:// one says a proxy or tunnel ends TLS in front of
+      # Vigil, and turns on everything that needs; VIGIL_TLS_MODE=off or proxy says
+      # it outright.
       VIGIL_PUBLIC_URL: ${VIGIL_PUBLIC_URL:-}
-      VIGIL_TRUST_PROXY: ${VIGIL_TRUST_PROXY:-false}
-      VIGIL_SECURE_COOKIES: ${VIGIL_SECURE_COOKIES:-false}
+      VIGIL_TLS_MODE: ${VIGIL_TLS_MODE:-}
+      # Each overrides the mode. Empty leaves it to the mode.
+      VIGIL_TRUST_PROXY: ${VIGIL_TRUST_PROXY:-}
+      VIGIL_SECURE_COOKIES: ${VIGIL_SECURE_COOKIES:-}
+      VIGIL_SSL_REDIRECT: ${VIGIL_SSL_REDIRECT:-}
+      VIGIL_HSTS_SECONDS: ${VIGIL_HSTS_SECONDS:-}
+      VIGIL_HSTS_INCLUDE_SUBDOMAINS: ${VIGIL_HSTS_INCLUDE_SUBDOMAINS:-}
+      VIGIL_HSTS_PRELOAD: ${VIGIL_HSTS_PRELOAD:-}
       # What an agent's token may do without a signature (docs/wire-protocol.md).
       VIGIL_AGENT_LEGACY_BEARER: ${VIGIL_AGENT_LEGACY_BEARER:-all}
       # Both are also derived from VIGIL_PUBLIC_URL; set them explicitly when
@@ -343,7 +350,7 @@ services:
   # without opening any inbound port on your network. Enable with:
   #   docker compose --profile tunnel up -d
   # after creating a tunnel in the Cloudflare Zero Trust dashboard and setting
-  # TUNNEL_TOKEN (and VIGIL_PUBLIC_URL + VIGIL_TRUST_PROXY=true). Point the
+  # TUNNEL_TOKEN and an https:// VIGIL_PUBLIC_URL. Point the
   # tunnel's public hostname at http://web:8000. See docs/REMOTE-ACCESS.md.
   cloudflared:
     image: cloudflare/cloudflared:2026.10.7

@@ -193,7 +193,7 @@ def collect_warnings() -> list[str]:
             f"hidden for {max_age}s. Keep it under {_WARN_CONN_MAX_AGE}s "
             "unless you have sized the failover window deliberately.")
 
-    return warnings
+    return warnings + settings.VIGIL_HTTPS.warnings()
 
 _NO_PQ_NOTE = ("Vigil: no ML-DSA-65 support in this `cryptography`, so tasks are "
                "signed with Ed25519 alone. Agents that advertise `signed_pq` need "
