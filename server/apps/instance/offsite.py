@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
 
 UNSIGNED = "UNSIGNED-PAYLOAD"
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
@@ -134,13 +135,41 @@ def presign(method: str, url: str, *, region: str, access_key: str, secret_key: 
             f"?{query}&X-Amz-Signature={signature}")
 
 
+class _Pinned(HTTPAdapter):
+    """Connects to the very address that was checked. Looking the name up again could
+    give another one. The certificate is still checked against the name."""
+
+    def __init__(self, check):
+        self._check = check
+        super().__init__()
+
+    def add_headers(self, request, **kwargs):
+        request.headers["Host"] = urlsplit(request.url).netloc
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        where, how = super().build_connection_pool_key_attributes(request, verify, cert)
+        name, secure = where["host"], where["scheme"] == "https"
+        where["host"] = self._check(name, where["port"] or (443 if secure else 80))
+        if secure:
+            how.update(server_hostname=name, assert_hostname=name)
+        return where, how
+
+
 class Bucket:
-    def __init__(self, url, bucket, region, access_key, secret_key):
+    """*check(host, port)* returns the address to connect to, or raises: for an
+    endpoint that somebody other than an instance admin typed in."""
+
+    def __init__(self, url, bucket, region, access_key, secret_key, check=None):
         if not re.fullmatch(r"https?://[^/\s]+/?", url or ""):
             raise OffsiteError("VIGIL_BACKUP_S3_URL must be a bare endpoint, e.g. https://s3.eu-west-1.amazonaws.com")
         if not re.fullmatch(r"[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]", bucket or ""):
             raise OffsiteError("VIGIL_BACKUP_S3_BUCKET is not a valid bucket name")
         self.base = url.rstrip("/") + "/" + bucket
+        self.http = requests
+        if check:
+            self.http = requests.Session()
+            for scheme in ("https://", "http://"):
+                self.http.mount(scheme, _Pinned(check))
         self.creds = dict(region=region or "us-east-1", access_key=access_key, secret_key=secret_key)
 
     def _url(self, key="", query=""):
@@ -150,14 +179,14 @@ class Bucket:
         url = self._url(key)
         headers = sign("PUT", url, **self.creds)
         with open(path, "rb") as fh:
-            r = requests.put(url, data=fh, headers={**headers, "Content-Length": str(path.stat().st_size)},
+            r = self.http.put(url, data=fh, headers={**headers, "Content-Length": str(path.stat().st_size)},
                              timeout=TIMEOUT)
         if r.status_code >= 300:
             raise OffsiteError(f"upload refused: HTTP {r.status_code} {r.text[:300]}")
 
     def list_keys(self, prefix="vigil-") -> list[str]:
         url = self._url(query=f"list-type=2&prefix={quote(prefix, safe='')}")
-        r = requests.get(url, headers=sign("GET", url, payload_hash=EMPTY_SHA256, **self.creds), timeout=TIMEOUT)
+        r = self.http.get(url, headers=sign("GET", url, payload_hash=EMPTY_SHA256, **self.creds), timeout=TIMEOUT)
         if r.status_code >= 300:
             raise OffsiteError(f"listing refused: HTTP {r.status_code} {r.text[:300]}")
         # The keys alone, read without an XML parser: nothing in this answer
@@ -167,7 +196,7 @@ class Bucket:
 
     def delete(self, key: str):
         url = self._url(key)
-        r = requests.delete(url, headers=sign("DELETE", url, payload_hash=EMPTY_SHA256, **self.creds),
+        r = self.http.delete(url, headers=sign("DELETE", url, payload_hash=EMPTY_SHA256, **self.creds),
                             timeout=TIMEOUT)
         if r.status_code >= 300 and r.status_code != 404:
             raise _refused("delete", r)
@@ -179,7 +208,7 @@ class Bucket:
 
     def create_multipart(self, key: str) -> str:
         url = self._url(key, query="uploads")
-        r = requests.post(url, headers=sign("POST", url, payload_hash=EMPTY_SHA256, **self.creds),
+        r = self.http.post(url, headers=sign("POST", url, payload_hash=EMPTY_SHA256, **self.creds),
                           timeout=TIMEOUT, allow_redirects=False)
         if r.status_code >= 300:
             raise _refused("multipart start", r)
@@ -203,7 +232,7 @@ class Bucket:
         url = self._url(key, query=f"uploadId={quote(upload_id, safe='')}")
         headers = sign("POST", url, payload_hash=hashlib.sha256(body).hexdigest(),
                        headers={"content-type": "application/xml"}, **self.creds)
-        r = requests.post(url, data=body, headers=headers, timeout=TIMEOUT, allow_redirects=False)
+        r = self.http.post(url, data=body, headers=headers, timeout=TIMEOUT, allow_redirects=False)
         if r.status_code >= 300:
             raise _refused("multipart complete", r)
         if "<Error" in r.text:      # S3 may only find out after it has said 200
@@ -215,7 +244,7 @@ class Bucket:
     def size(self, key: str) -> int | None:
         """How many bytes the storage has under *key*; None when it has no such file."""
         url = self._url(key)
-        r = requests.head(url, headers=sign("HEAD", url, payload_hash=EMPTY_SHA256, **self.creds),
+        r = self.http.head(url, headers=sign("HEAD", url, payload_hash=EMPTY_SHA256, **self.creds),
                           timeout=TIMEOUT, allow_redirects=False)
         if r.status_code == 404:
             return None
@@ -226,7 +255,7 @@ class Bucket:
     def open(self, key: str):
         """The file as a stream to read from. The caller closes it."""
         url = self._url(key)
-        r = requests.get(url, headers={
+        r = self.http.get(url, headers={
             **sign("GET", url, payload_hash=EMPTY_SHA256, **self.creds),
             "Accept-Encoding": "identity"}, timeout=TIMEOUT, allow_redirects=False, stream=True)
         if r.status_code != 200:
@@ -236,7 +265,7 @@ class Bucket:
 
     def abort_multipart(self, key: str, upload_id: str) -> None:
         url = self._url(key, query=f"uploadId={quote(upload_id, safe='')}")
-        r = requests.delete(url, headers=sign("DELETE", url, payload_hash=EMPTY_SHA256, **self.creds),
+        r = self.http.delete(url, headers=sign("DELETE", url, payload_hash=EMPTY_SHA256, **self.creds),
                             timeout=TIMEOUT, allow_redirects=False)
         if r.status_code >= 300 and r.status_code != 404:
             raise _refused("multipart abort", r)

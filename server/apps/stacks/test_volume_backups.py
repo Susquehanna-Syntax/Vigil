@@ -3,8 +3,10 @@
 import base64
 import os
 import struct
+import threading
 from contextlib import contextmanager
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from types import SimpleNamespace
 from unittest import mock
@@ -51,7 +53,8 @@ class Storage:
     def __init__(self):
         self.files, self.uploads, self.aborted, self.logins, self.fail = {}, [], [], [], {}
 
-    def __call__(self, url, bucket, region, key, secret):
+    def __call__(self, url, bucket, region, key, secret, check=None):
+        self.check = check
         self.logins.append((url, bucket, key, secret))
         return self
 
@@ -157,6 +160,7 @@ class Base(TestCase):
 class StartTests(Base):
     def test_the_task_holds_nothing_that_opens_or_reaches_the_backup(self):
         self.policy.pre_hook = {"service": "db", "argv": ["pg_dump"]}
+        self.policy.save()
         row = self.start()
         params = row.task.params
         wanted = params["backups"][0]
@@ -174,6 +178,7 @@ class StartTests(Base):
 
     def test_every_volume_of_its_own_when_none_is_named(self):
         self.policy.volumes = []
+        self.policy.save()
         backups.start_backup(self.policy)
         rows = VolumeBackup.objects.all()
         self.assertEqual({row.volume for row in rows}, {"data", "cache"})
@@ -293,6 +298,7 @@ class AgentTests(Base):
 
     def test_one_good_volume_does_not_hide_a_bad_one(self):
         self.policy.volumes = ["data", "cache"]
+        self.policy.save()
         backups.start_backup(self.policy)
         bad, fine = VolumeBackup.objects.all()
         self.agent("backups", bad, "finish", {"error": "no"})
@@ -349,6 +355,7 @@ class CleaningTests(Base):
         self.assertEqual(after(VolumeBackup, row), State.FAILED)
 
         self.policy.volumes = ["data", "cache"]
+        self.policy.save()
         backups.start_backup(self.policy)
         first, second = VolumeBackup.objects.filter(state=State.PENDING)
         old = dict(state=State.RUNNING, active_at=now() - timedelta(hours=7))
@@ -388,6 +395,8 @@ class PageTests(Base):
         policy = VolumeBackupPolicy.objects.get(pk=answer.json()["id"])
         self.good(policy)
         self.assertEqual(self.storage.logins[-1], ("https://203.0.113.9", "own", "", "hush"))
+        with self.assertRaises(backups.BackupError):
+            self.storage.check("127.0.0.1", 80)
         with self.confirmed():
             moved = self.api.patch(f"{self.url}{policy.id}/", {"s3_bucket": "new"}, format="json")
             kept = self.api.patch(f"{self.url}{policy.id}/", {"enabled": False}, format="json")
@@ -395,6 +404,18 @@ class PageTests(Base):
         policy.refresh_from_db()
         self.assertEqual(decrypt_secret(bytes(policy.s3_secret_encrypted)), "hush")
         self.assertFalse(PeriodicTask.objects.filter(name__endswith=str(policy.id)).exists())
+
+    def test_the_storage_does_not_change_under_a_running_backup(self):
+        VolumeBackupPolicy.objects.update(use_instance_target=False, s3_url="https://203.0.113.9",
+                                          s3_bucket="own")
+        row = self.start(VolumeBackupPolicy.objects.get())
+        url = f"{self.url}{self.policy.id}/"
+        with self.confirmed():
+            for state, code in ((State.PENDING, 400), (State.RUNNING, 400), (State.SUCCESS, 400),
+                                (State.FAILED, 200)):
+                VolumeBackup.objects.filter(pk=row.pk).update(state=state)
+                answer = self.api.patch(url, {"s3_url": "https://203.0.113.10"}, format="json")
+                self.assertEqual(answer.status_code, code, state)
 
     def test_what_a_policy_may_not_say(self):
         own = {"use_instance_target": False, "s3_bucket": "own"}
@@ -607,6 +628,39 @@ class StorageTests(TestCase):
             self.assertIsNone(self.bucket.size("k"))
         with self.call("head", 403), self.assertRaises(offsite.OffsiteError):
             self.bucket.size("k")
+
+    def test_the_address_that_was_checked_is_the_one_connected_to(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_HEAD(handler):
+                seen.append(handler.headers["Host"])
+                handler.send_response(200)
+                handler.send_header("Content-Length", "7")
+                handler.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        seen, checked = [], []
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        port = server.server_port
+        # A name that does not exist: only the check knows where it is.
+        bucket = _real_bucket(f"http://storage.invalid:{port}", "main", "", "AK", "SK",
+                              check=lambda *where: checked.append(where) or "127.0.0.1")
+        self.assertEqual(bucket.size("k"), 7)
+        self.assertEqual((checked, seen),
+                         ([("storage.invalid", port)], [f"storage.invalid:{port}"]))
+
+    def test_the_certificate_is_checked_against_the_name(self):
+        bucket = _real_bucket("https://storage.invalid", "main", "", "AK", "SK",
+                              check=lambda *where: "203.0.113.9")
+        request = requests.Request("GET", "https://storage.invalid/k").prepare()
+        where, how = bucket.http.get_adapter(request.url).build_connection_pool_key_attributes(
+            request, True)
+        self.assertEqual((where["host"], how["server_hostname"], how["assert_hostname"],
+                          how["cert_reqs"]),
+                         ("203.0.113.9", "storage.invalid", "storage.invalid", "CERT_REQUIRED"))
 
     def test_a_redirect_is_not_followed(self):
         for method, what in (("post", lambda: self.bucket.create_multipart("k")),

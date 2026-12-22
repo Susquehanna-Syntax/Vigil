@@ -15,6 +15,7 @@ import logging
 import re
 import secrets
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 import yaml
 from django.db import transaction
@@ -85,15 +86,21 @@ def named_volumes(stack) -> list[str]:
 # ── Storage ──────────────────────────────────────────────────────────────────
 
 
-def check_own_target(url: str) -> None:
-    """A policy's own storage must not make the server talk to itself."""
-    from urllib.parse import urlsplit
+def _checked_address(host: str, port: int) -> str:
+    """The address of *host*. A policy's own storage must not make the server talk to
+    itself."""
+    try:
+        return _check_host_address(host, port)
+    except GitSourceError as exc:
+        raise BackupError(str(exc).replace("fetch from", "send backups to")) from None
 
+
+def check_own_target(url: str) -> None:
     try:
         parts = urlsplit(url)
-        _check_host_address(parts.hostname or "", parts.port or 443)
-    except (GitSourceError, ValueError) as exc:
-        raise BackupError(str(exc).replace("fetch from", "send backups to")) from None
+        _checked_address(parts.hostname or "", parts.port or 443)
+    except ValueError as exc:
+        raise BackupError(str(exc)) from None
 
 
 def _target(policy) -> dict:
@@ -117,10 +124,11 @@ def bucket_of(place) -> Bucket:
     if policy.use_instance_target:
         login = (str(instance_setting("VIGIL_BACKUP_S3_ACCESS_KEY") or ""),
                  str(instance_setting("VIGIL_BACKUP_S3_SECRET_KEY") or ""))
+        check = None
     else:
-        check_own_target(place.s3_url)
         login = (policy.s3_access_key, decrypt_secret(bytes(policy.s3_secret_encrypted)))
-    return Bucket(place.s3_url, place.s3_bucket, place.s3_region, *login)
+        check = _checked_address
+    return Bucket(place.s3_url, place.s3_bucket, place.s3_region, *login, check=check)
 
 
 # ── Starting ─────────────────────────────────────────────────────────────────
@@ -151,7 +159,7 @@ def _task(host, action: str, label: str, params: dict, user) -> Task:
 
 @transaction.atomic
 def start_backup(policy, user=None) -> Task:
-    VolumeBackupPolicy.objects.select_for_update().get(pk=policy.pk)    # one at a time
+    policy = VolumeBackupPolicy.objects.select_for_update().get(pk=policy.pk)
     stack, host = policy.stack, policy.stack.host
     if policy.backups.filter(state__in=VolumeBackup.OPEN).exists():
         raise AlreadyRunning("a backup of this policy is still running")

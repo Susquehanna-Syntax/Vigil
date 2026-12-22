@@ -8,6 +8,7 @@ import base64
 import re
 
 from django.core import signing
+from django.db import transaction
 from django.http import StreamingHttpResponse
 from django.urls import reverse
 from drf_spectacular.types import OpenApiTypes
@@ -162,7 +163,8 @@ def _apply(policy, data) -> None:
                              "https://s3.example.com and a bucket name") from None
         backups.check_own_target(policy.s3_url)
     moved = before != (policy.use_instance_target, policy.s3_url, policy.s3_bucket)
-    if moved and policy.backups.filter(state=VolumeBackup.State.SUCCESS).exists():
+    if moved and policy.backups.filter(
+            state__in=[*VolumeBackup.OPEN, VolumeBackup.State.SUCCESS]).exists():
         raise ValueError("this policy has backups in its present storage; add a new policy for "
                          "another one")
 
@@ -214,12 +216,16 @@ def _save(request, policy, code) -> Response:
     if refused := _may(request, policy.stack):
         return refused
     try:
-        _apply(policy, request.data)
+        with transaction.atomic():
+            if not policy._state.adding:
+                # The lock start_backup takes: no run starts while its storage changes.
+                policy = VolumeBackupPolicy.objects.select_for_update().get(pk=policy.pk)
+            _apply(policy, request.data)
+            policy.created_by = request.user
+            policy.save()
+            backups.sync_schedule(policy)
     except (ValueError, backups.BackupError) as exc:
         return _wrong(exc)
-    policy.created_by = request.user
-    policy.save()
-    backups.sync_schedule(policy)
     hooks.emit("volume_backup_policy_saved", policy=policy, user=request.user)
     return Response(_policy(policy), status=code)
 

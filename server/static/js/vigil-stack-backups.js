@@ -60,7 +60,7 @@ function _sbakPolicyHtml(p) {
   return `<div class="sbak-row">
     <div class="sbak-line"><b>${escHtml(p.volumes.join(', ') || t('All volumes'))}</b>
       <span class="chip ${p.enabled ? 'chip-mint' : 'chip-muted'}">${escHtml(p.enabled ? t('on') : t('off'))}</span>
-      ${p.last_run ? _sbakState(p.last_run) : ''}</div>
+      ${p.last_run ? `<span>${escHtml(t('last run:'))} ${_sbakState(p.last_run)}</span>` : ''}</div>
     <div class="sbak-line"><code>${escHtml(p.cron)}</code>
       <span>${escHtml(t('keeps {count} of each volume', { count: p.retention }))}</span>
       <span>${escHtml(t('to {target}', { target }))}</span></div>
