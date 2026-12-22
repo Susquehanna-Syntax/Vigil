@@ -97,6 +97,7 @@
     "static/js/vigil-code-editor.js",
     "static/js/vigil-stacks.js",
     "static/js/vigil-stack-review.js",
+    "static/js/vigil-client-reports.js",
     "static/js/vigil-stack-backups.js",
     "static/js/vigil-reprovision.js"
   ]

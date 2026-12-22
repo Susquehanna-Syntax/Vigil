@@ -73,15 +73,15 @@ class VigilConfigBusinessRoutesTests(TestCase):
         return match.group(1)
 
     @override_settings(BUSINESS_INSTALLED=False, BUSINESS_API_KEYS=False,
-                       BUSINESS_WEBHOOKS=False)
+                       BUSINESS_WEBHOOKS=False, BUSINESS_CLIENT_REPORTS=False)
     def test_community_mounts_no_business_routes(self):
         self.assertEqual(self._routes().strip(), "")
 
     @override_settings(BUSINESS_INSTALLED=True, BUSINESS_API_KEYS=True,
-                       BUSINESS_WEBHOOKS=True)
+                       BUSINESS_WEBHOOKS=True, BUSINESS_CLIENT_REPORTS=True)
     def test_an_installed_package_keeps_its_routes_without_a_licence(self):
         routes = self._routes()
-        for name in ("branding", "sites", "api_keys", "webhooks"):
+        for name in ("branding", "sites", "api_keys", "webhooks", "client_reports"):
             self.assertIn(f"'{name}'", routes)
         features = FEATURES_RE.search(self.client.get("/").content.decode()).group(1)
         self.assertNotIn("api_keys", features)  # no licence in the test settings

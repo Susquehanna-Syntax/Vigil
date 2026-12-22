@@ -105,6 +105,14 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - Environment values stay hidden until an admin shows them with a 2FA code. Reading a live log also takes an admin and a code,
   as it does everywhere else. Both are in the audit log.
 
+**Client reports** (Business, issue #105)
+- The new Client reports page makes a monthly report for the people whose computers you look after. Choose a site, a title,
+  the email addresses and a day of the month. Vigil then sends last month's uptime, problems, updates, security problems and
+  backups, with your logo and color. Email must be set up in Settings.
+- You can look at any month first, send it by hand, and open every month exactly as it was sent. The page has a button to
+  print it or save it as a PDF.
+- Admins of one site make reports for that site only. Every report made, changed, sent or deleted is in the audit log.
+
 **Files page** (issue #98)
 - Look through the folders of a Linux or macOS host, send a file to one or many hosts, and fetch one back. Admins only, and
   each takes a 2FA code. Browsing changes nothing on the host. It needs the 2027.1 agent, and `allow_remote_shell: true` in the

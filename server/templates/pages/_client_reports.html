@@ -1,0 +1,29 @@
+{% load i18n %}
+{# Client reports page: a monthly health report per site, by email (issue #105). Business; admins only. #}
+{# Logic: static/js/vigil-client-reports.js | API: /api/v1/client-reports/ #}
+    <section id="page-clientreports" class="page">
+      <div class="page-header">
+        <div>
+          <div class="page-title">{% translate "Client reports" %}<span>.</span></div>
+          <div class="page-sub">{% translate "A monthly report for the people whose computers you look after: uptime, problems, updates, security and backups. It is sent by email on the day you choose." %}</div>
+        </div>
+        <div class="right">
+          <button class="btn btn-accent btn-sm" type="button" data-act="addClientReport">{% translate "New report" %}</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="hunt-table table-roomy">
+          <thead>
+            <tr>
+              <th>{% translate "Report" %}</th>
+              <th>{% translate "Covers" %}</th>
+              <th>{% translate "Goes to" %}</th>
+              <th>{% translate "Sent on" %}</th>
+              <th>{% translate "Last month" %}</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="client-reports-list"></tbody>
+        </table>
+      </div>
+    </section>

@@ -55,6 +55,7 @@ KNOWN_EVENTS = frozenset({
     # task_completed, which automations listen for and which is not emitted.
     "task_finished",     # payload: task, host
     # Managed stacks (M11). Business audit subscribes; Free has no listener.
+    "client_report_changed",  # payload: report, user (None = on its day), change, month
     "stack_saved",          # payload: stack, user, revision
     "git_credential_added", # payload: credential, user
     "stack_env_revealed",   # payload: stack, user

@@ -850,6 +850,9 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 3600.0,
     },
 }
+if BUSINESS_CLIENT_REPORTS:
+    # Hourly: the task sends what is due and has not been sent.
+    CELERY_BEAT_SCHEDULE["client-reports"] = {"task": "clientreports.send_due", "schedule": 3600.0}
 
 # How long past its own TTL a dispatched task may stay silent before the
 # expiry sweep marks it EXPIRED. Generous on purpose: TTL bounds when an
