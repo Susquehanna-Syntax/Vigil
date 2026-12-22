@@ -52,6 +52,39 @@ class FiletransferPushResponseSerializer(serializers.Serializer):
     tickets = serializers.ListField(child=FiletransferTicketRefSerializer())
 
 
+class FiletransferHostSerializer(serializers.Serializer):
+    """A host files can go to or come from, and what its agent can do."""
+
+    id = serializers.CharField()
+    hostname = serializers.CharField()
+    online = serializers.BooleanField()
+    browse = serializers.BooleanField(help_text="Its folders can be looked through live.")
+    send = serializers.BooleanField(help_text="Files can be sent to it.")
+    fetch = serializers.BooleanField(help_text="Files can be fetched from it.")
+    why = serializers.CharField(allow_blank=True, help_text="Why it cannot be browsed.")
+
+
+class FiletransferRowSerializer(serializers.Serializer):
+    """One file on its way, or arrived."""
+
+    id = serializers.CharField(help_text="The ticket id.")
+    direction = serializers.CharField(help_text="push (to the host) or pull (from it)")
+    host = serializers.CharField()
+    name = serializers.CharField()
+    path = serializers.CharField()
+    size = serializers.IntegerField(allow_null=True)
+    state = serializers.CharField(help_text="waiting, done, failed or expired")
+    detail = serializers.CharField(allow_blank=True)
+    created_at = serializers.DateTimeField()
+    upload_id = serializers.CharField(allow_null=True, help_text="Set while a fetched file can be downloaded.")
+
+
+class FiletransferOverviewSerializer(serializers.Serializer):
+    hosts = FiletransferHostSerializer(many=True)
+    transfers = FiletransferRowSerializer(many=True)
+    max_fetch_bytes = serializers.IntegerField()
+
+
 class FiletransferPullSerializer(serializers.Serializer):
     """A pull: one host, one file on it, one signed confirmation."""
 

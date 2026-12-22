@@ -21,7 +21,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdmin
+from apps.accounts.permissions import IsAdmin, not_admin_of
 from vigil import scoping
 
 from .api_schema import (
@@ -100,6 +100,8 @@ def poll_logs(request, session_id):
     session = get_object_or_404(LogTailSession.objects.select_related("task", "host"), pk=session_id)
     if not scoping.host_in_scope(request.user, session.host):
         return Response(status=status.HTTP_404_NOT_FOUND)
+    if denied := not_admin_of(request.user, [session.host]):
+        return denied
     if request.method == "DELETE":
         LogTailSession.objects.filter(pk=session.pk).update(closed=True)
         return Response(status=status.HTTP_204_NO_CONTENT)

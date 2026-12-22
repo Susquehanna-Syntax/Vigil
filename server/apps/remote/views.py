@@ -215,8 +215,8 @@ def _list(request):
         hosts = hosts.filter(pk=host_id)
     sessions = RemoteSession.objects.filter(host__in=hosts)[:50]
     # The recording itself is admin-and-Business only; so is admitting it exists.
-    may_see = role_of(request.user) in (Role.ADMIN, OWNER) and has_feature("audit_log")
-    return Response({"sessions": [_row(s, may_see) for s in sessions]})
+    licensed = has_feature("audit_log")
+    return Response({"sessions": [_row(s, licensed and _admin_for(request.user, s)) for s in sessions]})
 
 
 def _row(s: RemoteSession, may_see_recording: bool) -> dict:

@@ -68,9 +68,10 @@
   {% include "pages/_firewall.html" %}
 
   {% if is_admin %}
-  {# Credentials and Backups: admins only, as their APIs are #}
+  {# Credentials, Backups and Files: admins only, as their APIs are #}
   {% include "pages/_access.html" %}
   {% include "pages/_backups.html" %}
+  {% include "pages/_files.html" %}
   {% endif %}
 
   {# Logs page — shipped log lines, search, rules and retention #}

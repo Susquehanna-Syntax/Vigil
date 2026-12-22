@@ -97,6 +97,13 @@ patch release fixes things. Business-only items say so; everything else is in ev
   now on**: a sign-in at `http://<LAN address>:9200` no longer sticks. `VIGIL_SECURE_COOKIES=false` or `VIGIL_TLS_MODE=off` keeps it.
 - Agents, relays and the health check are never redirected by the mode, so agents on a LAN address keep checking in.
 
+**Files page** (issue #98)
+- Look through the folders of a Linux or macOS host, send a file to one or many hosts, and fetch one back. Admins only, and
+  each takes a 2FA code. Browsing changes nothing on the host. It needs the 2027.1 agent, and `allow_remote_shell: true` in the
+  host's `agent.yml` for browsing.
+- The Transfers tab lists what is on its way, what arrived and what failed, and why. A fetched file can be downloaded for seven
+  days.
+
 **Fixed: getting a file back from a host through a relay**
 - The agent sent the file in a way relays refuse. Hosts behind a relay need the 2027.1 agent for this.
 

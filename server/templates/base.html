@@ -143,6 +143,14 @@
             <button type="button" class="sb-sub" data-sb-goto="reprovision" data-sb-kind="tab" data-sb-key="repro-tab-jobs">{% translate "Rebuild jobs" %}</button>
           </div>
         </div>
+        {% if is_admin %}
+        <div class="sb-item" data-sb-item="files">
+          <button type="button" class="sidebar-icon" data-page="files"
+            data-tip="{% translate "Files" %}" aria-label="{% translate "Files" %}">
+      <svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 012-2h4l2 3h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
+          </button>
+        </div>
+        {% endif %}
         <div class="sb-item" data-sb-item="inventory">
           <button type="button" class="sidebar-icon" data-page="inventory"
             data-tip="{% translate "Inventory" %}" aria-label="{% translate "Inventory" %}">
@@ -1263,6 +1271,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-local-admin.js' %}"></script>
 <!-- vigil-backup-jobs.js — Backups page: jobs that report in -->
 <script src="{% static 'js/vigil-backup-jobs.js' %}"></script>
+<!-- vigil-files.js — Files page: browse a host, send and fetch files -->
+<script src="{% static 'js/vigil-files.js' %}"></script>
 <!-- vigil-ssh-keys.js — SSH key sets, on the Credentials page -->
 <script src="{% static 'js/vigil-ssh-keys.js' %}"></script>
 <!-- vigil-inventory.js — inventory table, column editor, AD sync, CSV export (wraps navigateTo) -->

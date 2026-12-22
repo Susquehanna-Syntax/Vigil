@@ -24,6 +24,7 @@ from apps.hosts.enrollment import replacement_candidate
 from apps.hosts.logtail import agent_log_lines
 from apps.compliance.page_views import compliance_page
 from apps.filetransfer.views import (
+    files_overview,
     agent_file_ticket,
     agent_file_upload,
     download_upload,
@@ -319,6 +320,7 @@ urlpatterns = [
     path("api/v1/backups/", include("apps.backups.urls")),
     # Staged file transfer (issue #98 phase 1): upload once, push the same
     # bytes to many hosts through per-host tickets.
+    path("api/v1/files/", files_overview, name="files-overview"),
     path("api/v1/files/staged/", stage_file, name="stage-file"),
     path("api/v1/files/push/", push_files, name="push-files"),
     path("api/v1/wizards/", include("apps.wizards.urls")),

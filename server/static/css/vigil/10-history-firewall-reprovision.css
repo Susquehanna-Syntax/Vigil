@@ -585,3 +585,22 @@ input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .state-chip.ok { background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink); }
 .state-chip.bad { background: rgba(var(--rgb-rose), var(--tint-a)); color: var(--rose-ink); }
 .state-chip.warn { background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); }
+
+/* ── Files page ──────────────────────────────────────────────────────── */
+.files-start-btn { margin-top: 22px; }
+.files-host { font-size: 18px; font-weight: 600; color: var(--text-1); }
+.files-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 6px 0 0 -6px; color: var(--text-3); }
+.files-crumbs button { background: none; border: 0; padding: 3px 6px; border-radius: var(--r-sm); color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer; }
+.files-crumbs button:hover { background: var(--wash); color: var(--text-1); }
+.files-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.files-note { margin: 0 0 14px; font-size: 13.5px; color: var(--text-2); }
+.table-files td { padding-top: 10px; padding-bottom: 10px; }
+.files-name { display: inline-flex; align-items: center; gap: 12px; background: none; border: 0; padding: 0; color: var(--text-1); font: inherit; text-align: left; overflow-wrap: anywhere; }
+button.files-name { cursor: pointer; }
+button.files-name:hover { text-decoration: underline; }
+.files-icon { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--text-3); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.files-icon.is-dir { stroke: var(--sky-ink, var(--text-2)); }
+.files-hosts { display: grid; gap: 4px; max-height: 190px; overflow-y: auto; margin-top: 10px; font-size: 13.5px; color: var(--text-2); }
+.files-hosts label[hidden] { display: none; }
+.files-more { margin: 4px 0 18px; font-size: 13.5px; color: var(--text-2); }
+.files-more summary { cursor: pointer; margin-bottom: 12px; }
