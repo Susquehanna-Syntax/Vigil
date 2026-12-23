@@ -113,3 +113,16 @@ button.choice-tile { display: flex; flex-direction: column; color: inherit; font
 .plain-steps { margin: 0; padding-left: 20px; color: var(--text-2); font-size: 14px; line-height: 1.6; }
 .plain-steps li + li { margin-top: 8px; }
 .chip-line { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+
+/* How much of something is in place (vigil-baselines.js). */
+.in-place { display: grid; gap: 6px; min-width: 140px; }
+.in-place progress { appearance: none; width: 100%; height: 8px; border: 0; border-radius: 999px; background: var(--s3); overflow: hidden; }
+.in-place progress::-webkit-progress-bar { background: var(--s3); }
+.in-place progress::-webkit-progress-value { background: var(--mint); }
+.in-place progress::-moz-progress-bar { background: var(--mint); }
+.plain-list { margin: 0; padding: 0; list-style: none; font-size: 14px; }
+.plain-list li + li { margin-top: 10px; }
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 4px 16px; }
+
+/* A last, rarely used action under a page, kept clear of what is above it. */
+.page-end { margin-top: 28px; }

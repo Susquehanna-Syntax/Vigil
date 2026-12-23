@@ -124,7 +124,8 @@
           <button type="button" class="sb-sub-toggle" data-sb-sub-toggle="playbooks" aria-expanded="false" aria-controls="sb-subs-playbooks" aria-label="{% translate "Show sections" %}"><svg class="sb-chev" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg></button>
           <div class="sb-subs" id="sb-subs-playbooks" data-sb-subs="playbooks" hidden>
             <button type="button" class="sb-sub" data-sb-goto="playbooks" data-sb-kind="subtab" data-sb-key="bl-panel">{% translate "Playbooks" %}</button>
-            <button type="button" class="sb-sub" data-sb-goto="playbooks" data-sb-kind="subtab" data-sb-key="auto-panel">{% translate "Automation" %}</button>
+            {% if is_admin %}<button type="button" class="sb-sub" data-sb-goto="playbooks" data-sb-kind="subtab" data-sb-key="base-panel">{% translate "Baselines" %}</button>{% endif %}
+            <button type="button" class="sb-sub" data-sb-goto="playbooks" data-sb-kind="subtab" data-sb-key="auto-panel">{% translate "Automations" %}</button>
             <button type="button" class="sb-sub" data-sb-goto="playbooks" data-sb-kind="subtab" data-sb-key="wave-panel">{% translate "Waves" %}</button>
             <button type="button" class="sb-sub" data-sb-goto="playbooks" data-sb-kind="subtab" data-sb-key="rollout-panel">{% translate "Rollouts" %}</button>
             <button type="button" class="sb-sub" data-sb-goto="playbooks" data-sb-kind="subtab" data-sb-key="hist-panel">{% translate "History" %}</button>
@@ -205,14 +206,6 @@
       <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><polyline points="8.5 12 11 14.5 15.5 9.5"/></svg>
           </button>
         </div>
-        {% if is_admin %}
-        <div class="sb-item" data-sb-item="baselines">
-          <button type="button" class="sidebar-icon" data-page="baselines"
-            data-tip="{% translate "Baselines" %}" aria-label="{% translate "Baselines" %}">
-      <svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/><circle cx="8" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="19" r="2"/></svg>
-          </button>
-        </div>
-        {% endif %}
       </div>
     </div>
     <div class="sb-group" data-group="insights">
@@ -1121,7 +1114,7 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-apps.js' %}"></script>
 <!-- vigil-policies.js — Policies page (app + patch policies, drift preview, approvals) (wraps navigateTo) -->
 <script src="{% static 'js/vigil-policies.js' %}"></script>
-<!-- vigil-baselines.js — Baselines page: rules for a group of hosts, and which hosts drifted -->
+<!-- vigil-baselines.js — Deployments, Baselines tab: what a group of machines should have, and which drifted -->
 <script src="{% static 'js/vigil-baselines.js' %}"></script>
 <!-- vigil-code-editor.js — a code editor: colours, line numbers, find, indenting -->
 <script src="{% static 'js/vigil-code-editor.js' %}"></script>

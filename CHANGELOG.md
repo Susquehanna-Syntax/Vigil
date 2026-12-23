@@ -216,16 +216,18 @@ patch release fixes things. Business-only items say so; everything else is in ev
   shown once and stored as a hash; a new token ends the old one.
 - **Windows Server Backup and restic report themselves:** list them under `backup_watch` in a host's `agent.yml`, with the
   job's id and token, and the agent sends each job the time and result of its last run.
-- **Baselines page:** say what a group of hosts should look like (lines in files, whole files, services, packages, kernel and
-  registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a
-  schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (`baselines`), and `baseline_check` in the
-  allowlist of a host in managed mode.
+- **Baselines** (Deployments, Baselines tab): say which machines should have had a playbook. Vigil runs it once on each, new
+  machines included. Add checks (files, services, packages, kernel and registry settings, accounts, the firewall) to notice when
+  a machine drifts: Vigil then only tells you, or runs the playbook again, up to 1, 3 or 5 times before it stops and alerts. At most
+  25 machines are fixed at once, never one that is in maintenance. Saving a baseline that fixes drift takes a two-factor code.
+  Checks need agent 2027.1 (`baselines`), and `baseline_check` in the allowlist of a host in managed mode.
+- **A playbook with auto-enroll on becomes a baseline** when you upgrade, with the same machines. Nothing starts to run because
+  of it. `auto_enroll` in the playbook API keeps working for one more release.
 - **Host page:** a host now opens on a page of its own instead of the panel at the side, with tabs for its overview,
   security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share.
   Links from Jackil open this page rather than Monitor.
-- **Baselines that fix drift** (off by default): a baseline can put back what its scheduled check finds changed. A host
-  allows it in its own `agent.yml` (`allow_baseline_enforce: true`), and every save of such a baseline takes a two-factor
-  code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil
+- **Baselines without a playbook can fix drift too** (off by default): the agent puts back what the scheduled check finds
+  changed. A host allows it in its own `agent.yml` (`allow_baseline_enforce: true`). The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil
   never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical
   alert. Needs agent 2027.1 (`baselines_enforce`).
 - **Vulnerabilities page:** sort and search both lists, by fix and by machine. Each fix has its own page: what is wrong, how it

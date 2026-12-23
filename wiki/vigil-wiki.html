@@ -1063,9 +1063,10 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li><strong>Count error lines in Linux and FreeBSD logs</strong> (issue #100): a log watch rule can also count journal or syslog errors that match a pattern, for one service or all of them. <strong>Alert on it</strong> next to a rule makes the alert for its count.</li>
         <li><strong>Backup jobs that report in:</strong> any backup tool that can call a URL reports each run to Vigil (Backups page). A reported failure alerts at once, and so does a backup that has not succeeded in time. The list says what it covers and where it goes. Each has its own token, shown once and stored as a hash; a new token ends the old one.</li>
         <li><strong>Windows Server Backup and restic report themselves:</strong> list them under <code>backup_watch</code> in a host's <code>agent.yml</code>, with the job's id and token, and the agent sends each job the time and result of its last run.</li>
-        <li><strong>Baselines page:</strong> say what a group of hosts should look like (lines in files, whole files, services, packages, kernel and registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (<code>baselines</code>), and <code>baseline_check</code> in the allowlist of a host in managed mode.</li>
+        <li><strong>Baselines</strong> (Deployments, Baselines tab): say which machines should have had a playbook. Vigil runs it once on each, new machines included. Add checks (files, services, packages, kernel and registry settings, accounts, the firewall) to notice when a machine drifts: Vigil then only tells you, or runs the playbook again, up to 1, 3 or 5 times before it stops and alerts. At most 25 machines are fixed at once, never one that is in maintenance. Saving a baseline that fixes drift takes a two-factor code. Checks need agent 2027.1 (<code>baselines</code>), and <code>baseline_check</code> in the allowlist of a host in managed mode.</li>
+        <li><strong>A playbook with auto-enroll on becomes a baseline</strong> when you upgrade, with the same machines. Nothing starts to run because of it. <code>auto_enroll</code> in the playbook API keeps working for one more release.</li>
         <li><strong>Host page:</strong> a host now opens on a page of its own instead of the panel at the side, with tabs for its overview, security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share. Links from Jackil open this page rather than Monitor.</li>
-        <li><strong>Baselines that fix drift</strong> (off by default): a baseline can put back what its scheduled check finds changed. A host allows it in its own <code>agent.yml</code> (<code>allow_baseline_enforce: true</code>), and every save of such a baseline takes a two-factor code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical alert. Needs agent 2027.1 (<code>baselines_enforce</code>).</li>
+        <li><strong>Baselines without a playbook can fix drift too</strong> (off by default): the agent puts back what the scheduled check finds changed. A host allows it in its own <code>agent.yml</code> (<code>allow_baseline_enforce: true</code>). The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical alert. Needs agent 2027.1 (<code>baselines_enforce</code>).</li>
         <li><strong>Vulnerabilities page:</strong> sort and search both lists, by fix and by machine. Each fix has its own page: what is wrong, how it gets fixed, and every machine that needs it, to fix all at once or only the ones you pick. Each machine has a page with everything open on it.</li>
         <li><strong>Accounts page:</strong> every local account on your machines: how many machines have it, where it is an admin, when it was last used, and the SSH keys that open it. The page points out accounts worth a look, such as one that is an admin on some machines only. Each account has its own page. Admins can turn accounts off or on, or delete them, on any number of machines with one two-factor code, or let Vigil change the password by itself. Turning one off also stops SSH key logins. Root and the admin account Vigil manages can't be changed there, and a machine always keeps an admin. Agents from 2027.1 report their accounts once an hour.</li>
         <li><strong>SSH keys:</strong> a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag. Vigil keeps its keys in a marked block of <code>authorized_keys</code>, leaves the user's own lines alone unless told otherwise, puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an install admin and a two-factor code. Needs agent 2027.1 (<code>ssh_keys</code>), and <code>ssh_keys_apply</code> in the allowlist of a host in managed mode.</li>
@@ -1889,37 +1890,49 @@ cosign verify-blob vigil-agent-linux-amd64 \
     <section class="section" id="deployments">
       <p class="section-label">OS Management</p>
       <h2 class="section-title" style="color:var(--peach-ink)">Deployments: waves and rollouts</h2>
-      <p class="section-desc">Three ways work reaches your machines, all on one page. <strong>Playbooks</strong> run a fixed sequence of tasks. <strong>Automations</strong> run something when an event fires or on a schedule. <strong>Rollouts</strong> send a task or playbook out gradually, a few machines at a time, so a bad update is caught on a handful of machines instead of all of them.</p>
+      <p class="section-desc">Put your tasks to work, all on one page. <strong>Playbooks</strong> are a fixed sequence of tasks. <strong>Baselines</strong> make sure every machine has had one, and stays that way. <strong>Automations</strong> run something when an event fires or on a schedule. <strong>Rollouts</strong> send a task or playbook out gradually, a few machines at a time, so a bad update is caught on a handful of machines instead of all of them.</p>
 
       <h3>Playbooks</h3>
-      <p class="prose">A playbook is a named, ordered sequence of tasks. It keeps applying rather than running once: a reconcile pass dispatches it to every host it targets, including hosts enrolled before the playbook was written and hosts that gain the targeted tag later.</p>
-      <p class="prose">A playbook now keeps applying. A reconcile pass every five minutes dispatches auto-enrolling playbooks to the hosts they target as those hosts appear, either on approval or on the day someone adds the tag.</p>
+      <p class="prose">A playbook is a named, ordered sequence of tasks. On its own it does nothing: a rollout, an automation, a baseline or a task runs it.</p>
       <p class="prose">A playbook can also branch between its tasks: run one task when an earlier one found something, recover when one failed, or skip hosts where a task does not apply. See <a href="#relevance-and-branches" style="color:var(--sky-ink)">Relevance and branches</a>.</p>
 
-      <h3>The completion tag</h3>
-      <p class="prose">Something has to say "this machine has already run this", or a playbook that keeps applying would keep re-running. That something is the <strong>completion tag</strong>: a tag the playbook applies to a host when it finishes successfully there, and which excludes the host from targeting afterwards.</p>
-      <p class="prose">The tag is deliberately not a hidden ledger. It sits on the host where you can see it, and <strong>removing it runs the playbook there again</strong>. That is the intended way to ask for a re-run, rather than a separate button that means the same thing.</p>
+      <h3 id="baselines">Baselines: what every machine should have</h3>
+      <p class="prose">A baseline says which machines should have had a playbook, and can check that they stay that way. Open <strong>Deployments</strong>, then <strong>Baselines</strong>. For admins.</p>
+      <ol class="prose">
+        <li><strong>Machines:</strong> all of them, a site, tags, or ones you pick. With the first three, machines that join later are included by themselves.</li>
+        <li><strong>Playbook:</strong> Vigil runs it once on each machine that hasn't had it, within five minutes. Leave it empty to only check.</li>
+        <li><strong>Checks</strong> (optional): a line in a file, a whole file, a service, a package, a kernel or registry setting, an account, or the firewall.</li>
+        <li><strong>Finish:</strong> give it a name, and choose when it checks and what happens when a machine <em>drifts</em>, which means a check no longer holds.</li>
+      </ol>
+      <p class="prose">Without a check, the playbook runs once on each machine and that is it.</p>
+
+      <h3 id="baseline-drift">When a machine drifts</h3>
+      <ul class="prose">
+        <li><strong>Only tell me</strong> raises an alert and changes nothing.</li>
+        <li><strong>Fix it</strong> runs the playbook again on that machine, then checks whether that was enough. After the number of tries you chose, it stops and raises a critical alert.</li>
+      </ul>
+      <p class="prose">Vigil fixes at most 25 machines of one baseline at a time. A machine that is off or in a <a href="#maintenance-windows">maintenance window</a> is fixed afterwards. Because the same playbook can run more than once on a machine, choose steps that are safe to repeat.</p>
+      <p class="prose">A baseline without a playbook can fix drift too: the agent puts back what changed, on machines whose <code>agent.yml</code> has <code>allow_baseline_enforce: true</code>. The page lists each change with what was there before. Accounts that are missing and a firewall that is off are only reported.</p>
+      <p class="prose">Click a baseline to see each machine that is off, and why. Tick some and choose <strong>Fix now</strong> to have them put right at once. That also starts the tries again.</p>
+      <p class="prose">Saving asks for your two-factor code when the baseline fixes drift or its playbook may run high-risk steps, and so does <strong>Fix now</strong>.</p>
       <div class="callout">
         <div class="callout-icon">i</div>
-        <div>A playbook cannot auto-enrol without a completion tag. Without one there is no definition of "done", so every reconcile pass would dispatch it to the whole target set again. Vigil refuses the combination rather than shipping it.</div>
+        <div><strong>Upgrading to 2027.1:</strong> a playbook with auto-enroll on becomes a baseline with the same machines, and carries on where it was. Nothing starts to run because of the upgrade. In the API, <code>auto_enroll</code> on a playbook still works for one more release.</div>
       </div>
 
+      <h3>The completion tag</h3>
+      <p class="prose">A playbook can have a <strong>completion tag</strong>: a tag it puts on a machine when it finishes there. A baseline treats a machine with that tag as done, and <strong>removing it runs the playbook there again</strong>. Without a completion tag, a machine is done when the last run there worked.</p>
+
       <h3>When a playbook fails on a host</h3>
-      <p class="prose">The completion tag only lands on <em>success</em>, which left a gap: a playbook that could not run on a machine was picked up by the next reconcile pass, and the next, every five minutes for good. The playbook never converged, the machine never got fixed, and the one failure worth reading was buried under a thousand identical ones.</p>
-      <p class="prose">A failure <strong>stops</strong> auto-enrolment on that host. The playbook card says how many hosts it is <em>held back</em> on, and <strong>Review failures</strong> lists each one with the agent's own output. <strong>Retry</strong> dispatches it again, and that newer run is what clears the hold, so nothing has to be erased and the history stays readable. A host whose run is still in flight is held back too, which is why an offline machine no longer accumulates one pending run per five minutes and then executes all of them at once when it comes back.</p>
+      <p class="prose">The completion tag only lands on <em>success</em>, so a playbook that failed on a machine would otherwise be sent there again every five minutes, for good.</p>
+      <p class="prose">A baseline therefore <strong>stops</strong> after a failed first run. The baseline names the machine, the playbook card says how many hosts it is <em>held back</em> on, and <strong>Review failures</strong> lists each one with the agent's own output. <strong>Retry</strong> dispatches it again, and that newer run is what clears the hold, so nothing has to be erased and the history stays readable. A host whose run is still in flight is held back too, which is why an offline machine no longer accumulates one pending run per five minutes and then executes all of them at once when it comes back.</p>
       <div class="callout">
         <div class="callout-icon">i</div>
         <div>Only the newest run counts. Fixing the underlying problem and retrying is enough; there is no quarantine list to clear separately, and a host that failed last month but has run successfully since is not held back.</div>
       </div>
 
-      <h3>Auto-enrolment is off by default</h3>
-      <p class="prose">Auto-enrolment means unattended dispatch to every matching host, forever, with nobody watching. It starts <strong>off</strong> for every playbook, including ones that already exist. Turning it on is always a deliberate act.</p>
-      <p class="prose">The expected way to run a playbook across a fleet is a <strong>wave rollout</strong>, where the blast radius is staged and a bad step stops at the first wave instead of reaching everything. Auto-enrolment is for the narrower case: "any machine that ever carries this tag should end up in this state".</p>
-      <p class="prose">Turning it on asks first. The confirmation names the tag being targeted, counts the hosts that match at that moment, states the completion tag that will mark each one done, and points at rollouts as the staged alternative.</p>
-      <p class="prose">Auto-enrolment says nothing about whether a playbook can be run <em>deliberately</em>. A playbook with it switched off is still callable from a task, still runnable by a rollout, still usable as a post-rebuild step. Before 2026.11.0 a rollout refused a disabled playbook, which made the recommended path impossible for the default configuration.</p>
-
       <h3>Retiring a playbook or a task</h3>
-      <p class="prose">Neither can be deleted, and that is deliberate. Deleting a task definition is refused because a playbook or automation pointing at it would silently lose a step; deleting a playbook would take its run history with it. So both are <strong>archived</strong> instead. An archived item leaves the lists and the pickers, stops auto-enrolling, and keeps working for everything that already references it. Restore puts it back without silently re-enabling auto-enrolment, which you have to turn on again yourself.</p>
+      <p class="prose">Neither can be deleted, and that is deliberate. Deleting a task definition is refused because a playbook or automation pointing at it would silently lose a step; deleting a playbook would take its run history with it. So both are <strong>archived</strong> instead. An archived item leaves the lists and the pickers, and keeps working for the automations and tasks that use it. Baselines that run an archived playbook are switched off, and restoring it does not switch them back on.</p>
 
       <h3>What a wave is</h3>
       <p class="prose">A wave is a group of machines that get patched together, chosen by tag. You put waves in an order, and a rollout walks them one at a time.</p>
@@ -2874,8 +2887,8 @@ actions:
       </div>
 
       <h3>High-risk steps in a playbook</h3>
-      <p class="prose">An auto-enrolling playbook dispatches <strong>unattended</strong>,
-      to every host that matches it, for as long as it is switched on. Run by
+      <p class="prose">A baseline runs its playbook <strong>unattended</strong>,
+      on every machine it covers, for as long as it is switched on. Run by
       hand a high-risk task costs a TOTP code and a 60-second delay with
       somebody watching; in a playbook there is nobody to prompt. So playbooks
       refused high-risk definitions outright.</p>
@@ -3500,7 +3513,7 @@ docker compose exec web python manage.py import_vuln_data /data/vuln-bundle.zip<
           <thead><tr><th>Type</th><th>Directory</th><th>What it is</th></tr></thead>
           <tbody>
             <tr><td>Task</td><td><code>tasks/</code></td><td>One named set of actions, run by hand or as a step of a playbook.</td></tr>
-            <tr><td>Playbook</td><td><code>playbooks/</code></td><td>A named, ordered sequence of tasks, run by a rollout, called from a task, or auto-enrolled onto every host carrying a tag.</td></tr>
+            <tr><td>Playbook</td><td><code>playbooks/</code></td><td>A named, ordered sequence of tasks, run by a rollout, called from a task, or kept on your machines by a baseline.</td></tr>
             <tr><td>Automation</td><td><code>automations/</code></td><td>A trigger (event or schedule) bound to a task or playbook and a target, run automatically on a set of hosts.</td></tr>
           </tbody>
         </table>

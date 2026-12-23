@@ -10,9 +10,9 @@ import secrets
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
+from apps.baselines.apply import _due, apply_playbooks, set_auto_enroll
 from apps.hosts.models import Host
-from apps.playbooks.models import (Playbook, PlaybookStep, hosts_awaiting,
-                                   hosts_failing, reconcile)
+from apps.playbooks.models import Playbook, PlaybookStep, hosts_failing
 from apps.tasks.models import Task, TaskDefinition
 
 
@@ -23,7 +23,13 @@ def _host(name, tags):
         status=Host.Status.ONLINE)
 
 
-class ReconcileTests(TestCase):
+class _Awaiting:
+    def awaiting(self):
+        """The hosts the next sweep would run the playbook on."""
+        return [host for host, _ in _due(self.playbook.baselines.get())]
+
+
+class ReconcileTests(_Awaiting, TestCase):
     def setUp(self):
         self.admin = get_user_model().objects.create_user(
             username="admin", password="pw", is_staff=True, is_superuser=True)
@@ -34,66 +40,68 @@ class ReconcileTests(TestCase):
                                       "params": {"service_name": "ssh"}}]})
         self.playbook = Playbook.objects.create(
             name="Linux hardening", created_by=self.admin,
-            target_tags=["prod"], completion_tag="hardened", auto_enroll=True)
+            target_tags=["prod"], completion_tag="hardened")
+        set_auto_enroll(self.playbook, True)
         PlaybookStep.objects.create(
             playbook=self.playbook, definition=definition, order=0)
 
     def test_a_host_enrolled_before_the_playbook_existed_still_gets_it(self):
         host = _host("old-box", ["prod"])
-        self.assertEqual(hosts_awaiting(self.playbook), [host])
-        self.assertEqual(reconcile(), 1)
+        self.assertEqual(self.awaiting(), [host])
+        self.assertEqual(apply_playbooks(), 1)
         self.assertEqual(Task.objects.filter(host=host).count(), 1)
 
     def test_a_host_without_the_target_tag_is_left_alone(self):
         _host("dev-box", ["dev"])
-        self.assertEqual(reconcile(), 0)
+        self.assertEqual(apply_playbooks(), 0)
         self.assertFalse(Task.objects.exists())
 
     def test_a_host_carrying_the_completion_tag_is_skipped(self):
         _host("done-box", ["prod", "hardened"])
-        self.assertEqual(hosts_awaiting(self.playbook), [])
-        self.assertEqual(reconcile(), 0)
+        self.assertEqual(self.awaiting(), [])
+        self.assertEqual(apply_playbooks(), 0)
 
     def test_the_completion_tag_is_matched_case_insensitively(self):
         _host("done-box", ["prod", "Hardened"])
-        self.assertEqual(reconcile(), 0)
+        self.assertEqual(apply_playbooks(), 0)
 
     def test_reconcile_does_not_dispatch_twice_once_the_tag_lands(self):
         host = _host("box", ["prod"])
-        self.assertEqual(reconcile(), 1)
+        self.assertEqual(apply_playbooks(), 1)
         host.tags = host.tags + ["hardened"]
         host.save()
-        self.assertEqual(reconcile(), 0)
+        self.assertEqual(apply_playbooks(), 0)
         self.assertEqual(Task.objects.filter(host=host).count(), 1)
 
     def test_a_playbook_that_does_not_auto_enrol_is_never_reconciled(self):
         _host("box", ["prod"])
-        self.playbook.auto_enroll = False
-        self.playbook.save(update_fields=["auto_enroll"])
-        self.assertEqual(reconcile(), 0)
+        set_auto_enroll(self.playbook, False)
+        self.assertEqual(apply_playbooks(), 0)
 
-    def test_a_playbook_with_no_completion_tag_is_never_reconciled(self):
-        _host("box", ["prod"])
+    def test_without_a_completion_tag_the_last_run_says_whether_it_is_done(self):
         self.playbook.completion_tag = ""
         self.playbook.save(update_fields=["completion_tag"])
-        self.assertEqual(reconcile(), 0)
+        _host("box", ["prod"])
+        self.assertEqual(apply_playbooks(), 1)
+        Task.objects.update(state=Task.State.COMPLETED)
+        self.assertEqual(apply_playbooks(), 0)
 
     def test_monitor_mode_hosts_are_never_targeted(self):
         host = _host("watched", ["prod"])
         host.mode = "monitor"
         host.save()
-        self.assertEqual(hosts_awaiting(self.playbook), [])
+        self.assertEqual(self.awaiting(), [])
 
     def test_pending_hosts_are_never_targeted(self):
         host = _host("waiting", ["prod"])
         host.status = Host.Status.PENDING
         host.save()
-        self.assertEqual(hosts_awaiting(self.playbook), [])
+        self.assertEqual(self.awaiting(), [])
 
     def test_the_limit_caps_dispatches_per_pass(self):
         for i in range(4):
             _host(f"box{i}", ["prod"])
-        self.assertEqual(reconcile(limit=2), 2)
+        self.assertEqual(apply_playbooks(limit=2), 2)
         self.assertEqual(Task.objects.count(), 2)
 
 
@@ -135,7 +143,7 @@ class AutoEnrollGateTests(TestCase):
         self.assertEqual(resp.json()["completion_tag"], "done")
 
 
-class CompletionTaggingTests(TestCase):
+class CompletionTaggingTests(_Awaiting, TestCase):
     """The other half of the loop: a successful run has to mark the host, or
     reconcile dispatches the same playbook again on the next pass."""
 
@@ -147,7 +155,8 @@ class CompletionTaggingTests(TestCase):
         self.host = _host("box", ["prod"])
         self.playbook = Playbook.objects.create(
             name="Linux hardening", created_by=self.admin,
-            target_tags=["prod"], completion_tag="hardened", auto_enroll=True)
+            target_tags=["prod"], completion_tag="hardened")
+        set_auto_enroll(self.playbook, True)
         self.run = TaskRun.objects.create(
             source=TaskRun.Source.PLAYBOOK, playbook=self.playbook,
             name_snapshot=self.playbook.name, host_count=1, step_count=1)
@@ -169,7 +178,7 @@ class CompletionTaggingTests(TestCase):
     def test_the_tagged_host_stops_matching(self):
         self._apply()
         self.assertFalse(self.playbook.matches(self.host))
-        self.assertEqual(hosts_awaiting(self.playbook), [])
+        self.assertEqual(self.awaiting(), [])
 
     def test_the_tag_is_not_duplicated_on_a_second_run(self):
         self._apply()
@@ -203,7 +212,7 @@ class CompletionTaggingTests(TestCase):
                       [t.name for t in self.host.tag_rows.all()])
 
 
-class FailureQuarantineTests(TestCase):
+class FailureQuarantineTests(_Awaiting, TestCase):
     """A playbook that fails on a host must stop auto-enrolling to it.
 
     The completion tag only lands on success, so before 2026.11.3 a host that
@@ -225,7 +234,8 @@ class FailureQuarantineTests(TestCase):
                                       "params": {"service_name": "ssh"}}]})
         self.playbook = Playbook.objects.create(
             name="Linux hardening", created_by=self.admin,
-            target_tags=["prod"], completion_tag="hardened", auto_enroll=True)
+            target_tags=["prod"], completion_tag="hardened")
+        set_auto_enroll(self.playbook, True)
         PlaybookStep.objects.create(
             playbook=self.playbook, definition=definition, order=0)
         self.host = _host("box", ["prod"])
@@ -243,8 +253,8 @@ class FailureQuarantineTests(TestCase):
 
     def test_a_failed_run_stops_the_next_dispatch(self):
         self._run(Task.State.FAILED)
-        self.assertEqual(hosts_awaiting(self.playbook), [])
-        self.assertEqual(reconcile(), 0)
+        self.assertEqual(self.awaiting(), [])
+        self.assertEqual(apply_playbooks(), 0)
 
     def test_a_failed_host_is_reported_as_failing(self):
         self._run(Task.State.FAILED)
@@ -256,15 +266,15 @@ class FailureQuarantineTests(TestCase):
                 Task.objects.all().delete()
                 self.TaskRun.objects.all().delete()
                 self._run(state)
-                self.assertEqual(hosts_awaiting(self.playbook), [])
+                self.assertEqual(self.awaiting(), [])
 
     def test_a_run_still_in_flight_stops_the_next_dispatch(self):
         """The pile-up half of the same bug: a host that is merely switched
         off collected a fresh run every five minutes and ran all of them at
         once when it came back."""
         self._run(Task.State.PENDING)
-        self.assertEqual(hosts_awaiting(self.playbook), [])
-        self.assertEqual(reconcile(), 0)
+        self.assertEqual(self.awaiting(), [])
+        self.assertEqual(apply_playbooks(), 0)
 
     def test_a_retry_clears_the_quarantine(self):
         self._run(Task.State.FAILED)
@@ -277,19 +287,19 @@ class FailureQuarantineTests(TestCase):
         self._run(Task.State.COMPLETED)
         self._run(Task.State.FAILED)
         self.assertEqual(hosts_failing(self.playbook), [self.host])
-        self.assertEqual(hosts_awaiting(self.playbook), [])
+        self.assertEqual(self.awaiting(), [])
 
     def test_another_playbooks_failure_does_not_quarantine_this_one(self):
         other = Playbook.objects.create(
             name="Other", created_by=self.admin, target_tags=["prod"],
-            completion_tag="othered", auto_enroll=True)
+            completion_tag="othered")
         self._run(Task.State.FAILED, playbook=other)
-        self.assertEqual(hosts_awaiting(self.playbook), [self.host])
+        self.assertEqual(self.awaiting(), [self.host])
 
     def test_a_failure_on_one_host_does_not_hold_back_another(self):
         healthy = _host("box2", ["prod"])
         self._run(Task.State.FAILED)
-        self.assertEqual(hosts_awaiting(self.playbook), [healthy])
+        self.assertEqual(self.awaiting(), [healthy])
 
     def test_a_skipped_step_is_not_a_failure(self):
         self._run(Task.State.SKIPPED)
@@ -314,7 +324,8 @@ class FailureApiTests(TestCase):
                                       "params": {"service_name": "ssh"}}]})
         self.playbook = Playbook.objects.create(
             name="Linux hardening", created_by=self.admin,
-            target_tags=["prod"], completion_tag="hardened", auto_enroll=True)
+            target_tags=["prod"], completion_tag="hardened")
+        set_auto_enroll(self.playbook, True)
         PlaybookStep.objects.create(
             playbook=self.playbook, definition=definition, order=0)
         self.host = _host("box", ["prod"])

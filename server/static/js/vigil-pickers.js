@@ -142,7 +142,7 @@ async function _loadPickerData(type) {
     } else if (type === 'playbook') {
       const bl = await apiJson('/api/v1/playbooks/');
       _pickerItems = bl.map((/** @type {PlaybookRow} */ b) => ({ key: b.name, name: b.name,
-        meta: tn('{n} step', '{n} steps', b.steps.length) + (b.enabled ? '' : ' · ' + t('auto-enroll off')),
+        meta: tn('{n} step', '{n} steps', b.steps.length),
         editable: true, raw: b }));
     } else {
       const hosts = await apiJson('/api/v1/status-pages/hosts/');

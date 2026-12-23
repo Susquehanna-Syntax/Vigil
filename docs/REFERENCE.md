@@ -864,20 +864,20 @@ Vigil implements RFC 6238 TOTP natively. Task deployments require a 6-digit TOTP
 
 Task deploys are blocked until enrolled. TOTP can be disabled from Settings (requires a current code).
 
-### High-risk steps in a baseline
+### High-risk steps in a playbook
 
-A baseline dispatches **unattended**, on every host that matches it at
-enrollment. Run by hand, a high-risk task costs a TOTP code and a 60-second
-delay with somebody watching; in a baseline there is nobody to prompt. So
-baselines refused high-risk definitions outright.
+A baseline or an automation runs its playbook **unattended**, on every host it
+covers. Run by hand, a high-risk task costs a TOTP code and a 60-second
+delay with somebody watching; in a playbook there is nobody to prompt. So
+playbooks refused high-risk definitions outright.
 
-Since 2026.7.3 that is a per-baseline opt-in — **Allow high-risk steps in this
-baseline**, off by default. Ticking it costs a fresh TOTP code, and that one
-confirmation authorizes every future dispatch of that baseline, the same
-bargain baseline creation already makes for standard-risk steps. Unticking it
+Since 2026.7.3 that is a per-playbook opt-in — **Allow high-risk steps in this
+playbook**, off by default. Ticking it costs a fresh TOTP code, and that one
+confirmation authorizes every future dispatch of that playbook, the same
+bargain playbook creation already makes for standard-risk steps. Unticking it
 costs nothing: withdrawing an authorization needs no authorization.
-Duplicating a baseline does not inherit the flag — the original's code
-authorized that baseline, not a copy of it.
+Duplicating a playbook does not inherit the flag — the original's code
+authorized that playbook, not a copy of it.
 
 **`update_agent` stays excluded whatever the flag says.** It replaces the
 executable that enforces the agent's own allowlist, so it keeps the human and

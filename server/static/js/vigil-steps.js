@@ -70,6 +70,8 @@ function openSteps(id, { title, steps, values, finish, save }) {
         /** @type {HTMLButtonElement} */ (el).disabled = false;
       }
     });
+    // What was wrong is being put right, so the message has had its use.
+    m.modal.querySelector('.steps-body').addEventListener('input', () => complain(''));
     list[at].ready?.(/** @type {HTMLElement} */ (m.modal.querySelector('.steps-body')), values, () => { read(); draw(); });
   }
 

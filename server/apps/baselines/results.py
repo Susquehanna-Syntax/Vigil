@@ -6,9 +6,9 @@ import logging
 from django.db import transaction
 from django.utils.timezone import now
 
-from . import alerts
+from . import alerts, apply
 from .models import Baseline, BaselineChange, BaselineResult, BaselineRule, cap_observed
-from .targeting import ACTION, APPLY, dispatch_fixes
+from .targeting import ACTION, APPLY, covered_by, dispatch_fixes
 
 logger = logging.getLogger("vigil.baselines")
 
@@ -59,9 +59,25 @@ def _store(task) -> int:
             failed = _record_change(task, rule, row) or failed
     if task.action == APPLY:
         alerts.sync(baseline, task.host, failed=failed or ("" if stored else "the host refused or failed the task"))
+    elif baseline.playbook_id:
+        _follow_up(task, baseline, stored, drifted)
     elif not (dispatch_fixes(task, drifted) and _last_fix_ended(task, baseline)):
         alerts.sync(baseline, task.host)
     return stored
+
+
+def _follow_up(check, baseline, stored, drifted) -> None:
+    """What a check means for a baseline that has a playbook: run it again, for as
+    long as there are tries left, and say so once there are none."""
+    failed = ""
+    if drifted and (check.params or {}).get("fix") and baseline.enforcing and covered_by(baseline, check.host):
+        if apply.request_fix(baseline, check.host):
+            return      # Drift that is being fixed is no news.
+        failed = f"it keeps drifting after {baseline.max_tries} runs of {baseline.playbook.name}"
+    elif stored and not BaselineResult.objects.filter(rule__baseline=baseline, host=check.host, state__in=(
+            BaselineResult.State.DRIFT, BaselineResult.State.ERROR)).exists():
+        apply.in_order(baseline, check.host)
+    alerts.sync(baseline, check.host, failed=failed)
 
 
 def _record_change(task, rule, row) -> str:

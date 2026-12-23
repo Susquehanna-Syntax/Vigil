@@ -2,7 +2,7 @@
 
 ``Playbook.matches()`` read the playbook's target rows and the host's tag rows
 from the database on every call, ignoring the ``tag_rows`` prefetch in
-``_candidate_hosts()``: ``hosts_awaiting()`` cost 2N+3 queries per playbook.
+``_candidate_hosts()``, which cost 2N+3 queries per playbook.
 """
 
 from django.contrib.auth import get_user_model
@@ -10,8 +10,10 @@ from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 
+from apps.baselines.apply import _due, set_auto_enroll
+from apps.baselines.models import Baseline
 from apps.hosts.models import Host
-from apps.playbooks.models import Playbook, hosts_awaiting
+from apps.playbooks.models import Playbook
 from vigil.scoping import system
 
 
@@ -35,9 +37,10 @@ class MatchQueryCountTests(TestCase):
             name=kw.pop("name", "P"), created_by=self.admin, target_tags=tags, **kw)
 
     def _awaiting_cost(self, book):
-        book = Playbook.objects.get(pk=book.pk)  # a fresh instance, as a pass has
+        set_auto_enroll(book, True)
+        baseline = Baseline.objects.get()  # a fresh instance, as a sweep has
         with CaptureQueriesContext(connection) as ctx:
-            names = sorted(h.hostname for h in hosts_awaiting(book))
+            names = sorted(h.hostname for h, _ in _due(baseline))
         return len(ctx.captured_queries), names
 
     def test_cost_does_not_grow_with_the_fleet(self):

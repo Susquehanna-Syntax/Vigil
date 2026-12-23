@@ -8,8 +8,9 @@ along with it. Archiving takes them out of the working set instead.
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
+from apps.baselines.apply import apply_playbooks, set_auto_enroll
 from apps.hosts.models import Host
-from apps.playbooks.models import Playbook, PlaybookStep, reconcile
+from apps.playbooks.models import Playbook, PlaybookStep
 from apps.tasks.models import TaskDefinition
 
 
@@ -28,7 +29,8 @@ class PlaybookArchiveTests(TestCase):
         self.client.force_login(self.admin)
         self.playbook = Playbook.objects.create(
             name="Retired", created_by=self.admin, target_tags=["prod"],
-            completion_tag="done", auto_enroll=True)
+            completion_tag="done")
+        set_auto_enroll(self.playbook, True)
         PlaybookStep.objects.create(
             playbook=self.playbook, definition=_definition(), order=0)
 
@@ -50,14 +52,14 @@ class PlaybookArchiveTests(TestCase):
     def test_archiving_turns_auto_enrolment_off(self):
         self._archive()
         self.playbook.refresh_from_db()
-        self.assertFalse(self.playbook.auto_enroll)
+        self.assertFalse(self.playbook.baselines.filter(enabled=True).exists())
 
     def test_an_archived_playbook_is_never_reconciled(self):
         Host.objects.create(hostname="p", ip_address="10.60.0.2",
                             agent_token="t", tags=["prod"], mode="managed",
                             status=Host.Status.ONLINE)
         self._archive()
-        self.assertEqual(reconcile(), 0)
+        self.assertEqual(apply_playbooks(), 0)
 
     def test_restoring_puts_it_back(self):
         self._archive()
@@ -69,7 +71,7 @@ class PlaybookArchiveTests(TestCase):
         self._archive()
         self._archive(restore=True)
         self.playbook.refresh_from_db()
-        self.assertFalse(self.playbook.auto_enroll)
+        self.assertFalse(self.playbook.baselines.filter(enabled=True).exists())
 
     def test_the_playbook_still_exists_with_its_steps(self):
         self._archive()

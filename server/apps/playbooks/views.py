@@ -26,6 +26,8 @@ from .api_schema import (
     PlaybookSerializer,
     PlaybookYamlSerializer,
 )
+from apps.baselines.apply import aim_like, set_auto_enroll
+
 from .models import (Playbook, PlaybookStep, dispatch_to_host, eligible,
                      failing_counts, hosts_failing)
 
@@ -36,7 +38,8 @@ def _row(b: Playbook, *, failing: int | None = None) -> dict:
         "name": b.name,
         "description": b.description,
         "target_tags": b.target_tags,
-        "auto_enroll": b.auto_enroll,
+        # Since 2027.1 a baseline does this; the old name is kept for one release.
+        "auto_enroll": any(baseline.enabled for baseline in b.baselines.all()),
         "archived_at": b.archived_at.isoformat() if b.archived_at else None,
         "completion_tag": b.completion_tag,
         "allow_high_risk": b.allow_high_risk,
@@ -220,8 +223,8 @@ def _validate_and_set_inputs(playbook: Playbook, raw, auto_enroll=None, *,
     """Validate and set ``playbook.inputs``. Returns an error Response or None.
 
     Runs **before** the steps are validated: a step's input mapping is checked
-    against the declarations. *auto_enroll* is the flag as the save will leave
-    it — a PATCH can turn it on in the same request that declares the inputs.
+    against the declarations. *auto_enroll* says whether a baseline will run it
+    after this save, when the same request settles that; else its baselines do.
     """
     from apps.tasks.spec import SpecError, _validate_inputs
 
@@ -229,7 +232,7 @@ def _validate_and_set_inputs(playbook: Playbook, raw, auto_enroll=None, *,
         declared = _validate_inputs(raw)
     except SpecError as exc:
         return Response({"detail": str(exc)}, status=400)
-    enrols = playbook.auto_enroll if auto_enroll is None else bool(auto_enroll)
+    enrols = playbook.baselines.filter(enabled=True).exists() if auto_enroll is None else bool(auto_enroll)
     # Only a text input can be left empty; the other types always carry a value.
     if enrols and any(i.get("type", "text") == "text" and i.get("required") and not i.get("default")
                       for i in declared):
@@ -256,7 +259,7 @@ def _validate_and_set_inputs(playbook: Playbook, raw, auto_enroll=None, *,
 @permission_classes([IsAuthenticated, IsAdmin])
 def playbook_index(request):
     if request.method == "GET":
-        qs = Playbook.objects.prefetch_related("steps__definition")
+        qs = Playbook.objects.prefetch_related("steps__definition", "baselines")
         if request.query_params.get("archived") == "1":
             qs = qs.filter(archived_at__isnull=False)
         else:
@@ -285,10 +288,6 @@ def playbook_index(request):
             description=(request.data.get("description") or "").strip(),
             target_tags=[t.strip() for t in tags if t.strip()],
             completion_tag=(request.data.get("completion_tag") or "").strip(),
-            # Never on at creation. Turning it on is a separate, deliberate
-            # act that the UI guards with its own confirmation, because it
-            # dispatches to every matching host the moment it is set.
-            auto_enroll=False,
             created_by=request.user,
         )
         scoping.place(playbook, site_id)
@@ -329,6 +328,8 @@ def playbook_detail(request, playbook_id):
     if denied := scoping.write_denied(request.user, playbook):
         return denied
     if request.method == "DELETE":
+        # Without it a baseline would have nothing to run, or fix drift some other way.
+        set_auto_enroll(playbook, False, user=request.user)
         playbook.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -356,6 +357,7 @@ def playbook_detail(request, playbook_id):
         playbook.tasks_auto_sync = want
     if "completion_tag" in data:
         playbook.completion_tag = (data["completion_tag"] or "").strip()
+    want = None
     if "auto_enroll" in data:
         want = bool(data["auto_enroll"])
         # A playbook that auto-enrols with no completion tag never finishes:
@@ -367,7 +369,7 @@ def playbook_detail(request, playbook_id):
                            "the playbook re-runs on every matching host "
                            "forever."},
                 status=400)
-        playbook.auto_enroll = want
+    old_tags = list(playbook.target_tags or [])
     if "target_tags" in data:
         tags = data["target_tags"] or []
         if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
@@ -377,12 +379,8 @@ def playbook_detail(request, playbook_id):
     if err := _high_risk_gate(request, playbook, data.get("allow_high_risk")):
         return err
     # Before the steps are validated: a step's input mapping names these ids.
-    # The auto-enrol rule inside reads what this save will leave set, since
-    # auto_enroll may be turning on in the same request.
     if "inputs" in data and (err_inputs := _validate_and_set_inputs(
-            playbook, data["inputs"],
-            auto_enroll=bool(data["auto_enroll"]) if "auto_enroll" in data
-            else playbook.auto_enroll, save=False)):
+            playbook, data["inputs"], auto_enroll=want, save=False)):
         # Saved with the rest below, inside the transaction a bad step undoes.
         return err_inputs
     with transaction.atomic():
@@ -395,6 +393,13 @@ def playbook_detail(request, playbook_id):
             if err is not None:
                 transaction.set_rollback(True)
                 return err
+        if want is not None:
+            set_auto_enroll(playbook, want, user=request.user)
+        if playbook.target_tags != old_tags:
+            # A baseline that covered just the playbook's own tags goes on doing so.
+            for baseline in playbook.baselines.filter(target__in=("all", "tags"), target_tags=old_tags):
+                aim_like(baseline, playbook)
+                baseline.save()
     return Response(_row(playbook))
 
 
@@ -730,10 +735,10 @@ def playbook_archive(request, playbook_id):
     restore = bool(request.data.get("restore"))
     playbook.archived_at = None if restore else now()
     if not restore:
-        # An archived playbook that still auto-enrolled would keep dispatching
+        # An archived playbook that a baseline still ran would keep going out
         # from a list nobody can see any more.
-        playbook.auto_enroll = False
-    playbook.save(update_fields=["archived_at", "auto_enroll"])
+        set_auto_enroll(playbook, False, user=request.user)
+    playbook.save(update_fields=["archived_at"])
     return Response(_row(playbook))
 
 
@@ -818,6 +823,6 @@ def playbook_retry(request, playbook_id):
                 {"detail": "that host is not being held back by this playbook"},
                 status=404)
 
-    dispatched = sum(dispatch_to_host(h, playbooks=[playbook]) for h in targets)
+    dispatched = sum(dispatch_to_host(h, [playbook]) for h in targets)
     return Response({"dispatched": dispatched,
                      "hosts": [h.hostname for h in targets]})

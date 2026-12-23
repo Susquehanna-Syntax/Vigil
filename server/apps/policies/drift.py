@@ -18,30 +18,44 @@ from .models import AppRule
 INSTALL, UPGRADE, PIN, UNINSTALL = "install", "upgrade", "pin", "uninstall"
 
 
-def policy_hosts(policy):
-    """Managed hosts the policy covers — the same base set an automation uses
-    (no pending, rejected or monitor-mode hosts), narrowed by tag and site."""
+def managed_hosts():
+    """Every host Vigil may send work to by itself: approved, and not monitor-only."""
     from apps.hosts.models import Host
 
-    qs = (Host.objects.exclude(status=Host.Status.PENDING)
-          .exclude(status=Host.Status.REJECTED)
-          .exclude(mode=Host.Mode.MONITOR))
-    tags = [str(t).lower() for t in (policy.target_tags or []) if str(t).strip()]
-    if tags:
-        qs = qs.filter(tag_rows__key__in=tags)
+    return (Host.objects.exclude(status=Host.Status.PENDING)
+            .exclude(status=Host.Status.REJECTED)
+            .exclude(mode=Host.Mode.MONITOR))
+
+
+def hosts_with_tags(hosts, tags):
+    """The *hosts* carrying at least one of *tags*, upper and lower case alike."""
+    return hosts.filter(tag_rows__key__in=[str(t).lower() for t in tags if str(t).strip()])
+
+
+def hosts_of_site(hosts, site_id):
+    """The *hosts* in one site. A site that is gone has none."""
+    from vigil.scoping import _sites_models
+
+    sites = _sites_models()
+    site = sites.Site.objects.filter(pk=site_id).first() if sites else None
+    if site is None:
+        return hosts.none()
+    if site.is_global:
+        # No assignment row means the global site.
+        return hosts.filter(Q(site_assignment__isnull=True)
+                            | Q(site_assignment__site__is_global=True))
+    return hosts.filter(site_assignment__site_id=site.pk)
+
+
+def policy_hosts(policy):
+    """Managed hosts the policy covers — the same base set an automation uses,
+    narrowed by tag and site."""
+    hosts = managed_hosts()
+    if any(str(tag).strip() for tag in policy.target_tags or []):
+        hosts = hosts_with_tags(hosts, policy.target_tags)
     if policy.site_id:
-        from vigil.scoping import _sites_models
-        sites = _sites_models()
-        site = sites.Site.objects.filter(pk=policy.site_id).first() if sites else None
-        if site is None:
-            return qs.none()
-        if site.is_global:
-            # No assignment row means the global site.
-            qs = qs.filter(Q(site_assignment__isnull=True)
-                           | Q(site_assignment__site__is_global=True))
-        else:
-            qs = qs.filter(site_assignment__site_id=site.pk)
-    return qs.distinct().order_by("hostname")
+        hosts = hosts_of_site(hosts, policy.site_id)
+    return hosts.distinct().order_by("hostname")
 
 
 def _matches(rule, item) -> bool:

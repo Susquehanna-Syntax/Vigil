@@ -1,15 +1,17 @@
 {% load i18n %}
 <section class="page" id="page-playbooks">
+  <div id="deploy-all">
   <div class="page-header">
     <div>
       <div class="page-title">{% translate "Deployments" %}</div>
-      <div class="page-sub">{% translate "The three ways work reaches your machines: playbooks run a fixed sequence, automations run on a trigger, and rollouts go out wave by wave." %}</div>
+      <div class="page-sub">{% translate "Put your tasks to work: once, always, or when something happens." %}</div>
     </div>
   </div>
 
   <div class="sub-tabs">
     <div class="sub-tab t-lav active" data-subtab="bl-panel">{% translate "Playbooks" %}</div>
-    <div class="sub-tab t-sky" data-subtab="auto-panel">{% translate "Automation" %}</div>
+    {% if is_admin %}<div class="sub-tab t-peach" data-subtab="base-panel">{% translate "Baselines" %}</div>{% endif %}
+    <div class="sub-tab t-sky" data-subtab="auto-panel">{% translate "Automations" %}</div>
     <div class="sub-tab t-lemon" data-subtab="wave-panel">{% translate "Waves" %}</div>
     <div class="sub-tab t-peach" data-subtab="rollout-panel">{% translate "Rollouts" %}</div>
     <div class="sub-tab t-mint" data-subtab="hist-panel">{% translate "History" %}</div>
@@ -24,6 +26,22 @@
     </div>
     <div id="playbooks-list" class="bl-list"></div>
   </div>
+
+  {% if is_admin %}
+  {# Logic: static/js/vigil-baselines.js | API: /api/v1/config-baselines/ #}
+  <div class="sub-panel" id="base-panel">
+    <ol class="how-steps">
+      <li><b>{% translate "Say which machines" %}</b><span>{% translate "All of them, a site, some tags. New ones are included by themselves." %}</span></li>
+      <li><b>{% translate "Choose the playbook they should have" %}</b><span>{% translate "Vigil runs it on each one that hasn't had it." %}</span></li>
+      <li><b>{% translate "Add checks, if it should stay that way" %}</b><span>{% translate "When a machine drifts, Vigil fixes it, or only tells you." %}</span></li>
+    </ol>
+    <div class="view-head">
+      <input type="search" class="form-control" id="baselines-q" placeholder="{% translate "Search baselines" %}" aria-label="{% translate "Search baselines" %}" autocomplete="off">
+      <button class="btn btn-accent btn-sm" type="button" data-act="editBaseline">{% translate "New baseline" %}</button>
+    </div>
+    <div id="baselines-list"></div>
+  </div>
+  {% endif %}
 
   <!-- ── Waves panel (ordered, tag-matched host groups for rollouts) ──── -->
   <div class="sub-panel" id="wave-panel">
@@ -68,8 +86,9 @@
       <input type="text" class="form-control bl-search" id="hist-search"
              placeholder="{% translate "Search history by name, host, or outcome…" %}">
       <div class="sa-chips" id="hist-filters">
-        <button type="button" class="sa-chip on" data-src="automation,playbook">{% translate "All" %}</button>
+        <button type="button" class="sa-chip on" data-src="automation,playbook,baseline">{% translate "All" %}</button>
         <button type="button" class="sa-chip" data-src="playbook">{% translate "Playbooks" %}</button>
+        <button type="button" class="sa-chip" data-src="baseline">{% translate "Baselines" %}</button>
         <button type="button" class="sa-chip" data-src="automation">{% translate "Automations" %}</button>
       </div>
     </div>
@@ -77,6 +96,8 @@
     <div id="run-history-pager" class="hist-pager"></div>
   </div>
 
+  </div>
+  <div id="baseline-one" hidden></div>
 </section>
 
 <!-- ── Playbook editor modal ─────────────────────────────────────────── -->
@@ -125,7 +146,7 @@
   <div class="bl-field">
     <label>{% translate "Completion tag" %} <span class="bl-label-optional">{% translate "(applied to a host when the playbook finishes there)" %}</span></label>
     <input type="text" class="form-control" id="bl-completion-tag" placeholder="{% translate "hardened" %}" maxlength="120">
-    <div class="muted-note muted-note-below">{% translate "A host carrying this tag is treated as done and is not run again. Remove it from a host to run the playbook there a second time. Required before auto-enrolment can be switched on." %}</div>
+    <div class="muted-note muted-note-below">{% translate "A host carrying this tag is treated as done and is not run again. Remove it from a host to run the playbook there a second time." %}</div>
   </div>
   <div class="bl-field">
     <label>{% translate "Inputs" %}</label>

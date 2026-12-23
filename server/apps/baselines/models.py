@@ -1,4 +1,9 @@
-"""Desired-state configuration rules and their latest audit results."""
+"""What a group of machines should have: a playbook, checks, or both.
+
+A baseline names its machines (``Targeted``), the playbook each of them should
+have had, and the checks that say whether it stayed that way. ``apply.py`` runs
+the playbook, ``targeting.py`` sends the checks and ``results.py`` reads the answers.
+"""
 
 import json
 import re
@@ -8,6 +13,7 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
+from apps.hosts.targets import Targeted
 from vigil.scoping import SiteScopedManager
 
 OBSERVED_MAX_BYTES = 4096
@@ -39,7 +45,11 @@ def cap_observed(value) -> dict:
     return {"truncated": True}
 
 
-class Baseline(models.Model):
+#: How often a playbook may be tried again on a host that keeps drifting.
+TRIES = (1, 3, 5)
+
+
+class Baseline(Targeted):
     objects = SiteScopedManager(field="site_id", app="policies")
 
     class Mode(models.TextChoices):
@@ -51,8 +61,13 @@ class Baseline(models.Model):
     description = models.TextField(blank=True, default="")
     enabled = models.BooleanField(default=True)
     mode = models.CharField(max_length=10, choices=Mode.choices, default=Mode.AUDIT)
-    #: Empty means every managed host; tags are matched case-insensitively.
-    target_tags = models.JSONField(default=list, blank=True)
+    #: Every machine it covers should have had this one. Without it, drift that
+    #: is to be fixed is put right by the agent, rule by rule.
+    playbook = models.ForeignKey("baselines.Playbook", null=True, blank=True,
+                                 on_delete=models.SET_NULL, related_name="baselines")
+    #: Tries on one drifted host before Vigil stops and raises an alert.
+    max_tries = models.PositiveSmallIntegerField(default=3)
+    #: Whose baseline it is. One that belongs to a site reaches only its hosts.
     site_id = models.UUIDField(null=True, blank=True)
     cron_minute = models.CharField(max_length=64, default="0")
     cron_hour = models.CharField(max_length=64, default="2")
@@ -128,6 +143,25 @@ class BaselineResult(models.Model):
 
     def __str__(self) -> str:
         return f"{self.host.hostname}: {self.rule.kind} {self.state}"
+
+
+class BaselineHost(models.Model):
+    """How often a drifted host has been put right lately, and whether it waits for it."""
+
+    objects = SiteScopedManager(path="host__", app="policies")
+
+    baseline = models.ForeignKey(Baseline, on_delete=models.CASCADE, related_name="host_states")
+    host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE, related_name="baseline_states")
+    #: Runs of the playbook since the host was last found in order.
+    tries = models.PositiveSmallIntegerField(default=0)
+    #: The playbook is to run again as soon as there is room for it.
+    wanted = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("baseline", "host"), name="uniq_baseline_host")]
+
+    def __str__(self) -> str:
+        return f"{self.host.hostname}: {self.tries} tries"
 
 
 class BaselineChange(models.Model):

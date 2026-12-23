@@ -144,13 +144,13 @@ function _renderPlaybookList(playbooks) {
       <div class="bl-card-head">
         <div>
           <span class="bl-name">${escHtml(b.name)}</span>
-          <span class="bl-badge ${b.auto_enroll ? 'on' : 'off'}">${b.auto_enroll ? escHtml(t('auto-enroll on')) : escHtml(t('auto-enroll off'))}</span>
+          ${b.auto_enroll ? `<span class="bl-badge on">${escHtml(t('In a baseline'))}</span>` : ''}
           ${b.completion_tag ? `<span class="chip">${escHtml(t('done: {tag}', { tag: b.completion_tag }))}</span>` : ''}
           ${b.failing_hosts ? `<span class="chip chip-rose">${escHtml(tn('held back on {n} host', 'held back on {n} hosts', b.failing_hosts))}</span>` : ''}
           ${b.description ? `<div class="muted-note bl-desc-line">${escHtml(b.description)}</div>` : ''}
         </div>
         <div class="card-actions">
-          <button class="btn btn-${b.auto_enroll ? 'lemon' : 'mint'} btn-xs" data-bl-toggle="${b.id}" data-enabled="${b.auto_enroll}" data-name="${escAttr(b.name)}" data-tags="${escAttr((b.target_tags || []).join(', '))}" data-done="${escAttr(b.completion_tag || '')}">${b.auto_enroll ? escHtml(t('Turn auto-enroll off')) : escHtml(t('Turn auto-enroll on'))}</button>
+          <button class="btn btn-mint btn-xs" data-bl-keep="${b.id}">${escHtml(t('Keep it on machines'))}</button>
           ${b.failing_hosts ? `<button class="btn btn-accent btn-xs" data-bl-failures="${b.id}" data-name="${escAttr(b.name)}">${escHtml(t('Review failures'))}</button>` : ''}
           <button class="btn btn-peach btn-xs" data-bl-dup="${b.id}">${escHtml(t('Duplicate'))}</button>
           <button class="btn btn-sky btn-xs" data-bl-edit="${b.id}">${escHtml(t('Edit'))}</button>
@@ -179,21 +179,13 @@ function _wireCards(playbooks) {
     await fetch(`/api/v1/playbooks/${btn.dataset.blDel}/`, { method: 'DELETE', headers: { 'X-CSRFToken': getCsrf() }, credentials: 'same-origin' });
     loadPlaybooks();
   }));
-  list.querySelectorAll('[data-bl-toggle]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', async () => {
-    const turningOn = btn.dataset.enabled !== 'true';
-    if (turningOn && !(await _confirmAutoEnroll(btn.dataset))) return;
-    try {
-      await apiJson(`/api/v1/playbooks/${btn.dataset.blToggle}/`, {
-        method: 'PATCH', body: JSON.stringify({ auto_enroll: turningOn }) });
-    } catch (e) {
-      showToast(e.message || t('Could not change auto-enroll'), 'error');
-      return;
-    }
-    loadPlaybooks();
+  list.querySelectorAll('[data-bl-keep]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', () => {
+    const p = playbooks.find((x) => String(x.id) === btn.dataset.blKeep);
+    editBaseline('', { name: p.name, playbook: p.id, playbook_name: p.name, target: p.target_tags.length ? 'tags' : 'all', target_tags: [...p.target_tags] });
   }));
   list.querySelectorAll('[data-bl-archive]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', async () => {
     if (!(await confirmModal(
-      t('Archive this playbook? It stops auto-enrolling and leaves the list. Anything already referencing it keeps working, and its run history stays.'),
+      t('Archive this playbook? Baselines that run it are switched off, and it leaves the list. Anything already referencing it keeps working, and its run history stays.'),
       { confirmText: t('Archive'), danger: false }))) return;
     await apiJson(`/api/v1/playbooks/${btn.dataset.blArchive}/archive/`, {
       method: 'POST', body: JSON.stringify({}) });
@@ -211,7 +203,7 @@ function _wireCards(playbooks) {
 }
 
 /* ── Held-back hosts ─────────────────────────────────────────────────── */
-/* Auto-enrolment stops on a host whose last run of the playbook failed. That
+/* A baseline stops on a host whose last run of the playbook failed. That
    is the whole point — a broken playbook used to redispatch to the same
    machine every five minutes for good — but a quarantine nobody can see is
    just a playbook that silently stopped working, so it gets a screen of its
@@ -250,7 +242,7 @@ async function _openFailures(playbookId, name) {
     : `<p class="muted-note">${escHtml(t('Nothing is held back any more.'))}</p>`;
 
   m.setBody(head
-    + `<p class="muted-note">${escHtml(t('Auto-enrolment stops on a host when its last run of this playbook failed there, so one broken playbook cannot redispatch to the same machine every five minutes. Retrying dispatches it again — that new run is what clears this.'))}</p>`
+    + `<p class="muted-note">${escHtml(t('A baseline stops on a host when its last run of this playbook failed there, so one broken playbook cannot redispatch to the same machine every five minutes. Retrying dispatches it again — that new run is what clears this.'))}</p>`
     + `<div class="blf-list">${body}</div>`
     + `<div class="modal-actions">
          ${rows.length ? `<button class="btn btn-lemon" data-blf-retry-all>${escHtml(t('Retry all {count}', { count: rows.length }))}</button>` : ''}
@@ -636,11 +628,6 @@ const _BL_INPUT_ID_HINT = t('Letters, digits and underscores, starting with a le
 // The sample lines of the choices field: a value format, not a sentence.
 const _BL_CHOICE_SAMPLE_1 = 'nightly = Nightly maintenance'; // i18n-ignore
 const _BL_CHOICE_SAMPLE_2 = 'weekend = Weekend window'; // i18n-ignore
-// The auto-enrolment target is bolded, so both its halves are built apart.
-function _blEveryHostText() {
-  return `<strong>${escHtml(t('EVERY approved host'))}</strong>`;
-}
-
 function _blInputChoices(inp) {
   return String(inp.choicesText || '')
     .split('\n')
@@ -994,45 +981,6 @@ document.addEventListener('DOMContentLoaded', () => {
 if (typeof navigateTo === 'function') {
   const _origNavPlaybooks = navigateTo;
   window.navigateTo = function (p) { _origNavPlaybooks(p); if (p === 'playbooks') loadPlaybooks(); };
-}
-
-
-/* Turning auto-enrol on is the one action here that reaches every machine at
-   once, without anyone watching, so it says out loud what it is about to do
-   and how many hosts that is. */
-async function _confirmAutoEnroll(data) {
-  const tags = (data.tags || '').trim();
-  if (!(data.done || '').trim()) {
-    showToast(t('Set a completion tag first — without one the playbook would run again on every pass.'), 'error');
-    return false;
-  }
-  // Each piece is bolded or set as code, so it is built apart and reaches the
-  // sentence as a placeholder value.
-  const strongTags = `<strong>${escHtml(tags)}</strong>`; // i18n-ignore
-  const doneTag = `<code>${escHtml(data.done)}</code>`; // i18n-ignore
-  const target = tags ? t('every host tagged {tags}', { tags: strongTags }) : _blEveryHostText(); // i18n-ignore
-  let count = '';
-  try {
-    const hosts = await apiJson('/api/v1/hosts/');
-    const wanted = tags.split(',').map(tg => tg.trim().toLowerCase()).filter(Boolean);
-    const done = (data.done || '').trim().toLowerCase();
-    const matching = (hosts.results || hosts || []).filter((h) => {
-      const ht = (h.tags || []).map(tg => String(tg).toLowerCase());
-      if (ht.includes(done)) return false;
-      return wanted.length ? wanted.some(tg => ht.includes(tg)) : true;
-    });
-    count = `<p>${tn('{n} host matches right now and would start running it within five minutes.',
-                     '{n} hosts match right now and would start running it within five minutes.',
-                     matching.length, { n: `<strong>${matching.length}</strong>` })}</p>`;
-  } catch (e) { /* state-ok: an optional count on a confirmation; the warning still stands without it */ }
-
-  return confirmModal(
-    `<p>${t('{name} will run unattended on {target}.', { name: `<strong>${escHtml(data.name)}</strong>`, target })}</p>` // i18n-ignore
-    + count
-    + `<p>${t('Each host is tagged {done} when it finishes, and is not run again while it carries that tag.', { done: doneTag })}</p>`
-    + `<p class="muted-note">${t('Rollouts are the staged alternative: they cover the same machines a wave at a time and stop at the first wave that fails.')}</p>`,
-    { title: t('Run this on every matching host?'),
-      confirmText: t('Yes, turn auto-enroll on'), danger: true, html: true });
 }
 
 /* Sync latest (S1 decisions-06 item 16): every step takes its task's

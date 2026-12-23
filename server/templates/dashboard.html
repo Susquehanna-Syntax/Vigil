@@ -42,7 +42,7 @@
   {# Logic: static/js/vigil-search.js | Data: client-side fetch /api/v1/search/?q= #}
   {% include "pages/_search.html" %}
 
-  {# Playbooks page — sequence editor for auto-enroll task chains #}
+  {# Playbooks page — Deployments: playbooks, baselines, automations, waves, rollouts and history #}
   {# Logic: static/js/vigil-playbooks.js | Data: /api/v1/playbooks/ + /api/v1/tasks/definitions/ #}
   {% include "pages/_playbooks.html" %}
 
@@ -77,7 +77,6 @@
 
   {% if is_admin %}
   {# Credentials, Backups, Files and Baselines: admins only, as their APIs are #}
-  {% include "pages/_baselines.html" %}
   {% include "pages/_access.html" %}
   {% include "pages/_backups.html" %}
   {% if is_admin and "client_reports" in vigil_business_routes %}{% include "pages/_client_reports.html" %}{% endif %}

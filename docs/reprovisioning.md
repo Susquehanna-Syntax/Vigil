@@ -479,7 +479,7 @@ Ceremony payload:
 
 `completion_tag` and `post_playbook` were removed from this payload in
 2026.12.0 — tags come from the install profile, and a playbook that should run
-on a rebuilt machine is auto-enroll's job: it fires when the machine checks
+on a rebuilt machine is a baseline's job: it runs when the machine checks
 back in carrying the profile's tags, and it keeps working for a machine
 rebuilt by any other route. `acknowledge_plaintext_transport` is optional when
 the standing acknowledgement is recorded (§4.2).

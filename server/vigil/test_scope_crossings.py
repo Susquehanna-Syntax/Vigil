@@ -75,7 +75,7 @@ CROSSINGS: dict[str, list[str]] = {
     'apps/logs/views.py': ['agent API: the caller is a host, authenticated by its agent token'],
     'apps/metrics/tasks.py': ['background job: database size is install-wide'],
     'apps/playbooks/expansion.py': ['playbook include: resolved by name on every site, then bounded by including_from'],
-    'apps/playbooks/tasks.py': ['background job: auto-enrolment reconciles every playbook, each bounded by its own site'],
+    'apps/playbooks/tasks.py': ['background job: baselines run their playbooks on every site, each bounded by its own site'],
     'apps/playbooks/views.py': ['playbook names are unique across the install',
                                 'playbook names are unique across the install',
                                 'playbook names are unique across the install',

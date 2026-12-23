@@ -6,7 +6,7 @@
 // Before runs were attached to these dispatches, an execution left only loose
 // Task rows identified by a step_label string, so there was nothing to show.
 
-const runHistoryState = { page: 1, pages: 1, source: 'automation,playbook' };
+const runHistoryState = { page: 1, pages: 1, source: 'automation,playbook,baseline' };
 
 const _RUN_STATE_ACCENT = {
   running: 'peach',
@@ -114,7 +114,7 @@ function _buildRunRow(row) {
   const el = document.createElement('div');
   el.className = 'run-row';
   const accent = _RUN_STATE_ACCENT[row.state] || 'lav';
-  const kind = row.source === 'playbook' ? 'playbook' : 'automation';
+  const kind = { playbook: 'playbook', baseline: 'baseline' }[row.source] || 'automation';
   // name_snapshot is captured at dispatch, so history still reads correctly
   // after the automation or playbook it came from is deleted.
   const name = row.name_snapshot || row.automation_name || row.playbook_name || 'run';
