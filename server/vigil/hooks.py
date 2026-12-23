@@ -74,12 +74,13 @@ KNOWN_EVENTS = frozenset({
     "dns_credential_revealed",  # payload: credential, user
     "stack_domain_auth_added",  # payload: stack, domain, username, user, task
     "container_update_policy_saved",  # payload: policy, user, action
-    # Volume backups (vbk.1, vbk.2). Audit subscribes.
+    # Backups of folders and Docker volumes. Audit subscribes.
     "volume_backup_policy_saved",    # payload: policy, user
-    "volume_backup_policy_deleted",  # payload: stack, policy_id, user, kept_files
+    "volume_backup_policy_deleted",  # payload: policy, label, stack (or None), policy_id, user, kept_files
     "volume_backup_started",         # payload: policy, user, task
     "volume_backup_downloaded",      # payload: backup, user
     "volume_restore_started",        # payload: restore, user, task
+    "backup_store_changed",          # payload: store (its name), user, change
     # Reprovisioning (docs/reprovisioning.md §4.5). Audit subscribes to these
     # rather than reprovision importing apps_business.audits — reprovision is
     # Free, audits is Business, and the bus is the seam for exactly that.

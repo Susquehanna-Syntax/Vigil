@@ -1,13 +1,16 @@
-"""The Backups tab of a stack, and what the agent asks while it works (vbk.1, vbk.2).
+"""Backup plans, their backups and restores, and what the agent asks while it works.
 
-A policy runs commands in containers and sends data away, on a schedule, so saving
-one takes the same confirmation as a deploy. So do a run, a restore and a download.
+A plan is about folders of a machine or the Docker volumes of a stack; the Backups page
+and the stack editor use the same addresses. It sends data away, on a schedule, and may
+run commands in containers, so saving one takes the same confirmation as a deploy. So do a run, a restore and a download.
 """
 
 import base64
 import re
+from pathlib import PurePosixPath, PureWindowsPath
 
 from django.core import signing
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import StreamingHttpResponse
 from django.urls import reverse
@@ -23,8 +26,10 @@ from rest_framework.throttling import UserRateThrottle
 from apps.accounts.permissions import IsAdmin
 from apps.hosts.authentication import authenticate_agent
 from apps.hosts.crypto import decrypt_secret, encrypt_secret
+from apps.hosts.models import Host
 from apps.instance import sealing
 from apps.instance.offsite import Bucket, OffsiteError
+from apps.remote.models import os_family
 from apps.tasks.authz import run_denied
 from vigil import hooks, scoping
 
@@ -34,6 +39,9 @@ from .api_schema import (
     StacksBackupDownloadSerializer,
     StacksBackupPartsAskSerializer,
     StacksBackupPartsSerializer,
+    StacksBackupPlanFilesSerializer,
+    StacksBackupPlanNewSerializer,
+    StacksBackupPlansSerializer,
     StacksBackupPolicySerializer,
     StacksBackupPolicyWriteSerializer,
     StacksBackupReportSerializer,
@@ -41,12 +49,15 @@ from .api_schema import (
     StacksBackupRestoreRowSerializer,
     StacksBackupsIndexSerializer,
     StacksBackupSourceSerializer,
+    StacksBackupStoreSerializer,
+    StacksBackupStoresSerializer,
+    StacksBackupStoreWriteSerializer,
     StacksErrorSerializer,
     StacksOkSerializer,
     StacksTaskSerializer,
     StacksTotpSerializer,
 )
-from .models import VolumeBackup, VolumeBackupPolicy, VolumeRestore
+from .models import BackupStore, ManagedStack, VolumeBackup, VolumeBackupPolicy, VolumeRestore
 from .views import _confirmed, _stack_or_404
 
 _SHOWN = 50
@@ -85,16 +96,37 @@ def _restore(row) -> dict:
             "requested_by": getattr(row.requested_by, "username", "")}
 
 
+def _state(policy, last) -> str:
+    """How the last run went, all of its files together: failed, running, ok, waiting for
+    a first one, or off."""
+    if last is None:
+        return "waiting" if policy.enabled else "off"
+    run = policy.backups.filter(task_id=last.task_id) if last.task_id \
+        else policy.backups.filter(pk=last.pk)
+    states = set(run.values_list("state", flat=True))
+    if VolumeBackup.State.FAILED in states:
+        return "failed"
+    if states & set(VolumeBackup.OPEN):
+        return "running"
+    return "ok" if policy.enabled else "off"
+
+
 def _policy(row) -> dict:
     last = row.backups.first()
+    good = row.backups.filter(finished_at__isnull=False, error="").order_by("-finished_at").first()
     return {
-        "id": str(row.id), "volumes": row.volumes, "cron": row.cron,
-        "retention": row.retention, "use_instance_target": row.use_instance_target,
-        "s3_url": row.s3_url, "s3_bucket": row.s3_bucket, "s3_region": row.s3_region,
-        "s3_access_key": row.s3_access_key, "s3_secret_set": bool(row.s3_secret_encrypted),
+        "id": str(row.id), "name": row.label, "host": str(row.host_id),
+        "hostname": row.host.hostname, "stack": str(row.stack_id) if row.stack_id else None,
+        "stack_name": row.stack.name if row.stack_id else "", "folders": row.folders,
+        "volumes": row.volumes, "cron": row.cron, "retention": row.retention,
+        "store": str(row.store_id) if row.store_id else None,
+        "store_name": row.store.name if row.store_id else "",
         "pre_hook": row.pre_hook, "post_hook": row.post_hook,
         "stop_services": row.stop_services, "enabled": row.enabled,
         "last_run": _backup(last) if last else None,
+        "state": _state(row, last), "last_good_at": _iso(good.finished_at) if good else None,
+        "can_back_up": f"{'volume' if row.stack_id else 'folder'}_backup" in (
+            row.host.agent_features or []),
     }
 
 
@@ -122,8 +154,12 @@ def _flag(value, name) -> bool:
 
 def _apply(policy, data) -> None:
     """Put the fields of *data* on *policy*. Raises ValueError or BackupError."""
-    before = (policy.use_instance_target, policy.s3_url, policy.s3_bucket)
-    for name in ("use_instance_target", "stop_services", "enabled"):
+    before = policy.store_id
+    if "name" in data:
+        policy.name = str(data["name"] or "").strip()
+        if len(policy.name) > 120:
+            raise ValueError("'name' is too long")
+    for name in ("stop_services", "enabled"):
         if name in data:
             setattr(policy, name, _flag(data[name], name))
     if "cron" in data:
@@ -134,6 +170,51 @@ def _apply(policy, data) -> None:
         if type(keep) is not int or not 1 <= keep <= 3650:
             raise ValueError("'retention' must be a whole number from 1 to 3650")
         policy.retention = keep
+    if policy.stack:
+        _apply_volumes(policy, data)
+    else:
+        if "folders" in data:
+            policy.folders = _folders(data["folders"], os_family(policy.host.os))
+        if not policy.folders:
+            raise ValueError("name at least one folder to back up")
+    if "store" in data:
+        policy.store = _store(data["store"])
+    if policy._state.adding and policy.store is None:
+        backups._target(policy)     # says so when Vigil has no storage of its own
+    if before != policy.store_id and policy.backups.filter(
+            state__in=[*VolumeBackup.OPEN, VolumeBackup.State.SUCCESS]).exists():
+        raise ValueError("this plan has backups in its present storage; add a new plan for "
+                         "another one")
+
+
+def _folders(value, family: str) -> list[str]:
+    """Full paths, each once, none inside another. Raises ValueError."""
+    if not isinstance(value, list) or not 1 <= len(value) <= 50 \
+            or not all(isinstance(path, str) for path in value):
+        raise ValueError("'folders' must be a list of 1 to 50 paths")
+    windows = family == "windows"
+    kind = PureWindowsPath if windows else PurePosixPath
+    found = list(dict.fromkeys(kind(path.strip()) for path in value))
+    for path in found:
+        if not path.is_absolute() or ".." in path.parts or "\0" in str(path) \
+                or len(str(path)) > 200:
+            example = r"C:\Shares\Finance" if windows else "/srv/shares/finance"
+            raise ValueError(f"{path} is not a full path, such as {example}")
+        if inner := [other for other in found if other != path and other.is_relative_to(path)]:
+            raise ValueError(f"{inner[0]} is already part of {path}")
+    return [str(path) for path in found]
+
+
+def _store(value) -> BackupStore | None:
+    if not value:
+        return None
+    try:
+        return BackupStore.objects.get(pk=value)
+    except (BackupStore.DoesNotExist, ValidationError, TypeError, ValueError):
+        raise ValueError("there is no such storage place") from None
+
+
+def _apply_volumes(policy, data) -> None:
     if "volumes" in data:
         known, asked = backups.named_volumes(policy.stack), data["volumes"] or []
         if not isinstance(asked, list) or not all(isinstance(name, str) for name in asked):
@@ -145,28 +226,6 @@ def _apply(policy, data) -> None:
     for name in ("pre_hook", "post_hook"):
         if name in data:
             setattr(policy, name, _hook(data[name], services, name))
-    for name, longest in (("s3_url", 300), ("s3_bucket", 120), ("s3_region", 60),
-                          ("s3_access_key", 200)):
-        if name in data:
-            value = str(data[name] or "").strip()
-            if len(value) > longest:
-                raise ValueError(f"'{name}' is too long")
-            setattr(policy, name, value)
-    if "s3_secret" in data:     # left out: the stored one stays
-        secret = str(data["s3_secret"] or "")
-        policy.s3_secret_encrypted = encrypt_secret(secret) if secret else b""
-    if not policy.use_instance_target:
-        try:
-            Bucket(policy.s3_url, policy.s3_bucket, "", "", "")
-        except OffsiteError:
-            raise ValueError("the policy's own storage needs an address such as "
-                             "https://s3.example.com and a bucket name") from None
-        backups.check_own_target(policy.s3_url)
-    moved = before != (policy.use_instance_target, policy.s3_url, policy.s3_bucket)
-    if moved and policy.backups.filter(
-            state__in=[*VolumeBackup.OPEN, VolumeBackup.State.SUCCESS]).exists():
-        raise ValueError("this policy has backups in its present storage; add a new policy for "
-                         "another one")
 
 
 def _wrong(exc) -> Response:
@@ -177,9 +236,15 @@ def _missing() -> Response:
     return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
 
 
-def _may(request, stack) -> Response | None:
-    """None when this admin may run things on the stack's host and confirmed it."""
-    return run_denied(request.user, [stack.host]) or _confirmed(request)
+def _may(request, host) -> Response | None:
+    """None when this admin may run things on *host* and confirmed it."""
+    return run_denied(request.user, [host]) or _confirmed(request)
+
+
+def _plan(request, policy_id) -> VolumeBackupPolicy | None:
+    policy = VolumeBackupPolicy.objects.select_related("host", "stack", "store").filter(
+        pk=policy_id).first()
+    return policy if policy and scoping.host_in_scope(request.user, policy.host) else None
 
 
 # ── Policies ─────────────────────────────────────────────────────────────────
@@ -200,7 +265,8 @@ def stack_backups(request, stack_id):
     if request.method == "GET":
         features = stack.host.agent_features or []
         return Response({
-            "policies": [_policy(row) for row in stack.backup_policies.all()],
+            "policies": [_policy(row) for row in
+                         stack.backup_policies.select_related("host", "stack", "store")],
             "backups": [_backup(row) for row in
                         VolumeBackup.objects.filter(policy__stack=stack)[:_SHOWN]],
             "restores": [_restore(row) for row in VolumeRestore.objects.filter(
@@ -208,12 +274,160 @@ def stack_backups(request, stack_id):
             "volumes": backups.named_volumes(stack), "services": backups.services(stack),
             "can_back_up": "volume_backup" in features, "can_restore": "volume_restore" in features,
         })
-    policy = VolumeBackupPolicy(stack=stack)
+    policy = VolumeBackupPolicy(stack=stack, host=stack.host)
     return _save(request, policy, status.HTTP_201_CREATED)
 
 
+@extend_schema(methods=["GET"], responses={200: StacksBackupPlansSerializer})
+@extend_schema(methods=["POST"], request=StacksBackupPlanNewSerializer,
+               responses={201: StacksBackupPolicySerializer, 400: StacksErrorSerializer,
+                          401: StacksErrorSerializer, 404: StacksErrorSerializer})
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def backup_plans(request):
+    """Every backup Vigil makes itself. POST adds one: for a ``stack``, or for the
+    ``folders`` of a ``host``."""
+    if request.method == "GET":
+        # Per object, as the rest of these views: not only by the active site.
+        rows = [row for row in VolumeBackupPolicy.objects.select_related("host", "stack", "store")
+                if scoping.host_in_scope(request.user, row.host)]
+        return Response({"plans": [_policy(row) for row in rows]})
+    stack_id, host_id = request.data.get("stack"), request.data.get("host")
+    model, wanted = (ManagedStack, stack_id) if stack_id else (Host, host_id)
+    try:
+        found = model.objects.filter(pk=wanted).first()
+    except (ValidationError, ValueError, TypeError):
+        found = None
+    host = found.host if found and stack_id else found
+    if host is None or not scoping.host_in_scope(request.user, host):
+        return _missing()
+    return _save(request, VolumeBackupPolicy(host=host, stack=found if stack_id else None),
+                 status.HTTP_201_CREATED)
+
+
+@extend_schema(responses={200: StacksBackupPlanFilesSerializer, 404: StacksErrorSerializer})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def backup_plan_files(request, policy_id):
+    """One plan with its latest backups and restores."""
+    policy = _plan(request, policy_id)
+    if not policy:
+        return _missing()
+    features = policy.host.agent_features or []
+    kind = "volume" if policy.stack_id else "folder"
+    return Response({
+        "plan": _policy(policy),
+        "backups": [_backup(row) for row in policy.backups.all()[:_SHOWN]],
+        "restores": [_restore(row) for row in VolumeRestore.objects.filter(
+            backup__policy=policy).select_related("backup", "requested_by")[:_SHOWN]],
+        "can_back_up": f"{kind}_backup" in features,
+        "can_restore": f"{kind}_restore" in features})
+
+
+# ── Storage places ───────────────────────────────────────────────────────────
+
+
+def _place(row) -> dict:
+    return {"id": str(row.id), "name": row.name, "s3_url": row.s3_url,
+            "s3_bucket": row.s3_bucket, "s3_region": row.s3_region,
+            "s3_access_key": row.s3_access_key, "s3_secret_set": bool(row.s3_secret_encrypted),
+            "plans": row.policies.count()}
+
+
+@extend_schema(methods=["GET"], responses={200: StacksBackupStoresSerializer})
+@extend_schema(methods=["POST"], request=StacksBackupStoreWriteSerializer,
+               responses={201: StacksBackupStoreSerializer, 400: StacksErrorSerializer,
+                          401: StacksErrorSerializer, 403: StacksErrorSerializer})
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def backup_stores(request):
+    """Where backups can go. Any admin may use a place; only a full admin sets one up and
+    sees its address and login name."""
+    full = scoping.is_instance_admin(request.user)
+    if request.method == "GET":
+        rows = [_place(row) for row in BackupStore.objects.all()]
+        shown = ("id", "name")
+        return Response({"stores": rows if full else [{k: row[k] for k in shown} for row in rows],
+                         "vigil_storage": backups.vigil_has_storage(), "can_manage": full})
+    return _save_store(request, BackupStore(created_by=request.user), status.HTTP_201_CREATED)
+
+
+@extend_schema(methods=["PATCH"], request=StacksBackupStoreWriteSerializer,
+               responses={200: StacksBackupStoreSerializer, 400: StacksErrorSerializer,
+                          401: StacksErrorSerializer, 403: StacksErrorSerializer,
+                          404: StacksErrorSerializer})
+@extend_schema(methods=["DELETE"], request=StacksTotpSerializer,
+               responses={204: None, 400: StacksErrorSerializer, 401: StacksErrorSerializer,
+                          403: StacksErrorSerializer, 404: StacksErrorSerializer})
+@api_view(["PATCH", "DELETE"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def backup_store(request, store_id):
+    """Change a storage place, or forget one that no plan uses."""
+    row = BackupStore.objects.filter(pk=store_id).first()
+    if row is None:
+        return _missing()
+    if request.method == "PATCH":
+        return _save_store(request, row, status.HTTP_200_OK)
+    if refused := _full_admin(request):
+        return refused
+    if row.policies.exists():
+        return _wrong("Backups still go there. Move or delete those plans first")
+    name = row.name
+    row.delete()
+    hooks.emit("backup_store_changed", store=name, user=request.user, change="deleted")
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _full_admin(request) -> Response | None:
+    if not scoping.is_instance_admin(request.user):
+        return Response({"detail": "Only a full admin can set up storage places"},
+                        status=status.HTTP_403_FORBIDDEN)
+    return _confirmed(request)
+
+
+def _save_store(request, row, code) -> Response:
+    if refused := _full_admin(request):
+        return refused
+    data, before = request.data, (row.s3_url, row.s3_bucket)
+    try:
+        for name, longest in (("name", 80), ("s3_url", 300), ("s3_bucket", 120),
+                              ("s3_region", 60), ("s3_access_key", 200)):
+            if name in data:
+                value = str(data[name] or "").strip()
+                if len(value) > longest:
+                    raise ValueError(f"'{name}' is too long")
+                setattr(row, name, value)
+        if not row.name:
+            raise ValueError("give it a name")
+        if BackupStore.objects.filter(name=row.name).exclude(pk=row.pk).exists():
+            raise ValueError("there already is a storage place with this name")
+        if "s3_secret" in data:     # left out: the stored one stays
+            secret = str(data["s3_secret"] or "")
+            row.s3_secret_encrypted = encrypt_secret(secret) if secret else b""
+        elif before[0] and before[0] != row.s3_url and row.s3_secret_encrypted:
+            raise ValueError("type the secret again when the address changes")
+        try:
+            Bucket(row.s3_url, row.s3_bucket, "", "", "")
+        except OffsiteError:
+            raise ValueError("it needs an address such as https://s3.example.com and a "
+                             "bucket name") from None
+        backups.check_own_target(row.s3_url)
+        if before != (row.s3_url, row.s3_bucket) and VolumeBackup.objects.filter(
+                policy__store=row, state__in=[*VolumeBackup.OPEN, VolumeBackup.State.SUCCESS]
+        ).exists():
+            raise ValueError("there are backups in it; add a new place for another address")
+    except (ValueError, backups.BackupError) as exc:
+        return _wrong(exc)
+    row.save()
+    hooks.emit("backup_store_changed", store=row.name, user=request.user, change="saved")
+    return Response(_place(row), status=code)
+
+
+# ── Saving and running a plan ────────────────────────────────────────────────
+
+
 def _save(request, policy, code) -> Response:
-    if refused := _may(request, policy.stack):
+    if refused := _may(request, policy.host):
         return refused
     try:
         with transaction.atomic():
@@ -238,17 +452,17 @@ def _save(request, policy, code) -> Response:
                           404: StacksErrorSerializer})
 @api_view(["PATCH", "DELETE"])
 @permission_classes([IsAuthenticated, IsAdmin])
-def stack_backup_policy(request, stack_id, policy_id):
+def backup_plan(request, policy_id):
     """Change a policy, or delete it together with the files of its backups. With
     ``keep_files`` the files stay in the storage, where nothing can open them any more."""
-    stack = _stack_or_404(request, stack_id)
-    policy = stack and stack.backup_policies.filter(pk=policy_id).first()
+    policy = _plan(request, policy_id)
     if not policy:
         return _missing()
     if request.method == "PATCH":
         return _save(request, policy, status.HTTP_200_OK)
-    if refused := _may(request, stack):
+    if refused := _may(request, policy.host):
         return refused
+    stack, label = policy.stack, policy.label
     keep_files = request.data.get("keep_files") is True
     try:
         backups.delete_policy(policy, keep_files)
@@ -256,8 +470,8 @@ def stack_backup_policy(request, stack_id, policy_id):
         return _wrong(f"The policy was not deleted: {exc}")
     except RequestException:
         return _wrong("The policy was not deleted: the storage cannot be reached")
-    hooks.emit("volume_backup_policy_deleted", stack=stack, policy_id=str(policy_id),
-               user=request.user, kept_files=keep_files)
+    hooks.emit("volume_backup_policy_deleted", stack=stack, policy=policy, label=label,
+               policy_id=str(policy_id), user=request.user, kept_files=keep_files)
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -266,13 +480,12 @@ def stack_backup_policy(request, stack_id, policy_id):
                           401: StacksErrorSerializer, 404: StacksErrorSerializer})
 @api_view(["POST"])
 @permission_classes([IsAuthenticated, IsAdmin])
-def stack_backup_run(request, stack_id, policy_id):
+def backup_plan_run(request, policy_id):
     """Back up now."""
-    stack = _stack_or_404(request, stack_id)
-    policy = stack and stack.backup_policies.filter(pk=policy_id).first()
+    policy = _plan(request, policy_id)
     if not policy:
         return _missing()
-    if refused := _may(request, stack):
+    if refused := _may(request, policy.host):
         return refused
     try:
         task = backups.start_backup(policy, request.user)
@@ -285,11 +498,11 @@ def stack_backup_run(request, stack_id, policy_id):
 # ── Getting it back ──────────────────────────────────────────────────────────
 
 
-def _stored(request, stack_id, backup_id) -> VolumeBackup | None:
-    stack = _stack_or_404(request, stack_id)
-    return stack and VolumeBackup.objects.filter(
-        pk=backup_id, policy__stack=stack, state=VolumeBackup.State.SUCCESS).select_related(
-        "policy__stack__host").first()
+def _stored(request, backup_id) -> VolumeBackup | None:
+    backup = VolumeBackup.objects.select_related(
+        "policy__host", "policy__stack", "policy__store").filter(
+        pk=backup_id, state=VolumeBackup.State.SUCCESS).first()
+    return backup if backup and scoping.host_in_scope(request.user, backup.policy.host) else None
 
 
 @extend_schema(request=StacksBackupRestoreAskSerializer,
@@ -297,20 +510,26 @@ def _stored(request, stack_id, backup_id) -> VolumeBackup | None:
                           401: StacksErrorSerializer, 404: StacksErrorSerializer})
 @api_view(["POST"])
 @permission_classes([IsAuthenticated, IsAdmin])
-def stack_backup_restore(request, stack_id, backup_id):
-    """Restore a backup: to a new volume, or ``in_place`` over the stack's own, which
-    also takes the stack's name in ``confirm_name``."""
-    backup = _stored(request, stack_id, backup_id)
+def backup_restore(request, backup_id):
+    """Restore a backup. A volume goes to a new one, or ``in_place`` over the stack's own,
+    which also takes the stack's name in ``confirm_name``. A folder goes to a new folder:
+    ``target``, or one beside the old."""
+    backup = _stored(request, backup_id)
     if not backup:
         return _missing()
-    stack, in_place = backup.policy.stack, request.data.get("in_place") is True
+    policy, in_place = backup.policy, request.data.get("in_place") is True
+    stack, target = policy.stack, str(request.data.get("target") or "").strip()
+    try:
+        target = _folders([target], os_family(policy.host.os))[0] if target and not stack else ""
+    except ValueError as exc:
+        return _wrong(exc)
     # Before the code is asked for, which is good for one use only.
-    if in_place and request.data.get("confirm_name") != stack.name:
+    if in_place and stack and request.data.get("confirm_name") != stack.name:
         return _wrong("Type the stack's name to replace what is in its volume")
-    if refused := _may(request, stack):
+    if refused := _may(request, policy.host):
         return refused
     try:
-        restore = backups.start_restore(backup, request.user, in_place)
+        restore = backups.start_restore(backup, request.user, in_place, target)
     except backups.BackupError as exc:
         return _wrong(exc)
     hooks.emit("volume_restore_started", restore=restore, user=request.user, task=restore.task)
@@ -327,17 +546,17 @@ def stack_backup_restore(request, stack_id, backup_id):
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated, IsAdmin])
 @throttle_classes([_DownloadThrottle])
-def stack_backup_download(request, stack_id, backup_id):
+def backup_download(request, backup_id):
     """POST confirms and answers with an address that is good for two minutes, for this
     person alone. GET there streams the decrypted ``.tar.gz``."""
-    backup = _stored(request, stack_id, backup_id)
+    backup = _stored(request, backup_id)
     if not backup:
         return _missing()
     allowed = [str(backup.pk), request.user.pk]
     if request.method == "POST":
-        if refused := _may(request, backup.policy.stack):
+        if refused := _may(request, backup.policy.host):
             return refused
-        path = reverse("stack-backup-download", args=[stack_id, backup_id])
+        path = reverse("backup-download", args=[backup_id])
         return Response({"url": f"{path}?ticket={signing.dumps(allowed, salt=_DOWNLOAD_SALT)}"})
     try:
         if signing.loads(request.query_params.get("ticket", ""), salt=_DOWNLOAD_SALT,
@@ -354,7 +573,7 @@ def stack_backup_download(request, stack_id, backup_id):
         return _wrong("The storage cannot be reached")
     hooks.emit("volume_backup_downloaded", backup=backup, user=request.user)
     key = base64.b64decode(decrypt_secret(bytes(backup.key_encrypted)))
-    name = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{backup.policy.stack.name}-{backup.volume}")
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{backup.policy.label}-{backup.volume}")
     return StreamingHttpResponse(_decrypted(source, key), content_type="application/gzip", headers={
         "Content-Disposition":
             f'attachment; filename="{name}-{backup.created_at:%Y%m%d-%H%M}.tar.gz"',
@@ -414,7 +633,7 @@ def _report(data) -> dict:
 @permission_classes([AllowAny])
 def agent_volume_backup_parts(request, backup_id):
     """Addresses to send the next parts of a backup to."""
-    row, refused = _own(request, VolumeBackup, backup_id, "policy__stack__host")
+    row, refused = _own(request, VolumeBackup, backup_id, "policy__host")
     if refused or (refused := _over(row)):
         return refused
     try:
@@ -446,7 +665,7 @@ def _storage_trouble(row, exc) -> Response:
 @permission_classes([AllowAny])
 def agent_volume_backup_finish(request, backup_id):
     """How a backup ended. Saying it again is fine: the first answer may have got lost."""
-    row, refused = _own(request, VolumeBackup, backup_id, "policy__stack__host")
+    row, refused = _own(request, VolumeBackup, backup_id, "policy__host")
     if refused:
         return refused
     if row.state not in row.OPEN:
@@ -474,7 +693,7 @@ def agent_volume_backup_finish(request, backup_id):
 @permission_classes([AllowAny])
 def agent_volume_restore_source(request, restore_id):
     """The address to read the backup from."""
-    row, refused = _own(request, VolumeRestore, restore_id, "backup__policy__stack__host")
+    row, refused = _own(request, VolumeRestore, restore_id, "backup__policy__host")
     if refused or (refused := _over(row)):
         return refused
     try:
@@ -493,7 +712,7 @@ def agent_volume_restore_source(request, restore_id):
 @permission_classes([AllowAny])
 def agent_volume_restore_finish(request, restore_id):
     """How a restore ended."""
-    row, refused = _own(request, VolumeRestore, restore_id, "backup__policy__stack__host")
+    row, refused = _own(request, VolumeRestore, restore_id, "backup__policy__host")
     if refused:
         return refused
     said = _report({name: value for name, value in dict(request.data).items() if name != "etags"})

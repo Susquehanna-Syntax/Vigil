@@ -353,15 +353,15 @@ class StacksBackupHookSerializer(serializers.Serializer):
 
 
 class _BackupPolicyFields(serializers.Serializer):
+    name = serializers.CharField(allow_blank=True)
+    folders = serializers.ListField(child=serializers.CharField(),
+                                    help_text="Full paths, when it is not about a stack.")
     volumes = serializers.ListField(child=serializers.CharField(),
                                     help_text="Empty: every volume the stack declares.")
     cron = serializers.CharField()
     retention = serializers.IntegerField(help_text="Good backups to keep of each volume.")
-    use_instance_target = serializers.BooleanField()
-    s3_url = serializers.CharField(allow_blank=True)
-    s3_bucket = serializers.CharField(allow_blank=True)
-    s3_region = serializers.CharField(allow_blank=True)
-    s3_access_key = serializers.CharField(allow_blank=True)
+    store = serializers.CharField(allow_null=True,
+                                  help_text="Null: the storage Vigil's own backups go to.")
     pre_hook = StacksBackupHookSerializer(allow_null=True)
     post_hook = StacksBackupHookSerializer(allow_null=True)
     stop_services = serializers.BooleanField()
@@ -369,10 +369,17 @@ class _BackupPolicyFields(serializers.Serializer):
 
 
 class StacksBackupPolicySerializer(_BackupPolicyFields):
-    """A backup policy. The storage secret is never shown, only that there is one."""
+    """A backup plan: what is backed up on which machine, when and where to."""
 
     id = serializers.CharField()
-    s3_secret_set = serializers.BooleanField()
+    host = serializers.CharField()
+    hostname = serializers.CharField()
+    stack = serializers.CharField(allow_null=True)
+    stack_name = serializers.CharField(allow_blank=True)
+    store_name = serializers.CharField(allow_blank=True)
+    state = serializers.CharField(help_text="failed, running, ok, waiting or off")
+    last_good_at = serializers.DateTimeField(allow_null=True)
+    can_back_up = serializers.BooleanField(help_text="The host's agent.yml allows it.")
     last_run = StacksBackupRowSerializer(allow_null=True)
 
 
@@ -385,8 +392,54 @@ class StacksBackupPolicyWriteSerializer(_BackupPolicyFields):
             field.required = False
         return fields
 
+    totp = serializers.CharField(required=False)
+
+
+class StacksBackupPlanNewSerializer(StacksBackupPolicyWriteSerializer):
+    host = serializers.CharField(required=False, help_text="With ``folders``.")
+    stack = serializers.CharField(required=False, help_text="With ``volumes``.")
+
+
+class StacksBackupPlansSerializer(serializers.Serializer):
+    plans = StacksBackupPolicySerializer(many=True)
+
+
+class StacksBackupPlanFilesSerializer(serializers.Serializer):
+    plan = StacksBackupPolicySerializer()
+    backups = StacksBackupRowSerializer(many=True)
+    restores = StacksBackupRestoreRowSerializer(many=True)
+    can_back_up = serializers.BooleanField(help_text="The host's agent.yml allows it.")
+    can_restore = serializers.BooleanField()
+
+
+class StacksBackupStoreSerializer(serializers.Serializer):
+    """A place backups go to. The secret is never shown, only that there is one. An
+    admin who is not a full admin gets ``id`` and ``name``."""
+
+    id = serializers.CharField()
+    name = serializers.CharField()
+    s3_url = serializers.CharField(required=False)
+    s3_bucket = serializers.CharField(required=False)
+    s3_region = serializers.CharField(required=False, allow_blank=True)
+    s3_access_key = serializers.CharField(required=False, allow_blank=True)
+    s3_secret_set = serializers.BooleanField(required=False)
+    plans = serializers.IntegerField(required=False)
+
+
+class StacksBackupStoreWriteSerializer(serializers.Serializer):
+    name = serializers.CharField(required=False)
+    s3_url = serializers.CharField(required=False)
+    s3_bucket = serializers.CharField(required=False)
+    s3_region = serializers.CharField(required=False, allow_blank=True)
+    s3_access_key = serializers.CharField(required=False, allow_blank=True)
     s3_secret = serializers.CharField(required=False, allow_blank=True)
     totp = serializers.CharField(required=False)
+
+
+class StacksBackupStoresSerializer(serializers.Serializer):
+    stores = StacksBackupStoreSerializer(many=True)
+    vigil_storage = serializers.BooleanField(help_text="Vigil's own backup storage is set up.")
+    can_manage = serializers.BooleanField()
 
 
 class StacksBackupDeleteSerializer(serializers.Serializer):
@@ -408,6 +461,7 @@ class StacksBackupsIndexSerializer(serializers.Serializer):
 
 
 class StacksBackupRestoreAskSerializer(serializers.Serializer):
+    target = serializers.CharField(required=False, help_text="A new folder, for a folder.")
     in_place = serializers.BooleanField(required=False)
     confirm_name = serializers.CharField(required=False)
     totp = serializers.CharField(required=False)

@@ -38,7 +38,7 @@ class BackupJobSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = BackupJob
-        fields = ("id", "name", "host", "hostname", "kind", "expected_interval_minutes", "grace_minutes",
+        fields = ("id", "name", "host", "hostname", "kind", "covers", "goes_to", "expected_interval_minutes", "grace_minutes",
                   "enabled", "state", "due_at", "last_success_at", "last_report_at", "last_status",
                   "last_message", "created_at")
         read_only_fields = ("last_success_at", "last_report_at", "last_message", "created_at")

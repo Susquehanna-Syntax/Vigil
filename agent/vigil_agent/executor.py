@@ -550,6 +550,7 @@ from .actions.docker_resources import (  # noqa: E402,F401
 from .actions.escrow import recovery_keys_collect  # noqa: E402,F401
 from .actions.localadmin import _local_admin_rotate  # noqa: E402,F401
 from .actions.sshkeys import _ssh_keys_apply  # noqa: E402,F401
+from .actions.folders import _folder_backup, _folder_restore  # noqa: E402,F401
 from .actions.volumes import _volume_backup, _volume_restore  # noqa: E402,F401
 from .actions.edge import _edge_apply  # noqa: E402,F401
 from .actions.filetransfer import _fetch_file, _upload_file  # noqa: E402,F401
@@ -815,6 +816,9 @@ _HANDLERS: dict[str, callable] = {
     # Gated the same way, on allow_volume_backup and allow_volume_restore.
     "volume_backup": _volume_backup,
     "volume_restore": _volume_restore,
+    # And on allow_folder_backup and allow_folder_restore.
+    "folder_backup": _folder_backup,
+    "folder_restore": _folder_restore,
 }
 
 

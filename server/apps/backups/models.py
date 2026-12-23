@@ -35,6 +35,9 @@ class BackupJob(models.Model):
     name = models.CharField(max_length=120)
     host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE, related_name="backup_jobs")
     kind = models.CharField(max_length=30, choices=Kind.choices, default=Kind.CUSTOM)
+    #: What it copies and where to, in someone's own words: Vigil cannot look.
+    covers = models.CharField(max_length=200, blank=True)
+    goes_to = models.CharField(max_length=200, blank=True)
     expected_interval_minutes = models.PositiveIntegerField(
         default=1440, validators=[MinValueValidator(5), MaxValueValidator(43200)])
     grace_minutes = models.PositiveIntegerField(default=60, validators=[MaxValueValidator(43200)])

@@ -64,6 +64,12 @@ BASELINE_ACTIONS = frozenset({"baseline_apply"})
 VOLUME_ACTIONS = {"volume_backup": "allow_volume_backup",
                   "volume_restore": "allow_volume_restore"}
 
+#: The same for folders of this machine. The agent reads them as root, so its owner
+#: says so here; a restore only ever makes a new folder.
+FOLDER_ACTIONS = {"folder_backup": "allow_folder_backup",
+                  "folder_restore": "allow_folder_restore"}
+BACKUP_ACTIONS = {**VOLUME_ACTIONS, **FOLDER_ACTIONS}
+
 #: Real actions that are never allowlistable, and why they are refused.
 #: run_command is arbitrary command execution — full_control only, enforced
 #: again in the executor as defence in depth. The three destructive
@@ -83,7 +89,7 @@ _NEVER_ALLOWLISTABLE = {
     "recovery_keys_collect",
     *LOCAL_ADMIN_ACTIONS,
     *BASELINE_ACTIONS,
-    *VOLUME_ACTIONS,
+    *BACKUP_ACTIONS,
 }
 
 _ALL_ACTIONS = {
@@ -344,6 +350,9 @@ class AgentConfig:
     # them. See VOLUME_ACTIONS.
     allow_volume_backup: bool = False
     allow_volume_restore: bool = False
+    # The same for folders of this machine. See FOLDER_ACTIONS.
+    allow_folder_backup: bool = False
+    allow_folder_restore: bool = False
     # Let the file actions (write_file, create_directory, delete_path,
     # copy_file, move_file, set_permissions) act on a path inside a directory
     # a non-root user can change — a home directory, /tmp, a group-writable
@@ -456,7 +465,9 @@ class AgentConfig:
                 "actions need allow_device_lock: true or "
                 "allow_device_wipe: true; recovery_keys_collect needs "
                 "allow_recovery_escrow: true; volume_backup and volume_restore "
-                "need allow_volume_backup: true or allow_volume_restore: true.",
+                "need allow_volume_backup: true or allow_volume_restore: true; "
+                "folder_backup and folder_restore need allow_folder_backup: true "
+                "or allow_folder_restore: true.",
                 sorted(not_allowlistable))
         if unknown:
             logger.warning(
@@ -549,8 +560,8 @@ class AgentConfig:
             return self.allow_local_admin and self.mode != "monitor"
         if action in BASELINE_ACTIONS:
             return self.allow_baseline_enforce and self.mode != "monitor"
-        if action in VOLUME_ACTIONS:
-            return getattr(self, VOLUME_ACTIONS[action]) and self.mode != "monitor"
+        if action in BACKUP_ACTIONS:
+            return getattr(self, BACKUP_ACTIONS[action]) and self.mode != "monitor"
         if self.mode == "monitor":
             return False
         if self.mode == "full_control":
@@ -787,6 +798,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
     allow_baseline_enforce = raw.get("allow_baseline_enforce") is True
     allow_volume_backup = raw.get("allow_volume_backup") is True
     allow_volume_restore = raw.get("allow_volume_restore") is True
+    allow_folder_backup = raw.get("allow_folder_backup") is True
+    allow_folder_restore = raw.get("allow_folder_restore") is True
     allow_user_dirs = _boolean_or_off(raw, "file_actions_allow_user_dirs")
     allow_remote_shell = raw.get("allow_remote_shell") is True
     allow_remote_desktop = raw.get("allow_remote_desktop") is True
@@ -835,6 +848,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allow_baseline_enforce=allow_baseline_enforce,
         allow_volume_backup=allow_volume_backup,
         allow_volume_restore=allow_volume_restore,
+        allow_folder_backup=allow_folder_backup,
+        allow_folder_restore=allow_folder_restore,
         file_actions_allow_user_dirs=allow_user_dirs,
         allow_remote_shell=allow_remote_shell,
         allow_remote_desktop=allow_remote_desktop,

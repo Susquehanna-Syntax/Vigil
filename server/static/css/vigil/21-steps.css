@@ -1,0 +1,54 @@
+/* Dialogs that ask one thing at a time (vigil-steps.js), and the parts pages share:
+   names as links, facts, notes. Colours, radii and fonts come from the tokens. */
+
+.steps-path { list-style: none; display: flex; gap: 6px; margin: 0 0 24px; padding: 0; overflow-x: auto; }
+.steps-path li { flex: 1 0 110px; min-width: 0; }
+.steps-path button {
+  width: 100%; height: 100%; text-align: left; padding: 10px 14px; border: 0; cursor: pointer;
+  border-radius: var(--r-md); background: var(--s2); color: var(--text-1);
+  font: inherit; font-size: 14px; font-weight: 600;
+}
+.steps-path button span { display: block; font-size: 12px; font-weight: 400; color: var(--text-3); }
+.steps-path button[aria-current] { background: var(--grp); color: var(--on-accent); }
+.steps-path button[aria-current] span { color: var(--on-accent); }
+.steps-body { display: grid; gap: 16px; min-width: 0; }
+.steps-body > *, .steps-pair > * { min-width: 0; margin: 0; }
+.steps-lead { color: var(--text-2); max-width: 65ch; }
+.steps-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 16px; }
+.steps-error {
+  margin-top: 16px; padding: 10px 14px; border-radius: var(--r-md); overflow-wrap: anywhere;
+  background: rgba(var(--rgb-rose), var(--tint-a)); color: var(--rose-ink);
+}
+
+.empty-hint { color: var(--text-3); }
+.pick-control { text-align: left; cursor: pointer; }
+
+.choice-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+.choice-tile {
+  display: block; position: relative; padding: 16px 18px; cursor: pointer; min-width: 0;
+  border: 2px solid transparent; border-radius: var(--r-lg); background: var(--s2);
+}
+.choice-tile input { position: absolute; opacity: 0; }
+.choice-tile b { display: block; margin-bottom: 4px; font-size: 15px; }
+.choice-tile span { font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+.choice-tile:hover { background: var(--s3); }
+.choice-tile:has(:checked) { border-color: var(--grp); }
+.choice-tile:has(:focus-visible) { outline: 2px solid var(--grp-ink); outline-offset: 2px; }
+
+/* The name of a thing opens it. */
+.name-link {
+  padding: 0; border: 0; background: none; cursor: pointer; text-align: left;
+  font: inherit; font-weight: 600; color: var(--grp-ink); overflow-wrap: anywhere;
+}
+.name-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.back-link { margin-bottom: 12px; }
+.back-link::before { content: '←'; margin-right: 6px; }
+
+.facts { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 10px 24px; margin: 0; }
+.facts dt { color: var(--text-3); }
+.facts dd { margin: 0; }
+.facts-card { background: var(--s1); border: 0; border-radius: var(--r-lg); padding: 22px; margin-bottom: 24px; }
+.page-note { padding: 14px 18px; margin-bottom: 20px; border-radius: var(--r-md); background: rgba(var(--rgb-grp), var(--tint-a)); }
+.section-title { font-size: 16px; font-weight: 600; margin: 28px 0 12px; }
+.wrap-any { overflow-wrap: anywhere; }
+.row-actions { white-space: nowrap; }

@@ -892,6 +892,7 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
 #: operator builds can carry one.
 SERVER_ONLY_ACTIONS = frozenset({"recovery_keys_collect", "local_admin_rotate", "ssh_keys_apply",
                                  "set_user_disabled", "volume_backup", "volume_restore",
+                                 "folder_backup", "folder_restore",
                                  "baseline_check", "baseline_apply"})
 
 

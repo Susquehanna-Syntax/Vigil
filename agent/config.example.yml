@@ -152,6 +152,19 @@ allow_baseline_enforce: false
 allow_volume_backup: false
 allow_volume_restore: false
 
+# ── Folder backups (2027.1) ──────────────────────────────────────────────────
+#
+# allow_folder_backup lets Vigil copy folders of this machine to the backup storage
+# chosen in Vigil. The agent reads them as root or SYSTEM, so this covers any folder
+# except its own. Files are encrypted here before they leave. allow_folder_restore
+# lets Vigil write a backup back, always to a new folder and never over an old one.
+#
+# As above: not implied by full_control, not grantable through the allowlist, and
+# only an unquoted true turns them on.
+
+allow_folder_backup: false
+allow_folder_restore: false
+
 
 # ── File actions and user-writable directories ───────────────────────────────
 #

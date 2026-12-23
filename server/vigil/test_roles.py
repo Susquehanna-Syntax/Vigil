@@ -63,6 +63,7 @@ UNTRIED = {
     "api/v1/accounts/security-keys/<int:key_id>/": "your own keys only",
     "api/v1/hosts/<uuid:host_id>/wipe/approve/<int:approval_id>/": "admins only (apps.hosts tests)",
     "api/v1/alerts/rules/<uuid:rule_id>/overrides/<uuid:override_id>/": "admins only (apps.alerts tests)",
+    "api/v1/backups/stores/<uuid:store_id>/": "full admins only (apps.stacks tests)",
     "api/v1/sites/grants/<int:grant_id>/": "admins of the whole install (Business tests)",
     "api/v1/instance/^upgrade/runs/(?P<run_id>[^/]+)/(?P<action>pause|resume|stop)/$":
         "admins of the whole install (apps.instance tests)",

@@ -7,5 +7,6 @@ asked for when it is needed, over the agent's own signed connection, so the stor
 login never reaches a host. Results go the same way.
 
 ``archive.py`` is the file format and the way to and from storage, ``engine.py`` the
-work on volumes and containers, ``jobs.py`` the order of it all.
+work on volumes and containers, ``jobs.py`` the order of it all. ``folders.py`` does
+the same for folders of the machine itself.
 """

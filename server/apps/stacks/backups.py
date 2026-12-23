@@ -1,6 +1,7 @@
-"""Backups of stack volumes: planning them, the storage, and what the agent reports.
+"""Backups of folders and stack volumes: planning them, the storage, and what the
+agent reports.
 
-The agent encrypts each volume and sends it to S3 itself, part by part, to addresses
+The agent encrypts each of them and sends it to S3 itself, part by part, to addresses
 signed here one at a time; the storage login never leaves the server. The key of each
 file is made here, kept sealed on its row, and sent encrypted to the agent's own key,
 because relays can read a task.
@@ -31,7 +32,7 @@ from apps.instance.offsite import Bucket, OffsiteError
 from apps.tasks.models import Task
 
 from .gitsource import GitSourceError, _check_host_address
-from .models import ManagedStack, VolumeBackup, VolumeBackupPolicy, VolumeRestore
+from .models import VolumeBackup, VolumeBackupPolicy, VolumeRestore
 
 logger = logging.getLogger("vigil.stacks")
 
@@ -45,6 +46,7 @@ _TASK_TTL = 6 * 3600
 #: silent, and for a restore, which has nothing to say while it downloads.
 _NOT_STARTED = timedelta(hours=24)
 _SILENT = {VolumeBackup: timedelta(hours=6), VolumeRestore: timedelta(hours=24)}
+TASK_ACTIONS = ("volume_backup", "volume_restore", "folder_backup", "folder_restore")
 _OPEN_ALERTS = (Alert.State.FIRING, Alert.State.ACKNOWLEDGED)
 
 State = VolumeBackup.State
@@ -87,8 +89,7 @@ def named_volumes(stack) -> list[str]:
 
 
 def _checked_address(host: str, port: int) -> str:
-    """The address of *host*. A policy's own storage must not make the server talk to
-    itself."""
+    """The address of *host*. A storage place must not make the server talk to itself."""
     try:
         return _check_host_address(host, port)
     except GitSourceError as exc:
@@ -103,30 +104,36 @@ def check_own_target(url: str) -> None:
         raise BackupError(str(exc)) from None
 
 
+def vigil_has_storage() -> bool:
+    return bool(instance_setting("VIGIL_BACKUP_S3_URL")
+                and instance_setting("VIGIL_BACKUP_S3_BUCKET"))
+
+
 def _target(policy) -> dict:
     """The storage new backups of *policy* go to."""
-    if policy.use_instance_target:
+    if policy.store is None:
         target = {"s3_url": instance_setting("VIGIL_BACKUP_S3_URL"),
                   "s3_bucket": instance_setting("VIGIL_BACKUP_S3_BUCKET"),
                   "s3_region": instance_setting("VIGIL_BACKUP_S3_REGION")}
     else:
-        target = {"s3_url": policy.s3_url, "s3_bucket": policy.s3_bucket,
-                  "s3_region": policy.s3_region}
+        target = {"s3_url": policy.store.s3_url, "s3_bucket": policy.store.s3_bucket,
+                  "s3_region": policy.store.s3_region}
     if not (target["s3_url"] and target["s3_bucket"]):
-        raise BackupError("there is no storage to back up to: set up S3 in Settings, or give "
-                          "the policy its own")
+        raise BackupError("there is no storage to back up to: set up S3 in Settings, or pick "
+                          "another storage place")
     return {name: str(value or "") for name, value in target.items()}
 
 
 def bucket_of(place) -> Bucket:
     """The storage *place* (a backup) is in, with the login as it is today."""
-    policy = place.policy
-    if policy.use_instance_target:
+    store = place.policy.store
+    if store is None:
         login = (str(instance_setting("VIGIL_BACKUP_S3_ACCESS_KEY") or ""),
                  str(instance_setting("VIGIL_BACKUP_S3_SECRET_KEY") or ""))
         check = None
     else:
-        login = (policy.s3_access_key, decrypt_secret(bytes(policy.s3_secret_encrypted)))
+        login = (store.s3_access_key, decrypt_secret(bytes(store.s3_secret_encrypted))
+                 if store.s3_secret_encrypted else "")
         check = _checked_address
     return Bucket(place.s3_url, place.s3_bucket, place.s3_region, *login, check=check)
 
@@ -134,15 +141,19 @@ def bucket_of(place) -> Bucket:
 # ── Starting ─────────────────────────────────────────────────────────────────
 
 
-def _ready(host, feature: str) -> str:
-    """The helper image, when this host can do the work. Else BackupError."""
+def _ready(host, feature: str) -> None:
+    """Raises BackupError when this host cannot do the work."""
     if feature not in (host.agent_features or []):
-        raise BackupError(
-            f"{host.hostname} does not allow this: it needs Docker, agent 2027.1 and "
-            f"allow_{feature}: true in its agent.yml")
+        docker = "Docker, " if feature.startswith("volume") else ""
+        raise BackupError(f"{host.hostname} does not allow this: it needs {docker}agent 2027.1 "
+                          f"and allow_{feature}: true in its agent.yml")
     if not host.agent_pubkey:
         raise BackupError(f"{host.hostname}'s agent has no key of its own yet, which the "
                           "backup's key is encrypted to")
+
+
+def _helper_image() -> str:
+    """The image volumes are read with. Folders need none."""
     image = str(instance_setting(HELPER_IMAGE_KEY) or "")
     if not _PINNED_IMAGE.fullmatch(image):
         raise BackupError("set the helper image for volume backups in Settings, pinned as "
@@ -160,29 +171,36 @@ def _task(host, action: str, label: str, params: dict, user) -> Task:
 @transaction.atomic
 def start_backup(policy, user=None) -> Task:
     policy = VolumeBackupPolicy.objects.select_for_update().get(pk=policy.pk)
-    stack, host = policy.stack, policy.stack.host
+    stack, host = policy.stack, policy.host
     if policy.backups.filter(state__in=VolumeBackup.OPEN).exists():
         raise AlreadyRunning("a backup of this policy is still running")
-    image = _ready(host, "volume_backup")
+    kind = "volume" if stack else "folder"
+    _ready(host, f"{kind}_backup")
     target = _target(policy)
-    if not policy.use_instance_target:
-        check_own_target(policy.s3_url)
-    volumes = policy.volumes or named_volumes(stack)
-    if not volumes:
-        raise BackupError("the stack's compose file declares no volumes of its own")
+    if policy.store:
+        check_own_target(policy.store.s3_url)
+    sources = (policy.volumes or named_volumes(stack)) if stack else policy.folders
+    if not sources:
+        raise BackupError("the stack's compose file declares no volumes of its own" if stack
+                          else "it names no folder")
+    params = {"project": stack.name, "helper_image": _helper_image(),
+              "stop_services": policy.stop_services, "pre_hook": policy.pre_hook,
+              "post_hook": policy.post_hook} if stack else {}
 
     stamp = now().strftime("%Y%m%dT%H%M%SZ")
     rows, wanted = [], []
-    for volume in volumes:
+    for source in sources:
         key = base64.b64encode(secrets.token_bytes(32)).decode()
-        row = VolumeBackup(policy=policy, volume=volume, key_encrypted=encrypt_secret(key),
+        row = VolumeBackup(policy=policy, volume=source, key_encrypted=encrypt_secret(key),
                            **target)
-        row.object_key = f"volume-backups/{host.id}/{stack.name}/{volume}/{stamp}-{row.id}.vol"
+        row.object_key = (
+            f"volume-backups/{host.id}/{stack.name}/{source}/{stamp}-{row.id}.vol" if stack
+            else f"folder-backups/{host.id}/{policy.id}/{stamp}-{row.id}.vol")
         rows.append(row)
-        wanted.append({"id": str(row.id), "volume": volume, "key": seal_for(host, key)})
-    task = _task(host, "volume_backup", f"back up the volumes of {stack.name}", {
-        "project": stack.name, "helper_image": image, "stop_services": policy.stop_services,
-        "pre_hook": policy.pre_hook, "post_hook": policy.post_hook, "backups": wanted}, user)
+        wanted.append({"id": str(row.id), "volume" if stack else "path": source,
+                       "key": seal_for(host, key)})
+    task = _task(host, f"{kind}_backup", f"back up {policy.label}",
+                 {**params, "backups": wanted}, user)
     for row in rows:
         row.task = task
     VolumeBackup.objects.bulk_create(rows)
@@ -190,24 +208,35 @@ def start_backup(policy, user=None) -> Task:
 
 
 @transaction.atomic
-def start_restore(backup, user, in_place: bool) -> VolumeRestore:
-    stack = ManagedStack.objects.select_for_update().get(pk=backup.policy.stack_id)
-    image = _ready(stack.host, "volume_restore")
+def start_restore(backup, user, in_place: bool = False, target: str = "") -> VolumeRestore:
+    """Write *backup* back: a volume to a new one or ``in_place``, a folder always to a
+    new one, at *target* or beside the old one."""
+    policy = VolumeBackupPolicy.objects.select_for_update().get(pk=backup.policy_id)
+    stack, host = policy.stack, policy.host
+    _ready(host, "volume_restore" if stack else "folder_restore")
+    if in_place and not stack:
+        raise BackupError("a folder is never restored over the one in use")
     if backup.state != State.SUCCESS:
         raise BackupError("only a finished backup can be restored")
-    if VolumeRestore.objects.filter(backup__policy__stack=stack, backup__volume=backup.volume,
+    same = {"backup__policy__stack": stack} if stack else {"backup__policy": policy}
+    if VolumeRestore.objects.filter(**same, backup__volume=backup.volume,
                                     state__in=VolumeRestore.OPEN).exists():
-        raise AlreadyRunning("a restore of this volume is still running")
+        raise AlreadyRunning(f"a restore of this {'volume' if stack else 'folder'} is still "
+                             "running")
     restore = VolumeRestore(backup=backup, requested_by=user, in_place=in_place)
     # In place it is the volume the backup is checked in first, removed afterwards.
-    restore.target = (f"{stack.name}_{backup.volume}"[:200]
-                      + f"-restore-{now():%Y%m%d}-{str(restore.id)[:8]}")
-    restore.task = _task(
-        stack.host, "volume_restore", f"restore {backup.volume} of {stack.name}", {
-            "id": str(restore.id), "project": stack.name, "volume": backup.volume,
-            "target": restore.target, "in_place": in_place, "helper_image": image,
-            "key": seal_for(stack.host, decrypt_secret(bytes(backup.key_encrypted))),
-            "sha256": backup.sha256}, user)
+    beside = f"-restore-{now():%Y%m%d}-{str(restore.id)[:8]}"
+    params = {"id": str(restore.id), "sha256": backup.sha256,
+              "key": seal_for(host, decrypt_secret(bytes(backup.key_encrypted)))}
+    if stack:
+        restore.target = f"{stack.name}_{backup.volume}"[:200] + beside
+        params.update(project=stack.name, volume=backup.volume, target=restore.target,
+                      in_place=in_place, helper_image=_helper_image())
+    else:
+        restore.target = target or backup.volume[:200] + beside
+        params.update(path=backup.volume, target=restore.target)
+    restore.task = _task(host, "volume_restore" if stack else "folder_restore",
+                         f"restore {backup.volume}", params, user)
     if in_place:
         restore.target = ""
     restore.save()
@@ -293,7 +322,7 @@ def failed(row, error: str, warning: str = "") -> None:
 def task_ended(task) -> None:
     """The agent refused or failed the task, so nothing was started. A completed one
     only means that it was."""
-    if task.action not in ("volume_backup", "volume_restore") \
+    if task.action not in TASK_ACTIONS \
             or task.state == Task.State.COMPLETED:
         return
     for model in _SILENT:
@@ -311,8 +340,8 @@ def _alert_key(policy) -> str:
 def raise_alert(policy, reason: str) -> None:
     from apps.alerts.notifications import dispatch_alert_notification
 
-    message = f"Volume backup of {policy.stack.name} failed: {reason}"[:1000]
-    host, key = policy.stack.host, _alert_key(policy)
+    message = f"Backup of {policy.label} failed: {reason}"[:1000]
+    host, key = policy.host, _alert_key(policy)
     if Alert.objects.filter(host=host, source_key=key, state__in=_OPEN_ALERTS).update(
             message=message):
         return
@@ -324,7 +353,7 @@ def raise_alert(policy, reason: str) -> None:
 def resolve_alert(policy) -> None:
     from apps.alerts.notifications import dispatch_alert_notification
 
-    for alert in Alert.objects.filter(host=policy.stack.host, source_key=_alert_key(policy),
+    for alert in Alert.objects.filter(host=policy.host, source_key=_alert_key(policy),
                                       state__in=_OPEN_ALERTS):
         alert.state, alert.resolved_at = Alert.State.RESOLVED, now()
         alert.save(update_fields=["state", "resolved_at"])

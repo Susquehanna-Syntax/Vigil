@@ -1,0 +1,241 @@
+"""Backups of folders on this machine, and restoring them (2027.1).
+
+The file, the key, the storage and the reports are the same as for a Docker volume
+(``jobs.py``); only the source differs. Python reads the files itself, so this works
+on Linux, macOS and Windows without Docker.
+
+A restore always goes to a folder that does not exist yet. Until it is complete only
+root can enter that folder, so nobody can swap a file or link in the middle of it.
+"""
+
+import logging
+import os
+import shutil
+import stat
+import tarfile
+import threading
+from pathlib import Path
+
+from . import archive, jobs
+
+logger = logging.getLogger("vigil.volumes")
+
+#: Not files on a disk: the system makes these up while they are read.
+PSEUDO = ("/proc", "/sys", "/dev", "/run")
+_NAMED = 5
+_OPEN = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+         | getattr(os, "O_BINARY", 0))
+
+
+# ── Backing up ───────────────────────────────────────────────────────────────
+
+
+def back_up(config, job: dict) -> None:
+    servers = {spec["id"]: jobs.Server(config, "volume-backups", spec["id"])
+               for spec in job["backups"]}
+    for server in servers.values():
+        server.part_url(1)      # does the server still want this run?
+    jobs.journal(config, backups=list(servers))
+    for spec in job["backups"]:
+        try:
+            result = _one_backup(config, spec, servers[spec["id"]])
+        except Exception as exc:  # noqa: BLE001 — the other folders still get their turn
+            logger.exception("backup of the folder %s", spec["path"])
+            result = {"error": str(exc)[:500]}
+        try:
+            servers[spec["id"]].finish(**result)
+        except RuntimeError as exc:
+            logger.warning("could not report folder backup %s: %s", spec["id"], exc)
+    jobs.journal(config)
+
+
+def _one_backup(config, spec: dict, server) -> dict:
+    with FolderTar(spec["path"], skip=[config.data_dir]) as tar:
+        def blocks():
+            yield from archive.gzipped(tar.read)
+            tar.finish()        # a folder that could not be read must not become a backup
+
+        result = archive.upload(archive.sealed(blocks(), jobs._key(config, spec["key"])),
+                                server.part_url)
+        if tar.missed:
+            result["warning"] = _missed_text(tar.missed)
+    return result
+
+
+def _missed_text(missed: list[str]) -> str:
+    more = len(missed) - _NAMED
+    return (f"{len(missed)} item(s) are not complete in this backup: "
+            + "; ".join(missed[:_NAMED]) + (f"; and {more} more" if more > 0 else ""))[:500]
+
+
+class FolderTar:
+    """A folder as a tar to read from. A thread writes it into a pipe, so it is never
+    on this machine's disk as a whole. ``missed`` names what could not be read."""
+
+    def __init__(self, folder: str, skip=()):
+        self.top = os.path.realpath(folder)
+        if not os.path.isdir(self.top):
+            raise RuntimeError(f"there is no folder {folder} on this machine")
+        self.missed: list[str] = []
+        self._skip = {os.path.realpath(path) for path in (*PSEUDO, *skip)}
+        if self.top in self._skip:
+            raise RuntimeError(f"{folder} cannot be backed up")
+        self._error: Exception | None = None
+
+    def __enter__(self):
+        reading, writing = os.pipe()
+        self._out, self._in = os.fdopen(reading, "rb"), os.fdopen(writing, "wb")
+        self._thread = threading.Thread(target=self._write, name="vigil-folder-tar", daemon=True)
+        self._thread.start()
+        return self
+
+    def read(self, size: int) -> bytes:
+        return self._out.read(size)
+
+    def finish(self) -> None:
+        self._thread.join()
+        if self._error:
+            raise RuntimeError(f"reading {self.top} failed: {self._error}")
+
+    def __exit__(self, *exc):
+        self._out.close()       # a writer that is still busy stops at its next write
+        self._thread.join()
+
+    def _write(self) -> None:
+        try:
+            with self._in, tarfile.open(fileobj=self._in, mode="w|",
+                                        format=tarfile.PAX_FORMAT) as tar:
+                tar.add(self.top, arcname=".", recursive=False)
+                for folder, folders, files in os.walk(self.top, onerror=self._unreadable):
+                    folders[:] = sorted(name for name in folders
+                                        if os.path.join(folder, name) not in self._skip)
+                    for name in [*folders, *sorted(files)]:
+                        self._add(tar, os.path.join(folder, name))
+        except Exception as exc:  # noqa: BLE001 — finish() raises it where it is handled
+            self._error = exc
+
+    def _unreadable(self, exc: OSError) -> None:
+        self.missed.append(f"{exc.filename}: {exc.strerror}")
+
+    def _add(self, tar, path: str) -> None:
+        name = "./" + os.path.relpath(path, self.top).replace(os.sep, "/")
+        try:
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                info = tar.gettarinfo(path, name)
+                if info is not None:        # a socket is not kept
+                    tar.addfile(info)
+                return
+            file = os.fdopen(os.open(path, _OPEN), "rb")
+        except OSError as exc:
+            self._unreadable(exc)
+            return
+        with file:
+            # From the open file, not its name: that may be another file by now.
+            info = tar.gettarinfo(arcname=name, fileobj=file)
+            if info is None or not (info.isreg() or info.islnk()):
+                self.missed.append(f"{path}: it changed while it was read")
+                return
+            steady = _Steady(file, info.size)
+            tar.addfile(info, steady if info.isreg() else None)
+        if steady.problem:
+            self.missed.append(f"{path}: {steady.problem}")
+
+
+class _Steady:
+    """Exactly *size* bytes of a file, which is what the tar has already promised. One
+    that shrinks or fails meanwhile is filled up with zeros and named as a problem."""
+
+    def __init__(self, file, size: int):
+        self._file, self._left, self.problem = file, size, ""
+
+    def read(self, size: int) -> bytes:
+        size = min(size, self._left)
+        data = b""
+        if not self.problem:
+            try:
+                data = self._file.read(size)
+            except OSError as exc:
+                self.problem = exc.strerror or type(exc).__name__
+            if len(data) < size and not self.problem:
+                self.problem = "it became shorter while it was read"
+        self._left -= size
+        return data.ljust(size, b"\0")
+
+
+# ── Restoring ────────────────────────────────────────────────────────────────
+
+
+def restore(config, job: dict) -> None:
+    server = jobs.Server(config, "volume-restores", job["id"])
+    target = job["target"]
+    made = False
+    try:
+        if os.path.lexists(target):
+            raise RuntimeError(f"there already is something at {target}")
+        if not os.path.isdir(os.path.dirname(target)):
+            raise RuntimeError(f"there is no folder {os.path.dirname(target)} on this machine")
+        source = archive.Download(server.source_url)
+        jobs.journal(config, restore=job["id"], folder=target)
+        os.mkdir(target, 0o700)
+        made = True
+        _unpack(config, job, source, target)
+        result = {"volume": target}
+    except Exception as exc:  # noqa: BLE001 — the technician gets the reason
+        logger.exception("restore of the folder %s", job["path"])
+        result = {"error": str(exc)[:500]}
+        if made:
+            shutil.rmtree(target, ignore_errors=True)
+    try:
+        server.finish(**result)
+    except RuntimeError as exc:
+        logger.warning("could not report folder restore %s: %s", job["id"], exc)
+    jobs.journal(config)
+
+
+def _unpack(config, job: dict, source, target: str) -> None:
+    unpacked = _Blocks(archive.gunzipped(
+        archive.unsealed(source.read, jobs._key(config, job["key"]))))
+    try:
+        with tarfile.open(fileobj=unpacked, mode="r|") as tar:
+            # Folders get their owner and mode at the very end, the top one included.
+            tar.extractall(target, members=_inside(tar), numeric_owner=True,
+                           filter="fully_trusted")
+        while unpacked.read(archive.CHUNK):
+            pass        # to the end, or the checksum is of a part of it
+    finally:
+        source.close()
+    if source.sha256 != job["sha256"]:
+        raise RuntimeError("the backup is not the file that was stored")
+
+
+def _inside(tar):
+    """The members, each of them one that stays in the folder it is unpacked to."""
+    for member in tar:
+        names = [member.name] + ([member.linkname] if member.islnk() else [])
+        for name in names:
+            path = Path(name)
+            if path.is_absolute() or path.drive or ".." in path.parts:
+                raise RuntimeError("the backup holds a file outside its folder")
+        yield member
+
+
+class _Blocks:
+    """What a generator yields, as a file to read from."""
+
+    def __init__(self, blocks):
+        self._blocks, self._held = blocks, bytearray()
+
+    def read(self, size: int) -> bytes:
+        while len(self._held) < size:
+            block = next(self._blocks, None)
+            if block is None:
+                break
+            self._held += block
+        data = bytes(self._held[:size])
+        del self._held[:size]
+        return data
+
+
+def drop(target: str) -> None:
+    """After a crash: a restore that was not finished is not left lying around."""
+    shutil.rmtree(target, ignore_errors=True)
