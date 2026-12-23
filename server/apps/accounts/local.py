@@ -5,7 +5,11 @@ import base64
 import hashlib
 import secrets
 from collections import defaultdict
+from datetime import timedelta
 
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -19,7 +23,7 @@ from apps.accounts.api_schema import (
     AccountsLocalChangeSerializer,
     AccountsLocalListSerializer,
 )
-from apps.hosts.models import HostAccount
+from apps.hosts.models import Host, HostAccount
 from apps.localadmin.models import (
     DEFAULT_LINUX_ACCOUNT,
     DEFAULT_WINDOWS_ACCOUNT,
@@ -190,15 +194,36 @@ def local_accounts(request):
 LIVE_TASKS = (Task.State.BLOCKED, Task.State.PENDING, Task.State.DISPATCHED, Task.State.EXECUTING)
 
 
+#: Machines report their accounts once an hour. Until the next report a finished
+#: change is known only from its task, so tasks this recent still count.
+REPORT_DELAY = timedelta(hours=3)
+
+
 def _leaving(host_ids) -> dict:
-    """The accounts that tasks still under way turn off or delete, by host."""
-    found = defaultdict(set)
+    """The accounts that are being turned off or deleted, or were since the machine
+    may last have reported, by host. The newest task of an account decides."""
+    recent = Q(state=Task.State.COMPLETED, completed_at__gte=timezone.now() - REPORT_DELAY)
+    newest = {}
     for host_id, action, params in Task.objects.filter(
-            host_id__in=host_ids, action__in=("set_user_disabled", "delete_user"),
-            state__in=LIVE_TASKS).values_list("host_id", "action", "params"):
-        if action == "delete_user" or params.get("disabled"):
-            found[host_id].add(params.get("username"))
+            Q(state__in=LIVE_TASKS) | recent, host_id__in=host_ids,
+            action__in=("set_user_disabled", "delete_user"),
+            ).order_by("created_at").values_list("host_id", "action", "params"):
+        newest[host_id, params.get("username")] = action == "delete_user" or bool(params.get("disabled"))
+    found = defaultdict(set)
+    for (host_id, name), leaves in newest.items():
+        if leaves:
+            found[host_id].add(name)
     return found
+
+
+def _can_be_used(row) -> bool:
+    """Can an admin sign in with this account? Most systems lock root's password, which
+    the report does not show, so root counts only where an SSH key opens it. The admin
+    account Vigil looks after counts like any other: Vigil knows its password."""
+    if row.uid == "0" or row.name.casefold() == "root":
+        keys = row.keys.get("items") if isinstance(row.keys, dict) else row.keys
+        return row.disabled is False and bool(keys)
+    return row.disabled is not True
 
 
 def _why_not(row, action, protected) -> str:
@@ -235,7 +260,7 @@ def _split(user, action, wanted):
         for row in change:
             going[row.host_id].add(row.name)
         keep = {row.host_id for row in rows
-                if row.admin and row.disabled is not True and row.name not in going[row.host_id]}
+                if row.admin and _can_be_used(row) and row.name not in going[row.host_id]}
         last = [row for row in change if row.admin and row.host_id not in keep]
         skipped += [(row, "it would leave this machine without an admin") for row in last]
         change = [row for row in change if row not in last]
@@ -257,10 +282,8 @@ def change_local_accounts(request):
     action = body.validated_data["action"]
     wanted = {(one["host"], one["name"]) for one in body.validated_data["accounts"]}
     change, skipped, protected = _split(request.user, action, wanted)
-    left_out = [{"host": str(row.host_id), "hostname": row.host.hostname, "name": row.name,
-                 "reason": why} for row, why in skipped]
     if not change:
-        return Response({"queued": 0, "skipped": left_out,
+        return Response({"queued": 0, "skipped": _left_out(skipped),
                          "error": "None of these accounts can be changed."},
                         status=status.HTTP_409_CONFLICT)
 
@@ -268,11 +291,22 @@ def change_local_accounts(request):
     if error := require_totp_confirmation(request.user, request.data):
         return Response({"error": error, "needs_totp": True}, status=status.HTTP_401_UNAUTHORIZED)
 
-    for row in change:
-        task = _queue(row, action, request.user, protected[row.host_id])
+    # Decided again with the machines locked, so two requests at once cannot each
+    # leave the other's account as the last admin.
+    with transaction.atomic():
+        list(Host.objects.select_for_update().filter(
+            pk__in={row.host_id for row in change}).order_by("pk").values_list("pk", flat=True))
+        change, skipped, protected = _split(request.user, action, wanted)
+        queued = [(row, _queue(row, action, request.user, protected[row.host_id])) for row in change]
+    for row, task in queued:
         hooks.emit("local_account_changed", host=row.host, user=request.user, task=task,
                    account=row.name, action=action)
-    return Response({"queued": len(change), "skipped": left_out}, status=status.HTTP_202_ACCEPTED)
+    return Response({"queued": len(queued), "skipped": _left_out(skipped)}, status=status.HTTP_202_ACCEPTED)
+
+
+def _left_out(skipped) -> list[dict]:
+    return [{"host": str(row.host_id), "hostname": row.host.hostname, "name": row.name, "reason": why}
+            for row, why in skipped]
 
 
 def _queue(row, action, user, protected) -> Task:

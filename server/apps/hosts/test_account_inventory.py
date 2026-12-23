@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import Role, UserProfile
@@ -226,6 +227,28 @@ class AccountActionTests(TestCase):
     def test_an_admin_that_is_turned_off_does_not_count(self):
         _account_model().objects.filter(name="carol").update(disabled=True)
         self.assertEqual(self.change("disable", (self.host, "alice")).status_code, 409)
+
+    def test_root_counts_only_where_it_can_sign_in(self):
+        self.account("root", uid="0", admin=True, disabled=False)
+        both = (self.host, "alice"), (self.host, "carol")
+        self.assertEqual(self.change("disable", *both).status_code, 409)
+        root = _account_model().objects.filter(name="root")
+        root.update(keys={"items": [], "unreadable": True})
+        self.assertEqual(self.change("disable", *both).status_code, 409)
+        root.update(keys=[{"fingerprint": "SHA256:x", "comment": ""}])
+        self.assertEqual(self.change("disable", *both).status_code, 202)
+
+    def test_a_finished_change_counts_until_the_machine_has_reported(self):
+        self.change("disable", (self.host, "alice"))
+        Task.objects.update(state=Task.State.COMPLETED, completed_at=timezone.now())
+        self.assertEqual(self.change("disable", (self.host, "carol")).status_code, 409)
+        self.assertEqual(self.change("enable", (self.host, "alice")).status_code, 202)
+        self.assertEqual(self.change("disable", (self.host, "carol")).status_code, 202)
+
+    def test_a_change_that_failed_does_not_count(self):
+        self.change("disable", (self.host, "alice"))
+        Task.objects.update(state=Task.State.FAILED, completed_at=timezone.now())
+        self.assertEqual(self.change("disable", (self.host, "carol")).status_code, 202)
 
     def test_what_the_agent_would_refuse_is_said_at_once(self):
         Host.objects.update(agent_allowlist=["restart_service"])
