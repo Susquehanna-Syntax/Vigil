@@ -1,5 +1,5 @@
 {% load i18n %}{# Alerts page section #}
-{# Logic: static/js/vigil-alerts.js (client-side rendered — refreshAlerts) | Styles: css/vigil/*.css .alert-*, .tab-*, .bulk-bar | Data: fetched from /api/v1/alerts/?state=... #}
+{# Logic: static/js/vigil-alerts.js (client-side rendered — refreshAlerts) | Styles: css/vigil/*.css .alert-*, .tab-*, .pick-bar | Data: fetched from /api/v1/alerts/?state=... #}
     <section id="page-alerts" class="page">
 
       <div class="page-header">
@@ -22,10 +22,9 @@
       </div>
 
       {# Bulk action bar — appears when any alert is checked #}
-      <div class="bulk-bar" id="alerts-bulk-bar" hidden>
-        <span class="bulk-bar-count" id="alerts-bulk-count">{% translate "0 selected" %}</span>
-        <div class="bulk-bar-actions">
-          <div class="ack-menu-wrap">
+      <div class="pick-bar" id="alerts-bulk-bar" hidden>
+          <span id="alerts-bulk-count" role="status">{% translate "0 selected" %}</span>
+          <div class="ack-menu-wrap opens-up">
             <button class="btn btn-sm btn-mint" data-act="toggleAckMenu" data-a1="$event" data-a2="bulk">
               {% translate "Ack selected" %}
               <svg class="alerts-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
@@ -41,7 +40,6 @@
           </div>
           <button class="btn btn-sm btn-lemon" data-act="bulkAlertAction" data-a1="unacknowledge">{% translate "Un-ack selected" %}</button>
           <button class="btn btn-sm btn-ghost" data-act="clearAlertSelection">{% translate "Clear" %}</button>
-        </div>
       </div>
 
       <!-- Firing -->

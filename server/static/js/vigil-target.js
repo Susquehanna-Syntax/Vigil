@@ -128,6 +128,19 @@ function chooseMachines(from, chosen, done) {
   find.focus();
 }
 
+/** Make *button* a field that holds several machines.
+ *  @param {HTMLElement} button @param {any[]} hosts @param {string[]} chosen
+ *  @returns {() => string[]} the ids chosen so far */
+function machinesField(button, hosts, chosen) {
+  let ids = chosen;
+  const show = () => {
+    button.textContent = ids.length ? tn('{n} machine chosen', '{n} machines chosen', ids.length) : t('Choose machines');
+  };
+  button.onclick = () => chooseMachines({ hosts, sites: [], tags: [] }, ids, (next) => { ids = next; show(); });
+  show();
+  return () => ids;
+}
+
 /** @param {TargetChoices} from @param {string} text @returns {any[]} */
 function machinesFound(from, text) {
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);

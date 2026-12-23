@@ -53,6 +53,7 @@
   {# Status pages — public status page manager with machine select + naming #}
   {# Logic: static/js/vigil-statuspages.js | Data: /api/v1/status-pages/ (+ /hosts/) #}
   {% include "pages/_statuspages.html" %}
+  {% include "pages/_siteswitch.html" %}
 
   {# Settings page — TOTP, AD import, enrollment queue, agent table, display prefs #}
   {# Logic: static/js/vigil-settings.js + vigil-inventory.js (AD config) + vigil-host-cards.js (approve/reject) #}

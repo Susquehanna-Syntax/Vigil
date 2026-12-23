@@ -259,9 +259,6 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 /* ── Apps: by update (M8) ────────────────────────────────────────────── */
 .apps-table th.upd-check, .apps-table td.upd-check { width: 1%; padding-right: 4px; }
 .upd-title { font-size: 11px; color: var(--text-3); }
-.upd-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px;
-  font-size: 12px; color: var(--text-2); }
-.upd-bulk .field-hint { margin-left: -2px; }
 .chip-mint { background: rgba(var(--rgb-mint), 0.14); color: var(--mint-ink); }
 .chip-lemon { background: rgba(var(--rgb-lemon), 0.16); color: var(--lemon-ink); }
 .chip-peach { background: rgba(var(--rgb-peach), 0.16); color: var(--peach-ink); }
@@ -298,7 +295,6 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 .pol-explain-steps { margin: 10px 0 8px 18px; display: grid; gap: 6px; }
 .pol-changes { margin-top: 28px; }
 .pol-changes-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.pol-changes-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pol-change { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 4px;
   border-bottom: 1px solid var(--border); font-size: 12px; cursor: pointer; }
 .pol-change-head { display: inline-flex; flex-direction: column; gap: 2px; min-width: 160px; }

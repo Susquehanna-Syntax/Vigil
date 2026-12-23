@@ -146,12 +146,20 @@ async function fetchPolicyChanges() {
   renderPolicies();
 }
 
+/** What can be done with the ticked changes. */
+function _policyChangesBar() {
+  const bar = document.getElementById('pol-changes-actions');
+  if (!bar) return;
+  const count = polState.selected.size;
+  bar.hidden = count === 0;
+  document.getElementById('pol-changes-count').textContent = t('{n} selected', { n: count });
+}
+
 /** @returns {void} */
 function renderPolicyChanges() {
   const wrap = /** @type {HTMLElement|null} */ (document.getElementById('pol-changes-list'));
   if (!wrap) return;
-  const actions = /** @type {HTMLElement|null} */ (document.getElementById('pol-changes-actions'));
-  if (actions) actions.hidden = polState.selected.size === 0;
+  _policyChangesBar();
   if (!polState.changes.length) {
     wrap.innerHTML = `<div class="apps-empty-state">${escHtml(t('Nothing waiting. Policies set to approve each change list what they would do here.'))}</div>`;
     return;
@@ -461,8 +469,7 @@ delegateClick('[data-pol-remove]', (el) => {
 delegateClick('[data-pol-change]', (el) => {
   if (el.checked) polState.selected.add(el.dataset.polChange);
   else polState.selected.delete(el.dataset.polChange);
-  const actions = document.getElementById('pol-changes-actions');
-  if (actions) actions.hidden = polState.selected.size === 0;
+  _policyChangesBar();
 });
 delegateClick('[data-pol-decide]', (el) => decidePolicyChanges(el.dataset.polDecide));
 delegateClick('#pol-view-task', (el, ev) => {

@@ -45,9 +45,10 @@
       <div class="pol-changes">
         <div class="pol-changes-head">
           <div class="section-label">{% translate "Waiting for approval" %}</div>
-          <div class="pol-changes-actions" id="pol-changes-actions" hidden>
-            <button class="btn btn-mint btn-xs" type="button" data-pol-decide="approve">{% translate "Approve and send" %}</button>
-            <button class="btn btn-outline btn-xs" type="button" data-pol-decide="reject">{% translate "Reject" %}</button>
+          <div class="pick-bar" id="pol-changes-actions" hidden>
+            <span id="pol-changes-count" role="status"></span>
+            <button class="btn btn-mint btn-sm" type="button" data-pol-decide="approve">{% translate "Approve and send" %}</button>
+            <button class="btn btn-outline btn-sm" type="button" data-pol-decide="reject">{% translate "Reject" %}</button>
           </div>
         </div>
         <div id="pol-changes-list"></div>

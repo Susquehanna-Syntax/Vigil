@@ -101,7 +101,10 @@ button.choice-tile { display: flex; flex-direction: column; color: inherit; font
   border: 1px solid var(--border); border-radius: var(--r-md); background: var(--s2);
 }
 .pick-bar[hidden] { display: none; }
-.pick-bar span { margin-right: 6px; font-size: 13px; color: var(--text-2); }
+/* A menu in the bar has no room below. */
+.pick-bar .opens-up .ack-menu { top: auto; bottom: 100%; margin: 0 0 6px; }
+.pick-bar .field-hint { margin: 0 2px 0 -4px; }
+.pick-bar > span:first-child { margin-right: 6px; font-size: 13px; color: var(--text-2); }
 /* Room to scroll the last rows clear of the bar. */
 .page:has(.pick-bar:not([hidden])) { padding-bottom: 110px; }
 @media (max-width: 860px) { .pick-bar { left: 84px; right: 16px; bottom: 16px; } }

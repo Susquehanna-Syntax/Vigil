@@ -601,8 +601,6 @@ button.files-name { cursor: pointer; }
 button.files-name:hover { text-decoration: underline; }
 .files-icon { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--text-3); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .files-icon.is-dir { stroke: var(--sky-ink, var(--text-2)); }
-.files-hosts { display: grid; gap: 4px; max-height: 190px; overflow-y: auto; margin-top: 10px; font-size: 13.5px; color: var(--text-2); }
-.files-hosts label[hidden] { display: none; }
 .files-more { margin: 4px 0 18px; font-size: 13.5px; color: var(--text-2); }
 .files-more summary { cursor: pointer; margin-bottom: 12px; }
 .accounts-keys { margin: 12px 0 0; padding: 0; list-style: none; }

@@ -22,16 +22,6 @@
 /* From and To side by side, across two of the bar's columns. */
 .logs-custom { display: grid; grid-auto-flow: column; grid-template: auto auto / 1fr 1fr; gap: 6px 14px; grid-column: span 2; }
 
-.logs-selection {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--text-2);
-  margin-bottom: 8px;
-}
-
 .logs-status { font-size: 12px; color: var(--text-3); min-height: 16px; margin-bottom: 6px; }
 
 .logs-table-wrap { max-height: 70vh; overflow: auto; }

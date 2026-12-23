@@ -8,7 +8,7 @@
 .wizard-card { flex-direction: column; cursor: default; }
 .wizard-card:hover { transform: none; }
 .wizard-card .def-card-title { margin: 0; }
-.wizard-card .def-card-title .name-link { font: inherit; }
+.def-card-title .name-link { font: inherit; }
 .wizard-card .def-card-footer { flex-wrap: wrap; margin-top: auto; }
 .wizard-card .def-card-footer .btn { padding: 7px 12px; }
 

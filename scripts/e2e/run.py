@@ -219,6 +219,44 @@ def dialog_band(s: Session):
     s.page.wait_for_selector("#confirm-modal:not(.open)", state="attached")
 
 
+@flow("dropdowns and dates open our own list and calendar")
+def own_fields(s: Session):
+    s.page.evaluate("""() => {
+      const box = document.createElement('div');
+      box.id = 'own-fields';
+      box.style.cssText = 'position:fixed;top:20px;left:300px;z-index:999';
+      const select = document.createElement('select');
+      for (let i = 0; i < 1200; i += 1) select.add(new Option(`machine-${i}`, String(i)));
+      const date = document.createElement('input');
+      date.type = 'date';
+      date.value = '2026-12-23';
+      box.append(select, date);
+      document.body.append(box);
+    }""")
+    s.page.click("#own-fields select")
+    s.page.fill(".sq-search", "machine-1150")
+    s.page.keyboard.press("Enter")
+    assert s.page.input_value("#own-fields select") == "1150"
+    s.page.click("#own-fields input")
+    s.page.keyboard.press("Escape")
+    assert s.page.locator(".sq-popup").count() == 0, "Escape closes the calendar"
+    s.page.focus("#own-fields input")
+    s.page.keyboard.press("Space")
+    s.page.keyboard.press("ArrowRight")
+    s.page.keyboard.press("Enter")
+    assert s.page.input_value("#own-fields input") == "2026-12-24"
+    s.page.evaluate("document.getElementById('own-fields').remove()")
+    # The menu in the alerts' selection bar opens, and closes on a click elsewhere.
+    s.go("alerts")
+    s.page.evaluate("document.getElementById('alerts-bulk-bar').hidden = false")
+    s.page.click('#alerts-bulk-bar [data-act="toggleAckMenu"]')
+    assert s.page.locator("#ack-menu-bulk").is_visible()
+    s.page.click("#page-alerts .page-title")
+    assert s.page.locator("#ack-menu-bulk").is_hidden()
+    problems = s.drain()
+    assert not problems, problems
+
+
 @flow("a host's page fits a phone")
 def host_page_phone(s: Session):
     size = s.page.viewport_size
@@ -487,6 +525,7 @@ def main():
         admin = Session(browser, "e2e-admin").login()
         every_page(admin)
         dialog_band(admin)
+        own_fields(admin)
         host_page_phone(admin)
         axe_pages(admin)
         keyboard_tabs(admin)

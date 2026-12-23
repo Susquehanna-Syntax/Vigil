@@ -706,7 +706,11 @@ function toggleAckMenu(event, alertId) {
   }
 }
 
-document.addEventListener('click', closeAckMenus);
+// A click anywhere else closes them. The button that opens one closes the others itself.
+document.addEventListener('click', (ev) => {
+  const el = /** @type {HTMLElement} */ (ev.target);
+  if (!el.closest || !el.closest('[data-ack-menu], [data-act="toggleAckMenu"]')) closeAckMenus();
+});
 
 /* ── Event delegation for rendered content ───────────────────────────── */
 document.addEventListener('change', (/** @type {Event} */ e) => {

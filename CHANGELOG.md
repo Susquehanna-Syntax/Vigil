@@ -382,6 +382,11 @@ networks, at more scale, and more safely.
 **The dashboard**
 - Every list shows the same loading, empty and failed states; a failed load is never shown as an empty list, and offers
   Try again.
+- **Dropdowns, calendars and clocks of our own**, the same as in Jackil. A long dropdown has a search, so choosing one
+  of a thousand hosts takes a few letters.
+- What you can do with **ticked rows** sits at the bottom right on every page that has them. In 2026.17, **Ack
+  selected** on the Alerts page did not open its menu.
+- **Your sites** (Business) is a page of its own, at the bottom of the sidebar: switch to one site, show several, or all.
 - Pages use the width of a wide screen: settings forms put short fields side by side, search results sit in columns.
 - Every string is ready for translation, and the page runs under a strict content security policy with no inline styles.
 - `vigil`, a command line for hosts, alerts, tasks and deploys, and an OpenAPI schema that documents every endpoint.

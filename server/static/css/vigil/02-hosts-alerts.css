@@ -167,8 +167,14 @@
   display: flex; gap: 6px;
   margin-left: 8px;
 }
+/* On a phone the buttons go under the text. */
+@media (max-width: 640px) {
+  .alert-item { flex-wrap: wrap; }
+  .alert-content { flex: 1 1 60%; min-width: 0; }
+  .alert-actions { flex: 1 0 100%; margin-left: 0; }
+}
 
-/* Selection checkbox + bulk action bar */
+/* Selection checkbox */
 .alert-check {
   appearance: none;
   -webkit-appearance: none;
@@ -229,23 +235,6 @@
   font-size: 11px; color: var(--text-3);
   white-space: nowrap;
 }
-.bulk-bar {
-  display: flex; align-items: center; gap: 14px;
-  background: var(--s1);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  padding: 10px 16px;
-  margin-bottom: 14px;
-  animation: fadeUp 0.25s var(--ease-out-expo) both;
-}
-.bulk-bar[hidden] { display: none; }
-.bulk-bar-count {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 12px; font-weight: 600;
-  color: var(--sky-ink);
-}
-.bulk-bar-actions { display: flex; gap: 6px; margin-left: auto; }
-
 /* Ack duration menu — same idiom as .host-dropdown, right-aligned */
 .ack-menu-wrap { position: relative; display: inline-block; }
 .ack-menu {

@@ -71,14 +71,6 @@
   {# Sidebar — left rail with page icons. Logic: vigil-nav.js wires data-page → navigateTo() #}
   <nav class="sidebar">
     <div class="sidebar-logo"><img src="{% static 'img/vigil-logo.png' %}" alt="{% translate "Vigil" %}"></div>
-    {# Header site switcher (S1 04g). Logic: vigil-siteswitch.js; hidden unless the user sees more than one site. #}
-    <button type="button" class="sidebar-icon site-switch" id="site-switch" data-act="openSiteSwitch"
-      data-tip="{% translate "Sites" %}" aria-label="{% translate "Choose the sites to show" %}" hidden>
-      <svg viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-      <span class="site-switch-count" id="site-switch-count" hidden></span>
-      <span class="sidebar-label" id="site-switch-label">{% translate "Sites" %}</span>
-    </button>
-
     {# Sidebar groups (design branch): three pages on their own, five coloured groups that fold, Community, then the quick bar. Logic: vigil-nav.js #}
     <div class="sb-top">
       <div class="sb-item" data-sb-item="dashboard">
@@ -337,6 +329,12 @@
     </div>
 
     <div class="sidebar-spacer"></div>
+    {# Which sites you are looking at. Hidden unless you have more than one: vigil-siteswitch.js. #}
+    <button type="button" class="sidebar-icon site-switch" id="site-switch" data-page="siteswitch"
+      data-tip="{% translate "Sites" %}" aria-label="{% translate "Choose the sites to show" %}" hidden>
+      <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M9 21v-4h6v4M8 7h2M14 7h2M8 11h2M14 11h2"/></svg>
+      <span class="site-switch-count" id="site-switch-count" hidden></span>
+    </button>
     <div class="sb-quick" role="toolbar" aria-label="{% translate "Quick actions" %}">
     <button type="button" class="sidebar-icon sidebar-toggle" id="sidebar-toggle" data-act="toggleSidebar"
       data-tip="{% translate "Show page names" %}" aria-label="{% translate "Show page names" %}" aria-expanded="false">
@@ -1015,6 +1013,11 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 {# Django's translation catalog: gettext/ngettext for t() and tn() in vigil-utils.js. #}
 <script src="{% url 'javascript-catalog' %}"></script>
 <script src="{% static 'js/vigil-utils.js' %}"></script>
+<!-- shared/ — parts every SQSY app has, copied from the design-language repo: the list of a select, the calendar of a date. -->
+<script src="{% static 'js/shared/sq-popup.js' %}"></script>
+<script src="{% static 'js/shared/sq-select.js' %}"></script>
+<script src="{% static 'js/shared/sq-dates.js' %}"></script>
+<script src="{% static 'js/shared/sq-find.js' %}"></script>
 <!-- vigil-modal.js — focus, Esc, focus trap, inert page and stacking for every dialog -->
 <script src="{% static 'js/vigil-modal.js' %}"></script>
 <!-- vigil-session.js — sign-in timeout: heartbeat on real use, the two-minute warning, the redirect to the login page -->

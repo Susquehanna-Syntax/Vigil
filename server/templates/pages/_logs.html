@@ -103,10 +103,10 @@
           </details>
         </form>
 
-        <div class="logs-selection" id="logs-selection" hidden>
+        <div class="pick-bar" id="logs-selection" hidden>
           <span id="logs-selection-count"></span>
-          <button type="button" class="btn btn-outline btn-xs" data-act="clearLogsSelection">{% translate "Clear selection" %}</button>
           <button type="button" class="btn btn-lav btn-sm" id="logs-analyse-btn" data-act="analyseLogsSelection" hidden>{% translate "Analyse these lines" %}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-act="clearLogsSelection">{% translate "Clear" %}</button>
         </div>
 
         <div class="logs-status" id="logs-status" role="status" aria-live="polite"></div>

@@ -59,6 +59,15 @@ the token on every draw, and every chart redraws on the `vigil:theme` event.
 A pastel dataset colour can stay a literal, because pastels are the same in
 every theme.
 
+## Fields and lists
+
+- A plain `<select>`, date or time field is enough. `static/js/shared/` opens our own list or calendar from it, with a
+  search from 8 choices on. A field for several machines is `machinesField()` in `vigil-target.js`.
+- What can be done with ticked rows goes in a `.pick-bar`, at the bottom right. `listTable()` makes one by itself.
+- A name opens its page (`.name-link`). There is no Open button beside it.
+- The files in `static/*/shared/` are copies, the same in every SQSY app. Change them in the design-language repo and
+  run its `shared/copy.py`; a test fails when a copy was changed.
+
 ## Dialogs and drawers
 
 Write a dialog as `.modal-overlay` plus `.modal`, both toggled with `.open`
