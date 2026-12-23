@@ -302,7 +302,7 @@
             <button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-search">{% translate "Search" %}</button>
             {% if logs_can_tail %}<button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-live">{% translate "Live" %}</button>{% endif %}
             {% if logs_can_set_retention %}<button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-reviews">{% translate "Reviews" %}</button>{% endif %}
-            {% if logs_can_manage %}<button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-rules">{% translate "Rules" %}</button>{% endif %}
+            {% if logs_can_manage %}<button type="button" class="sb-sub" data-sb-goto="logs" data-sb-kind="tab" data-sb-key="logs-rules">{% translate "What gets collected" %}</button>{% endif %}
           </div>
         </div>
       </div>
@@ -1077,6 +1077,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-firewall.js' %}"></script>
 <!-- vigil-logs.js — Logs page: search, context, export, shipping rules, retention -->
 <script src="{% static 'js/vigil-logs.js' %}"></script>
+<!-- vigil-logs-rules.js — Logs page: the "What gets collected" tab, its rules and how long lines are kept -->
+<script src="{% static 'js/vigil-logs-rules.js' %}"></script>
 <!-- vigil-logs-live.js — Logs page: the Live tab, one host's log as it is written -->
 <script src="{% static 'js/vigil-logs-live.js' %}"></script>
 <!-- vigil-logs-reviews.js — Logs page: the Reviews tab, scheduled AI reviews and their runs -->

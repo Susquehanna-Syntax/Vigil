@@ -411,6 +411,10 @@
       <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
       TOTP / 2FA
     </a>
+    <a href="#logs" class="nav-link">
+      <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      Logs
+    </a>
     <a href="#credentials" class="nav-link">
       <svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M16 7l3 3"/></svg>
       Credentials
@@ -1010,11 +1014,12 @@ cosign verify-blob vigil-agent-linux-amd64 \
       </ul>
       <p class="prose"><strong>Logs</strong></p>
       <ul class="prose">
-        <li>A Logs page under Security searches the log lines of every host in one place: the systemd journal, files in <code>/var/log</code>, the Windows event log and container output. Rules decide what each host ships, and a retention setting how long it is kept. Passwords and keys are blanked out before a line is stored.</li>
-        <li>The <strong>Live</strong> tab follows one host's log as it is written. Nothing it shows is stored. Operators and administrators can use it; viewers see shipped lines only.</li>
+        <li>A Logs page under Security searches the log lines of every host in one place: the systemd journal, files in <code>/var/log</code>, the Windows event log and container output. Passwords and keys are blanked out before a line is stored.</li>
+        <li><strong>What gets collected:</strong> logs stay on a machine until a rule says to copy them. Six ready-made rules (errors, sign-ins, web servers, containers, Windows, disks) get you started. A rule names its machines by site, tag or hand, how serious a line must be, and what to leave out. You also choose how long lines are kept.</li>
+        <li>The <strong>Live</strong> tab follows one host's log as it is written. Nothing it shows is stored. Operators and administrators can use it; viewers see collected lines only.</li>
         <li>A connected AI model can explain selected lines or a whole search, and draft a task or an alert rule. Nothing runs or is saved until you do it.</li>
         <li><strong>Reviews</strong> have an AI model read the new lines on a schedule and raise an alert when it finds a problem. Automations can react to one. For administrators of the whole install.</li>
-        <li>Shipping and live logs need agent 2027.1. <code>log_ship: false</code> in a host's <code>agent.yml</code> switches both off.</li>
+        <li>Collecting and live logs need agent 2027.1. <code>log_ship: false</code> in a host's <code>agent.yml</code> switches both off.</li>
       </ul>
       <p class="prose"><strong>Wizards</strong></p>
       <ul class="prose">
@@ -3151,6 +3156,32 @@ docker compose exec web python manage.py import_vuln_data /data/vuln-bundle.zip<
       </div>
       <p class="prose">The legacy <code>request_nessus_scan</code> action still works and always picks Nessus. Both honour the one-active-scan-per-(host, scanner) throttle.</p>
     </section>
+    <div class="divider"></div>
+
+    <!-- LOGS -->
+    <section class="section" id="logs">
+      <p class="section-label">Security</p>
+      <h2 class="section-title" style="color:var(--rose-ink)">Logs</h2>
+      <p class="section-desc">What your machines wrote down, searchable in one place, even when a machine is off or gone.</p>
+
+      <h3 id="logs-collect">What gets collected</h3>
+      <p class="prose">Logs stay on a machine until a rule says to copy them to Vigil. With no rule, nothing is copied. Start with a ready-made rule: <em>Errors everywhere</em>, <em>Sign-ins</em>, <em>Web servers</em>, <em>Containers</em>, <em>Windows problems</em> or <em>Disks and hardware</em>. Each opens filled in, so you can check it before you save. <strong>Collect more logs</strong> starts an empty one. A rule says:</p>
+      <ul class="prose">
+        <li><strong>Which logs:</strong> the Linux system journal, files in <code>/var/log</code>, the Windows event log, or containers. None chosen means all of them.</li>
+        <li><strong>How serious:</strong> only errors, warnings and worse, or everything. Everything can be a lot.</li>
+        <li><strong>From which machines:</strong> every machine, a site, tags, or machines you pick.</li>
+        <li><strong>Leave out lines with:</strong> text you never want to see, one per line. Between slashes it is a regular expression, such as <code>/GET .* 200/</code>.</li>
+        <li><strong>More options:</strong> only some services, files or containers (<code>nginx*</code>), and how many lines a minute each machine may send.</li>
+      </ul>
+      <p class="prose">A line is copied when any one rule wants it. Below the rules you choose for how many days lines are kept. Passwords and keys that Vigil recognises are blanked out before a line is stored.</p>
+
+      <h3 id="logs-find">Searching and following</h3>
+      <p class="prose"><strong>Search</strong> looks through the collected lines by text, time, machine and how serious they are. Click a line for its details and the lines around it. <strong>Live</strong> follows one machine's log as it is written, whether a rule collects it or not, and stores nothing. Admins and operators can use it.</p>
+
+      <h3 id="logs-agent">What the machine decides</h3>
+      <p class="prose">Collecting and live logs need agent 2027.1. Two settings in <code>agent.yml</code> stay with the machine: <code>log_ship: false</code> turns both off, and the Windows Security log, which holds the sign-ins, is only read with <code>allow_security_log: true</code>.</p>
+    </section>
+
     <div class="divider"></div>
 
     <!-- CREDENTIALS -->

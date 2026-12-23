@@ -175,16 +175,16 @@ function _renderPickerList(q) {
     return `
     <div class="picker-row${why ? ' picker-row-disabled' : ''}" data-key="${escAttr(String(i.key))}">
       <div class="picker-row-main">
-        <span class="picker-row-name">${escHtml(i.name)}${i.risk ? ` <span class="risk-badge risk-${escHtml(i.risk)}">${escHtml(i.risk)}</span>` : ''}</span>
+        <span class="picker-row-name"><button class="name-link" type="button" data-pick-sel="${idx}" ${why ? 'disabled' : ''}>${escHtml(i.name)}</button>${i.risk ? ` <span class="risk-badge risk-${escHtml(i.risk)}">${escHtml(i.risk)}</span>` : ''}</span>
         <span class="picker-row-meta">${escHtml(i.meta || '')}${why ? `${i.meta ? ' · ' : ''}<span class="picker-why">${escHtml(why)}</span>` : ''}</span>
       </div>
-      <div class="picker-row-actions">
-        ${i.editable ? `<button class="btn btn-sky btn-xs" data-pick-edit="${idx}">${escHtml(t('Edit'))}</button>` : ''}
-        <button class="btn btn-accent btn-xs" data-pick-sel="${idx}" ${why ? `disabled title="${escAttr(why)}"` : ''}>${escHtml(t('Select'))}</button>
-      </div>
+      ${i.editable ? `<div class="picker-row-actions"><button class="btn btn-outline btn-xs" type="button" data-pick-edit="${idx}">${escHtml(t('Edit'))}</button></div>` : ''}
     </div>`;
   }).join('') + (rest > 0 ? `<div class="picker-empty">${escHtml(t('{n} more. Type to narrow it down.', { n: rest }))}</div>` : '');
-  list.querySelectorAll('[data-pick-sel]').forEach((/** @type {HTMLElement} */ b) => b.addEventListener('click', () => {
+  // The whole row picks it; the name is the button, for the keyboard.
+  list.querySelectorAll('.picker-row:not(.picker-row-disabled)').forEach((/** @type {HTMLElement} */ row) => row.addEventListener('click', (ev) => {
+    if (/** @type {HTMLElement} */ (ev.target).closest('[data-pick-edit]')) return;
+    const b = /** @type {HTMLElement} */ (row.querySelector('[data-pick-sel]'));
     const item = items[+b.dataset.pickSel];
     closePicker();
     _pickerState.onSelect(item);

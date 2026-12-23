@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { load } from './harness.mjs';
 
-const w = load('vigil-utils.js', 'vigil-logs.js');
+const w = load('vigil-utils.js', 'vigil-nav.js', 'vigil-logs.js');
 
 const NOW = Date.parse('2026-12-16T12:00:00Z');
 // Values the page script builds live in the script's own realm, so compare
@@ -107,30 +107,11 @@ test('a line with no host reads as the install, not as a blank', () => {
 });
 
 test('a 400 body maps each field message to its field, and a list becomes its first message', () => {
-  const errors = w._logsFieldErrors({ scope: ['This scope needs a host.'], target_tags: 'Bad.', name: [] });
-  assert.equal(errors.scope, 'This scope needs a host.');
+  const errors = w._logsFieldErrors({ target_hosts: ['Choose a machine.'], target_tags: 'Bad.', name: [] });
+  assert.equal(errors.target_hosts, 'Choose a machine.');
   assert.equal(errors.target_tags, 'Bad.');
   assert.equal(errors.name, undefined);
   assert.deepEqual(plain(w._logsFieldErrors({ detail: 'nope' })), { _form: 'nope' });
-});
-
-test('the rule form posts its streams and patterns as lists, dropping blanks', () => {
-  const body = plain(w._logsRuleBody({
-    name: ' nginx ', enabled: true, scope: 'tags', tags: 'prod, web,,', host: '', site: '',
-    sources: ['journald'], streams: 'nginx*\n\n', min_severity: 4,
-    exclude_patterns: 'health\n', max_lines_per_minute: 300,
-  }));
-  assert.equal(body.name, 'nginx');
-  assert.deepEqual(body.target_tags, ['prod', 'web']);
-  assert.equal(body.target_host, null);
-  assert.deepEqual(body.streams, ['nginx*']);
-  assert.deepEqual(body.exclude_patterns, ['health']);
-  assert.equal(body.max_lines_per_minute, 300);
-  assert.equal('site_id' in body, false, 'the site comes from the writer, only for a site rule');
-});
-
-test('a site rule sends its site id', () => {
-  assert.equal(w._logsRuleBody({ name: 'x', scope: 'site', site: 's-1', sources: [] }).site_id, 's-1');
 });
 
 test('the export link carries the same filters as the search', () => {

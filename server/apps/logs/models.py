@@ -10,6 +10,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 
+from apps.hosts.targets import Targeted
 from vigil import scoping
 from vigil.regexcost import regex_cost
 
@@ -156,31 +157,21 @@ class LogEntry(models.Model):
         self.fields = kept
 
 
-class LogShipRule(models.Model):
-    """What a set of hosts should ship, and how loudly.
+class LogShipRule(Targeted):
+    """Which lines a set of hosts sends to Vigil.
 
     The server is the decision point: it evaluates these at check-in and
-    hands the agent one merged ship configuration, so the agent never carries
-    rule logic or site membership. Deletion cascades to nothing stored (rules
-    only steer delivery).
+    hands the agent its rules, so the agent never carries site membership.
+    Deleting one deletes no stored line.
     """
-
-    class Scope(models.TextChoices):
-        ALL = "all", "Every host"
-        SITE = "site", "One site"
-        TAGS = "tags", "Hosts with a tag"
-        HOST = "host", "One host"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=120)
     enabled = models.BooleanField(default=True)
-    scope = models.CharField(max_length=10, choices=Scope.choices, default=Scope.ALL)
-    #: Plain UUID like UnmanagedDevice.site_id: a plain column keeps Free from
-    #: joining the Business sites app, and an empty site means "everywhere".
+    target = models.CharField(max_length=8, choices=Targeted.Target.choices, default=Targeted.Target.ALL)
+    #: The site that owns the rule, and the only one it reaches; empty for a rule
+    #: of the whole install. A plain column, as the sites live in the Business app.
     site_id = models.UUIDField(null=True, blank=True)
-    target_tags = models.JSONField(default=list, blank=True)
-    target_host = models.ForeignKey("hosts.Host", null=True, blank=True,
-                                    on_delete=models.CASCADE, related_name="ship_rules")
     #: Which sources ship; an empty list is a wildcard ("everything").
     sources = models.JSONField(default=list, blank=True)
     #: Glob patterns for ``stream``; empty means every stream of the source.
@@ -221,12 +212,8 @@ class LogShipRule(models.Model):
                                              f"{self.MAX_LIST_ITEM} characters."})
         if unknown := set(self.sources) - set(LogEntry.Source.values):
             raise ValidationError({"sources": f"Unknown source: {', '.join(sorted(unknown))}."})
-        # A scope that names nothing would silently ship nothing.
-        for scope, field, what in ((self.Scope.SITE, "site_id", "a site"),
-                                   (self.Scope.TAGS, "target_tags", "at least one tag"),
-                                   (self.Scope.HOST, "target_host_id", "a host")):
-            if self.scope == scope and not getattr(self, field):
-                raise ValidationError({"scope": f"This scope needs {what}."})
+        if self.site_id and self.target == self.Target.SITE and str(self.target_site) != str(self.site_id):
+            raise ValidationError({"target_site": "This rule belongs to another site."})
         patterns = self.exclude_patterns
         if not isinstance(patterns, list) or any(not isinstance(p, str) for p in patterns):
             raise ValidationError({"exclude_patterns": "Must be a list of strings."})
@@ -250,26 +237,14 @@ class LogShipRule(models.Model):
                                        "line), and no repeat inside another."})
 
     def matches(self, host) -> bool:
-        """Is this rule aimed at *host*? (ignores enabled — callers filter)
+        """Is this rule aimed at *host*? (ignores enabled: callers filter)
 
-        The rule's own site bounds it whichever scope it carries: a site
-        admin's ship-everything rule steers their site's hosts, and nobody
-        else's (Spec 7). A global rule steers the instance.
-        """
+        A site's own rule reaches that site's hosts and nobody else's, whatever
+        it asks for (Spec 7)."""
         owner = scoping.owning_site_id(self)
         if owner is not None and scoping.site_id_of(host) != owner:
             return False
-        if self.scope == self.Scope.ALL:
-            return True
-        if self.scope == self.Scope.HOST:
-            return self.target_host_id == host.pk
-
-        if self.scope == self.Scope.TAGS:
-            wanted = {str(t).lower() for t in (self.target_tags or [])}
-            return bool(wanted & {str(t).lower() for t in (host.tags or [])})
-        if self.scope == self.Scope.SITE:
-            return owner is not None  # the containment above weighed the sites
-        return False
+        return self.covers(host)
 
 
 class LogRetention(models.Model):

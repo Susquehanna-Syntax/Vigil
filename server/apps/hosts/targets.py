@@ -80,7 +80,7 @@ class TargetSerializerMixin(serializers.Serializer):
         def chosen(name):
             return data[name] if name in data else getattr(self.instance, name, None)
 
-        target = chosen("target") or Targeted.Target.TAGS
+        target = chosen("target") or self.Meta.model._meta.get_field("target").default
         if target in self._NEEDS:
             field, message = self._NEEDS[target]
             if not chosen(field):

@@ -46,6 +46,7 @@
     "static/js/vigil-login-verify.js",
     "static/js/vigil-firewall.js",
     "static/js/vigil-logs.js",
+    "static/js/vigil-logs-rules.js",
     "static/js/vigil-logs-live.js",
     "static/js/vigil-logs-reviews.js",
     "static/js/vigil-stepper.js",

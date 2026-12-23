@@ -342,7 +342,8 @@ class MutationTests(_Live):
             "no auth": None,
             "other key": _auth("restart", args, key=SigningKey.generate()),
             "stale": _auth("restart", args, ts=int(time.time()) - 61),
-            "future": _auth("restart", args, ts=int(time.time()) + 61),
+            # Well past the limit: a slow run must not bring it into range.
+            "future": _auth("restart", args, ts=int(time.time()) + 600),
             "other op": _auth("stop", args),
             "other args": _auth("restart", {"container_name": "db"}),
             "other session": _auth("restart", args, sid="sid-2"),
@@ -351,10 +352,10 @@ class MutationTests(_Live):
         }
         for name, auth in cases.items():
             with self.subTest(name):
+                self.ws.sent.clear()
                 reply, act = self.run_op("restart", args, auth=auth)
                 self.assertFalse(reply["ok"], reply)
                 act.assert_not_called()
-                self.ws.sent.clear()
 
     def test_a_replayed_nonce_is_refused(self):
         args = {"container_name": "web"}

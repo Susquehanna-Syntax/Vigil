@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './harness.mjs';
 
-const w = load('vigil-utils.js', 'vigil-logs.js', 'vigil-logs-live.js');
+const w = load('vigil-utils.js', 'vigil-nav.js', 'vigil-logs.js', 'vigil-logs-live.js');
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
 test('a host offers the logs its system keeps', () => {
@@ -16,9 +16,9 @@ test('a host offers the logs its system keeps', () => {
 
 test('a host that cannot be followed says so in the picker', () => {
   const host = { hostname: 'web', status: 'online', live_logs: true };
-  assert.equal(w._liveHostLabel(host), 'web');
-  assert.match(w._liveHostLabel({ ...host, status: 'offline' }), /offline/);
-  assert.match(w._liveHostLabel({ ...host, live_logs: false }), /2027\.1/);
+  assert.equal(w._liveHostRefusal(host), '');
+  assert.match(w._liveHostRefusal({ ...host, status: 'offline' }), /Offline/);
+  assert.match(w._liveHostRefusal({ ...host, live_logs: false }), /2027\.1/);
 });
 
 test('the start frame carries the fields, and no severity as null', () => {

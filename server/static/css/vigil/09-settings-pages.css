@@ -347,7 +347,8 @@ code.code-tight-sm {
 .picker-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; }
 .picker-row { display: flex; justify-content: space-between; align-items: center; gap: 12px;
   background: var(--s2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 15px; }
-.picker-row:hover { border-color: var(--s4); }
+.picker-row:not(.picker-row-disabled) { cursor: pointer; }
+.picker-row:not(.picker-row-disabled):hover { background: var(--s3); }
 .picker-row-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .picker-row-name { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 8px; }
 .picker-row-meta { font-size: 12px; color: var(--text-3); }
@@ -399,13 +400,13 @@ code.code-tight-sm {
 @media (max-width: 800px) { .te-grid { grid-template-columns: 1fr; } .modal.te-modal { height: 92vh; } }
 
 /* Styled native selects (custom caret, consistent with inputs) */
-select.form-control {
+select.form-control, .pick-control {
   appearance: none; -webkit-appearance: none; -moz-appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236e6b76' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 12px center;
   padding-right: 34px; cursor: pointer;
 }
-select.form-control:hover { border-color: var(--s4); }
+select.form-control:hover, .pick-control:hover { border-color: var(--s4); }
 
 /* The picker/task-edit modals stack above the editor modals they open from. */
 #picker-overlay, #picker-modal { z-index: 320; }
@@ -425,7 +426,7 @@ select.form-control:hover { border-color: var(--s4); }
 /* Picker rows that can't be selected in this context (e.g. high-risk task
    offered while building a baseline) stay visible but inert. */
 .picker-row-disabled { opacity: 0.55; }
-.picker-row-disabled .btn[disabled] { cursor: not-allowed; }
+.picker-row-disabled .name-link { cursor: not-allowed; color: inherit; text-decoration: none; }
 .picker-why, .bl-step-warn { color: var(--rose-ink); }
 
 /* Inputs modal — per-use param overrides for a task definition. */

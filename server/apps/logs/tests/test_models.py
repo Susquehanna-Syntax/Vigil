@@ -76,25 +76,25 @@ class LogShipRuleTests(TestCase):
 
     def test_defaults(self):
         r = self._rule()
-        r.full_clean(exclude=["site_id", "target_host"])
+        r.full_clean(exclude=["site_id"])
         self.assertTrue(r.enabled)
-        self.assertEqual(r.scope, LogShipRule.Scope.ALL)
+        self.assertEqual(r.target, "all")
         self.assertEqual(r.max_lines_per_minute, 600)
 
     def test_exclude_patterns_must_compile(self):
         r = self._rule(exclude_patterns=["nginx[bad"])
         with self.assertRaises(ValidationError):
-            r.full_clean(exclude=["site_id", "target_host"])
+            r.full_clean(exclude=["site_id"])
 
     def test_exclude_pattern_max_length(self):
         r = self._rule(exclude_patterns=["a" * 201])
         with self.assertRaises(ValidationError):
-            r.full_clean(exclude=["site_id", "target_host"])
+            r.full_clean(exclude=["site_id"])
 
     def test_exclude_patterns_max_count(self):
         r = self._rule(exclude_patterns=[f"x{i}" for i in range(21)])
         with self.assertRaises(ValidationError):
-            r.full_clean(exclude=["site_id", "target_host"])
+            r.full_clean(exclude=["site_id"])
 
     def test_matches_scopes(self):
         host = _host("scope-1")
@@ -102,21 +102,21 @@ class LogShipRuleTests(TestCase):
         host.tags = ["prod"]
         host.save()
 
-        all_rule = self._rule(scope=LogShipRule.Scope.ALL)
+        all_rule = self._rule(target="all")
         self.assertTrue(all_rule.matches(host))
 
-        host_rule = self._rule(scope=LogShipRule.Scope.HOST, target_host=host)
+        host_rule = self._rule(target="hosts", target_hosts=[str(host.pk)])
         self.assertTrue(host_rule.matches(host))
         self.assertFalse(host_rule.matches(other))
 
-        tag_rule = self._rule(scope=LogShipRule.Scope.TAGS, target_tags=["Prod"])
+        tag_rule = self._rule(target="tags", target_tags=["Prod"])
         self.assertTrue(tag_rule.matches(host))
         self.assertFalse(tag_rule.matches(other))
 
     def test_min_severity_bounds(self):
         r = self._rule(min_severity=8)
         with self.assertRaises(ValidationError):
-            r.full_clean(exclude=["site_id", "target_host"])
+            r.full_clean(exclude=["site_id"])
 
 
 class LogRetentionTests(TestCase):

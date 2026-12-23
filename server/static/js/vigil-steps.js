@@ -86,8 +86,8 @@ function stepsHtml(title, names, at, body, next) {
       <button class="modal-close" type="button" data-steps-close aria-label="${escAttr(t('Close'))}">
         <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button></div>
-    <ol class="steps-path">${names.map((name, i) => `<li><button type="button" data-steps-go="${i}" ${i === at ? 'aria-current="step"' : ''}>
-      <span>${escHtml(t('Step {n}', { n: i + 1 }))}</span>${escHtml(name)}</button></li>`).join('')}</ol>
+    ${names.length < 2 ? '' : `<ol class="steps-path">${names.map((name, i) => `<li><button type="button" data-steps-go="${i}" ${i === at ? 'aria-current="step"' : ''}>
+      <span>${escHtml(t('Step {n}', { n: i + 1 }))}</span>${escHtml(name)}</button></li>`).join('')}</ol>`}
     <div class="steps-body">${body}</div>
     <div class="steps-error" role="alert" hidden></div>
     <div class="confirm-actions">

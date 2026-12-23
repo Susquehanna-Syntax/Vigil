@@ -151,15 +151,17 @@ patch release fixes things. Business-only items say so; everything else is in ev
 
 **Logs**
 - A Logs page under Security searches the log lines of every host in one place: the systemd journal, files in
-  `/var/log`, the Windows event log and container output. Rules decide what each host ships, and a retention setting
-  how long it is kept. Passwords and keys are blanked out before a line is stored.
+  `/var/log`, the Windows event log and container output. Passwords and keys are blanked out before a line is stored.
+- **What gets collected:** logs stay on a machine until a rule says to copy them. Six ready-made rules (errors, sign-ins,
+  web servers, containers, Windows, disks) get you started. A rule names its machines by site, tag or hand, how serious a
+  line must be, and what to leave out. You also choose how long lines are kept.
 - The **Live** tab follows one host's log as it is written. Nothing it shows is stored. Operators and administrators can
-  use it; viewers see shipped lines only.
+  use it; viewers see collected lines only.
 - A connected AI model can explain selected lines or a whole search, and draft a task or an alert rule. Nothing runs or
   is saved until you do it.
 - **Reviews** have an AI model read the new lines on a schedule and raise an alert when it finds a problem. Automations
   can react to one. For administrators of the whole install.
-- Shipping and live logs need agent 2027.1. `log_ship: false` in a host's `agent.yml` switches both off.
+- Collecting and live logs need agent 2027.1. `log_ship: false` in a host's `agent.yml` switches both off.
 
 **Wizards**
 - A Wizards page under Endpoint Management asks a few questions and fills in a task, an automation or a policy for you

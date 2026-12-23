@@ -47,7 +47,7 @@ class IngestAuthTests(TestCase):
 class IngestLimitsTests(TestCase):
     def setUp(self):
         self.host = _host("ing-lim")
-        LogShipRule.objects.create(name="all", scope=LogShipRule.Scope.ALL,
+        LogShipRule.objects.create(name="all", target="all",
                                    sources=["journald"], enabled=True,
                                    max_lines_per_minute=100000)
 
@@ -77,7 +77,7 @@ class IngestBehaviourTests(TestCase):
     def setUp(self):
         self.host = _host("ing-beh")
         self.rule = LogShipRule.objects.create(
-            name="j-and-s", scope=LogShipRule.Scope.ALL,
+            name="j-and-s", target="all",
             sources=["journald", "syslog"], streams=["nginx*", "ssh*"],
             enabled=True, max_lines_per_minute=100000)
 
@@ -149,7 +149,7 @@ class IngestBehaviourTests(TestCase):
         self.assertNotIn("hunter2", str(entry.fields))
 
     def test_server_audit_source_is_not_accepted_from_agents(self):
-        LogShipRule.objects.create(name="wide", scope=LogShipRule.Scope.ALL,
+        LogShipRule.objects.create(name="wide", target="all",
                                    sources=[], streams=[], enabled=True,
                                    max_lines_per_minute=100000)
         resp = self.post({"entries": [

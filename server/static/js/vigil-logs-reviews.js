@@ -76,12 +76,12 @@ function _reviewStateHtml(r) {
 function _reviewRowHtml(r) {
   const id = escAttr(r.id);
   const button = (act, cls, label, off) => `<button type="button" class="btn ${cls} btn-xs" data-act="${act}" data-a1="${id}"${off ? ' disabled' : ''}>${escHtml(label)}</button>`;
-  return `<tr><td>${escHtml(r.name)}<div class="logs-meta">${escHtml(r.provider_name || t('No AI model'))}</div></td>`
+  return `<tr><td><button type="button" class="name-link" data-act="openLogReview" data-a1="${id}">${escHtml(r.name)}</button><div class="logs-meta">${escHtml(r.provider_name || t('No AI model'))}</div></td>`
     + `<td class="logs-col-scope">${escHtml(_reviewWhenText(r))}</td>`
     + `<td class="logs-col-sources">${escHtml(_reviewBarText(r.min_finding_severity))}</td>`
     + `<td>${_reviewStateHtml(r)}</td>`
     + `<td><div class="logs-rule-actions">${button('runLogReview', 'btn-mint', t('Run now'), r.running)} `
-    + `${button('openLogReview', 'btn-outline', t('Edit'))} ${button('deleteLogReview', 'btn-rose', t('Delete'))}</div></td></tr>`;
+    + `${button('deleteLogReview', 'btn-rose', t('Delete'))}</div></td></tr>`;
 }
 
 /** What a run read and found, in a line.
@@ -209,13 +209,7 @@ function _reviewBody(f, was) {
 function openLogReview(id) {
   const r = logsReviews.reviews.find((x) => x.id === id);
   const scope = (r && r.scope) || {};
-  const copy = (from, to) => {
-    const source = document.getElementById(from);
-    if (source) _reviewEl(to).innerHTML = source.innerHTML;
-  };
-  copy('logs-host', 'host');
-  copy('logs-site', 'site');
-  _reviewEl('site-group').hidden = !logsState.sitesOn;
+  _reviewEl('site-group').hidden = !logsState.sites.length;
   _reviewEl('provider').innerHTML = logsReviews.providers
     .map((p) => `<option value="${escAttr(p.id)}">${escHtml(p.name)}</option>`).join('');
   document.getElementById('logs-review-title').textContent = r ? t('Edit review') : t('New review');
@@ -227,6 +221,7 @@ function openLogReview(id) {
     severity: String(scope.severity == null ? '' : scope.severity), q: scope.q || '',
   };
   for (const [key, value] of Object.entries(values)) _reviewEl(key).value = value;
+  for (const key of ['host', 'site', 'tag']) setLogsPick(`logs-review-${key}`, values[key]);
   if (r && r.provider_id != null) _reviewEl('provider').value = String(r.provider_id);
   _reviewEl('enabled').checked = r ? !!r.enabled : true;
   document.getElementById('logs-review-error').textContent = '';

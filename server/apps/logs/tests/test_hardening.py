@@ -112,7 +112,7 @@ class RuleHardeningTests(TestCase):
         return self.client.post("/api/v1/logs/rules/", {"name": "r", **body}, format="json")
 
     def test_rules_that_could_not_work_are_refused(self):
-        for body in ({"scope": "site"}, {"scope": "host"}, {"scope": "tags"},
+        for body in ({"target": "site"}, {"target": "hosts"}, {"target": "tags"},
                      {"sources": ["nope"]}, {"streams": ["x"] * 51}, {"streams": ["x" * 201]},
                      {"exclude_patterns": ["(a+)+$"]}, {"exclude_patterns": ["(a|a)*b"]},
                      {"exclude_patterns": [".*.*.*x"]}, {"exclude_patterns": ["a{99999999999999999999}"]},
@@ -128,7 +128,7 @@ class RuleHardeningTests(TestCase):
 
     def test_a_site_rule_with_no_site_reaches_nobody(self):
         host = Host.objects.create(hostname="h", agent_token="t" * 20, status=Host.Status.ONLINE)
-        self.assertFalse(LogShipRule(name="s", scope="site").matches(host))
+        self.assertFalse(LogShipRule(name="s", target="site").matches(host))
 
     def test_one_rule_does_not_widen_or_silence_another(self):
         host = Host.objects.create(hostname="h", agent_token="t" * 20, status=Host.Status.ONLINE)

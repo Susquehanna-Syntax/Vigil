@@ -1,7 +1,7 @@
 /* Dialogs that ask one thing at a time (vigil-steps.js), and the parts pages share:
    names as links, facts, notes. Colours, radii and fonts come from the tokens. */
 
-.modal:has(.steps-path) { width: min(760px, calc(100vw - 32px)); max-width: none; }
+.modal:has(.steps-body) { width: min(760px, calc(100vw - 32px)); max-width: none; }
 .steps-path { list-style: none; display: flex; gap: 6px; margin: 0 0 24px; padding: 0; overflow-x: auto; }
 .steps-path li { flex: 1 0 110px; min-width: 0; }
 .steps-path button {
@@ -40,6 +40,19 @@
 .choice-tile:hover { background: var(--s3); }
 .choice-tile:has(:checked) { border-color: var(--grp); }
 .choice-tile:has(:focus-visible) { outline: 2px solid var(--grp-ink); outline-offset: 2px; }
+
+button.choice-tile { display: flex; flex-direction: column; color: inherit; font: inherit; text-align: left; }
+.choice-tiles:has(> .suggestion) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+
+/* What a page does, in three short steps. */
+.how-steps { list-style: none; counter-reset: how; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin: 0 0 8px; padding: 0; }
+.how-steps li { counter-increment: how; position: relative; padding: 14px 18px 14px 50px; border-radius: var(--r-lg); background: var(--s1); }
+.how-steps li::before { content: counter(how); position: absolute; left: 18px; top: 12px; font-size: 20px; font-weight: 600; color: var(--grp-ink); }
+.how-steps b { display: block; margin-bottom: 2px; font-size: 14px; }
+.how-steps span { font-size: 13px; color: var(--text-2); }
+
+.more-options summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--grp-ink); }
+.more-options[open] summary { margin-bottom: 14px; }
 
 /* The name of a thing opens it. */
 .name-link {
