@@ -2,8 +2,9 @@
 
 import json
 from types import SimpleNamespace
-from unittest import mock
+from unittest import mock, skipUnless
 
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
@@ -230,6 +231,54 @@ class GuardTests(BuilderCase):
         self.assertEqual(self.client.get(f"{URL}drafts/{draft.pk}/").status_code, 404)
         self.assertEqual(self.client.delete(f"{URL}drafts/{draft.pk}/").status_code, 404)
         self.assertEqual(self.client.get(URL + "drafts/").json(), [])
+
+
+@skipUnless(apps.is_installed("apps_business.sites"), "needs the Business sites app")
+class OtherSiteTests(BuilderCase):
+    """An admin of one site can make nothing in, or for, another."""
+
+    def setUp(self):
+        super().setUp()
+        from vigil import test_site_isolation as walk
+        from vigil.licensing import reload, set_license
+
+        reload()
+        set_license(walk._business_license())
+        self.addCleanup(reload)
+        site = apps.get_model("business_sites", "Site")
+        self.west, self.east = site.objects.create(name="West", slug="w"), site.objects.create(name="East", slug="e")
+        placed = apps.get_model("business_sites", "HostSiteAssignment")
+        placed.objects.update_or_create(host=self.web[0], defaults={"site": self.west})
+        placed.objects.update_or_create(host=self.web[1], defaults={"site": self.east})
+        dana = get_user_model().objects.create_user("dana", password="x")
+        apps.get_model("business_sites", "UserSiteRole").objects.create(user=dana, site=self.west, role="admin")
+        self.client.force_login(dana)
+
+    def aim(self, site, when, **more):
+        return self.make(site_id=str(self.west.pk), target="site", target_site=str(site.pk), when=when, **more)
+
+    def test_naming_another_site_makes_nothing(self):
+        for when in ("now", "always", "event"):
+            made = self.aim(self.east, when)
+            self.assertEqual(made.status_code, 400, (when, made.content))
+            self.assertIn("site of your own", made.json()["detail"])
+        self.assertEqual(self.make(site_id=str(self.east.pk), when="event").status_code, 404)
+        self.assertFalse(Automation.objects.exists() or Baseline.objects.exists() or Playbook.objects.exists())
+        self.assertFalse(Task.objects.exists())
+
+    def test_their_own_site_works_and_reaches_only_itself(self):
+        self.assertEqual(self.aim(self.west, "event").status_code, 201)
+        from apps.automations.engine import _resolve_hosts
+        self.assertEqual([h.hostname for h in _resolve_hosts(Automation.objects.get(), None)], ["web-1"])
+
+    def test_machines_of_another_site_picked_by_hand_are_not_reached(self):
+        both = [str(host.pk) for host in self.web]
+        made = self.make(site_id=str(self.west.pk), target="hosts", target_hosts=both, when="now")
+        self.assertEqual(made.status_code, 201, made.content)
+        self.assertEqual({t.host.hostname for t in Task.objects.all()}, {"web-1"})
+        made = self.make(name="By itself", site_id=str(self.west.pk), target="hosts", target_hosts=both, when="event")
+        from apps.automations.engine import _resolve_hosts
+        self.assertEqual([h.hostname for h in _resolve_hosts(Automation.objects.get(), None)], ["web-1"])
 
 
 class CheckTests(BuilderCase):

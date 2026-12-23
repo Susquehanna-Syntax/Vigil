@@ -199,6 +199,14 @@ def _read_name(plan: dict, reading: Reading) -> None:
         reading.problems.append((None, f"There is already a playbook called {name}. Choose another name."))
 
 
+def _wrong_site(user, plan: dict) -> bool:
+    """Whether the plan names a site this person may not write in, or one that is
+    not the plan's own. An automation is placed in the site it names."""
+    wanted, denied = scoping.site_for_write(user, plan["target_site"])
+    own = plan.get("site_id")
+    return denied is not None or (own is not None and str(own) != str(wanted))
+
+
 def _read_when(user, plan: dict, reading: Reading) -> None:
     needs = {"site": ("target_site", "Choose a site."), "tags": ("target_tags", "Choose at least one tag."),
              "hosts": ("target_hosts", "Choose at least one machine.")}
@@ -208,6 +216,9 @@ def _read_when(user, plan: dict, reading: Reading) -> None:
         field_name, ask = needs.get(plan["target"], ("", ""))
         if field_name and not plan.get(field_name):
             reading.problems.append((None, ask))
+            return
+        if plan["target"] == "site" and _wrong_site(user, plan):
+            reading.problems.append((None, "Choose a site of your own, the same as the one this belongs to."))
             return
         reading.hosts = reached(user, plan)
     if plan["when"] == "waves":
