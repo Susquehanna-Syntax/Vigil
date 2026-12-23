@@ -194,26 +194,32 @@ def local_accounts(request):
 LIVE_TASKS = (Task.State.BLOCKED, Task.State.PENDING, Task.State.DISPATCHED, Task.State.EXECUTING)
 
 
-#: Machines report their accounts once an hour. Until the next report a finished
-#: change is known only from its task, so tasks this recent still count.
-REPORT_DELAY = timedelta(hours=3)
+#: A report is put together a little before it arrives, so a change that finished
+#: this shortly before one may not be in it.
+REPORT_MARGIN = timedelta(minutes=10)
 
 
-def _leaving(host_ids) -> dict:
-    """The accounts that are being turned off or deleted, or were since the machine
-    may last have reported, by host. The newest task of an account decides."""
-    recent = Q(state=Task.State.COMPLETED, completed_at__gte=timezone.now() - REPORT_DELAY)
-    newest = {}
-    for host_id, action, params in Task.objects.filter(
-            Q(state__in=LIVE_TASKS) | recent, host_id__in=host_ids,
-            action__in=("set_user_disabled", "delete_user"),
-            ).order_by("created_at").values_list("host_id", "action", "params"):
-        newest[host_id, params.get("username")] = action == "delete_user" or bool(params.get("disabled"))
+def _leaving(rows) -> dict:
+    """The accounts that are being turned off or deleted, or were and the machine has
+    not reported since, by host. *rows* are the accounts of the hosts in question."""
+    reported = {row.host_id: row.reported_at for row in rows}
+    tasks = Task.objects.filter(host_id__in=reported, action__in=("set_user_disabled", "delete_user"))
     found = defaultdict(set)
-    for (host_id, name), leaves in newest.items():
-        if leaves:
-            found[host_id].add(name)
-    return found
+    for task in tasks.filter(state=Task.State.COMPLETED).order_by("completed_at"):
+        if task.completed_at is None or task.completed_at < reported[task.host_id] - REPORT_MARGIN:
+            continue
+        name = task.params.get("username")
+        if task.action == "delete_user":
+            found[task.host_id].add((name, "deleted"))
+        elif task.params.get("disabled"):
+            found[task.host_id].add((name, "off"))
+        else:
+            found[task.host_id].discard((name, "off"))
+    # Turning one on counts once it is done, turning one off from the start.
+    for task in tasks.filter(state__in=LIVE_TASKS):
+        if task.action == "delete_user" or task.params.get("disabled"):
+            found[task.host_id].add((task.params.get("username"), "off"))
+    return defaultdict(set, {host: {name for name, _why in names} for host, names in found.items()})
 
 
 def _can_be_used(row) -> bool:
@@ -256,7 +262,7 @@ def _split(user, action, wanted):
             why = _why_not(row, action, protected)
             skipped.append((row, why)) if why else change.append(row)
     if action != "enable":
-        going = _leaving(host_ids)
+        going = _leaving(rows)
         for row in change:
             going[row.host_id].add(row.name)
         keep = {row.host_id for row in rows

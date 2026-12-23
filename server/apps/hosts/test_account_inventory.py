@@ -1,4 +1,5 @@
 """Local account inventory ingest, fleet reads, and account actions."""
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -243,6 +244,18 @@ class AccountActionTests(TestCase):
         Task.objects.update(state=Task.State.COMPLETED, completed_at=timezone.now())
         self.assertEqual(self.change("disable", (self.host, "carol")).status_code, 409)
         self.assertEqual(self.change("enable", (self.host, "alice")).status_code, 202)
+        self.assertEqual(self.change("disable", (self.host, "carol")).status_code, 409, "not turned on yet")
+        Task.objects.filter(state=Task.State.PENDING).update(
+            state=Task.State.COMPLETED, completed_at=timezone.now() + timedelta(seconds=1))
+        self.assertEqual(self.change("disable", (self.host, "carol")).status_code, 202)
+
+    def test_a_deleted_account_counts_as_gone_until_a_later_report(self):
+        self.change("delete", (self.host, "alice"))
+        self.change("enable", (self.host, "alice"))
+        Task.objects.update(state=Task.State.COMPLETED, completed_at=timezone.now() - timedelta(days=2))
+        _account_model().objects.update(reported_at=timezone.now() - timedelta(days=3))
+        self.assertEqual(self.change("disable", (self.host, "carol")).status_code, 409)
+        _account_model().objects.update(reported_at=timezone.now())
         self.assertEqual(self.change("disable", (self.host, "carol")).status_code, 202)
 
     def test_a_change_that_failed_does_not_count(self):
