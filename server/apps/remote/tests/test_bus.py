@@ -30,3 +30,13 @@ class RedisBusClientTests(SimpleTestCase):
             return bus._client()
 
         self.assertIsNot(asyncio.run(one()), asyncio.run(one()))
+
+    def test_redis_may_stay_silent_for_as_long_as_an_agent_waits(self):
+        from ..bus import READ_TIMEOUT_SECONDS
+        from ..views import WAKE_SECONDS
+
+        async def options():
+            return RedisBus()._client().connection_pool.connection_kwargs
+
+        self.assertEqual(asyncio.run(options())["socket_timeout"], READ_TIMEOUT_SECONDS)
+        self.assertGreater(READ_TIMEOUT_SECONDS, WAKE_SECONDS)

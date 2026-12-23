@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import json
+import queue
 import secrets
 import sys
 import tempfile
@@ -17,8 +18,9 @@ import tests._safety_net  # noqa: F401
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from nacl.signing import SigningKey
+from tests.fake_engine import FakeEngine as SocketEngine
 from vigil_agent import client as agent_client
-from vigil_agent import docker_live, engine_probe, executor, features, sessions, verify
+from vigil_agent import docker_live, engine, engine_probe, executor, features, sessions, verify
 from vigil_agent.config import AgentConfig
 
 TOKEN = "agent-token-dx1"
@@ -40,6 +42,10 @@ class FakeResp:
     def __init__(self, chunks, hold: threading.Event | None = None):
         self._chunks = list(chunks)
         self._hold = hold
+
+    def ready(self, seconds):
+        """Something to read: a chunk, or the end once the hold is let go."""
+        return bool(self._chunks) or self._hold is None or self._hold.wait(seconds)
 
     def read(self, _n):
         if self._chunks:
@@ -488,6 +494,26 @@ class StreamTests(_Live):
         event = self.events()[0]["event"]
         self.assertEqual((event["cpu_percent"], event["mem_usage_bytes"], event["mem_percent"]),
                          (20.0, 200, 20.0))
+
+    def test_events_and_logs_over_a_real_socket(self):
+        said = queue.Queue()
+        log = b"\x01\x00\x00\x00\x00\x00\x00\x06ready\n"
+        fake = SocketEngine(routes={
+            ("GET", "/events"): lambda *_: (200, iter(said.get, None)),
+            ("GET", "/containers/web/logs"): (200, log)})
+        self.addCleanup(fake.close)
+        self.addCleanup(said.put, None)
+        self.live._engine = engine.EngineClient(fake.path)
+        before = threading.enumerate()
+        stream = self.ask(1, "events")["stream"]
+        said.put(json.dumps({"Type": "container", "Action": "die", "Actor": {}}).encode() + b"\n")
+        self.assertTrue(_wait(lambda: [f["event"]["action"] for f in self.events()] == ["die"]))
+        self.ask(2, "logs", target="web", follow=True, tail=10)
+        self.assertTrue(_wait(lambda: self.events()[-1]["event"] == {"line": "ready"}))
+        # The engine says nothing more, and the cancel still ends the stream.
+        reader = next(t for t in threading.enumerate() if t not in before and t.name.endswith(stream))
+        self.ask(3, "cancel", stream=stream)
+        self.assertTrue(_wait(lambda: not reader.is_alive()))
 
     def test_a_ninth_stream_is_refused(self):
         for i in range(docker_live.MAX_STREAMS):

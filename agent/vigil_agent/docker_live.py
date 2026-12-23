@@ -37,6 +37,7 @@ answers with its ``stream`` id and then pushes ``{"stream", "event"}`` until
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import logging
 import queue
@@ -92,10 +93,9 @@ KINDS = ("container", "image", "volume", "network")
 #: past it on its own; more than this belongs in a file, not a browser tab.
 MAX_TAIL = 5000
 
-#: How long a follow loop blocks waiting for the engine to write something — as
-#: opposed to how often it checks whether it should have stopped, which is
-#: ``DockerLive.poll_seconds``. A quiet container is normal and must not look
-#: like an ended stream, so this is a socket timeout and not a decision.
+#: How long the engine may take to answer, or to finish something it began to
+#: write. A quiet container is normal and has no limit: a follow loop only looks
+#: up every ``DockerLive.poll_seconds`` to see whether it should have stopped.
 READ_TIMEOUT = 30.0
 
 #: An engine name or id. It reaches the engine as a URL path segment, so it may
@@ -806,19 +806,15 @@ class DockerLive:
     re-discovering it per request would put a ``/_ping`` in front of every panel."""
 
     def __init__(self, config: AgentConfig, ticket: dict, ws, *, get_verify_key,
-                 engine=None, poll_seconds: float = 0.5, idle_rounds: int | None = 2,
+                 engine=None, poll_seconds: float = 0.5,
                  stats_seconds: float = 2.0, read_timeout: float = READ_TIMEOUT):
         self.config = config
         self.sid = str(ticket.get("sid") or "")
         self._ws = ws
         self._get_verify_key = get_verify_key
-        #: How often a follow loop looks at its cancel event. The engine's socket
-        #: is what does the real waiting, so this only bounds how long a stream
-        #: that should be dead lingers before it notices.
+        #: How often a follow loop looks at its cancel event while the engine is
+        #: silent: this bounds how long a stream that should be dead lingers.
         self.poll_seconds = poll_seconds
-        #: Consecutive empty reads that mean a stream ended rather than went
-        #: quiet. None means "never": follow it until it is cancelled.
-        self.idle_rounds = idle_rounds
         #: The conventions' sampling interval for ``stats``, kept where a reader
         # (and a test) can point at it rather than have to infer it.
         self.stats_seconds = stats_seconds
@@ -1005,7 +1001,7 @@ class DockerLive:
             # The reader, not its events: the engine call belongs to the thread
             # that will read it, so nothing is opened until that thread asks.
             self._open_stream(request_id, lambda stop: self._follow_logs(
-                target, tail, since, timestamps))
+                target, tail, since, timestamps, stop))
             return
         from .actions.logs import fetch
 
@@ -1078,7 +1074,7 @@ class DockerLive:
         if op == "events":
             # As above: opened by the thread that reads it.
             self._open_stream(request_id, lambda stop: self._follow_events(
-                request.get("since"), request.get("kinds")))
+                request.get("since"), request.get("kinds"), stop))
             return
         target = request.get("target") or request.get("container")
         if not target:
@@ -1089,7 +1085,7 @@ class DockerLive:
             return
         target = _ref(target, "container name")
         # As above: opened by the thread that reads it.
-        self._open_stream(request_id, lambda stop: self._follow_stats(target))
+        self._open_stream(request_id, lambda stop: self._follow_stats(target, stop))
 
     def _open_stream(self, request_id: int, reader) -> None:
         """Hand the caller a stream id and start pushing events against it.
@@ -1123,9 +1119,8 @@ class DockerLive:
         is also what makes it cancellable, since closing the generator below is
         what closes the socket and tells the daemon this reader has gone.
 
-        Nothing here waits between one event and the next: the socket read does
-        all the waiting, so a cancel lands as soon as the engine has something to
-        say."""
+        Nothing here waits between one event and the next: ``_chunks`` does all
+        the waiting, and a cancel lands within ``poll_seconds``."""
         try:
             for event in reader(stop):
                 if stop.is_set() or self.stop.is_set():
@@ -1144,15 +1139,22 @@ class DockerLive:
         return self._client().stream("GET", path, query=query,
                                      timeout=self.read_timeout)
 
-    def _lines(self, resp):
+    def _chunks(self, resp, stop: threading.Event):
+        """What the engine writes, as it writes it, until it ends or *stop* is set."""
+        while not (stop.is_set() or self.stop.is_set()):
+            if not resp.ready(self.poll_seconds):
+                continue
+            chunk = resp.read(STREAM_CHUNK)
+            if not chunk:
+                return
+            yield chunk
+
+    def _lines(self, resp, stop: threading.Event):
         """The newline-delimited JSON of ``/events`` and of a streaming
         ``/stats``, one object at a time. Both are plain line streams — unlike a
         log, the engine does not frame them."""
         pending = bytearray()
-        while True:
-            chunk = resp.read(STREAM_CHUNK)
-            if not chunk:
-                return
+        for chunk in self._chunks(resp, stop):
             pending += chunk
             while b"\n" in pending:
                 index = pending.index(b"\n")
@@ -1161,20 +1163,20 @@ class DockerLive:
                 if text:
                     yield text
 
-    def _follow_events(self, since, kinds):
+    def _follow_events(self, since, kinds, stop: threading.Event):
         with self._follow("/events", _events_query(since, kinds)) as resp:
-            for line in self._lines(resp):
+            for line in self._lines(resp, stop):
                 event = _event_row(line)
                 if event is not None:
                     yield event
 
-    def _follow_stats(self, target: str):
+    def _follow_stats(self, target: str, stop: threading.Event):
         # One inspect per stream, not per sample: the card wants the container's
         # id and a name it can key its DOM on, and neither changes while we watch.
         spec = self._client().get(f"/containers/{target}/json") or {}
         container_id = str(spec.get("Id") or "")[:64]
         with self._follow(f"/containers/{target}/stats", {}) as resp:
-            for line in self._lines(resp):
+            for line in self._lines(resp, stop):
                 row = _stats_row(line, target, container_id)
                 if row is not None:
                     yield row
@@ -1264,7 +1266,8 @@ class DockerLive:
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
-    def _follow_logs(self, target: str, tail: int, since, timestamps: bool):
+    def _follow_logs(self, target: str, tail: int, since, timestamps: bool,
+                     stop: threading.Event):
         """Follow a container's log, capped at ``LOG_BYTES_PER_SECOND``.
 
         The cap drops lines rather than slowing the reader down; see
@@ -1275,12 +1278,9 @@ class DockerLive:
         query = {"stdout": "1", "stderr": "1", "tail": str(tail), "since": since,
                  "timestamps": "1" if timestamps else None, "follow": "1"}
         with self._follow(f"/containers/{target}/logs", query) as resp:
-            while True:
-                chunk = resp.read(STREAM_CHUNK)
-                lines = log.take(chunk) if chunk else log.finish()
-                if not chunk and not lines:
-                    return
-                for text in lines:
+            # The empty chunk at the end asks for a last line without a newline.
+            for chunk in itertools.chain(self._chunks(resp, stop), (b"",)):
+                for text in log.take(chunk) if chunk else log.finish():
                     # Counted as it goes out, at the length it will have on the
                     # wire: the cap bounds what this session costs whoever reads
                     # it, and a JSON quote is part of that cost.

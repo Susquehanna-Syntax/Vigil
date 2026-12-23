@@ -120,6 +120,13 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - The Transfers tab lists what is on its way, what arrived and what failed, and why. A fetched file can be downloaded for seven
   days.
 
+**Fixed: waiting for a shell, a file or live containers**
+- An agent waiting for a session was cut off after five seconds with a server error, over and over, so a session could
+  take longer to open than it should. It now waits its full 25 seconds.
+
+**Fixed: choosing an agent profile for a rebuild** (Business with sites)
+- An install profile refused every agent profile you picked. It accepts the ones of your sites again.
+
 **Fixed: getting a file back from a host through a relay**
 - The agent sent the file in a way relays refuse. Hosts behind a relay need the 2027.1 agent for this.
 

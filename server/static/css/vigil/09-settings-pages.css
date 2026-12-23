@@ -720,6 +720,11 @@ td.agent-hostname { font-weight: 600; }
    The stepper, its check cards, the wave dialog's field errors, the live
    progress rows, and the every-page banner. Logic: static/js/upgrade-wizard.js. */
 
+/* A licence that is running out, or monitoring that missed something. */
+.license-banner { margin: 0 0 14px; padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
+  background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); }
+.license-banner--critical { background: rgba(var(--rgb-coral), var(--tint-a)); color: var(--coral-ink); }
+
 .upgrade-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   margin: 0 0 14px; padding: 9px 14px; border-radius: 10px;
   background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); font-size: 13px; }

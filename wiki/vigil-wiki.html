@@ -972,6 +972,14 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li>Look through the folders of a Linux or macOS host, send a file to one or many hosts, and fetch one back. Admins only, and each takes a 2FA code. Browsing changes nothing on the host. It needs the 2027.1 agent, and <code>allow_remote_shell: true</code> in the host's <code>agent.yml</code> for browsing.</li>
         <li>The Transfers tab lists what is on its way, what arrived and what failed, and why. A fetched file can be downloaded for seven days.</li>
       </ul>
+      <p class="prose"><strong>Fixed: waiting for a shell, a file or live containers</strong></p>
+      <ul class="prose">
+        <li>An agent waiting for a session was cut off after five seconds with a server error, over and over, so a session could take longer to open than it should. It now waits its full 25 seconds.</li>
+      </ul>
+      <p class="prose"><strong>Fixed: choosing an agent profile for a rebuild</strong> (Business with sites)</p>
+      <ul class="prose">
+        <li>An install profile refused every agent profile you picked. It accepts the ones of your sites again.</li>
+      </ul>
       <p class="prose"><strong>Fixed: getting a file back from a host through a relay</strong></p>
       <ul class="prose">
         <li>The agent sent the file in a way relays refuse. Hosts behind a relay need the 2027.1 agent for this.</li>

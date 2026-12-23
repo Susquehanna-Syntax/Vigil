@@ -34,8 +34,10 @@ class InstallProfileSerializer(serializers.ModelSerializer):
     admin_password = serializers.CharField(
         write_only=True, required=False, allow_blank=True,
         help_text="Crypt hash (e.g. from mkpasswd -m sha-512), never plaintext.")
+    # The manager, not a query: one made here, outside any request, has no site scope
+    # and stays empty.
     agent_profile = serializers.PrimaryKeyRelatedField(
-        queryset=AgentProfile.objects.all(), allow_null=True, required=False)
+        queryset=AgentProfile.objects, allow_null=True, required=False)
 
     class Meta:
         model = InstallProfile
