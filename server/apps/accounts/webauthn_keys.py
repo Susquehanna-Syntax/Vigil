@@ -312,7 +312,9 @@ def passwordless_user(request, credential):
     key = (SecurityKey.objects.select_related("user")
            .filter(credential_id=_credential_id(credential)).first())
     handle = (credential.get("response") or {}).get("userHandle") or ""
-    if (key is None or not key.user.is_active
+    # An account without a password signs in through Civil only, so that losing
+    # access there ends it here. Its passkey stays a second step after Civil.
+    if (key is None or not key.user.is_active or not key.user.has_usable_password()
             or base64url_to_bytes(handle) != str(key.user_id).encode()):
         raise ValueError(PASSKEY_REFUSED)
     try:

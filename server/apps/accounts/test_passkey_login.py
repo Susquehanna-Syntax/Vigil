@@ -119,6 +119,13 @@ class PasskeySignInTests(TestCase):
         self.assertEqual(key.sign_count, 1)
         self.assertIsNotNone(key.last_used_at)
 
+    def test_an_account_that_signs_in_through_civil_cannot_go_around_it(self):
+        self.user.set_unusable_password()
+        self.user.save()
+        resp = self.sign_in(self.passkey.assertion(self.options()["challenge"]))
+        self.assertEqual((resp.status_code, resp.json()), (400, {"error": PASSKEY_REFUSED}))
+        self.assertIsNone(self.signed_in_as())
+
     def test_presence_without_user_verification_is_refused(self):
         challenge = self.options()["challenge"]
         resp = self.sign_in(self.passkey.assertion(challenge, flags=UP))
