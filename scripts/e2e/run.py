@@ -257,6 +257,38 @@ def own_fields(s: Session):
     assert not problems, problems
 
 
+@flow("every page fits a phone")
+def pages_phone(s: Session):
+    size = s.page.viewport_size
+    s.page.set_viewport_size({"width": 390, "height": 780})
+    try:
+        too_wide = {}
+        for name in s.page.eval_on_selector_all(".sidebar-icon[data-page]", "els => els.map(e => e.dataset.page)"):
+            s.go(name)
+            # A label only a screen reader sees, far right in a wide table: it
+            # must scroll with the table and not stretch the page (issue #82).
+            wide = s.page.evaluate("""() => {
+              const added = [...document.querySelectorAll('.page.active .table-wrap')].map((box) => {
+                const row = document.createElement('div');
+                row.style.width = '900px';
+                const label = document.createElement('span');
+                label.className = 'sr-only';
+                label.style.marginLeft = '880px';
+                row.append(label);
+                box.append(row);
+                return row;
+              });
+              const width = document.documentElement.scrollWidth;
+              added.forEach((row) => row.remove());
+              return width;
+            }""")
+            if wide > 390:
+                too_wide[name] = wide
+        assert not too_wide, too_wide
+    finally:
+        s.page.set_viewport_size(size)
+
+
 @flow("a host's page fits a phone")
 def host_page_phone(s: Session):
     size = s.page.viewport_size
@@ -526,6 +558,7 @@ def main():
         every_page(admin)
         dialog_band(admin)
         own_fields(admin)
+        pages_phone(admin)
         host_page_phone(admin)
         axe_pages(admin)
         keyboard_tabs(admin)

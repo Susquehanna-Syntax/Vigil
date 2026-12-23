@@ -518,4 +518,4 @@ textarea.form-control { min-height: 110px; resize: vertical; font-family: 'IBM P
 /* `.table-wrap` (a UI-STANDARDS component): a wide table scrolls inside it
    instead of pushing the page sideways (issue #82). min-width and max-width
    keep that true when a wrapper sits directly in a flex or grid row. */
-.table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
+.table-wrap { position: relative; min-width: 0; max-width: 100%; overflow-x: auto; }

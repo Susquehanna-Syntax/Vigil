@@ -388,7 +388,7 @@
 /* Wide enough for the hosts table's six columns side by side; on a narrower
    screen the table's wrapper scrolls sideways rather than the dialog. */
 .modal.discovery-modal { width: 880px; }
-.discovery-table-wrap { overflow-x: auto; }
+.discovery-table-wrap { position: relative; overflow-x: auto; }
 .discovery-table { min-width: 520px; }
 .discovery-table th, .discovery-table td { padding: 6px 10px; }
 .discovery-table th:first-child, .discovery-table td:first-child { width: 36px; }
