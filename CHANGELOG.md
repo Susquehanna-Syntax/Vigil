@@ -124,6 +124,10 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - An agent waiting for a session was cut off after five seconds with a server error, over and over, so a session could
   take longer to open than it should. It now waits its full 25 seconds.
 
+**Sign in with a passkey alone**
+- **Sign in with a passkey** on the sign-in page needs no username, password or code. It only takes a passkey that asked
+  for your PIN, fingerprint or face, and appears once somebody has added one in Settings.
+
 **Fixed: dialogs and lists**
 - A dialog you had moved could open behind its own blur the next time, and nothing could be clicked until a reload.
 - A long scanner id no longer runs over the title in a host's vulnerabilities.

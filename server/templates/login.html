@@ -43,6 +43,12 @@
       </div>
       <button type="submit" class="btn btn-mint auth-submit">{% translate "Sign in" %}</button>
     </form>
+    {% if passkeys %}
+    <button type="button" class="btn btn-outline auth-alt" id="login-key-btn"
+            data-options="{% url 'login-passkey-options' %}" data-verify="{% url 'login-passkey' %}"
+            data-next="{{ request.GET.next }}">{% translate "Sign in with a passkey" %}</button>
+    <div class="auth-error auth-key-error" id="login-key-error" role="alert" hidden></div>
+    {% endif %}
     {% if civil_enabled %}
     {% if request.GET.civil == "failed" %}<div class="auth-error">{% translate "Civil sign-in didn't complete — use your local account or try again." %}</div>{% endif %}
     <a class="btn btn-outline auth-alt" href="{% url 'civil-login' %}{% if request.GET.next %}?next={{ request.GET.next|urlencode }}{% endif %}">{% translate "Sign in with Civil" %}</a>
@@ -50,5 +56,9 @@
   </div>
   <div class="auth-footer">{% if branding.footer_text %}{{ branding.footer_text }}{% else %}{% translate "Vigil &mdash; A Susquehanna Syntax product" %}{% endif %}</div>
 </div>
+{% if passkeys %}
+<script src="{% url 'javascript-catalog' %}"></script>
+<script src="{% static 'js/vigil-login-verify.js' %}"></script>
+{% endif %}
 </body>
 </html>

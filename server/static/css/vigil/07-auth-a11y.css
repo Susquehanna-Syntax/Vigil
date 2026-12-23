@@ -74,6 +74,7 @@
   width: 100%; margin-top: 10px;
   justify-content: center; box-sizing: border-box;
 }
+.auth-key-error { margin-top: 10px; margin-bottom: 0; }
 
 /* Breathing room above a code field that follows something else. */
 .auth-group-gap { margin-top: 20px; }
