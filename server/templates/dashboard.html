@@ -79,7 +79,6 @@
   {# Credentials, Backups, Files and Baselines: admins only, as their APIs are #}
   {% include "pages/_access.html" %}
   {% include "pages/_backups.html" %}
-  {% if is_admin and "client_reports" in vigil_business_routes %}{% include "pages/_client_reports.html" %}{% endif %}
   {% include "pages/_files.html" %}
   {% endif %}
   {% if remote_control %}{% include "pages/_remote.html" %}{% endif %}

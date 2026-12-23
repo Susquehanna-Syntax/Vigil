@@ -107,8 +107,15 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - Environment values stay hidden until an admin shows them with a 2FA code. Reading a live log also takes an admin and a code,
   as it does everywhere else. Both are in the audit log.
 
+**Status pages you can manage with a thousand machines**
+- Status pages are a list now, and each one has its own page. Search for the machines and devices to show, by name, tag or
+  site, instead of ticking them in one long list, and type the name visitors see beside each.
+- A page shows **every machine**, also ones that join later, or **only what you choose**. A new page starts empty, so nothing
+  appears on it that nobody chose. Pages you already have keep showing what they show.
+- An empty page can no longer be made public, and leaving a page with unsaved changes asks first.
+
 **Client reports** (Business, issue #105)
-- The new Client reports page makes a monthly report for the people whose computers you look after. Choose a site, a title,
+- **Client reports**, a tab of Reports, makes a monthly report for the people whose computers you look after. Choose a site, a title,
   the email addresses and a day of the month. Vigil then sends last month's uptime, problems, updates, security problems and
   backups, with your logo and color. Email must be set up in Settings.
 - You can look at any month first, send it by hand, and open every month exactly as it was sent. The page has a button to

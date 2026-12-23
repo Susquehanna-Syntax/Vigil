@@ -579,6 +579,27 @@ class DeviceEditorApiTests(TestCase):
         self.assertEqual(resp.json()["device_ids"], [])
 
 
+class ChosenOnlyTests(TestCase):
+    """A page of devices only must not publish every machine."""
+
+    def setUp(self):
+        self.client.force_login(get_user_model().objects.create_superuser("root", password="x"))
+        Host.objects.create(hostname="inside-1", status=Host.Status.ONLINE, agent_token="c1")
+        self.page = StatusPage.objects.create(enabled=True)
+
+    def save(self, **data):
+        return self.client.patch(f"/api/v1/status-pages/{self.page.pk}/", data, content_type="application/json")
+
+    def test_nothing_chosen_shows_no_host(self):
+        self.assertContains(self.client.get(f"/status/{self.page.token}/"), "inside-1")
+        saved = self.save(host_ids=[], chosen_only=True)
+        self.assertEqual((saved.status_code, saved.json()["chosen_only"]), (200, True))
+        self.assertNotContains(self.client.get(f"/status/{self.page.token}/"), "inside-1")
+
+    def test_it_is_yes_or_no(self):
+        self.assertEqual(self.save(chosen_only="no").status_code, 400)
+
+
 class DeviceRowsQueryCountTests(TestCase):
     """The bars and states come in a fixed number of queries: a device picker
     with dozens of rows must not cost one request per device."""

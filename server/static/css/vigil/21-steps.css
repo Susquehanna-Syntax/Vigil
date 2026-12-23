@@ -153,3 +153,5 @@ button.choice-tile { display: flex; flex-direction: column; color: inherit; font
 .builder-step + .builder-step::before { content: ''; position: absolute; left: 30px; top: -26px; width: 2px; height: 26px; background: var(--s4); }
 .builder-wrong { margin: 12px 0 0; font-size: 13px; color: var(--rose-ink); }
 .builder-draft { display: inline-flex; align-items: center; }
+
+.page-header .right .btn { white-space: nowrap; }

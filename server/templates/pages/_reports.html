@@ -2,12 +2,21 @@
 <section class="page" id="page-reports">
   <div class="page-header">
     <div>
-      <div class="page-title">{% translate "Saved" %} <span>{% translate "Reports" %}</span></div>
-      <div class="page-sub">{% translate "Charts over your playbook and automation runs: success rate, runs per day, failures by step and more." %}</div>
+      <div class="page-title">{% translate "Reports" %}<span>.</span></div>
+      <div class="page-sub">{% translate "How your playbooks and automations are doing, and what your clients hear about their machines." %}</div>
     </div>
   </div>
 
-  <div id="rpt-panel">
+  {% if is_admin and "client_reports" in vigil_business_routes %}
+  <div class="tab-bar" data-tab-group="reports">
+    <div class="tab active" data-tab="rpt-panel">{% translate "Run charts" %}</div>
+    <div class="tab" data-tab="reports-clients">{% translate "Client reports" %}</div>
+  </div>
+  {% include "pages/_client_reports.html" %}
+  {% endif %}
+
+  <div class="tab-content active" id="rpt-panel">
+    <p class="page-note">{% translate "Charts over your playbook and automation runs: success rate, runs per day, failures by step and more." %}</p>
     <div class="bl-toolbar" id="rpt-toolbar">
       <input type="text" class="form-control bl-search" id="rpt-search" placeholder="{% translate "Search reports…" %}">
       <button class="btn btn-accent" id="rpt-new-btn">{% translate "New report" %}</button>

@@ -45,6 +45,8 @@ class StatusPageSerializer(serializers.Serializer):
     enabled = serializers.BooleanField()
     #: Host ids as strings; empty means every non-pending host.
     host_ids = serializers.ListField(child=serializers.CharField())
+    chosen_only = serializers.BooleanField(
+        help_text="True when an empty host_ids means no host instead of every host.")
     #: Display-name overrides, host id to public name. The keys are data.
     host_labels = serializers.DictField(child=serializers.CharField())
     #: Device ids as strings; unlike host_ids, empty means NO devices.
@@ -68,6 +70,8 @@ class StatusPageWriteSerializer(serializers.Serializer):
         help_text="Host ids the page may publish, all of them visible to the "
                   "caller and in the page's site. Empty means every non-pending "
                   "host of the page's site.")
+    chosen_only = serializers.BooleanField(
+        required=False, help_text="Send true to publish only the hosts named, even when none is.")
     host_labels = serializers.DictField(child=serializers.CharField(),
                                         required=False, allow_null=True)
     device_ids = serializers.ListField(

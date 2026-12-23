@@ -978,9 +978,15 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li>On a host with a live connection, click a container's name to see its settings, last health checks, environment, storage, networks and ports, a live log you can search and download, and five minutes of CPU, memory, network and disk use.</li>
         <li>Environment values stay hidden until an admin shows them with a 2FA code. Reading a live log also takes an admin and a code, as it does everywhere else. Both are in the audit log.</li>
       </ul>
+      <p class="prose"><strong>Status pages you can manage with a thousand machines</strong></p>
+      <ul class="prose">
+        <li>Status pages are a list now, and each one has its own page. Search for the machines and devices to show, by name, tag or site, instead of ticking them in one long list, and type the name visitors see beside each.</li>
+        <li>A page shows <strong>every machine</strong>, also ones that join later, or <strong>only what you choose</strong>. A new page starts empty, so nothing appears on it that nobody chose. Pages you already have keep showing what they show.</li>
+        <li>An empty page can no longer be made public, and leaving a page with unsaved changes asks first.</li>
+      </ul>
       <p class="prose"><strong>Client reports</strong> (Business, issue #105)</p>
       <ul class="prose">
-        <li>The new Client reports page makes a monthly report for the people whose computers you look after. Choose a site, a title, the email addresses and a day of the month. Vigil then sends last month's uptime, problems, updates, security problems and backups, with your logo and color. Email must be set up in Settings.</li>
+        <li><strong>Client reports</strong>, a tab of Reports, makes a monthly report for the people whose computers you look after. Choose a site, a title, the email addresses and a day of the month. Vigil then sends last month's uptime, problems, updates, security problems and backups, with your logo and color. Email must be set up in Settings.</li>
         <li>You can look at any month first, send it by hand, and open every month exactly as it was sent. The page has a button to print it or save it as a PDF.</li>
         <li>Admins of one site make reports for that site only. Every report made, changed, sent or deleted is in the audit log.</li>
       </ul>
@@ -2107,6 +2113,24 @@ cosign verify-blob vigil-agent-linux-amd64 \
           <tr><td><strong>Automation fires</strong></td><td>How often each automation ran, per day.</td></tr>
         </tbody>
       </table></div>
+
+      <h3 id="client-reports">Client reports (Business)</h3>
+      <p class="prose">A monthly email for the people whose computers you look after: last month's uptime, problems, updates, security problems and backups, with your logo and color. Email must be set up in Settings. It is a tab of Reports, for admins.</p>
+      <ol class="prose">
+        <li>Press <em>New client report</em>. Give it a title, choose the site it is about and type who gets it. They see each other's address.</li>
+        <li>Choose a day of the month, from 1 to 28. The report is always about the month before. Untick <em>Send it every month</em> to send it only by hand.</li>
+        <li>Open the report to look at any month first, or to send one now. Below that is every earlier month, exactly as it was sent.</li>
+      </ol>
+
+      <h3 id="status-pages">Status pages</h3>
+      <p class="prose">A public page that says whether your machines are up, with 90 days of history. Anyone with the link can see it without signing in, so treat the link as the key. The first page is free; more pages and your own branding are Business.</p>
+      <ol class="prose">
+        <li>Open <strong>Status pages</strong>, press <em>New status page</em> and give it a title.</li>
+        <li>Choose what it shows. <em>Every machine</em> takes in machines that join later too. <em>Only what you choose</em> shows nothing by itself: press <em>Choose machines</em> and search by name, tag or site. <em>Add a device</em> adds a printer, switch or anything else from the Inventory.</li>
+        <li>Type the name visitors should see beside a machine, or leave it empty to show the real one.</li>
+        <li>Tick <em>Anyone with the link can see it</em> and press <em>Save</em>.</li>
+      </ol>
+      <p class="prose">If the link got to somebody it should not, press <em>New link</em>. The old one stops working at once.</p>
 
       <h3>How the numbers are counted</h3>
       <ul class="prose">

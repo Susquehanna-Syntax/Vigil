@@ -190,35 +190,6 @@ code.code-tight-sm {
 .provider-test.ok { color: var(--mint-ink); }
 .provider-test.bad { color: var(--rose-ink); }
 
-/* Status pages */
-.sp-list { display: flex; flex-direction: column; gap: 16px; }
-.sp-card { background: var(--s1); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 20px 22px; }
-.sp-card-head { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
-.sp-title-input { flex: 1; }
-.sp-url { font-size: 12px; margin-bottom: 14px; font-family: 'IBM Plex Mono', monospace; word-break: break-all; }
-.sp-url a { color: var(--sky-ink); }
-.sp-hosts { display: flex; flex-direction: column; gap: 7px; margin-bottom: 14px; }
-.sp-host { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center;
-  background: var(--s2); border-radius: var(--r-sm); padding: 9px 12px; }
-.sp-host input[type=checkbox] { accent-color: var(--mint); width: 16px; height: 16px; }
-.sp-host-label { padding: 6px 10px; font-size: 13px; background: var(--bg); border: 1px solid var(--border);
-  border-radius: 8px; color: var(--text-1); }
-.sp-host-status { font-size: 11px; font-weight: 600; }
-.sp-host-status.up { color: var(--mint-ink); } .sp-host-status.down { color: var(--rose-ink); }
-/* A device whose checks have never reported says neither up nor down. */
-.sp-host-status.unknown { color: var(--text-3); }
-/* The state dot the Inventory list uses, beside a device's name in the picker. */
-.sp-device-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-  margin-right: 5px; vertical-align: middle; background: var(--text-3); }
-.sp-device-dot.up { background: var(--mint); } .sp-device-dot.down { background: var(--rose); }
-.sp-card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-/* Markup vigil-statuspages.js builds (08k). `.section-label:first-child` is
-   (0,2,0) and comes earlier, so the flush label carries two classes to settle
-   margin-top either way. */
-.sp-branding-check { margin-bottom: 14px; }
-.section-label.sp-section-label-flush { margin-top: 0; }
-.muted-note.sp-note-plain { text-transform: none; letter-spacing: 0; font-weight: 400; }
-
 /* Confirm modal */
 .confirm-msg { font-size: 14px; color: var(--text-1); line-height: 1.6; margin-bottom: 26px; }
 .confirm-actions { display: flex; gap: 10px; justify-content: flex-end; }
