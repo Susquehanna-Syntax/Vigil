@@ -249,12 +249,11 @@
     <div class="sb-group" data-group="security">
       <button type="button" class="sb-group-head" data-sb-group-toggle="security" aria-expanded="true" aria-controls="sb-body-security"><span class="sb-group-name">{% translate "Security" %}</span><svg class="sb-chev" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg></button>
       <div class="sb-group-body" id="sb-body-security">
-        {# Compliance is a page of its own (/compliance/), not an SPA section: #}
-        {# its own URL is what a report link or a bookmark points at.          #}
         <div class="sb-item" data-sb-item="compliance">
-          <a class="sidebar-icon" href="/compliance/" data-tip="{% translate "Compliance" %}">
+          <button type="button" class="sidebar-icon" data-page="compliance"
+            data-tip="{% translate "Compliance" %}" aria-label="{% translate "Compliance" %}">
       <svg viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/></svg>
-          </a>
+          </button>
         </div>
         <div class="sb-item" data-sb-item="vulns">
           <button type="button" class="sidebar-icon" data-page="vulns"
@@ -1092,6 +1091,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-accounts.js' %}"></script>
 <!-- vigil-local-admin.js — Credentials page: every host's local admin password, and the policies -->
 <script src="{% static 'js/vigil-local-admin.js' %}"></script>
+<!-- vigil-compliance.js — Compliance page: CIS benchmark scores and exceptions -->
+<script src="{% static 'js/vigil-compliance.js' %}"></script>
 <!-- vigil-backup-jobs.js — Backups page: jobs that report in -->
 <script src="{% static 'js/vigil-backup-jobs.js' %}"></script>
 <!-- vigil-files.js — Files page: browse a host, send and fetch files -->

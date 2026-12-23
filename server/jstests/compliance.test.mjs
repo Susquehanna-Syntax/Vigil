@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './harness.mjs';
 
-const w = load('vigil-utils.js', 'vigil-compliance.js');
+const w = load('vigil-utils.js', 'vigil-nav.js', 'vigil-compliance.js');
 
 const EXC = (over) => ({
   id: 'e1', rule_id: 'xccdf_org.ssgproject.content_rule_sshd_disable_root_login',

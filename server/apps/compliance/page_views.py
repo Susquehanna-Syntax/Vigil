@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.utils.timezone import now
 
 
@@ -57,8 +57,8 @@ def _attachment(body: str, filename: str):
 
 @login_required(login_url="/login/")
 def compliance_page(request):
-    """``GET /compliance/`` — the page shell. The data comes from the API."""
-    return render(request, "compliance.html", {})
+    """``GET /compliance/`` — an old address, kept for bookmarks. The page is part of the app."""
+    return redirect("/#open/page/compliance")
 
 
 @login_required(login_url="/login/")

@@ -11,7 +11,7 @@
 // openTaskDetail, loadAutomations, _openAutoEditor), each guarded with a
 // typeof test because script order in base.html is not a contract.
 
-const DEEP_LINK = /^#open\/(host|device|task|playbook|run|automation)\/([0-9A-Za-z-]{1,64})$/;
+const DEEP_LINK = /^#open\/(host|device|task|playbook|run|automation|page)\/([0-9A-Za-z-]{1,64})$/;
 
 /** Parses '#open/<type>/<id>'; returns {type, id} or null. */
 /** @param {string} hash @returns {{type: string, id: string}|null} */
@@ -23,6 +23,10 @@ function parseDeepLink(hash) {
 /** @param {string} type @param {string} id @returns {Promise<void>} */
 async function openVigilItem(type, id) {
   switch (type) {
+    case 'page':
+      // Such as '#open/page/compliance', where /compliance/ now leads.
+      if (typeof navigateTo === 'function' && document.getElementById('page-' + id)) navigateTo(id);
+      break;
     case 'host':
       if (typeof openHostPage === 'function') await openHostPage(id);
       break;

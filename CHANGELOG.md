@@ -124,6 +124,10 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - An agent waiting for a session was cut off after five seconds with a server error, over and over, so a session could
   take longer to open than it should. It now waits its full 25 seconds.
 
+**Fixed: dialogs and lists**
+- A dialog you had moved could open behind its own blur the next time, and nothing could be clicked until a reload.
+- A long scanner id no longer runs over the title in a host's vulnerabilities.
+
 **Fixed: choosing an agent profile for a rebuild** (Business with sites)
 - An install profile refused every agent profile you picked. It accepts the ones of your sites again.
 

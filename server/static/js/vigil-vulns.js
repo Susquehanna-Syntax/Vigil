@@ -502,7 +502,7 @@ async function _loadFindingsInto(container, summary) {
   for (const f of findings) {
     const row = document.createElement('div');
     row.style.display = 'grid';
-    row.style.gridTemplateColumns = '60px 80px 1fr 96px auto';
+    row.style.gridTemplateColumns = '60px minmax(80px, 150px) minmax(0, 1fr) 96px auto';
     row.style.gap = '12px';
     row.style.alignItems = 'center';
     row.style.padding = '6px 0';
@@ -525,6 +525,7 @@ async function _loadFindingsInto(container, summary) {
     scanner.className = 'mono';
     scanner.style.fontSize = '11px';
     scanner.style.color = 'var(--text-3)';
+    scanner.style.overflowWrap = 'anywhere';
     scanner.textContent = `${f.scanner}#${f.plugin_id_or_oid}`; // i18n-ignore: a scanner/plugin id, not a sentence
     row.appendChild(scanner);
 

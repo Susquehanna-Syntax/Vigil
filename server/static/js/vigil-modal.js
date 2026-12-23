@@ -585,6 +585,8 @@ function _windowCleanup() {
     el.classList.remove('floating', 'minimized');
     el.style.left = '';
     el.style.top = '';
+    // Left behind, this keeps the dialog under its own overlay next time.
+    el.style.zIndex = '';
     _overlayFor(el)?.classList.remove('released');
     _windowChipFor(el)?.remove();
     _windowOrder = _windowOrder.filter(w => w !== el);

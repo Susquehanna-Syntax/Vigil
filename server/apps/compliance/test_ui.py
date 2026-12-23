@@ -64,31 +64,23 @@ def _rules(*pairs, benchmark="RHEL-9"):
 
 
 class CompliancePageViewTests(TestCase):
-    """The page is a real URL on the dashboard shell, not an orphan template."""
+    """Compliance is a page of the app, and its old address still leads there."""
 
     def setUp(self):
         self.host = _host()
         self.client.force_login(_user("watcher"))
 
     def test_a_viewer_gets_the_page_and_its_mount_points(self):
-        resp = self.client.get("/compliance/")
-        self.assertEqual(resp.status_code, 200)
-        html = resp.content.decode()
-        self.assertIn('id="page-compliance"', html)
-        # The JS fills the rest from the API; the shell must already be there.
-        for element_id in ("compl-average", "compl-worst-body", "compl-rules-body",
+        html = self.client.get("/").content.decode()
+        self.assertIn('data-page="compliance"', html)
+        self.assertIn("js/vigil-compliance.js", html)
+        for element_id in ("page-compliance", "compl-average", "compl-worst-body", "compl-rules-body",
                            "compl-exc-rule", "compl-exc-reason", "compl-exc-expiry"):
             self.assertIn(f'id="{element_id}"', html)
 
-    def test_the_dashboard_links_the_compliance_url_it_advertises(self):
-        # One link from the main app to a page of its own is enough: the sidebar
-        # itself is the SPA's, and this URL is not one of its sections.
-        base = self.client.get("/").content.decode()
-        self.assertIn('href="/compliance/"', base)
-
-    def test_the_page_script_is_loaded_with_the_page(self):
-        page = self.client.get("/compliance/").content.decode()
-        self.assertIn("js/vigil-compliance.js", page)
+    def test_the_old_address_opens_the_page(self):
+        self.assertRedirects(self.client.get("/compliance/"), "/#open/page/compliance",
+                             fetch_redirect_response=False)
 
     def test_anonymous_is_sent_to_sign_in(self):
         self.client.logout()

@@ -63,6 +63,10 @@
   {# Logic: static/js/vigil-vulns.js | Data: client-side fetch /api/v1/vulns/ #}
   {% include "pages/_vulns.html" %}
 
+  {# Compliance page — CIS benchmark scores, failed rules per host, exceptions #}
+  {# Logic: static/js/vigil-compliance.js | Data: /api/v1/compliance/ #}
+  {% include "pages/_compliance.html" %}
+
   {# Firewall page — host picker, rules, default policies #}
   {# Logic: static/js/vigil-firewall.js | Data: /api/v1/hosts/<id>/firewall/ #}
   {% include "pages/_firewall.html" %}

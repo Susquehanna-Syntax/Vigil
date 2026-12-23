@@ -3,13 +3,11 @@
 // Owns: the Compliance page — the fleet average and the lowest scores, one
 //   host's failed rules by severity, the exceptions in force with their expiry,
 //   granting an exception (Policies authority), and Export (CSV, printable
-//   summary). The page is a URL of its own (/compliance/), so this script has no
-//   sidebar to wrap: it loads and reads.
-// HTML: templates/pages/_compliance.html (through templates/compliance.html)
+//   summary).
+// HTML: templates/pages/_compliance.html
 // Depends on: vigil-utils.js (apiJson, escHtml, escAttr, showToast, totpPrompt,
 //   confirmModal, showLoadFailure, loadingHtml, stateRowHtml, emptyHtml,
-//   mountModal) — this page loads no picker script, so _pickHost() below is its
-//   own host chooser, built from the dialog helper like every other one.
+//   mountModal).
 // API: GET  /api/v1/compliance/fleet/
 //      GET  /api/v1/compliance/hosts/<id>/       (+ POST .../scan/)
 //      GET  /api/v1/compliance/exceptions/       (+ POST, DELETE /<id>/)
@@ -606,7 +604,10 @@ document.addEventListener('DOMContentLoaded', () => {
     expiry.min = new Date().toISOString().slice(0, 10);
   }
   document.getElementById('compl-exc-host-btn')?.addEventListener('click', pickComplianceExceptionHost);
+});
 
+/** Everything the page shows, fetched each time it opens. */
+function loadCompliance() {
   loadComplianceFleet();
   loadComplianceExceptions();
 
@@ -615,4 +616,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // people stop reading it.
   const remembered = _complRecall('vigil.compliance.host');
   if (remembered) openComplianceHostId(remembered);
-});
+}
+
+const _origNavForCompliance = navigateTo;
+window.navigateTo = function (pageName) {
+  _origNavForCompliance(pageName);
+  if (pageName === 'compliance') loadCompliance();
+};
