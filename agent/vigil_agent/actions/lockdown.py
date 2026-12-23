@@ -131,9 +131,11 @@ def _require_matching_platform(state: dict) -> str:
 
 def _managed_admins(params: dict) -> list[str]:
     names = params.get("managed_admins") or [DEFAULT_MANAGED_ADMIN.get(sys.platform, "vigiladmin")]
-    if not isinstance(names, list) or not all(isinstance(n, str) and _SAFE_NAME.match(n) for n in names):
-        raise ValueError("managed_admins is not a list of valid account names")
-    return names
+    if not isinstance(names, list):
+        raise ValueError("managed_admins is not a list")
+    # Only ever compared with the accounts found here, so an odd name is no reason
+    # to leave a stolen machine open.
+    return [str(name) for name in names]
 
 
 def _lock_message(params: dict) -> str:

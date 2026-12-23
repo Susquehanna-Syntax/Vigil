@@ -423,13 +423,13 @@ class WindowsLockUnlockTests(unittest.TestCase):
         disabled = [c[2] for c in self.runs.argv_starting_with(["net", "user"])]
         self.assertEqual(disabled, ["Alice"])
 
-    def test_an_unsafe_managed_admin_name_is_refused(self):
-        with patch.object(executor, "_run", self.runs), \
-                self.assertRaises(ValueError):
-            lockdown._device_lock({"message": "x", "managed_admins": ["Bob", "a b; c"]},
+    def test_an_odd_managed_admin_name_does_not_stop_the_lock(self):
+        with patch.object(executor, "_run", self.runs):
+            lockdown._device_lock({"message": "x", "managed_admins": ["Help Desk", "_ops", "a b; c"]},
                                   _config(self.tmp.name,
                                           allow_device_lock=True))
-        self.assertEqual(self.runs.calls, [])
+        self.assertIn(["net", "user", "Alice", "/active:no"], self.runs.calls)
+        self.assertFalse([c for c in self.runs.calls if "a b; c" in c])
 
     def test_unlock_after_a_partial_lock_leaves_the_notice_alone(self):
         # The lock died after disabling Alice, before any legal notice change.
