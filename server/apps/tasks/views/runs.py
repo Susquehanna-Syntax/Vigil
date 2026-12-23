@@ -18,10 +18,10 @@ from ..api_schema import (
 )
 
 
-def _with_words(qs, text, *fields):
-    """The rows of *qs* that have each word of *text* in one of *fields*."""
+def _with_words(qs, text, *fields, also=None):
+    """The rows of *qs* that have each word of *text* in one of *fields*, or that match ``also(word)``."""
     for word in (text or "").split()[:10]:
-        match = Q()
+        match = also(word) if also else Q()
         for field in fields:
             match |= Q(**{f"{field}__icontains": word})
         qs = qs.filter(match)
@@ -82,7 +82,8 @@ def task_history(request):
     OpenApiParameter("page", int,
                      description="Which page of 25 runs to return, newest first. Default 1."),
     OpenApiParameter("q", str, description="Only runs with every one of these words in their name, state "
-                                           "or who asked for them."),
+                                           "or who asked for them. Callers limited to some sites search the "
+                                           "state of the tasks they can see."),
 ], responses={200: TasksRunHistorySerializer, 400: TasksDetailSerializer})
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
@@ -99,7 +100,7 @@ def run_history(request):
         page = 1
     page_size = 25
 
-    from ..authz import trim_runs, visible_runs
+    from ..authz import trim_runs, visible_runs, visible_tasks
 
     qs = visible_runs(
         TaskRun.objects.select_related(
@@ -115,8 +116,16 @@ def run_history(request):
         if not valid:
             return Response({"detail": f"unknown source {raw!r}"}, status=400)
         qs = qs.filter(source__in=valid)
-    qs = _with_words(qs, request.query_params.get("q"), "name_snapshot", "automation__name", "playbook__name",
-                     "state", "requested_by__username")
+    fields, by_state = ["name_snapshot", "automation__name", "playbook__name", "requested_by__username"], None
+    if scoping.viewing_site_ids(request.user) is None:
+        fields.append("state")
+    else:
+        # A run's own state also tells how other sites' machines did, which trim_runs
+        # hides. So for these callers a word finds the state of the tasks they can see.
+        def by_state(word):
+            seen = visible_tasks(Task.objects.filter(state__icontains=word), request.user)
+            return Q(pk__in=seen.values("run_id"))
+    qs = _with_words(qs, request.query_params.get("q"), *fields, also=by_state)
 
     total = qs.count()
     pages = max(1, (total + page_size - 1) // page_size)
