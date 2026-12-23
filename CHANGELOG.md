@@ -228,6 +228,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
   code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil
   never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical
   alert. Needs agent 2027.1 (`baselines_enforce`).
+- **Vulnerabilities page:** sort and search both lists, by fix and by machine. Each fix has its own page: what is wrong, how it
+  gets fixed, and every machine that needs it, to fix all at once or only the ones you pick. Each machine has a page with
+  everything open on it.
 - **Accounts page:** every local account on your machines: how many machines have it, where it is an admin, when it was last
   used, and the SSH keys that open it. The page points out accounts worth a look, such as one that is an admin on some
   machines only. Each account has its own page. Admins can turn accounts off or on, or delete them, on any number of

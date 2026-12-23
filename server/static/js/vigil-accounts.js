@@ -3,7 +3,7 @@
 // Owns: the Accounts page: every local account on the fleet, a page for each one,
 //   and turning accounts off or on, or deleting them, on many machines at once.
 // HTML: templates/pages/_accounts.html
-// Depends on: vigil-utils.js, vigil-table.js (listTable), vigil-nav.js (navigateTo),
+// Depends on: vigil-utils.js, vigil-table.js (listTable, stateChip), vigil-nav.js (navigateTo),
 //   vigil-host-cards.js (openHostPage), vigil-local-admin.js (isInstallAdmin),
 //   vigil-local-admin-edit.js (editLocalAdmin).
 // API: GET /api/v1/accounts/local/ ; POST /api/v1/accounts/local/change/
@@ -58,8 +58,6 @@ function accountMayChange(h) { return h.can_manage && !h.protected; }
 
 /* ── The two tables ──────────────────────────────────────────────────── */
 
-function _stateChip(text, kind = '') { return `<span class="state-chip ${kind}">${escHtml(text)}</span>`; }
-
 function accountColumns() {
   const admins = (g) => g.hosts.filter((h) => h.admin).length;
   return [
@@ -67,7 +65,7 @@ function accountColumns() {
       html: (g) => `<button class="name-link" type="button" data-account-open="${escAttr(g.name)}">${escHtml(g.name)}</button><div class="cell-sub">${escHtml(accountNote(g))}</div>` },
     { key: 'hosts', label: t('On'), sort: (g) => g.hosts.length, html: (g) => escHtml(tn('{n} machine', '{n} machines', g.hosts.length)) },
     { key: 'admin', label: t('Admin on'), sort: admins,
-      html: (g) => (!admins(g) ? '—' : admins(g) === g.hosts.length ? _stateChip(t('All of them')) : _stateChip(t('{admins} of {all}', { admins: admins(g), all: g.hosts.length }), 'warn')) },
+      html: (g) => (!admins(g) ? '—' : admins(g) === g.hosts.length ? stateChip(t('All of them')) : stateChip(t('{admins} of {all}', { admins: admins(g), all: g.hosts.length }), 'warn')) },
     { key: 'used', label: t('Last sign-in'), sort: accountLastUsed, html: (g) => escHtml(timeAgo(accountLastUsed(g)) || '—') },
     { key: 'keys', label: t('SSH keys'), sort: (g) => accountKeys(g).size, html: (g) => String(accountKeys(g).size || '—') },
   ];
@@ -77,9 +75,9 @@ function accountHostColumns() {
   return [
     { key: 'name', label: t('Machine'), sort: (h) => h.hostname,
       html: (h) => `<button class="name-link" type="button" data-account-host="${escAttr(h.host)}">${escHtml(h.hostname)}</button><div class="cell-sub">${escHtml(h.managed ? t('Vigil looks after its password') : h.protected ? t('Vigil never changes this account') : '')}</div>` },
-    { key: 'admin', label: t('Role'), sort: (h) => (h.admin ? 0 : 1), html: (h) => (h.admin ? _stateChip(t('Admin'), 'warn') : escHtml(t('User'))) },
+    { key: 'admin', label: t('Role'), sort: (h) => (h.admin ? 0 : 1), html: (h) => (h.admin ? stateChip(t('Admin'), 'warn') : escHtml(t('User'))) },
     { key: 'state', label: t('Can sign in'), sort: (h) => (h.disabled === true ? 1 : 0),
-      html: (h) => (h.disabled === true ? _stateChip(t('Turned off')) : h.disabled === false ? escHtml(t('Yes')) : '—') },
+      html: (h) => (h.disabled === true ? stateChip(t('Turned off')) : h.disabled === false ? escHtml(t('Yes')) : '—') },
     { key: 'used', label: t('Last sign-in'), sort: (h) => (h.last_login ? Date.parse(h.last_login) : 0), html: (h) => escHtml(timeAgo(h.last_login) || '—') },
     { key: 'keys', label: t('SSH keys'), sort: (h) => h.keys.length,
       html: (h) => (h.keys_unreadable ? escHtml(t('Could not be read safely')) : String(h.keys.length || '—')) },
@@ -182,9 +180,6 @@ async function loadAccounts() {
   try {
     accountsState.groups = (await apiJson('/api/v1/accounts/local/')).results;
   } catch (error) {
-    accountsState.list = null;
-    const place = _accountsEl('accounts-list');
-    place.replaceWith(place.cloneNode(false));   // lets go of the table's listeners
     showLoadFailure(_accountsEl('accounts-list'), t('accounts'), error, loadAccounts);
     return;
   }

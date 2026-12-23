@@ -105,3 +105,11 @@ button.choice-tile { display: flex; flex-direction: column; color: inherit; font
 /* Room to scroll the last rows clear of the bar. */
 .page:has(.pick-bar:not([hidden])) { padding-bottom: 110px; }
 @media (max-width: 860px) { .pick-bar { left: 84px; right: 16px; bottom: 16px; } }
+
+/* What a fix is about, next to how it is done. */
+.fix-about { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 16px; align-items: start; }
+.fix-about .section-title, .view-head .section-title { margin: 0 0 12px; }
+.view-head .section-title { margin-bottom: 0; }
+.plain-steps { margin: 0; padding-left: 20px; color: var(--text-2); font-size: 14px; line-height: 1.6; }
+.plain-steps li + li { margin-top: 8px; }
+.chip-line { display: inline-flex; flex-wrap: wrap; gap: 6px; }

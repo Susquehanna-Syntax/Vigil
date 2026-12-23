@@ -263,7 +263,7 @@
           <button type="button" class="sb-sub-toggle" data-sb-sub-toggle="vulns" aria-expanded="false" aria-controls="sb-subs-vulns" aria-label="{% translate "Show sections" %}"><svg class="sb-chev" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg></button>
           <div class="sb-subs" id="sb-subs-vulns" data-sb-subs="vulns" hidden>
             <button type="button" class="sb-sub" data-sb-goto="vulns" data-sb-kind="tab" data-sb-key="vulns-by-fix">{% translate "By fix" %}</button>
-            <button type="button" class="sb-sub" data-sb-goto="vulns" data-sb-kind="tab" data-sb-key="vulns-by-host">{% translate "By host" %}</button>
+            <button type="button" class="sb-sub" data-sb-goto="vulns" data-sb-kind="tab" data-sb-key="vulns-by-host">{% translate "By machine" %}</button>
           </div>
         </div>
         <div class="sb-item" data-sb-item="firewall">
@@ -1071,8 +1071,12 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-statuspages.js' %}"></script>
 <!-- vigil-deploy.js — deploy modal, fleet cache, schedule/retry/success-criteria policy (wraps navigateTo) -->
 <script src="{% static 'js/vigil-deploy.js' %}"></script>
+<!-- vigil-table.js — Tables to sort and tick, with a bar for the ticked rows -->
+<script src="{% static 'js/vigil-table.js' %}"></script>
 <!-- vigil-vulns.js — vulnerability scan refresh + host-card vuln badges -->
 <script src="{% static 'js/vigil-vulns.js' %}"></script>
+<!-- vigil-vuln-fixes.js — Vulnerabilities by fix, and the page of one fix -->
+<script src="{% static 'js/vigil-vuln-fixes.js' %}"></script>
 <!-- vigil-firewall.js — firewall app: host picker, rules, policies -->
 <script src="{% static 'js/vigil-firewall.js' %}"></script>
 <!-- vigil-logs.js — Logs page: search, context, export, shipping rules, retention -->
@@ -1089,8 +1093,6 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-wizard-runner.js' %}"></script>
 <!-- vigil-escrow.js — host drawer Encryption card: recovery-key escrow (esc.1b) -->
 <script src="{% static 'js/vigil-escrow.js' %}"></script>
-<!-- vigil-table.js — Tables to sort and tick, with a bar for the ticked rows -->
-<script src="{% static 'js/vigil-table.js' %}"></script>
 <!-- vigil-accounts.js — Every local account on the fleet, and a page for each -->
 <script src="{% static 'js/vigil-accounts.js' %}"></script>
 <!-- vigil-local-admin.js — Credentials page: the accounts whose password Vigil changes -->

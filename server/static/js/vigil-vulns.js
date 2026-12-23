@@ -1,15 +1,14 @@
 // @ts-check
 // vigil-vulns.js
-// Owns: Vulnerabilities page — fleet face headline, per-host summary table
-//   with score column + inline-expandable findings rows, scan history, and
-//   host card vuln badges on the dashboard.
+// Owns: the Vulnerabilities page: the fleet's score, the "By machine" tab, the page of
+//   one machine's findings, recent scans, and the badges on the dashboard's host cards.
+//   "By fix" is vigil-vuln-fixes.js.
 // HTML: templates/pages/_vulns.html
-// Depends on: vigil-utils.js (escHtml, apiJson, showToast). Also writes
+// Depends on: vigil-utils.js, vigil-table.js (listTable, stateChip), vigil-vuln-fixes.js
+//   (fixState, drawFixes, refreshFixGroups), vigil-ai.js (suggestFixForVuln). Also writes
 //   badges into .host-card elements rendered by vigil-host-cards.js.
 // API: GET /api/v1/vulns/, /vulns/score/, /vulns/findings/?host=…,
 //      /vulns/scans/, POST /vulns/scans/<host_id>/
-
-let vulnsLoaded = false;
 
 // ── Score → SVG face ─────────────────────────────────────────────────────
 // Mouth path's quadratic control-point Y picks the expression. The face
@@ -138,44 +137,18 @@ async function _renderFleetHeadline() {
   } catch { /* state-ok: the headline is a summary card, not a list; the placeholder scores stay and the page still renders */ }
 }
 
-/** The failed-load block's own box at the top of the results, so the loading
- *  row and the rendered sections around it survive a retry.
- *  @param {HTMLElement|null} content @returns {HTMLElement|null} */
-function _vulnsFailedBox(content) {
-  if (!content) return null;
-  let box = document.getElementById('vulns-failed');
-  if (!box) {
-    box = document.createElement('div');
-    box.id = 'vulns-failed';
-    content.prepend(box);
-  }
-  return box;
-}
-
 async function refreshVulns() {
   const btn = /** @type {HTMLButtonElement} */ (document.getElementById('vulns-refresh-btn'));
   if (btn) { btn.disabled = true; btn.style.opacity = '0.5'; }
-
-  const loadingEl = document.getElementById('vulns-loading');
-  const content = document.getElementById('vulns-content');
-  const notConfEl = document.getElementById('vulns-not-configured');
-  if (loadingEl) loadingEl.style.display = 'block';
-  if (notConfEl) notConfEl.style.display = 'none';
-
+  const place = document.getElementById('vulns-machines');
+  if (!vulnMachine.rows.length) showLoading(place, t('Loading machines…'));
   try {
-    const resp = await fetch('/api/v1/vulns/', { credentials: 'same-origin' });
-    if (!resp.ok) throw new Error('Request failed');
-    const data = await resp.json();
-    const failed = document.getElementById('vulns-failed');
-    if (failed) failed.remove();
-    renderVulns(data);
+    renderVulns(await apiJson('/api/v1/vulns/'));
     refreshFixGroups();           // remediation by fix (M9)
     refreshVulnScans();           // also refresh scan history
     _renderFleetHeadline();       // fleet face + score + worst offender
-    vulnsLoaded = true;
   } catch (e) {
-    if (loadingEl) loadingEl.style.display = 'none';
-    showLoadFailure(_vulnsFailedBox(content), t('the scan results'), e, refreshVulns);
+    showLoadFailure(place, t('the scan results'), e, refreshVulns);
   } finally {
     if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
   }
@@ -290,313 +263,152 @@ async function startVulnScan(hostId, btn) {
   }
 }
 
-function _vulnCountCell(value, colorClass) {
-  const td = document.createElement('td');
-  const span = document.createElement('span');
-  span.className = 'vuln-count ' + (value > 0 ? colorClass : 'c-dim');
-  span.textContent = value;
-  td.appendChild(span);
-  return td;
-}
+/* ── By machine ──────────────────────────────────────────────────────── */
 
-function _cell(text, opts) {
-  const td = document.createElement('td');
-  if (opts && opts.bold) td.style.fontWeight = '600';
-  if (opts && opts.mono) { td.className = 'mono'; td.style.color = 'var(--text-2)'; }
-  if (opts && opts.muted) { td.style.color = 'var(--text-3)'; td.style.fontSize = '12px'; }
-  td.textContent = text;
-  return td;
-}
+/** The severities, worst first: how each is called and coloured. */
+const VULN_SEVERITY = {
+  critical: { rank: 4, label: t('Critical'), chip: 'bad' }, high: { rank: 3, label: t('High'), chip: 'warn' },
+  medium: { rank: 2, label: t('Medium'), chip: '' }, low: { rank: 1, label: t('Low'), chip: '' }, info: { rank: 0, label: t('Info'), chip: '' },
+};
+const VULN_SCANNERS = { vigil: 'Vigil', trivy: 'Trivy', nessus: 'Nessus', greenbone: 'Greenbone', anvil: 'Anvil' }; // i18n-ignore: product names
 
-function renderVulns(summaries) {
-  const loadingEl = document.getElementById('vulns-loading');
-  const content   = document.getElementById('vulns-content');
-  if (loadingEl) loadingEl.style.display = 'none';
+function scannerName(key) { return VULN_SCANNERS[key] || key; }
+function severityChip(severity) { return stateChip(VULN_SEVERITY[severity].label, VULN_SEVERITY[severity].chip); }
 
-  const hostsWithCrit  = summaries.filter(s => s.critical > 0).length;
-  const totalCritical  = summaries.reduce((n, s) => n + s.critical, 0);
-  const totalHigh      = summaries.reduce((n, s) => n + s.high, 0);
+/** `open` is the machine whose findings are shown. @type {{rows: any[], open: string|null, list: any}} */
+const vulnMachine = { rows: [], open: null, list: null };
 
-  const e = id => document.getElementById(id);
-  if (e('vuln-stat-critical-hosts'))  e('vuln-stat-critical-hosts').textContent  = hostsWithCrit;
-  if (e('vuln-stat-total-critical'))  e('vuln-stat-total-critical').textContent  = totalCritical;
-  if (e('vuln-stat-total-high'))      e('vuln-stat-total-high').textContent      = totalHigh;
-
-  content.replaceChildren();
-
-  if (!summaries.length) {
-    const empty = document.createElement('div');
-    empty.style.cssText = 'background:var(--s1);border-radius:var(--r-md);padding:40px;text-align:center;color:var(--text-3);font-size:13px;';
-    empty.textContent = t('No scan results yet. Run a Trivy scan from the Tasks tab, or configure Nessus or Greenbone and results appear after the next hourly sync.');
-    content.appendChild(empty);
-    return;
+/** Shows one part of the page: the tabs, or the page of one fix or machine. */
+function showVulnPart(id) {
+  for (const part of ['vulns-all', 'vulns-one']) {
+    const el = document.getElementById(part);
+    if (el) el.hidden = part !== id;
   }
+}
 
-  const table = document.createElement('table');
-  table.className = 'vuln-table';
-
-  const thead = document.createElement('thead');
-  const headRow = document.createElement('tr');
-  const headers = [
-    ['', null],                            // expander chevron column
-    [t('Host'), null], [t('IP'), null],
-    [t('Score'), null],
-    [t('Critical'), 'var(--rose-ink)'], [t('High'), 'var(--coral-ink)'],
-    [t('Medium'), 'var(--lemon-ink)'], [t('Low'), 'var(--sky-ink)'],
-    [t('Info'), 'var(--text-3)'],
-    [t('Overdue'), 'var(--rose-ink)'], [t('Due soon'), 'var(--lemon-ink)'],
-    [t('Last Scan'), null], ['', null],
+function vulnMachineColumns() {
+  const count = (/** @type {string} */ key, /** @type {string} */ label, /** @type {string} */ kind) => ({ key, label, sort: (/** @type {any} */ s) => s[key] ?? 0,
+    html: (/** @type {any} */ s) => (s[key] ? stateChip(String(s[key]), kind) : '0') });
+  return [
+    { key: 'name', label: t('Machine'), sort: (s) => s.host_hostname, html: (s) => `<button class="name-link" type="button" data-vuln-machine="${escAttr(s.host)}">${escHtml(s.host_hostname)}</button>` },
+    { key: 'score', label: t('Score'), sort: (s) => s.score, html: (s) => stateChip(String(s.score), s.score <= 29 ? 'bad' : s.score <= 69 ? 'warn' : 'ok') },
+    count('critical', t('Critical'), 'bad'), count('high', t('High'), 'warn'), count('medium', t('Medium'), ''), count('low', t('Low'), ''),
+    count('overdue_count', t('Overdue'), 'bad'),
+    { key: 'seen', label: t('Last scan'), sort: (s) => s.last_scan_at || '', html: (s) => escHtml(timeAgo(s.last_scan_at) || '—') },
   ];
-  for (const [label, color] of headers) {
-    const th = document.createElement('th');
-    th.textContent = label;
-    if (color) th.style.color = color;
-    headRow.appendChild(th);
-  }
-  thead.appendChild(headRow);
-  table.appendChild(thead);
+}
 
-  const tbody = document.createElement('tbody');
-  for (const s of summaries) {
-    const tr = document.createElement('tr');
-    tr.dataset.hostId = s.host;
-    tr.style.cursor = 'pointer';
-
-    // Expander chevron — click anywhere on the row toggles.
-    const chevTd = document.createElement('td');
-    chevTd.style.width = '20px';
-    chevTd.style.color = 'var(--text-3)';
-    chevTd.textContent = '›';
-    chevTd.className = 'vuln-row-chev';
-    tr.appendChild(chevTd);
-
-    tr.appendChild(_cell(s.host_hostname, { bold: true }));
-    tr.appendChild(_cell(s.host_ip || '—', { mono: true }));
-
-    // Score cell — numeric, color-coded by tier. Negative scores display
-    // as-is (e.g. -47) so the meter being broken is visible at a glance.
-    const scoreTd = document.createElement('td');
-    const scoreSpan = document.createElement('span');
-    scoreSpan.className = 'mono';
-    scoreSpan.style.fontWeight = '600';
-    scoreSpan.style.color = _scoreColorLocal(s.score);
-    scoreSpan.textContent = s.score;
-    scoreTd.appendChild(scoreSpan);
-    tr.appendChild(scoreTd);
-
-    tr.appendChild(_vulnCountCell(s.critical, 'c-rose'));
-    tr.appendChild(_vulnCountCell(s.high,     'c-coral'));
-    tr.appendChild(_vulnCountCell(s.medium,   'c-lemon'));
-    tr.appendChild(_vulnCountCell(s.low,      'c-sky'));
-    tr.appendChild(_vulnCountCell(s.info,     'c-dim'));
-    tr.appendChild(_vulnCountCell(s.overdue_count ?? 0, 'c-rose'));
-    tr.appendChild(_vulnCountCell(s.due_soon_count ?? 0, 'c-lemon'));
-    tr.appendChild(_cell(
-      s.last_scan_at ? new Date(s.last_scan_at).toLocaleDateString() : '—',
-      { muted: true }
-    ));
-    const actTd = document.createElement('td');
-    actTd.style.textAlign = 'right';
-    const btn = document.createElement('button');
-    btn.className = 'btn btn-outline btn-sm';
-    btn.textContent = t('Scan now');
-    btn.title = t('Launch a network scan against this host (Nessus or Greenbone, whichever is configured)');
-    btn.addEventListener('click', (ev) => {
-      ev.stopPropagation();         // don't expand the row
-      startVulnScan(s.host, btn);
-    });
-    actTd.appendChild(btn);
-    tr.appendChild(actTd);
-
-    // Click row → toggle findings drawer underneath.
-    tr.addEventListener('click', () => _toggleFindingsRow(tr, s));
-
-    tbody.appendChild(tr);
-  }
-  table.appendChild(tbody);
-  content.appendChild(table);
-
-  const note = document.createElement('div');
-  note.className = 'vuln-sync-note';
-  note.textContent = t('Last synced: {when}', {
-    when: summaries[0]?.synced_at ? new Date(summaries[0].synced_at).toLocaleString() : t('Unknown'),
-  });
-  content.appendChild(note);
-
+/** @param {any[]} summaries one for each machine */
+function renderVulns(summaries) {
+  vulnMachine.rows = summaries;
+  const sum = (/** @type {string} */ key) => summaries.reduce((n, s) => n + s[key], 0);
+  const put = (/** @type {string} */ id, /** @type {number} */ value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(value);
+  };
+  put('vuln-stat-critical-hosts', summaries.filter((s) => s.critical > 0).length);
+  put('vuln-stat-total-critical', sum('critical'));
+  put('vuln-stat-total-high', sum('high'));
+  drawVulnMachines();
   updateHostCardVulnBadges(summaries);
 }
 
-// ── Inline-expandable findings rows ──────────────────────────────────────
-// Each summary row has a click handler that opens (or closes) a second
-// <tr> right beneath it carrying the findings list for that host. One
-// expanded row at a time keeps the table scannable.
-
-const SEVERITY_ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-const SEVERITY_LABEL = {
-  critical: 'CRIT', high: 'HIGH', medium: 'MED', low: 'LOW', info: 'INFO',
-};
-const SEVERITY_COLOR = {
-  critical: 'var(--rose-ink)', high: 'var(--coral-ink)', medium: 'var(--lemon-ink)',
-  low: 'var(--sky-ink)', info: 'var(--text-3)',
-};
-
-function _toggleFindingsRow(tr, summary) {
-  const next = tr.nextElementSibling;
-  // If the next row is already this host's findings drawer, close it.
-  if (next && next.classList.contains('vuln-findings-row') && next.dataset.hostId === summary.host) {
-    next.remove();
-    const chev = tr.querySelector('.vuln-row-chev');
-    if (chev) chev.textContent = '›';
-    return;
-  }
-  // Close any other open drawer first.
-  document.querySelectorAll('.vuln-findings-row').forEach(r => r.remove());
-  document.querySelectorAll('.vuln-row-chev').forEach(c => { c.textContent = '›'; });
-
-  const drawer = document.createElement('tr');
-  drawer.className = 'vuln-findings-row';
-  drawer.dataset.hostId = summary.host;
-  const td = document.createElement('td');
-  td.colSpan = 13;
-  td.style.background = 'var(--s2)';
-  td.style.padding = '14px 18px';
-  const loading = document.createElement('div');
-  loading.innerHTML = loadingHtml(t('Loading findings…'));
-  td.appendChild(loading);
-  drawer.appendChild(td);
-  tr.parentNode.insertBefore(drawer, tr.nextSibling);
-
-  const chev = tr.querySelector('.vuln-row-chev');
-  if (chev) chev.textContent = '⌄';
-
-  _loadFindingsInto(td, summary);
+function drawVulnMachines() {
+  const place = document.getElementById('vulns-machines');
+  if (!place) return;
+  const text = (/** @type {HTMLInputElement|null} */ (document.getElementById('vuln-machine-q'))?.value || '').trim().toLowerCase();
+  vulnMachine.list ||= listTable(place, { columns: vulnMachineColumns(), rowKey: (s) => s.host, sortBy: 'score',
+    empty: t('No scan results yet. Vigil checks installed software by itself. For more, run a Trivy scan task or connect Nessus or Greenbone.') });
+  vulnMachine.list.show(vulnMachine.rows.filter((s) => s.host_hostname.toLowerCase().includes(text)));
 }
 
-async function _loadFindingsInto(container, summary) {
+/** When a finding has to be fixed: [text, is it late]. @returns {[string, boolean]} */
+function vulnDue(f) {
+  if (f.due_date === null) return ['—', false];
+  if (f.overdue) return [tn('{n} day late', '{n} days late', Math.abs(f.days_remaining)), true];
+  return [f.days_remaining === 0 ? t('Today') : tn('In {n} day', 'In {n} days', f.days_remaining), false];
+}
+
+function vulnFindingColumns() {
+  return [
+    { key: 'title', label: t('Problem'), sort: (f) => f.title || '',
+      html: (f) => `<b>${escHtml(f.title || t('(no title)'))}</b><div class="cell-sub wrap-any">${escHtml([f.cve_id || f.plugin_id_or_oid, t('found by {scanner}', { scanner: scannerName(f.scanner) })].join(', '))}</div>
+        ${f.exception ? `<div class="cell-sub">${escHtml(t('{kind}: {reason} (until {expires})', { kind: f.exception.kind, reason: f.exception.reason, expires: f.exception.expires_on }))}</div>` : ''}` },
+    { key: 'bad', label: t('How bad'), sort: (f) => VULN_SEVERITY[f.severity].rank, html: (f) => severityChip(f.severity) },
+    { key: 'version', label: t('Version'), sort: (f) => f.package_name || '',
+      html: (f) => `${escHtml([f.package_name, f.installed_version].filter(Boolean).join(' ') || '—')}${f.fixed_version ? `<div class="cell-sub">${escHtml(t('Fixed in {version}', { version: f.fixed_version }))}</div>` : ''}` },
+    { key: 'due', label: t('Fix before'), sort: (f) => f.days_remaining ?? 99999, html: (f) => { const [text, late] = vulnDue(f); return late ? stateChip(text, 'bad') : escHtml(text); } },
+    { key: 'fix', label: '', html: (f) => `<button class="btn btn-outline btn-sm" type="button" data-finding-fix="${escAttr(f.id)}">${escHtml(t('Suggest a fix'))}</button>` },
+  ];
+}
+
+/** The page of one machine: everything open on it. @param {string} hostId */
+async function openVulnMachine(hostId) {
+  const summary = vulnMachine.rows.find((s) => s.host === hostId);
+  const page = document.getElementById('vulns-one');
+  if (!page) return;
+  vulnMachine.open = hostId;
+  showVulnPart('vulns-one');
+  window.scrollTo(0, 0);
+  showLoading(page, t('Loading findings…'));
   let findings;
   try {
-    findings = await apiJson(`/api/v1/vulns/findings/?host=${summary.host}&state=open`);
+    findings = await apiJson(`/api/v1/vulns/findings/?host=${encodeURIComponent(hostId)}&state=open`);
   } catch (e) {
-    showLoadFailure(container, t('the findings'), e, () => _loadFindingsInto(container, summary));
+    if (vulnMachine.open === hostId) showLoadFailure(page, t('the findings'), e, () => openVulnMachine(hostId));
     return;
   }
+  if (vulnMachine.open !== hostId) return;     // another page was opened meanwhile
+  page.innerHTML = vulnMachineHtml(summary ? summary.host_hostname : findings[0]?.host_hostname || '', findings);
+  const search = /** @type {HTMLInputElement} */ (document.getElementById('machine-findings-q'));
+  const table = listTable(/** @type {HTMLElement} */ (document.getElementById('machine-findings')), {
+    columns: vulnFindingColumns(), rowKey: (f) => f.id, sortBy: 'bad', descending: true, empty: t('Nothing open here.') });
+  const show = () => table.show(vulnFindingsFound(findings, search.value));
+  search.oninput = show;
+  show();
+  const scan = /** @type {HTMLButtonElement} */ (page.querySelector('[data-machine-scan]'));
+  scan.onclick = () => startVulnScan(hostId, scan);
+  page.onclick = (event) => {
+    const id = /** @type {HTMLElement|null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-finding-fix]'))?.dataset.findingFix;
+    const finding = id && findings.find((/** @type {any} */ f) => String(f.id) === id);
+    if (!finding) return;
+    // One update can clear several findings, so the suggestion says how many.
+    const others = finding.package_name ? findings.filter((/** @type {any} */ f) => f.package_name === finding.package_name).length - 1 : 0;
+    suggestFixForVuln({ ...finding, sibling_count: others });
+  };
+}
 
-  container.replaceChildren();
+/** @param {any[]} findings @param {string} text @returns {any[]} */
+function vulnFindingsFound(findings, text) {
+  const find = text.trim().toLowerCase();
+  return findings.filter((f) => [f.title, f.cve_id, f.package_name].some((value) => (value || '').toLowerCase().includes(find)));
+}
 
-  if (!findings.length) {
-    const empty = document.createElement('div');
-    empty.style.color = 'var(--text-3)';
-    empty.style.fontSize = '12px';
-    empty.textContent = t('No open findings for this host yet. Network-scanner detail lands on the next sync cycle; Trivy findings arrive as soon as a scan task completes.');
-    container.appendChild(empty);
-    return;
-  }
+function vulnMachineHtml(name, findings) {
+  return `<button class="name-link back-link" type="button" data-vuln-back>${escHtml(t('Vulnerabilities'))}</button>
+    <div class="page-header"><div><div class="page-title">${escHtml(name)}<span>.</span></div>
+      <div class="page-sub">${escHtml(tn('{n} open problem', '{n} open problems', findings.length))}</div></div>
+      <div class="right"><button class="btn btn-accent btn-sm" type="button" data-machine-scan title="${escAttr(t('Scans this machine with Nessus or Greenbone, whichever is set up'))}">${escHtml(t('Scan now'))}</button></div></div>
+    <div class="view-head"><p>${escHtml(t('To fix one problem on every machine at once, use the By fix tab.'))}</p>
+      <input type="search" class="form-control" id="machine-findings-q" placeholder="${escAttr(t('Search a name, app or CVE'))}" aria-label="${escAttr(t('Search a name, app or CVE'))}" autocomplete="off"></div>
+    <div id="machine-findings"></div>`;
+}
 
-  findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+delegateClick('[data-vuln-machine]', (el) => openVulnMachine(el.dataset.vulnMachine));
+/* Back goes to the fix a machine was opened from, then to the lists. */
+delegateClick('[data-vuln-back]', () => {
+  if (vulnMachine.open) vulnMachine.open = null; else fixState.open = null;
+  drawFixes();
+  window.scrollTo(0, 0);
+});
+document.addEventListener('DOMContentLoaded', () => document.getElementById('vuln-machine-q')?.addEventListener('input', drawVulnMachines));
 
-  const list = document.createElement('div');
-  list.style.display = 'flex';
-  list.style.flexDirection = 'column';
-  list.style.gap = '6px';
-
-  for (const f of findings) {
-    const row = document.createElement('div');
-    row.style.display = 'grid';
-    row.style.gridTemplateColumns = '60px minmax(80px, 150px) minmax(0, 1fr) 96px auto';
-    row.style.gap = '12px';
-    row.style.alignItems = 'center';
-    row.style.padding = '6px 0';
-    row.style.borderBottom = '1px solid var(--s3)';
-    // Overdue findings are visually distinct — rose row tint + rose due
-    // cell. Same --rose value as .vuln-critical's existing rgba in the
-    // stylesheet, at a lighter alpha — no new colour literal.
-    if (f.overdue) row.style.background = 'rgba(var(--rgb-rose), var(--tint-a))';
-
-    const sev = document.createElement('span');
-    sev.className = 'mono';
-    sev.style.fontSize = '10px';
-    sev.style.fontWeight = '700';
-    sev.style.letterSpacing = '0.5px';
-    sev.style.color = SEVERITY_COLOR[f.severity] || 'var(--text-3)';
-    sev.textContent = SEVERITY_LABEL[f.severity] || f.severity;
-    row.appendChild(sev);
-
-    const scanner = document.createElement('span');
-    scanner.className = 'mono';
-    scanner.style.fontSize = '11px';
-    scanner.style.color = 'var(--text-3)';
-    scanner.style.overflowWrap = 'anywhere';
-    scanner.textContent = `${f.scanner}#${f.plugin_id_or_oid}`; // i18n-ignore: a scanner/plugin id, not a sentence
-    row.appendChild(scanner);
-
-    const title = document.createElement('div');
-    title.style.display = 'flex';
-    title.style.alignItems = 'center';
-    title.style.gap = '8px';
-    title.style.minWidth = '0';
-    const titleText = f.title || t('(no title)');
-    const text = document.createElement('span');
-    text.style.fontSize = '12px';
-    text.style.color = 'var(--text-1)';
-    text.style.overflow = 'hidden';
-    text.style.textOverflow = 'ellipsis';
-    text.style.whiteSpace = 'nowrap';
-    text.title = f.title || '';
-    text.textContent = f.cve_id ? t('{cve} · {title}', { cve: f.cve_id, title: titleText }) : titleText;
-    title.appendChild(text);
-    // reason is user-supplied free text — always through escHtml, never
-    // interpolated raw into innerHTML.
-    if (f.exception) {
-      const chip = document.createElement('span');
-      chip.className = 'mono';
-      chip.style.fontSize = '10px';
-      chip.style.color = 'var(--sky-ink)';
-      chip.style.flexShrink = '0';
-      chip.title = t('{kind}: {reason} (until {expires})', { kind: f.exception.kind, reason: f.exception.reason, expires: f.exception.expires_on });
-      chip.innerHTML =
-        `<span class="vuln-exception-kind">${escHtml(f.exception.kind)} ·</span> ` +
-        `${escHtml(f.exception.reason)}`;
-      title.appendChild(chip);
-    }
-    row.appendChild(title);
-
-    const due = document.createElement('span');
-    due.className = 'mono';
-    due.style.fontSize = '11px';
-    if (f.due_date === null) {
-      due.style.color = 'var(--text-3)';
-      due.textContent = '—';
-    } else if (f.overdue) {
-      due.style.color = 'var(--rose-ink)';
-      due.style.fontWeight = '600';
-      due.textContent = tn('{n}d overdue', '{n}d overdue', Math.abs(f.days_remaining));
-    } else {
-      due.style.color = f.days_remaining <= 14 ? 'var(--lemon-ink)' : 'var(--text-3)';
-      due.textContent = f.days_remaining === 0 ? t('due today') : tn('due in {n}d', 'due in {n}d', f.days_remaining);
-    }
-    row.appendChild(due);
-
-    const fix = document.createElement('button');
-    fix.className = 'btn btn-sm btn-outline';
-    fix.textContent = t('Suggest Fix');
-    // Count the siblings the same upgrade would clear, so the built-in task
-    // can say so — one update_package fixes every CVE open against a package.
-    const siblings = f.package_name
-      ? findings.filter(o => o.package_name === f.package_name && o.id !== f.id).length
-      : 0;
-    fix.title = siblings
-      ? t('Suggest a fix — also clears {n} other finding(s) against {pkg}', { n: siblings, pkg: f.package_name })
-      : t('Suggest a remediation task for this finding');
-    fix.addEventListener('click', () => {
-      if (typeof suggestFixForVuln !== 'function') return;
-      suggestFixForVuln({ ...f, sibling_count: siblings });
-    });
-    row.appendChild(fix);
-
-    list.appendChild(row);
-  }
-
-  container.appendChild(list);
+/** Opens the page on its lists, not on what was open last time. */
+function openVulnsPage() {
+  vulnMachine.open = null;
+  fixState.open = null;
+  showVulnPart('vulns-all');
+  return refreshVulns();
 }
 
 function updateHostCardVulnBadges(summaries) {
@@ -641,103 +453,3 @@ function updateHostCardVulnBadges(summaries) {
     if (resp.ok) updateHostCardVulnBadges(await resp.json());
   } catch { /* state-ok: a badge is a prefetch; the vulns page loads its own list */ }
 })();
-
-
-/* ── Remediation by fix (M9) ─────────────────────────────────────────── */
-const fixState = { rows: [], open: {}, seq: 0 };
-const _VFIX_CONF = { urgent: 'chip-rose', confirmed: 'apps-chip-warn', file: 'chip-muted', reported: 'chip-muted' };
-
-function _fixSkeleton() {
-  const row = w => `<div class="vfix-row vfix-skeleton" aria-hidden="true"><div class="sk-line sk-w${w}"></div><div class="sk-line sk-w40"></div></div>`;
-  return `<div role="status" aria-label="${escAttr(t('Loading fixes'))}">${[80, 60, 80, 60, 80].map(row).join('')}</div>`;
-}
-
-async function refreshFixGroups() {
-  const seq = ++fixState.seq;
-  const q = (/** @type {HTMLInputElement} */ (document.getElementById('vuln-fix-q'))?.value || '').trim();
-  const wrap = document.getElementById('vuln-fixes');
-  if (!fixState.rows.length) {
-    if (wrap) wrap.innerHTML = _fixSkeleton();
-  }
-  let body;
-  try {
-    body = await apiJson(`/api/v1/vulns/fix-groups/${q ? `?q=${encodeURIComponent(q)}` : ''}`);
-  } catch (e) {
-    if (seq !== fixState.seq) return;
-    if (wrap) showLoadFailure(wrap, t('the fixes'), e, refreshFixGroups);
-    return;
-  }
-  if (seq !== fixState.seq) return;
-  fixState.rows = body.results || [];
-  renderFixGroups(q);
-}
-
-function _vfixHeadline(g) {
-  const cves = g.cves.length ? tn('fixes {n} CVE', 'fixes {n} CVEs', g.cves.length)
-    : tn('fixes {n} finding', 'fixes {n} findings', g.finding_count);
-  const where = tn('{n} host', '{n} hosts', g.host_count);
-  if (g.fix.kind === 'none') return `${escHtml(g.package)} ${t('on {where} — {label}', { where, label: escHtml(g.fix.label.toLowerCase()) })}`;
-  return t('{label} on {where}: {cves}', { label: escHtml(g.fix.label), where, cves });
-}
-
-function renderFixGroups(q) {
-  const wrap = document.getElementById('vuln-fixes');
-  if (!wrap) return;
-  wrap.innerHTML = fixState.rows.map(g => {
-    const chips = [
-      `<span class="chip ${g.severity === 'critical' ? 'chip-rose' : g.severity === 'high' ? 'apps-chip-warn' : 'chip-muted'}">${escHtml(g.severity)}</span>`,
-      g.kev ? `<span class="chip chip-rose" title="${escAttr(t("On CISA's Known Exploited Vulnerabilities list"))}">${escHtml(t('KEV'))}</span>` : '',
-      g.running ? `<span class="chip chip-rose" title="${escAttr(t('Installed and running or listening on at least one host'))}">${escHtml(t('running'))}</span>` : '', // i18n-ignore
-      g.epss != null ? `<span class="chip chip-muted" title="${escAttr(t('FIRST EPSS: chance of exploitation in 30 days'))}">EPSS ${(g.epss * 100).toFixed(1)}%</span>` : '', // i18n-ignore: an EPSS score, not a sentence
-      g.cvss != null ? `<span class="chip chip-muted">CVSS ${g.cvss}</span>` : '', // i18n-ignore: a CVSS score, not a sentence
-    ].join('');
-    const deploy = g.fix.kind === 'detection'
-      ? `<button class="btn btn-accent btn-xs" type="button" data-vfix-deploy="${escAttr(g.fix_key)}">${escHtml(t('Deploy detection task'))}</button>`
-      : g.fix.kind === 'none'
-      ? `<button class="btn btn-lav btn-xs" type="button" data-vfix-mitigate="${escAttr(g.fix_key)}">${escHtml(t('Suggest mitigations'))}</button>`
-      : `<button class="btn btn-accent btn-xs" type="button" data-vfix-deploy="${escAttr(g.fix_key)}">${escHtml(t('Deploy fix'))}</button>`;
-    let detail = '';
-    if (fixState.open[g.fix_key]) {
-      const hosts = g.hosts.map(h => `<div class="apps-detail-item">
-          <span class="apps-name">${escHtml(h.hostname)}</span>
-          <span class="chip ${_VFIX_CONF[h.confidence] || 'chip-muted'}">${escHtml(h.confidence === 'file' ? t('file evidence') : h.confidence)}</span>
-          <span class="apps-detail-scope">${escHtml(h.evidence_text.join(' · '))}</span>
-        </div>`).join('');
-      detail = `<div class="vfix-detail">
-        <div><div class="vfix-k">${escHtml(t('What'))}</div><div>${escHtml(g.package)}${g.installed_version ? ` <span class="apps-mono">${escHtml(g.installed_version)}</span>` : ''}${g.affected_path ? `<div class="apps-detail-pkg">${escHtml(g.affected_path)}</div>` : ''}</div></div>
-        <div><div class="vfix-k">${escHtml(t('Why'))}</div><div>${escHtml(g.title || '')}<div class="vfix-cves">${g.cves.map(c => `<span class="chip chip-muted apps-src">${escHtml(c)}</span>`).join('')}</div></div></div>
-        <div><div class="vfix-k">${escHtml(t('Fix'))}</div><div>${escHtml(g.fix.label)}${g.vendor_status ? ` <span class="apps-zero">${escHtml(t('(vendor: {status})', { status: g.vendor_status.replace(/_/g, ' ') }))}</span>` : ''}${g.due_date ? `<div class="apps-zero">${escHtml(t('due {date}', { date: g.due_date }))}</div>` : ''}</div></div>
-        <div class="vfix-where"><div class="vfix-k">${escHtml(t('Where'))}</div>${hosts}</div>
-      </div>`;
-    }
-    return `<div class="vfix-row" data-vfix-row="${escAttr(g.fix_key)}">
-        <div class="vfix-line"><span class="vfix-title">${_vfixHeadline(g)}</span><span class="vfix-chips">${chips}</span>${deploy}</div>
-        ${detail}
-      </div>`;
-  }).join('') || `<div class="apps-empty-state">${q ? escHtml(t('No open findings match.')) : escHtml(t('No open findings — nothing to fix.'))}</div>`;
-}
-
-async function deployFixGroup(fixKey) {
-  try {
-    const body = await apiJson('/api/v1/vulns/fix-groups/deploy/', { method: 'POST', body: JSON.stringify({ fix_key: fixKey }) });
-    openDeployModal(body.definition_id, { hostIds: body.host_ids });
-  } catch (e) { showToast(e.message, 'error'); }
-}
-
-delegateClick('[data-vfix-mitigate]', (el, ev) => {
-  ev.stopPropagation();
-  const group = fixState.rows.find(g => g.fix_key === el.dataset.vfixMitigate);
-  if (group && typeof suggestMitigationsForFixGroup === 'function') suggestMitigationsForFixGroup(group);
-});
-delegateClick('[data-vfix-deploy]', (el, ev) => { ev.stopPropagation(); deployFixGroup(el.dataset.vfixDeploy); });
-delegateClick('[data-vfix-row]', (el, ev) => {
-  if (ev.target.closest('button, a, .vfix-detail')) return;
-  const key = el.dataset.vfixRow;
-  fixState.open[key] = !fixState.open[key];
-  renderFixGroups((/** @type {HTMLInputElement} */ (document.getElementById('vuln-fix-q'))?.value || '').trim());
-});
-document.addEventListener('DOMContentLoaded', () => {
-  const q = document.getElementById('vuln-fix-q');
-  let timer = null;
-  if (q) q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(refreshFixGroups, 250); });
-});

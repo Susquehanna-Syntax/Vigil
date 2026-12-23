@@ -101,6 +101,9 @@ function listTable(place, { columns, rowKey, empty, sortBy, descending = false, 
   };
 }
 
+/** A small coloured label. @param {string} text @param {string} [kind] ok, warn, bad or none @returns {string} */
+function stateChip(text, kind = '') { return `<span class="state-chip ${kind}">${escHtml(text)}</span>`; }
+
 /** *rows* in the order of one column. Text sorts the way people read it: web-2 before web-10.
  *  @param {any[]} rows @param {TableColumn|undefined} column @param {boolean} descending @returns {any[]} */
 function sortRows(rows, column, descending) {
