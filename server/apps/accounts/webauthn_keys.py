@@ -85,12 +85,14 @@ def relying_party(request) -> tuple[str, str]:
 
 
 def secure_context(origin: str) -> bool:
-    """WebAuthn only runs where the browser will run it: https, or localhost."""
+    """WebAuthn only runs where the browser will run it: https, or this
+    computer (localhost and any name under it, which browsers never look up)."""
     if not origin:
         return False
     split = urlsplit(origin)
     host = split.hostname or ""
-    return split.scheme == "https" or host in ("localhost", "127.0.0.1")
+    return (split.scheme == "https" or host in ("localhost", "127.0.0.1")
+            or host.endswith(".localhost"))
 
 
 def unavailable_reason(origin: str) -> str:

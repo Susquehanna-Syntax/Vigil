@@ -22,12 +22,12 @@ import cbor2
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from webauthn.helpers import bytes_to_base64url
 
 from apps.accounts.models import LoginAttempt, SecurityKey
 from apps.accounts.views import MAX_FAILURES_PER_IP
-from apps.accounts.webauthn_keys import PASSKEY_REFUSED
+from apps.accounts.webauthn_keys import PASSKEY_REFUSED, secure_context
 
 ORIGIN = "https://vigil.example.com"
 RP_ID = "vigil.example.com"
@@ -203,3 +203,12 @@ class PasskeySignInTests(TestCase):
                 self.options()
                 resp = self.sign_in(bad)
                 self.assertEqual(resp.status_code, 400, resp.content)
+
+
+class WhereKeysWorkTests(SimpleTestCase):
+    def test_https_or_this_computer(self):
+        for origin, works in (("https://vigil.example", True), ("http://localhost:8000", True),
+                              ("http://vigil.localhost:8700", True), ("http://vigil.example", False),
+                              ("http://localhost.example", False), ("http://notlocalhost", False), ("", False)):
+            with self.subTest(origin=origin):
+                self.assertEqual(secure_context(origin), works)
