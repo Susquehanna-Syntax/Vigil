@@ -168,7 +168,7 @@
   margin-left: 8px;
 }
 /* On a phone the buttons go under the text. */
-@media (max-width: 640px) {
+@media (max-width: 600px) {
   .alert-item { flex-wrap: wrap; }
   .alert-content { flex: 1 1 60%; min-width: 0; }
   .alert-actions { flex: 1 0 100%; margin-left: 0; }
