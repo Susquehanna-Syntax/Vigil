@@ -498,7 +498,7 @@ function backupStoresHtml({ stores, vigilStorage, canManage }) {
 
 /** @param {any} store null for a new one @param {(saved: any) => void} done */
 function editBackupStore(store, done) {
-  const s = store || { name: '', s3_url: '', s3_bucket: '', s3_region: '', s3_access_key: '' };
+  const s = store || { name: '', s3_url: '', s3_bucket: '', s3_region: '', s3_access_key: '', shared: true };
   const input = (name, label, hint, more = '') => stepField(label, `<input class="form-control" name="${name}" value="${escAttr(s[name] || '')}" autocomplete="off" spellcheck="false" ${more}>`, hint);
   const m = smallDialog('backup-store', store ? store.name : t('New storage place'), `<form>
     ${input('name', t('Name'), t('What people see when they choose where a backup goes.'), 'required maxlength="80"')}
@@ -508,6 +508,7 @@ function editBackupStore(store, done) {
     ${input('s3_access_key', t('Access key'))}
     ${stepField(t('Secret key'), '<input class="form-control" type="password" name="s3_secret" autocomplete="new-password">',
       s.s3_secret_set ? t('Leave empty to keep the stored one.') : t('Stored encrypted. It is never shown again and never sent to a machine.'))}
+    <label class="form-check"><input type="checkbox" name="shared" ${s.shared ? 'checked' : ''}> ${escHtml(t('Admins of every site can choose it'))}</label>
     <div class="steps-error" role="alert" hidden></div>
     <div class="confirm-actions">
       ${store ? `<button class="btn btn-danger btn-sm" type="button" data-store-delete>${escHtml(t('Delete'))}</button>` : ''}
@@ -528,7 +529,9 @@ function editBackupStore(store, done) {
   };
   form.onsubmit = (event) => {
     event.preventDefault();
+    /** @type {Record<string, any>} */
     const body = Object.fromEntries(new FormData(form));
+    body.shared = 'shared' in body;
     if (!body.s3_secret) delete body.s3_secret;      // left out, the stored one stays
     send(store ? 'PATCH' : 'POST', body, t('Save'));
   };

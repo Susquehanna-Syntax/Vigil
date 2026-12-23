@@ -423,6 +423,7 @@ class StacksBackupStoreSerializer(serializers.Serializer):
     s3_region = serializers.CharField(required=False, allow_blank=True)
     s3_access_key = serializers.CharField(required=False, allow_blank=True)
     s3_secret_set = serializers.BooleanField(required=False)
+    shared = serializers.BooleanField(required=False, help_text="Admins of every site may choose it.")
     plans = serializers.IntegerField(required=False)
 
 
@@ -433,6 +434,7 @@ class StacksBackupStoreWriteSerializer(serializers.Serializer):
     s3_region = serializers.CharField(required=False, allow_blank=True)
     s3_access_key = serializers.CharField(required=False, allow_blank=True)
     s3_secret = serializers.CharField(required=False, allow_blank=True)
+    shared = serializers.BooleanField(required=False)
     totp = serializers.CharField(required=False)
 
 

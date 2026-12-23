@@ -152,7 +152,7 @@ def _flag(value, name) -> bool:
     return value
 
 
-def _apply(policy, data) -> None:
+def _apply(policy, data, full_admin: bool) -> None:
     """Put the fields of *data* on *policy*. Raises ValueError or BackupError."""
     before = policy.store_id
     if "name" in data:
@@ -178,7 +178,10 @@ def _apply(policy, data) -> None:
         if not policy.folders:
             raise ValueError("name at least one folder to back up")
     if "store" in data:
-        policy.store = _store(data["store"])
+        chosen = _store(data["store"])
+        if chosen and chosen.pk != policy.store_id and not chosen.shared and not full_admin:
+            raise ValueError("there is no such storage place")
+        policy.store = chosen
     if policy._state.adding and policy.store is None:
         backups._target(policy)     # says so when Vigil has no storage of its own
     if before != policy.store_id and policy.backups.filter(
@@ -331,6 +334,7 @@ def _place(row) -> dict:
     return {"id": str(row.id), "name": row.name, "s3_url": row.s3_url,
             "s3_bucket": row.s3_bucket, "s3_region": row.s3_region,
             "s3_access_key": row.s3_access_key, "s3_secret_set": bool(row.s3_secret_encrypted),
+            "shared": row.shared,
             "plans": row.policies.count()}
 
 
@@ -341,11 +345,11 @@ def _place(row) -> dict:
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated, IsAdmin])
 def backup_stores(request):
-    """Where backups can go. Any admin may use a place; only a full admin sets one up and
-    sees its address and login name."""
+    """Where backups can go. Any admin may use one that is shared; only a full admin sets
+    one up, and sees the others and the address and login name of each."""
     full = scoping.is_instance_admin(request.user)
     if request.method == "GET":
-        rows = [_place(row) for row in BackupStore.objects.all()]
+        rows = [_place(row) for row in BackupStore.objects.all() if full or row.shared]
         shown = ("id", "name")
         return Response({"stores": rows if full else [{k: row[k] for k in shown} for row in rows],
                          "vigil_storage": backups.vigil_has_storage(), "can_manage": full})
@@ -397,6 +401,8 @@ def _save_store(request, row, code) -> Response:
                 if len(value) > longest:
                     raise ValueError(f"'{name}' is too long")
                 setattr(row, name, value)
+        if "shared" in data:
+            row.shared = _flag(data["shared"], "shared")
         if not row.name:
             raise ValueError("give it a name")
         if BackupStore.objects.filter(name=row.name).exclude(pk=row.pk).exists():
@@ -434,7 +440,7 @@ def _save(request, policy, code) -> Response:
             if not policy._state.adding:
                 # The lock start_backup takes: no run starts while its storage changes.
                 policy = VolumeBackupPolicy.objects.select_for_update().get(pk=policy.pk)
-            _apply(policy, request.data)
+            _apply(policy, request.data, scoping.is_instance_admin(request.user))
             policy.created_by = request.user
             policy.save()
             backups.sync_schedule(policy)

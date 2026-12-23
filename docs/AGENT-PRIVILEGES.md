@@ -177,7 +177,7 @@ Off unless `agent.yml` says `allow_folder_backup: true`, and separately
 `allow_folder_restore: true`, with the same rules as for volumes.
 
 An admin in Vigil can then have any folder of this host copied, as root or SYSTEM, encrypted, to
-a storage place set up in Vigil. Only the agent's own data folder is left out. A restore makes a
+a storage place set up in Vigil. Only the agent's own data folder and `agent.yml` are left out. A restore makes a
 new folder and never writes over one that exists. It is refused where another account could change
 the path, unless `file_actions_allow_user_dirs: true`.
 

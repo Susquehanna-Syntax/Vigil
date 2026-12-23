@@ -613,6 +613,21 @@ class StoreTests(Base):
                                    format="json")
         self.assertEqual(moved.status_code, 400)
 
+    def test_one_that_is_not_shared_is_for_full_admins(self):
+        store = self.place()
+        with self.confirmed():
+            self.assertIs(self.api.patch(f"{STORES}{store.id}/", {"shared": False},
+                                         format="json").json()["shared"], False)
+            url = f"{PLANS}{self.policy.id}/"
+            with mock.patch.object(backup_views.scoping, "is_instance_admin", return_value=False):
+                self.assertEqual(self.api.get(STORES).json()["stores"], [])
+                refused = self.api.patch(url, {"store": str(store.id)}, format="json")
+                self.assertEqual(refused.status_code, 400, refused.content)
+                # A plan that already uses it can still be changed.
+                VolumeBackupPolicy.objects.update(store=store)
+                kept = self.api.patch(url, {"store": str(store.id), "retention": 3}, format="json")
+                self.assertEqual(kept.status_code, 200, kept.content)
+
     def test_only_a_full_admin_sets_one_up_and_others_see_its_name(self):
         store = self.place()
         with mock.patch.object(backup_views.scoping, "is_instance_admin", return_value=False), \

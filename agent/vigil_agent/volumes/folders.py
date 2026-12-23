@@ -12,9 +12,11 @@ import logging
 import os
 import shutil
 import stat
+import sys
 import tarfile
 import threading
-from pathlib import Path
+import unicodedata
+from pathlib import Path, PurePosixPath
 
 from . import archive, jobs
 
@@ -50,7 +52,9 @@ def back_up(config, job: dict) -> None:
 
 
 def _one_backup(config, spec: dict, server) -> dict:
-    with FolderTar(spec["path"], skip=[config.data_dir]) as tar:
+    # Whoever has the agent's key or token can pass for this machine.
+    own = [path for path in (config.data_dir, config.config_path) if path]
+    with FolderTar(spec["path"], skip=own) as tar:
         def blocks():
             yield from archive.gzipped(tar.read)
             tar.finish()        # a folder that could not be read must not become a backup
@@ -77,8 +81,10 @@ class FolderTar:
         if not os.path.isdir(self.top):
             raise RuntimeError(f"there is no folder {folder} on this machine")
         self.missed: list[str] = []
-        self._skip = {os.path.realpath(path) for path in (*PSEUDO, *skip)}
-        if self.top in self._skip:
+        # By what they are and not by name: a name can be written in several ways.
+        self._skip = {_identity(os.stat(path)) for path in (*PSEUDO, *skip) if os.path.exists(path)}
+        if any(_identity(os.stat(path)) in self._skip
+               for path in (self.top, *Path(self.top).parents)):
             raise RuntimeError(f"{folder} cannot be backed up")
         self._error: Exception | None = None
 
@@ -107,9 +113,11 @@ class FolderTar:
                                         format=tarfile.PAX_FORMAT) as tar:
                 tar.add(self.top, arcname=".", recursive=False)
                 for folder, folders, files in os.walk(self.top, onerror=self._unreadable):
-                    folders[:] = sorted(name for name in folders
-                                        if os.path.join(folder, name) not in self._skip)
-                    for name in [*folders, *sorted(files)]:
+                    # Only into what went into the tar as a folder. One that was a link at
+                    # that moment must not have files below it.
+                    folders[:] = [name for name in sorted(folders)
+                                  if self._add(tar, os.path.join(folder, name))]
+                    for name in sorted(files):
                         self._add(tar, os.path.join(folder, name))
         except Exception as exc:  # noqa: BLE001 — finish() raises it where it is handled
             self._error = exc
@@ -117,28 +125,38 @@ class FolderTar:
     def _unreadable(self, exc: OSError) -> None:
         self.missed.append(f"{exc.filename}: {exc.strerror}")
 
-    def _add(self, tar, path: str) -> None:
+    def _add(self, tar, path: str) -> bool:
+        """Put one item into the tar. True when it went in as a folder."""
         name = "./" + os.path.relpath(path, self.top).replace(os.sep, "/")
         try:
-            if not stat.S_ISREG(os.lstat(path).st_mode):
+            found = os.lstat(path)
+            if _identity(found) in self._skip:
+                return False
+            if not stat.S_ISREG(found.st_mode):
                 info = tar.gettarinfo(path, name)
-                if info is not None:        # a socket is not kept
-                    tar.addfile(info)
-                return
+                if info is None or info.isreg():    # a socket, or it just became a file
+                    return False
+                tar.addfile(info)
+                return info.isdir()
             file = os.fdopen(os.open(path, _OPEN), "rb")
         except OSError as exc:
             self._unreadable(exc)
-            return
+            return False
         with file:
             # From the open file, not its name: that may be another file by now.
             info = tar.gettarinfo(arcname=name, fileobj=file)
             if info is None or not (info.isreg() or info.islnk()):
                 self.missed.append(f"{path}: it changed while it was read")
-                return
+                return False
             steady = _Steady(file, info.size)
             tar.addfile(info, steady if info.isreg() else None)
         if steady.problem:
             self.missed.append(f"{path}: {steady.problem}")
+        return False
+
+
+def _identity(found: os.stat_result) -> tuple[int, int]:
+    return found.st_dev, found.st_ino
 
 
 class _Steady:
@@ -209,14 +227,31 @@ def _unpack(config, job: dict, source, target: str) -> None:
 
 
 def _inside(tar):
-    """The members, each of them one that stays in the folder it is unpacked to."""
+    """The members, each of them one that stays in the folder it is unpacked to. That
+    also means none below a link: root would write to wherever the link points."""
+    links = set()
     for member in tar:
         names = [member.name] + ([member.linkname] if member.islnk() else [])
         for name in names:
             path = Path(name)
             if path.is_absolute() or path.drive or ".." in path.parts:
                 raise RuntimeError("the backup holds a file outside its folder")
+            above = [_spelled(part) for part in PurePosixPath(name).parents]
+            if not links.isdisjoint(above):
+                raise RuntimeError("the backup holds a file below a link")
+        if member.islnk() and _spelled(member.linkname) in links:
+            raise RuntimeError("the backup holds a second name for a link")
+        if member.issym():
+            links.add(_spelled(member.name))
         yield member
+
+
+def _spelled(name) -> str:
+    """One spelling for all names that this system takes for the same file."""
+    name = str(PurePosixPath(name))
+    if sys.platform in ("win32", "darwin"):
+        name = unicodedata.normalize("NFC", name).casefold()
+    return name
 
 
 class _Blocks:

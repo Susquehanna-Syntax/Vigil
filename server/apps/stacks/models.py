@@ -577,8 +577,8 @@ class ContainerUpdateRun(models.Model):
 
 
 class BackupStore(models.Model):
-    """A named place backups go to: one S3 bucket and its login. Every site may use it,
-    only a full admin may set it up, and nobody is shown the secret again."""
+    """A named place backups go to: one S3 bucket and its login. Only a full
+    admin may set it up, and nobody is shown the secret again."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=80, unique=True)
@@ -587,6 +587,8 @@ class BackupStore(models.Model):
     s3_region = models.CharField(max_length=60, blank=True)
     s3_access_key = models.CharField(max_length=200, blank=True)
     s3_secret_encrypted = models.BinaryField(blank=True, default=b"")
+    #: Whether the admins of every site may choose it, or only full admins.
+    shared = models.BooleanField(default=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True,
                                    on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)

@@ -78,7 +78,8 @@ class JobTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(os.path.realpath(tmp.name))
-        self.config = volumes.SimpleNamespace(server_url="https://v", data_dir=self.dir / "agent")
+        self.config = volumes.SimpleNamespace(server_url="https://v", data_dir=self.dir / "agent",
+                                              config_path=self.dir / "agent.yml")
         box = volumes.SealedBox(volumes.load_or_create(
             self.config.data_dir).verify_key.to_curve25519_public_key())
         self.key = volumes.base64.b64encode(
@@ -131,6 +132,52 @@ class JobTests(unittest.TestCase):
         self.assertTrue((Path(self.target) / "data/sub/file").exists())
         self.assertFalse((Path(self.target) / "agent").exists())
         self.assertIn("cannot be backed up", self.back_up(self.config.data_dir)["error"])
+
+    def test_what_would_let_someone_pass_for_this_agent_is_left_out_by_any_name(self):
+        (self.config.data_dir / "deeper").mkdir()
+        self.config.config_path.write_text("agent_token: x")
+        os.link(self.config.config_path, self.folder / "same file")
+        self.back_up(self.dir)
+        self.restore()
+        self.assertFalse((Path(self.target) / "agent.yml").exists())
+        self.assertFalse((Path(self.target) / "data/same file").exists())
+        for inside in (self.config.data_dir / "deeper", "/proc/self"):
+            self.assertIn("cannot be backed up", self.back_up(inside)["error"], inside)
+
+    def test_a_folder_that_was_a_link_when_it_was_read_has_nothing_below_it(self):
+        real, sub, away = folders.FolderTar._add, self.folder / "sub", self.dir / "away"
+
+        def swapping(tar_, tar, path):
+            if path != str(sub):
+                return real(tar_, tar, path)
+            sub.rename(away)
+            sub.symlink_to("/etc")
+            went_in = real(tar_, tar, path)
+            sub.unlink()
+            away.rename(sub)
+            return went_in
+        with mock.patch.object(folders.FolderTar, "_add", swapping):
+            self.back_up()
+        self.assertEqual(self.restore(), {"volume": self.target})
+        self.assertEqual(os.readlink(Path(self.target) / "sub"), "/etc")
+
+    def test_nothing_is_written_through_a_link_in_the_backup(self):
+        outside = self.dir / "outside"
+        outside.mkdir()
+
+        def member(name, kind=folders.tarfile.REGTYPE, to=""):
+            info = folders.tarfile.TarInfo(name)
+            info.type, info.linkname = kind, to
+            return info
+        link = member("./a", folders.tarfile.SYMTYPE, str(outside))
+        for bad in (member("./a/file"), member("a//b/file"),
+                    member("./b", folders.tarfile.LNKTYPE, "a/file"),
+                    member("./b", folders.tarfile.LNKTYPE, "./a")):
+            with self.assertRaisesRegex(RuntimeError, "link"):
+                list(folders._inside([link, bad]))
+        with mock.patch.object(folders.sys, "platform", "win32"), self.assertRaises(RuntimeError):
+            list(folders._inside([link, member("./A/file")]))
+        self.assertEqual(len(list(folders._inside([link, member("./ab/file")]))), 2)
 
     def test_no_such_folder_is_an_error_and_not_an_empty_backup(self):
         self.assertIn("there is no folder", self.back_up(self.dir / "nothing")["error"])
