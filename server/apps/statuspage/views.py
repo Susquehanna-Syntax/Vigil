@@ -14,6 +14,7 @@ from apps.alerts.maintenance import covers, hosts_in_maintenance, occurrence
 from apps.alerts.models import MaintenanceWindow
 from apps.hosts.device_checks import device_states
 from apps.hosts.models import Host, UnmanagedDevice
+from apps.remote.models import os_family
 from vigil import scoping
 from vigil.licensing import has_feature, upgrade_body
 
@@ -333,7 +334,9 @@ def selectable_hosts(request):
         request.user,
     ).order_by("hostname")
     return Response([{"id": str(h.id), "hostname": h.hostname,
-                      "up": h.status == Host.Status.ONLINE} for h in hosts])
+                      "up": h.status == Host.Status.ONLINE, "tags": h.tags or [],
+                      "system": os_family(h.os), "site_id": scoping.site_id_of(h)}
+                     for h in scoping.prime_site_ids(hosts)])
 
 
 @extend_schema(responses={200: StatusPageDeviceChoiceSerializer(many=True),

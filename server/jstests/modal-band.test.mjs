@@ -20,8 +20,9 @@ test('a trigger lends its colour, and the dialog can name its own', () => {
   assert.equal(tone('lemon', true, 'peach', false), 'lemon');
 });
 
-test('a dialog opened over another has no band', () => {
-  assert.equal(tone('lemon', true, 'peach', true), '');
+test('a dialog opened over another takes its colour, unless it has a reason for its own', () => {
+  assert.equal(tone(undefined, false, 'teal'), 'teal');
+  assert.equal(tone(undefined, true, 'teal'), 'rose');
 });
 
 test('a colour that is not a pastel falls back to the page', () => {

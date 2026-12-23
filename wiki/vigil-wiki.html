@@ -411,6 +411,10 @@
       <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
       TOTP / 2FA
     </a>
+    <a href="#credentials" class="nav-link">
+      <svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M16 7l3 3"/></svg>
+      Credentials
+    </a>
     <a href="#vulns" class="nav-link">
       <svg viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       Vulnerabilities
@@ -1056,7 +1060,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li><strong>Accounts page:</strong> where each local account exists across your hosts, who is an admin there, and the fingerprints of the SSH keys that open it. Agents from 2027.1 report this once an hour. Admins can disable, enable or delete an account with a two-factor code. Disabling also stops SSH key logins. Root and the admin account Vigil manages can't be changed there.</li>
         <li><strong>SSH keys:</strong> a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag. Vigil keeps its keys in a marked block of <code>authorized_keys</code>, leaves the user's own lines alone unless told otherwise, puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an install admin and a two-factor code. Needs agent 2027.1 (<code>ssh_keys</code>), and <code>ssh_keys_apply</code> in the allowlist of a host in managed mode.</li>
         <li><strong>Site admins:</strong> an admin of one site who is not an admin of another can no longer use admin actions on that other site's hosts and stacks.</li>
-        <li><strong>Local admin passwords:</strong> Vigil can give the admin account of each Windows and Linux host its own random password and change it on a schedule. A policy picks hosts by tag. An admin reads a password on the Credentials page with a two-factor code, and a password that has been shown is replaced within 8 hours. A password the host did not confirm is kept next to the last one known to work. Off until the host's own <code>agent.yml</code> sets <code>allow_local_admin: true</code>. Needs agent 2027.1 (<code>local_admin</code>). Macs are not supported.</li>
+        <li><strong>Local admin passwords:</strong> Vigil can look after the admin account of Windows and Linux machines: it sets the password, changes it on a schedule and keeps it. <strong>Add an account</strong> on the Credentials page asks which account (or creates one), on which machines (all, a site, tags or picked by hand), and whether each machine gets its own password or all share one. One machine is tried first; if that fails, no other is touched. An admin looks a password up with a two-factor code, and one that was seen is replaced within 8 hours unless you turn that off. A password the machine did not confirm is kept next to the last one that worked. Each machine allows it in its own <code>agent.yml</code> (<code>allow_local_admin: true</code>).</li>
         <li><strong>Live Containers page:</strong> on a host whose agent offers it, containers appear, stop and change on the page as they do on the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is showing and why. The list can be sorted, shown without its stacks, and filtered by state.<ul>
           <li><strong>Instant actions:</strong> there, start, stop, restart, update, pause and kill happen at once instead of at the next check-in, for one container or for every one you tick. One authenticator code unlocks changes on that host for 15 minutes. High-risk changes, such as removing a container or a volume, are still tasks, with their code and one-minute hold.</li>
           <li><strong>Tidy rows:</strong> a container's buttons stay on one line; those that do not fit are under a three-dot menu.</li>
@@ -3147,6 +3151,36 @@ docker compose exec web python manage.py import_vuln_data /data/vuln-bundle.zip<
       </div>
       <p class="prose">The legacy <code>request_nessus_scan</code> action still works and always picks Nessus. Both honour the one-active-scan-per-(host, scanner) throttle.</p>
     </section>
+    <div class="divider"></div>
+
+    <!-- CREDENTIALS -->
+    <section class="section" id="credentials">
+      <p class="section-label">Security</p>
+      <h2 class="section-title" style="color:var(--rose-ink)">Credentials</h2>
+      <p class="section-desc">The ways into your machines that Vigil looks after: local admin passwords that change by themselves, and SSH keys. For admins.</p>
+
+      <h3 id="credentials-add">Adding an account</h3>
+      <p class="prose">One password that is the same on every PC opens every PC once it leaks. <strong>Add an account</strong> replaces it with passwords Vigil chooses, changes and keeps. It asks four things:</p>
+      <ul class="prose">
+        <li><strong>Account.</strong> Pick one that your machines report, or create a new one. Windows and Linux can have different names, and you can leave either alone. Then choose a different password on every machine (safest) or the same one everywhere.</li>
+        <li><strong>Machines.</strong> Every machine, a site, tags, or machines you pick. All but the last include machines that join later.</li>
+        <li><strong>Schedule.</strong> How often the password changes, and whether one that somebody looked up is changed within 8 hours.</li>
+        <li><strong>Check.</strong> Everything once more, and a name. Starting it takes a two-factor code.</li>
+      </ul>
+      <p class="prose">One machine is tried first. The others follow within the hour once it has confirmed. If it fails, nothing else is touched: the account's page shows what the machine said, and <em>Change now</em> tries again.</p>
+
+      <h3 id="credentials-allow">A machine has to allow it</h3>
+      <p class="prose">Set this in the <code>agent.yml</code> of each machine and restart its agent. It works on Windows and Linux, and never touches <code>root</code> or an account that is not an admin.</p>
+      <div class="code-block"><div class="code-label">agent.yml</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">allow_local_admin</span>: true</pre></div>
+
+      <h3 id="credentials-look">Looking a password up</h3>
+      <p class="prose">Open the account, or the <strong>By machine</strong> tab, and choose <em>Look up</em>. It takes a two-factor code and is recorded. <em>Earlier</em> holds the last three passwords that were replaced, for a machine that was put back to an older state. If a machine did not confirm a new password, both it and the last one that worked are shown, because either may be in use.</p>
+      <p class="prose">If you delete an account here, its machines keep their passwords and you can still look them up. Vigil just stops changing them.</p>
+
+      <h3 id="credentials-ssh">SSH keys</h3>
+      <p class="prose">A key set lets its public keys log in as one user on every Linux and macOS machine with a tag. Take a key out of the set and it leaves the machines.</p>
+    </section>
+
     <div class="divider"></div>
 
     <!-- FIREWALL MANAGEMENT -->

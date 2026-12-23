@@ -2,6 +2,8 @@
 
 from rest_framework import serializers
 
+from apps.hosts.targets import TARGET_FIELDS, TargetSerializerMixin
+
 from .models import LocalAdminPolicy
 
 
@@ -10,11 +12,21 @@ class LocalAdminErrorSerializer(serializers.Serializer):
     needs_totp = serializers.BooleanField(required=False)
 
 
-class LocalAdminPolicySerializer(serializers.ModelSerializer):
+class LocalAdminPolicySerializer(TargetSerializerMixin, serializers.ModelSerializer):
     class Meta:
         model = LocalAdminPolicy
-        fields = ("id", "name", "enabled", "tag", "windows_account", "linux_account",
-                  "length", "rotate_days", "create_if_missing")
+        fields = ("id", "name", "enabled", *TARGET_FIELDS, "windows_account", "linux_account",
+                  "length", "rotate_days", "create_if_missing", "change_after_reveal",
+                  "same_everywhere", "proven_at")
+        read_only_fields = ("proven_at",)
+
+    def validate(self, data):
+        data = super().validate(data)
+        accounts = [data.get(name, getattr(self.instance, name, None))
+                    for name in ("windows_account", "linux_account")]
+        if accounts == ["", ""]:
+            raise serializers.ValidationError({"windows_account": "Choose an account."})
+        return data
 
     def validate_windows_account(self, value):
         return _account(value, r"[A-Za-z0-9_][A-Za-z0-9 ._-]{0,18}[A-Za-z0-9_-]|[A-Za-z0-9_]")
@@ -28,7 +40,7 @@ class LocalAdminPolicySerializer(serializers.ModelSerializer):
 def _account(value, pattern):
     import re
 
-    if not re.fullmatch(pattern, value):
+    if value and not re.fullmatch(pattern, value):
         raise serializers.ValidationError("Not a valid account name.")
     return value
 
@@ -47,12 +59,17 @@ class LocalAdminPasswordSerializer(serializers.Serializer):
     rotation_due = serializers.DateTimeField(allow_null=True)
     revealed_at = serializers.DateTimeField(allow_null=True)
     revealed_by = serializers.CharField(allow_null=True)
+    problem = serializers.CharField(allow_blank=True, help_text="Why the host could not set it.")
 
 
 class LocalAdminHostSerializer(serializers.Serializer):
+    """One account of one host."""
+
     host = serializers.CharField()
     hostname = serializers.CharField()
+    account = serializers.CharField()
     policy = serializers.CharField(allow_null=True)
+    policy_id = serializers.IntegerField(allow_null=True)
     refusal = serializers.CharField(allow_blank=True,
                                     help_text="Why the host's agent would refuse; blank if it would not.")
     passwords = LocalAdminPasswordSerializer(many=True)
@@ -70,7 +87,18 @@ class LocalAdminRevealSerializer(serializers.Serializer):
 
 
 class LocalAdminRotateRequestSerializer(serializers.Serializer):
+    account = serializers.CharField(required=False, help_text="Needed when several are looked after.")
     totp = serializers.CharField()
+
+
+class LocalAdminRotateAllSerializer(serializers.Serializer):
+    queued = serializers.IntegerField(help_text="How many hosts get a new password now.")
+
+
+class LocalAdminKnownAccountSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    system = serializers.CharField(help_text="windows or linux")
+    hosts = serializers.IntegerField(help_text="How many hosts have it as an admin.")
 
 
 class LocalAdminQueuedSerializer(serializers.Serializer):

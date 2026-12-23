@@ -95,23 +95,18 @@ const _BAND_TONES = ['rose', 'lavender', 'mint', 'peach', 'sky', 'lemon', 'coral
 
 //: The colour of a dialog's header: its own data-tone, else rose when its main
 //: action is destructive, else the data-tone of whatever opened it, else the
-//: page's sidebar group ("page"). A dialog opened over another gets none: one
-//: band at a time, so the colour still belongs to the dialog underneath.
-function bandTone(own, danger, lent, nested) {
-  if (nested) return '';
+//: page's sidebar group ("page"). A dialog opened over another takes its colour.
+function bandTone(own, danger, lent) {
   const tone = own || (danger ? 'rose' : lent);
   return _BAND_TONES.includes(tone) ? tone : 'page';
 }
 
-function _band(el, trigger, nested) {
-  const tone = bandTone(
+function _band(el, trigger, below) {
+  el.dataset.band = bandTone(
     el.dataset.tone,
     !!el.querySelector('.confirm-actions .btn-rose'),
-    trigger?.closest?.('[data-tone]')?.dataset.tone,
-    nested,
+    trigger?.closest?.('[data-tone]')?.dataset.tone || below?.dataset.band,
   );
-  if (tone) el.dataset.band = tone;
-  else delete el.dataset.band;
 }
 
 //: Bring the stack in line with the DOM: drop what closed, push what opened.
@@ -144,7 +139,7 @@ function _syncModals() {
     }
     _modalStack.push({ el, trigger: _openerOf(el) });
     _resizableInit(el);
-    _band(el, _modalStack[_modalStack.length - 1].trigger, !!below);
+    _band(el, _modalStack[_modalStack.length - 1].trigger, below?.el);
     _focusInto(el);
     changed = true;
   });

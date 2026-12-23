@@ -15,7 +15,7 @@ from apps.tasks.models import Task
 from vigil import hooks
 
 from .models import LocalAdminPolicy, LocalAdminSecret
-from .rotation import ACTION, FEATURE, new_password, settle
+from .rotation import ACTION, FEATURE, new_password, policies_for, settle
 from .tasks import rotate_due
 
 TOKEN = "a" * 64
@@ -25,7 +25,7 @@ TOTP = "apps.accounts.totp.require_totp_confirmation"
 class _Case(TestCase):
     def setUp(self):
         self.host = self.make_host("web-1", TOKEN)
-        self.policy = LocalAdminPolicy.objects.create(name="servers", tag="srv")
+        self.policy = LocalAdminPolicy.objects.create(name="servers", target_tags=["srv"], proven_at=now())
 
     def make_host(self, name, token, **extra):
         return Host.objects.create(**{
@@ -223,7 +223,7 @@ class ApiTests(_Case):
 
         card = client.get(self.url())
         self.assertNotIn(password, card.content.decode())
-        self.assertEqual(card.json()["passwords"][0]["state"], "current")
+        self.assertEqual(card.json()[0]["passwords"][0]["state"], "current")
 
     def test_the_page_lists_covered_hosts_and_those_with_a_password(self):
         password = self.rotated()
@@ -307,18 +307,58 @@ class ApiTests(_Case):
 
     def test_policies(self):
         client, url = self.client_as(), "/api/v1/local-admin/policies/"
-        made = client.post(url, {"name": "pcs", "tag": "pc", "rotate_days": 7}, format="json")
-        self.assertEqual((made.status_code, made.json()["length"]), (201, 24))
-        for bad in ({"tag": ""}, {"linux_account": "root"}, {"linux_account": "a:b"}, {"length": 8},
-                    {"windows_account": "DOM\\x"}, {"rotate_days": 0}):
-            self.assertEqual(client.post(url, {"name": "n", "tag": "t", **bad}, format="json").status_code, 400, bad)
-        one = f"{url}{made.json()['id']}/"
-        self.assertEqual(client.patch(one, {"enabled": False}, format="json").json()["enabled"], False)
-        with patch("vigil.scoping.is_instance_admin", return_value=False):
-            self.assertEqual(client.post(url, {"name": "z", "tag": "t"}, format="json").status_code, 403)
-            self.assertEqual(client.patch(one, {}, format="json").status_code, 403)
-            self.assertEqual(client.delete(one).status_code, 403)
+        good = {"name": "pcs", "target_tags": ["pc"], "rotate_days": 7}
+        with patch(TOTP, return_value="no"):
+            self.assertEqual(client.post(url, good, format="json").status_code, 401)
+        with patch(TOTP, return_value=None):
+            made = client.post(url, good, format="json")
+            self.assertEqual((made.status_code, made.json()["length"]), (201, 24), made.content)
+            for bad in ({"target_tags": []}, {"target": "site"}, {"target": "hosts"}, {"target": "x"},
+                        {"linux_account": "root"}, {"linux_account": "a:b"}, {"length": 8},
+                        {"windows_account": "DOM\\x"}, {"rotate_days": 0},
+                        {"windows_account": "", "linux_account": ""}):
+                answer = client.post(url, {"name": "n", "target_tags": ["t"], **bad}, format="json")
+                self.assertEqual(answer.status_code, 400, bad)
+            one = f"{url}{made.json()['id']}/"
+            self.assertEqual(client.patch(one, {"enabled": False}, format="json").json()["enabled"], False)
+            with patch("vigil.scoping.is_instance_admin", return_value=False):
+                self.assertEqual(client.post(url, good, format="json").status_code, 403)
+                self.assertEqual(client.patch(one, {}, format="json").status_code, 403)
+                self.assertEqual(client.delete(one).status_code, 403)
+                self.assertEqual(client.post(f"{one}rotate/").status_code, 403)
+                self.assertEqual(client.get("/api/v1/local-admin/accounts/").status_code, 403)
+        with patch(TOTP, return_value="no"):
+            self.assertEqual(client.patch(one, {"enabled": True}, format="json").status_code, 401)
+            self.assertEqual(client.post(f"{one}rotate/").status_code, 401)
         self.assertEqual(client.delete(one).status_code, 204)
+
+    def test_the_accounts_to_choose_from(self):
+        from apps.hosts.models import HostAccount
+
+        pc = self.make_host("pc", "g" * 64, os="Windows 11 Pro")
+        for host, name, admin in ((self.host, "ops", True), (self.host, "root", True),
+                                  (self.host, "guest", False), (pc, "Administrator", True)):
+            HostAccount.objects.create(host=host, name=name, uid=name, admin=admin)
+        self.assertEqual(self.client_as().get("/api/v1/local-admin/accounts/").json(), [
+            {"name": "Administrator", "system": "windows", "hosts": 1},
+            {"name": "ops", "system": "linux", "hosts": 1}])
+
+    def test_change_now_for_all_machines_of_a_policy(self):
+        self.make_host("web-2", "b" * 64)
+        url = f"/api/v1/local-admin/policies/{self.policy.pk}/rotate/"
+        with patch(TOTP, return_value=None):
+            client = self.client_as()
+            self.assertEqual(client.post(url, {}, format="json").json(), {"queued": 2})
+            self.assertEqual(client.post(url, {}, format="json").json(), {"queued": 0})
+
+    def test_which_account_has_to_be_said_when_there_are_two(self):
+        LocalAdminPolicy.objects.create(name="z", target="all", linux_account="ops", proven_at=now())
+        client = self.client_as()
+        with patch(TOTP, return_value=None):
+            for body in ({}, {"account": "nobody"}, {"account": ["ops"]}):
+                self.assertEqual(client.post(self.url("rotate/"), body, format="json").status_code, 409)
+            self.assertEqual(client.post(self.url("rotate/"), {"account": "ops"}, format="json").status_code, 202)
+        self.assertEqual(LocalAdminSecret.objects.get().account, "ops")
 
     def test_a_device_lock_leaves_the_managed_account_open(self):
         self.rotated()
@@ -329,3 +369,136 @@ class ApiTests(_Case):
                                              {"message": "Call us", "totp": "1"}, format="json")
         self.assertLess(response.status_code, 300, response.content)
         self.assertEqual(Task.objects.get(action="device_lock").params["managed_admin"], "helpdesk")
+
+
+class SeveralAccountsTests(_Case):
+    def test_two_accounts_of_one_machine_do_not_touch_each_other(self):
+        LocalAdminPolicy.objects.create(name="z", target="all", linux_account="ops", proven_at=now())
+        rotate_due()
+        first, second = self.check_in()
+        self.answer(first["id"])
+        self.answer(second["id"], "failed")
+        settle(self.host)
+        states = {s.account: s.state for s in self.host.local_admin_secrets.all()}
+        self.assertEqual(sorted(states.values()), ["current", "unconfirmed"])
+
+    def test_the_first_policy_by_name_has_the_account(self):
+        LocalAdminPolicy.objects.create(name="a first", target="all", linux_account="vigiladmin")
+        self.assertEqual({a: p.name for a, p in policies_for(self.host).items()}, {"vigiladmin": "a first"})
+        LocalAdminPolicy.objects.filter(name="a first").update(linux_account="")
+        self.assertEqual(policies_for(self.host), {"vigiladmin": self.policy})
+
+    def test_which_machines(self):
+        other = self.make_host("web-2", "b" * 64, tags=["db"])
+        for fields, wanted in (({"target": "all"}, [True, True]),
+                               ({"target": "tags", "target_tags": ["SRV"]}, [True, False]),
+                               ({"target": "tags", "target_tags": []}, [False, False]),
+                               ({"target": "hosts", "target_hosts": [str(other.pk)]}, [False, True]),
+                               ({"target": "site", "target_site": None}, [False, False])):
+            policy = LocalAdminPolicy(name="x", **fields)
+            self.assertEqual([policy.covers(self.host), policy.covers(other)], wanted, fields)
+
+
+class OneMachineFirstTests(_Case):
+    def setUp(self):
+        super().setUp()
+        LocalAdminPolicy.objects.update(proven_at=None)
+        self.make_host("web-2", "b" * 64)
+        self.host.last_checkin = now()
+        self.host.save()
+
+    def test_the_others_follow_once_one_has_confirmed(self):
+        self.rotated()
+        self.assertEqual(LocalAdminSecret.objects.count(), 1)
+        rotate_due()
+        self.assertEqual(LocalAdminSecret.objects.count(), 2)
+
+    def test_nothing_more_happens_when_it_fails_until_someone_says_so(self):
+        self.rotated("failed", output="there is no account vigiladmin on this host")
+        LocalAdminSecret.objects.update(created_at=now() - timedelta(days=9))
+        rotate_due()
+        self.assertEqual(LocalAdminSecret.objects.count(), 1)
+        with patch(TOTP, return_value=None):
+            answer = self.client_as().post(f"/api/v1/local-admin/policies/{self.policy.pk}/rotate/")
+        self.assertEqual(answer.json(), {"queued": 1})
+        self.assertEqual(LocalAdminSecret.objects.first().host.hostname, "web-2")
+
+    def test_another_account_starts_with_one_machine_again(self):
+        LocalAdminPolicy.objects.update(proven_at=now())
+        url = f"/api/v1/local-admin/policies/{self.policy.pk}/"
+        with patch(TOTP, return_value=None):
+            client = self.client_as()
+            self.assertIsNotNone(client.patch(url, {"rotate_days": 9}, format="json").json()["proven_at"])
+            client.patch(url, {"linux_account": "ops"}, format="json")
+        self.policy.refresh_from_db()
+        self.assertIsNone(self.policy.proven_at)
+
+
+class SamePasswordTests(_Case):
+    def setUp(self):
+        super().setUp()
+        LocalAdminPolicy.objects.update(same_everywhere=True)
+        self.other = self.make_host("web-2", "b" * 64)
+
+    def words(self):
+        return {s.get_password() for s in LocalAdminSecret.objects.exclude(state="previous")}
+
+    def confirm_all(self):
+        rotate_due()
+        Task.objects.filter(state=Task.State.PENDING).update(
+            state=Task.State.COMPLETED, completed_at=now(), dispatched_at=now())
+        settle(self.host)
+        settle(self.other)
+
+    def test_one_word_for_all_and_all_change_together(self):
+        self.confirm_all()
+        [first] = self.words()
+        self.assertNotIn(first.encode(), bytes(LocalAdminPolicy.objects.get().shared_password))
+        # A machine that joins later gets the same one, and changes with the rest.
+        late = self.make_host("web-3", "c" * 64)
+        self.confirm_all()
+        settle(late)
+        self.assertEqual((self.words(), LocalAdminSecret.objects.count()), ({first}, 3))
+        self.assertEqual(len(set(LocalAdminSecret.objects.values_list("rotation_due", flat=True))), 1)
+        past = now() - timedelta(minutes=1)
+        LocalAdminPolicy.objects.update(shared_until=past)
+        self.confirm_all()
+        settle(late)
+        [second] = self.words()
+        self.assertNotEqual(first, second)
+
+    def test_seen_once_it_is_replaced_everywhere(self):
+        self.confirm_all()
+        secret = self.host.local_admin_secrets.get()
+        with patch(TOTP, return_value=None):
+            client = self.client_as()
+            client.post(self.url("reveal/"), {"password_id": secret.pk, "totp": "1"}, format="json")
+            self.assertEqual(client.post(self.url("rotate/"), {}, format="json").status_code, 409)
+        for row in LocalAdminSecret.objects.all():
+            self.assertLess(row.rotation_due, now() + timedelta(hours=9))
+        self.assertLess(LocalAdminPolicy.objects.get().shared_until, now() + timedelta(hours=9))
+
+    def test_it_stays_after_a_look_when_the_policy_says_so(self):
+        LocalAdminPolicy.objects.update(change_after_reveal=False)
+        self.confirm_all()
+        with patch(TOTP, return_value=None):
+            self.client_as().post(self.url("reveal/"), {
+                "password_id": self.host.local_admin_secrets.get().pk, "totp": "1"}, format="json")
+        self.assertGreater(self.host.local_admin_secrets.get().rotation_due, now() + timedelta(days=29))
+
+    def test_a_policy_that_changes_to_one_for_all(self):
+        LocalAdminPolicy.objects.update(same_everywhere=False)
+        self.confirm_all()
+        self.assertEqual(len(self.words()), 2)
+        LocalAdminPolicy.objects.update(same_everywhere=True)
+        self.confirm_all()
+        self.assertEqual(len(self.words()), 1)
+
+    def test_back_to_one_for_each(self):
+        self.confirm_all()
+        with patch(TOTP, return_value=None):
+            self.client_as().patch(f"/api/v1/local-admin/policies/{self.policy.pk}/",
+                                   {"same_everywhere": False}, format="json")
+        self.assertIsNone(LocalAdminPolicy.objects.get().shared_password)
+        self.confirm_all()
+        self.assertEqual(len(self.words()), 2)

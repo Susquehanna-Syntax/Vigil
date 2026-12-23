@@ -12,12 +12,14 @@
 .steps-path button span { display: block; font-size: 12px; font-weight: 400; color: var(--text-3); }
 .steps-path button[aria-current] { background: var(--grp); color: var(--on-accent); }
 .steps-path button[aria-current] span { color: var(--on-accent); }
-.steps-body { display: grid; gap: 16px; min-width: 0; }
+.steps-body { display: grid; gap: 16px; min-width: 0; margin-bottom: 24px; }
 .steps-body > *, .steps-pair > * { min-width: 0; margin: 0; }
+/* A lone button keeps its own width. */
+.steps-body > .btn { justify-self: start; }
 .steps-lead { color: var(--text-2); max-width: 65ch; }
 .steps-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 16px; }
 .steps-error {
-  margin-top: 16px; padding: 10px 14px; border-radius: var(--r-md); overflow-wrap: anywhere;
+  margin-bottom: 16px; padding: 10px 14px; border-radius: var(--r-md); overflow-wrap: anywhere;
   background: rgba(var(--rgb-rose), var(--tint-a)); color: var(--rose-ink);
 }
 
@@ -26,6 +28,8 @@
 .pick-control { text-align: left; cursor: pointer; }
 
 .choice-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+/* Four sit two by two, not three and one. */
+.choice-tiles:has(> :nth-child(4):last-child) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
 .choice-tile {
   display: block; position: relative; padding: 16px 18px; cursor: pointer; min-width: 0;
   border: 2px solid transparent; border-radius: var(--r-lg); background: var(--s2);
@@ -54,3 +58,17 @@
 .section-title { font-size: 16px; font-weight: 600; margin: 28px 0 12px; }
 .wrap-any { overflow-wrap: anywhere; }
 .row-actions { white-space: nowrap; }
+
+/* Which machines something applies to (vigil-target.js). */
+.tag-choices { display: flex; flex-wrap: wrap; gap: 8px; max-height: 220px; overflow-y: auto; }
+.tag-choice {
+  padding: 7px 14px; border: 0; border-radius: 999px; cursor: pointer;
+  background: var(--s2); color: var(--text-1); font: inherit; font-size: 13px;
+}
+.tag-choice:hover { background: var(--s3); }
+.tag-choice[aria-pressed=true] { background: var(--grp); color: var(--on-accent); }
+.machines-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0 8px; color: var(--text-2); font-size: 13px; }
+.machines-list { max-height: min(46vh, 380px); overflow-y: auto; margin-bottom: 16px; }
+.machine-choice { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: var(--r-sm); cursor: pointer; font-size: 14px; }
+.machine-choice:hover { background: var(--s2); }
+.machine-choice small { margin-left: auto; color: var(--text-3); font-size: 12px; text-align: right; }

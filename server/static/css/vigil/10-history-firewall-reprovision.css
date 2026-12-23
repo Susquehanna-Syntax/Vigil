@@ -569,7 +569,9 @@ input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .table-roomy { font-size: 13.5px; }
 .table-roomy th { padding: 10px 14px; }
 .table-roomy td { padding: 16px 14px; vertical-align: middle; }
-.table-roomy td:last-child { text-align: right; white-space: nowrap; }
+/* Buttons sit at the edge; anything else lines up with its heading. */
+.table-roomy td:last-child { white-space: nowrap; }
+.table-roomy td:last-child:has(> .btn) { text-align: right; }
 .table-roomy td:last-child .btn + .btn { margin-left: 8px; }
 .table-roomy .cell-sub { margin-top: 4px; font-size: 12px; color: var(--text-3); }
 .card-stack { display: grid; gap: 16px; }

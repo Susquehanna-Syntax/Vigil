@@ -100,6 +100,9 @@ class StatusPageHostChoiceSerializer(serializers.Serializer):
     id = serializers.CharField()
     hostname = serializers.CharField()
     up = serializers.BooleanField()
+    tags = serializers.ListField(child=serializers.CharField())
+    system = serializers.CharField(help_text="windows, linux, macos or blank")
+    site_id = serializers.UUIDField(allow_null=True)
 
 
 class StatusPageDeviceChoiceSerializer(serializers.Serializer):

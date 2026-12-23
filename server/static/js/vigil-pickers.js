@@ -25,6 +25,8 @@
  *  ('task' | 'playbook' | 'machine' | 'rollout_target') or anything at all
  *  when the caller supplies its own `items`, which openPicker never fetches. */
 /** @typedef {{type: string, title?: string, onSelect: PickerOnSelect, allowAdd?: boolean, items?: PickerItem[], ineligible?: (item: PickerItem) => string|null|undefined}} PickerOpts */
+/** Rows drawn at once: with a thousand machines the rest is found by typing. */
+const PICKER_SHOWN = 100;
 /** @type {PickerOpts|null} */
 let _pickerState = null;
 /** A row of /api/v1/tasks/definitions/, as far as the picker and the in-modal editor read it. */
@@ -165,7 +167,8 @@ function _renderPickerList(q) {
     list.innerHTML = `<div class="picker-empty">${escHtml(_pickerItems.length ? t('No matches.') : nothing)}</div>`;
     return;
   }
-  list.innerHTML = items.map((/** @type {PickerItem} */ i, /** @type {number} */ idx) => {
+  const rest = items.length - PICKER_SHOWN;
+  list.innerHTML = items.slice(0, PICKER_SHOWN).map((/** @type {PickerItem} */ i, /** @type {number} */ idx) => {
     // Some contexts can't accept every item (e.g. high-risk tasks while
     // building a playbook) — show them greyed with the reason, not hidden.
     const why = _pickerState.ineligible ? _pickerState.ineligible(i) : null;
@@ -180,7 +183,7 @@ function _renderPickerList(q) {
         <button class="btn btn-accent btn-xs" data-pick-sel="${idx}" ${why ? `disabled title="${escAttr(why)}"` : ''}>${escHtml(t('Select'))}</button>
       </div>
     </div>`;
-  }).join('');
+  }).join('') + (rest > 0 ? `<div class="picker-empty">${escHtml(t('{n} more. Type to narrow it down.', { n: rest }))}</div>` : '');
   list.querySelectorAll('[data-pick-sel]').forEach((/** @type {HTMLElement} */ b) => b.addEventListener('click', () => {
     const item = items[+b.dataset.pickSel];
     closePicker();

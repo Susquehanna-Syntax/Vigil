@@ -90,7 +90,7 @@ class RoleTests(TestCase):
             "user_id": cls.dana.pk,
             "provider_id": AiProvider.objects.create(name="Model", enabled=False).pk,
             "package_id": CatalogPackage.objects.create(source="winget", package_id="App", name="App").pk,
-            "policy_id": LocalAdminPolicy.objects.create(name="Laptops", tag="laptop").pk,
+            "policy_id": LocalAdminPolicy.objects.create(name="Laptops", target_tags=["laptop"]).pk,
             "set_id": SshKeySet.objects.create(name="Keys", tag="web", user="ops").pk,
         }
 

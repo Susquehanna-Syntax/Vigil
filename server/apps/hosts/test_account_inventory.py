@@ -151,7 +151,7 @@ class AccountInventoryTests(TestCase):
             id=uuid.uuid4(), name="ops", tag="srv", user="alice", keys=[raw_key])
         SshKeyPlacement.objects.create(
             host=self.host, set_id=key_set.pk, set_name="ops", user="alice")
-        LocalAdminPolicy.objects.create(name="servers", tag="srv", linux_account="vigiladmin")
+        LocalAdminPolicy.objects.create(name="servers", target_tags=["srv"], linux_account="vigiladmin")
         user = get_user_model().objects.create_user("marker-admin", password="pw")
         UserProfile.objects.create(user=user, role=Role.ADMIN)
         self.client.force_authenticate(user)

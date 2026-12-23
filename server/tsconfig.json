@@ -36,6 +36,8 @@
     "static/js/vigil-files.js",
     "static/js/vigil-rustdesk.js",
     "static/js/vigil-steps.js",
+    "static/js/vigil-target.js",
+    "static/js/vigil-local-admin-edit.js",
     "static/js/vigil-backup-jobs.js",
     "static/js/vigil-backups.js",
     "static/js/vigil-upgrade-wizard.js",

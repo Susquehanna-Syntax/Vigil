@@ -1089,12 +1089,16 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-escrow.js' %}"></script>
 <!-- vigil-accounts.js — standalone fleet local accounts page -->
 <script src="{% static 'js/vigil-accounts.js' %}"></script>
-<!-- vigil-local-admin.js — Credentials page: every host's local admin password, and the policies -->
+<!-- vigil-local-admin.js — Credentials page: the accounts whose password Vigil changes -->
 <script src="{% static 'js/vigil-local-admin.js' %}"></script>
 <!-- vigil-compliance.js — Compliance page: CIS benchmark scores and exceptions -->
 <script src="{% static 'js/vigil-compliance.js' %}"></script>
 <!-- vigil-steps.js — A dialog that asks one thing at a time -->
 <script src="{% static 'js/vigil-steps.js' %}"></script>
+<!-- vigil-target.js — Which machines something applies to: all, a site, tags, or picked by hand -->
+<script src="{% static 'js/vigil-target.js' %}"></script>
+<!-- vigil-local-admin-edit.js — Credentials page: add an account whose password Vigil changes -->
+<script src="{% static 'js/vigil-local-admin-edit.js' %}"></script>
 <!-- vigil-backup-jobs.js — Backups another tool makes, which report in -->
 <script src="{% static 'js/vigil-backup-jobs.js' %}"></script>
 <!-- vigil-backups.js — Backups page: every backup, New backup, storage places -->

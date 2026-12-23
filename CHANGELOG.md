@@ -236,11 +236,12 @@ patch release fixes things. Business-only items say so; everything else is in ev
   managed mode.
 - **Site admins:** an admin of one site who is not an admin of another can no longer use admin actions on that other site's
   hosts and stacks.
-- **Local admin passwords:** Vigil can give the admin account of each Windows and Linux host its own random password and
-  change it on a schedule. A policy picks hosts by tag. An admin reads a password on the Credentials page with a two-factor code,
-  and a password that has been shown is replaced within 8 hours. A password the host did not confirm is kept next to the
-  last one known to work. Off until the host's own `agent.yml` sets `allow_local_admin: true`. Needs agent 2027.1
-  (`local_admin`). Macs are not supported.
+- **Local admin passwords:** Vigil can look after the admin account of Windows and Linux machines: it sets the password,
+  changes it on a schedule and keeps it. **Add an account** on the Credentials page asks which account (or creates one), on
+  which machines (all, a site, tags or picked by hand), and whether each machine gets its own password or all share one. One
+  machine is tried first; if that fails, no other is touched. An admin looks a password up with a two-factor code, and one
+  that was seen is replaced within 8 hours unless you turn that off. A password the machine did not confirm is kept next to
+  the last one that worked. Each machine allows it in its own `agent.yml` (`allow_local_admin: true`).
 - **Live Containers page:** on a host whose agent offers it, containers appear, stop and change on the page as they do on
   the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is
   showing and why. The list can be sorted, shown without its stacks, and filtered by state.

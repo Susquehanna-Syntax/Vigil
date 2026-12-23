@@ -25,7 +25,7 @@ from apps.localadmin.models import (
     LocalAdminPolicy,
     LocalAdminSecret,
 )
-from apps.localadmin.rotation import policy_for
+from apps.localadmin.rotation import policies_for
 from apps.remote.models import os_family
 from apps.sshkeys.models import SshKeyPlacement, SshKeySet
 from apps.tasks.models import Task
@@ -84,9 +84,7 @@ def _managed_accounts(hosts):
         managed[row[0]].add(row[1])
     policies = list(LocalAdminPolicy.objects.filter(enabled=True))
     for host in hosts:
-        policy = policy_for(host, policies)
-        if policy is not None:
-            managed[host.pk].add(policy.account_for(host))
+        managed[host.pk].update(policies_for(host, policies))
     return managed
 
 
