@@ -67,6 +67,27 @@ class RequestTests(unittest.TestCase):
             submit.assert_not_called()
 
 
+@unittest.skipUnless(sys.platform == "win32", "how Windows says where a file is")
+class WindowsTests(unittest.TestCase):
+    def test_files_are_read_from_where_they_are_and_not_through_a_junction(self):
+        import _winapi
+        with tempfile.TemporaryDirectory() as tmp:
+            top, away = Path(tmp) / "data", Path(tmp) / "away"
+            (top / "Sub").mkdir(parents=True)
+            away.mkdir()
+            (top / "Sub" / "file.txt").write_text("content")
+            (away / "secret.txt").write_text("secret")
+            _winapi.CreateJunction(str(away), str(top / "door"))
+            with folders.FolderTar(str(top)) as tar:
+                names = folders.tarfile.open(fileobj=tar, mode="r|").getnames()
+                tar.finish()
+            self.assertIn("./Sub/file.txt", names)
+            self.assertFalse([name for name in names if "secret" in name], names)
+            self.assertEqual(len(tar.missed), 1, tar.missed)
+            with open(top / "door" / "secret.txt", "rb") as file:
+                self.assertFalse(folders._is_the_file_at(file, str(top / "door" / "secret.txt")))
+
+
 @unittest.skipIf(sys.platform == "win32", "links and modes are POSIX")
 class JobTests(unittest.TestCase):
     """Whole runs, with the storage and the server of the volume tests."""

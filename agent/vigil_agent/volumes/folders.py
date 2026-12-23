@@ -170,6 +170,9 @@ class FolderTar:
         with file:
             if _identity(os.fstat(file.fileno())) in self._skip:
                 return False
+            if sys.platform == "win32" and not _is_the_file_at(file, path):
+                self.missed.append(f"{path}: it leads somewhere else")
+                return False
             # From the open file, not its name: that may be another file by now.
             info = tar.gettarinfo(arcname=name, fileobj=file)
             if info is None or not (info.isreg() or info.islnk()):
@@ -189,6 +192,25 @@ def _identity(found: os.stat_result) -> tuple[int, int]:
 def _is_junction(found: os.stat_result) -> bool:
     """A Windows folder that is really another one. Python calls it a folder, not a link."""
     return getattr(found, "st_reparse_tag", 0) == _JUNCTION
+
+
+def _is_the_file_at(file, path: str) -> bool:
+    """Whether the open *file* really lies at *path*. Windows says where an open file is,
+    so a folder that was swapped for a junction just before it was opened shows here."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    ask = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+    ask.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    ask.restype = wintypes.DWORD
+    answer = ctypes.create_unicode_buffer(32768)
+    if not 0 < ask(msvcrt.get_osfhandle(file.fileno()), answer, len(answer), 0) < len(answer):
+        return False
+    real = answer.value
+    if real.startswith("\\\\?\\UNC\\"):
+        real = "\\\\" + real[8:]
+    return os.path.normcase(real.removeprefix("\\\\?\\")) == os.path.normcase(path)
 
 
 class _Steady:
