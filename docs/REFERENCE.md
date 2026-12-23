@@ -202,17 +202,18 @@ disk as the database is a copy, not a backup.
 | `VIGIL_AGENT_LEGACY_BEARER` | `all` | What an agent's token may do without a signature: `all`, `unkeyed` (only hosts with no signing key), `checkin` (only the agent upgrade) or `off`. See [wire-protocol.md](wire-protocol.md), "Request signing" |
 | `VIGIL_TLS_MODE` | follows `VIGIL_PUBLIC_URL` | `off` (plain HTTP) or `proxy` (a proxy or tunnel ends TLS). Sets the defaults of proxy trust, Secure cookies, the redirect and HSTS; see [REMOTE-ACCESS.md](REMOTE-ACCESS.md) |
 | `TUNNEL_TOKEN` | — | Cloudflare Tunnel token for `docker compose --profile tunnel up` |
-| `VIGIL_DB_CONN_MAX_AGE` | `60` | Seconds a PostgreSQL connection is pooled and reused instead of opened per request. Health-checked before reuse, so a stale connection after a Postgres restart is replaced, not surfaced as a 500. `0` restores per-request connections. Above `600` Vigil logs a startup warning — see **Database connections** below |
+| `VIGIL_DB_CONN_MAX_AGE` | `60` | Seconds a Celery worker keeps its PostgreSQL connection for the next task. Health-checked before reuse, so a stale connection after a Postgres restart is replaced, not surfaced as an error. `0` opens one per task. The web server always opens one per request. Above `600` Vigil logs a startup warning — see **Database connections** below |
 
 ---
 
 ## Database connections
 
-By default Vigil **reuses** each PostgreSQL connection for 60 seconds rather than
-opening and closing one on every request (a TCP+auth round trip per request, plus
-one per Celery task). Django holds up to `CONN_MAX_AGE` per worker; `CONN_HEALTH_CHECKS`
-pings a connection before it is handed out, so one that Postgres closed during a
-restart is transparently replaced instead of failing the request with a 500. SQLite
+Vigil's Celery workers **reuse** their PostgreSQL connection for 60 seconds rather than
+opening and closing one for every task. `CONN_HEALTH_CHECKS` pings a connection before
+it is handed out, so one that Postgres closed during a restart is replaced instead of
+failing the task. The web server opens one for each request and closes it afterwards:
+it is asynchronous, each request has a thread of its own, and a connection kept in such
+a thread would never be used again. SQLite
 (local dev) is unaffected — it has no pool to size.
 
 The lifetime is `VIGIL_DB_CONN_MAX_AGE` (seconds, default `60`; `0` disables
@@ -223,25 +224,24 @@ PostgreSQL failover for its whole lifetime.
 ### Sizing against `max_connections`
 
 Postgres enforces a hard `max_connections` (the shipped image uses the upstream
-default of **100**, of which 3 are reserved for superusers). Persistent connections
-are held between requests, so the number of concurrent clients — not peak request
-rate — decides how many you need. Estimate steady connections as:
+default of **100**, of which 3 are reserved for superusers). Estimate the connections
+you need as:
 
 ```
-connections ≈ web gunicorn workers + celery-worker concurrency + celery-beat + link + 2
+connections ≈ web requests at the same moment + celery-worker concurrency + celery-beat + link + 2
 ```
 
 | Client | Default | Why |
 |---|---|---|
-| `web` | **3** | `--workers 3` in `server/Dockerfile` |
+| `web` | **a few** | one for each request being answered; most take milliseconds |
 | `celery-worker` | **as configured** | prefork concurrency; the shipped `celery worker` command sets none, so it defaults to the host's CPU count. Add `--concurrency N` (or `CELERY_WORKER_CONCURRENCY`) to pin it |
 | `celery-beat` | **1** | the scheduler, one process |
 | `link` | **1** | `relay_link` |
 | reserve | **+2** | `migrate_once` / `close_open_sessions` and an admin `dbshell` |
 
 With the shipped defaults (worker concurrency left unset, so a typical 4–8 core
-host) this lands around 11–15 steady connections — comfortably inside 100. If you
-**raise gunicorn `--workers` or Celery concurrency, re-check the sum** against your
+host) this lands around 10–20 connections, comfortably inside 100. If you
+**raise Celery concurrency, re-check the sum** against your
 `max_connections`: on a 32-core host an unset worker concurrency alone is 32, and
 several replicas add up fast. Raise Postgres `max_connections` (and its shared
 buffers) to match, or cap the clients.

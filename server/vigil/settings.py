@@ -270,7 +270,8 @@ if _use_sqlite:
     }
 else:
     # Reuse each connection for CONN_MAX_AGE seconds instead of opening and
-    # closing one per request (issue #73). 60 s is short enough that a
+    # closing one per Celery task (issue #73). The web server does not: vigil/asgi.py
+    # sets it to 0 there and says why. 60 s is short enough that a
     # connection left open between requests is not tying up a Postgres backend
     # for long. CONN_HEALTH_CHECKS pings a connection before reuse, so one that
     # Postgres closed across a restart is silently replaced instead of
