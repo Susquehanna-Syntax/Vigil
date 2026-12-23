@@ -249,6 +249,8 @@ def eligible(definition, *, allow_high_risk: bool = False) -> tuple[bool, str]:
     actions = (definition.parsed_spec or {}).get("actions") or []
     if any(a.get("type") == "update_agent" for a in actions):
         return False, "update_agent steps cannot be playbooks"
+    if any(a.get("type") == "request_wipe" for a in actions):
+        return False, "a wipe is asked for by a person, one machine at a time; it cannot be in a playbook"
     return True, ""
 
 

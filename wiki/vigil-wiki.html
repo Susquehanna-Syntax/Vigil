@@ -1075,6 +1075,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li><strong>Start from what is there</strong>: an example, a playbook, an earlier run, the machines a hunt found or that drifted from a baseline, or several vulnerabilities picked under By fix. With an AI provider set up, describe it in a sentence and Vigil drafts the steps. You check a draft before anything runs.</li>
         <li><strong>An automation can run on several machines picked by hand</strong>, not only on one, a tag or all of them.</li>
         <li><strong><code>check_service</code> with <code>expect: active</code> now fails when the service is not running.</strong> The word in every example was ignored, and only <code>running</code> and <code>stopped</code> worked. Both spellings work now, any other is refused, and a task that always passed may start to fail because its service really is down. Needs the agent from this release.</li>
+        <li><strong>A task can now do what the pages do to a machine:</strong> run or restore a backup, change a local admin password, collect or change recovery keys, turn an account on or off, check or fix a baseline, run a CIS scan, lock or unlock a device, ask for a wipe, wake a machine. They work in playbooks and automations too, with the same roles as on the page, except the wipe, which always needs a second admin and can't be in a playbook. Needs agent 2027.1, and the step in the allowlist of a host in managed mode.</li>
         <li><strong>Baselines</strong> (Deployments, Baselines tab): say which machines should have had a playbook. Vigil runs it once on each, new machines included. Add checks (files, services, packages, kernel and registry settings, accounts, the firewall) to notice when a machine drifts: Vigil then only tells you, or runs the playbook again, up to 1, 3 or 5 times before it stops and alerts. At most 25 machines are fixed at once, never one that is in maintenance. Saving a baseline that fixes drift takes a two-factor code. Checks need agent 2027.1 (<code>baselines</code>), and <code>baseline_check</code> in the allowlist of a host in managed mode.</li>
         <li><strong>A playbook with auto-enroll on becomes a baseline</strong> when you upgrade, with the same machines. Nothing starts to run because of it. <code>auto_enroll</code> in the playbook API keeps working for one more release.</li>
         <li><strong>Host page:</strong> a host now opens on a page of its own instead of the panel at the side, with tabs for its overview, security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share. Links from Jackil open this page rather than Monitor.</li>
@@ -3876,6 +3877,7 @@ vigil login --url https://vigil.example.com</pre></div>
     <option value="tags">Host tagging</option>
     <option value="alerts">Alerts and notifications</option>
     <option value="jackil">Jackil helpdesk</option>
+    <option value="vigil">Backups, passwords and devices</option>
     <option value="hunts">Hunts</option>
     <option value="vuln">Vulnerability scanning</option>
   </select>
@@ -5143,6 +5145,182 @@ vigil login --url https://vigil.example.com</pre></div>
     <span class="hl-key">type</span>: <span class="hl-string">jackil_resolve</span>
     <span class="hl-key">params</span>:
       <span class="hl-key">key</span>: <span class="hl-string">disk-cleanup</span></pre></div>
+</div></details>
+</div>
+<div class="action-group" data-group="vigil">
+<h4 class="action-group-title">Backups, passwords and devices</h4>
+<p class="action-group-note">What the pages of these features do, as a step. The agent reports the step, and Vigil then does the work for whoever started the task, who needs the same role as on the page. The step fails, with the reason, when it could not be started. How the work itself ends shows on the feature&#x27;s page.</p>
+<details class="action" id="action-run_backup" data-group="vigil" data-risk="standard" data-keywords="run_backup backup"><summary><code class="action-name">run_backup</code><span class="risk risk-std">standard</span><span class="action-label">Run a backup</span><span class="action-required">backup</span></summary><div class="action-body">
+<p class="prose">Starts a backup you made on the Backups page. Vigil raises an alert if it fails.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>backup</code></td><td><span class="param-req">required</span></td><td>The backup&#x27;s name, as the Backups page shows it for this machine.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Back up before the update</span>
+<span class="hl-key">description</span>: <span class="hl-string">Run a backup on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">standard</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">run-backup</span>
+    <span class="hl-key">type</span>: <span class="hl-string">run_backup</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">backup</span>: <span class="hl-string">Finance share</span></pre></div>
+</div></details>
+<details class="action" id="action-restore_backup" data-group="vigil" data-risk="high" data-keywords="restore_backup backup target"><summary><code class="action-name">restore_backup</code><span class="risk risk-high">high</span><span class="action-label">Restore a backup</span><span class="action-required">backup</span></summary><div class="action-body">
+<p class="prose">Puts the newest copy beside the folder in use, never over it.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>backup</code></td><td><span class="param-req">required</span></td><td>The backup&#x27;s name, as the Backups page shows it. Its newest copy is restored beside what is in use now, never over it.</td></tr><tr><td><code>target</code></td><td><span class="param-opt">optional</span></td><td>The new folder to restore to, for a backup of one folder. Leave it out for a folder beside the old one.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Restore the finance share</span>
+<span class="hl-key">description</span>: <span class="hl-string">Restore a backup on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">restore-backup</span>
+    <span class="hl-key">type</span>: <span class="hl-string">restore_backup</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">backup</span>: <span class="hl-string">Finance share</span></pre></div>
+</div></details>
+<details class="action" id="action-rotate_password" data-group="vigil" data-risk="high" data-keywords="rotate_password account"><summary><code class="action-name">rotate_password</code><span class="risk risk-high">high</span><span class="action-label">Change a local admin password</span><span class="action-required">account</span></summary><div class="action-body">
+<p class="prose">Vigil makes the password, sends it sealed and keeps it on the Credentials page.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>account</code></td><td><span class="param-req">required</span></td><td>The account, one that Vigil looks after on this machine (Credentials page).</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">New admin password after a repair</span>
+<span class="hl-key">description</span>: <span class="hl-string">Change a local admin password on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">rotate-password</span>
+    <span class="hl-key">type</span>: <span class="hl-string">rotate_password</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">account</span>: <span class="hl-string">vigil-admin</span></pre></div>
+</div></details>
+<details class="action" id="action-collect_recovery_keys" data-group="vigil" data-risk="low" data-keywords="collect_recovery_keys"><summary><code class="action-name">collect_recovery_keys</code><span class="risk risk-low">low</span><span class="action-label">Collect the recovery keys</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">BitLocker, FileVault or LUKS. The keys are kept encrypted in Vigil.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Collect the disk recovery keys</span>
+<span class="hl-key">description</span>: <span class="hl-string">Collect the recovery keys on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">collect-recovery-keys</span>
+    <span class="hl-key">type</span>: <span class="hl-string">collect_recovery_keys</span></pre></div>
+</div></details>
+<details class="action" id="action-rotate_recovery_keys" data-group="vigil" data-risk="high" data-keywords="rotate_recovery_keys"><summary><code class="action-name">rotate_recovery_keys</code><span class="risk risk-high">high</span><span class="action-label">Change the recovery keys</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">Makes new ones and keeps those in Vigil, so a key somebody has seen stops working.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">New disk recovery keys</span>
+<span class="hl-key">description</span>: <span class="hl-string">Change the recovery keys on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">rotate-recovery-keys</span>
+    <span class="hl-key">type</span>: <span class="hl-string">rotate_recovery_keys</span></pre></div>
+</div></details>
+<details class="action" id="action-disable_account" data-group="vigil" data-risk="high" data-keywords="disable_account username"><summary><code class="action-name">disable_account</code><span class="risk risk-high">high</span><span class="action-label">Turn a local account off</span><span class="action-required">username</span></summary><div class="action-body">
+<p class="prose">It cannot sign in any more. Nothing of it is deleted.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>username</code></td><td><span class="param-req">required</span></td><td>The local account. Vigil never turns off the last admin account of a machine.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Turn off an account of someone who left</span>
+<span class="hl-key">description</span>: <span class="hl-string">Turn a local account off on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">disable-account</span>
+    <span class="hl-key">type</span>: <span class="hl-string">disable_account</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">username</span>: <span class="hl-string">deploy</span></pre></div>
+</div></details>
+<details class="action" id="action-enable_account" data-group="vigil" data-risk="high" data-keywords="enable_account username"><summary><code class="action-name">enable_account</code><span class="risk risk-high">high</span><span class="action-label">Turn a local account on</span><span class="action-required">username</span></summary><div class="action-body">
+<p class="prose">The account can sign in again with the password it had.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>username</code></td><td><span class="param-req">required</span></td><td>The local account to turn back on.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Turn an account back on</span>
+<span class="hl-key">description</span>: <span class="hl-string">Turn a local account on on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">enable-account</span>
+    <span class="hl-key">type</span>: <span class="hl-string">enable_account</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">username</span>: <span class="hl-string">deploy</span></pre></div>
+</div></details>
+<details class="action" id="action-check_baseline" data-group="vigil" data-risk="low" data-keywords="check_baseline baseline"><summary><code class="action-name">check_baseline</code><span class="risk risk-low">low</span><span class="action-label">Check a baseline</span><span class="action-required">baseline</span></summary><div class="action-body">
+<p class="prose">Only looks. What is different shows on the Baselines tab.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>baseline</code></td><td><span class="param-req">required</span></td><td>The baseline&#x27;s name, as the Baselines tab shows it. It has to cover this machine.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Check the laptop baseline</span>
+<span class="hl-key">description</span>: <span class="hl-string">Check a baseline on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">check-baseline</span>
+    <span class="hl-key">type</span>: <span class="hl-string">check_baseline</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">baseline</span>: <span class="hl-string">Windows laptops</span></pre></div>
+</div></details>
+<details class="action" id="action-fix_baseline" data-group="vigil" data-risk="high" data-keywords="fix_baseline baseline"><summary><code class="action-name">fix_baseline</code><span class="risk risk-high">high</span><span class="action-label">Put a baseline right</span><span class="action-required">baseline</span></summary><div class="action-body">
+<p class="prose">Runs the baseline&#x27;s playbook again, or lets the agent correct what a check found.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>baseline</code></td><td><span class="param-req">required</span></td><td>The baseline&#x27;s name, as the Baselines tab shows it. It has to cover this machine.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Put the laptop baseline right</span>
+<span class="hl-key">description</span>: <span class="hl-string">Put a baseline right on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">fix-baseline</span>
+    <span class="hl-key">type</span>: <span class="hl-string">fix_baseline</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">baseline</span>: <span class="hl-string">Windows laptops</span></pre></div>
+</div></details>
+<details class="action" id="action-scan_benchmark" data-group="vigil" data-risk="low" data-keywords="scan_benchmark"><summary><code class="action-name">scan_benchmark</code><span class="risk risk-low">low</span><span class="action-label">Scan against the CIS benchmark</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">The score and every rule show on the Compliance page.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Scan against the CIS benchmark</span>
+<span class="hl-key">description</span>: <span class="hl-string">Scan against the CIS benchmark on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">scan-benchmark</span>
+    <span class="hl-key">type</span>: <span class="hl-string">scan_benchmark</span></pre></div>
+</div></details>
+<details class="action" id="action-lock_device" data-group="vigil" data-risk="high" data-keywords="lock_device message"><summary><code class="action-name">lock_device</code><span class="risk risk-high">high</span><span class="action-label">Lock a lost device</span><span class="action-required">message</span></summary><div class="action-body">
+<p class="prose">Locks every session, shows the message and restarts. Unlock it with unlock_device.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>message</code></td><td><span class="param-req">required</span></td><td>What the locked screen says, such as whom to call. The machine restarts.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Lock a lost laptop</span>
+<span class="hl-key">description</span>: <span class="hl-string">Lock a lost device on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">lock-device</span>
+    <span class="hl-key">type</span>: <span class="hl-string">lock_device</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">message</span>: <span class="hl-string">&quot;This laptop is lost. Please call 555 0134.&quot;</span></pre></div>
+</div></details>
+<details class="action" id="action-unlock_device" data-group="vigil" data-risk="high" data-keywords="unlock_device"><summary><code class="action-name">unlock_device</code><span class="risk risk-high">high</span><span class="action-label">Unlock a device</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">Puts back exactly what the lock changed.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Unlock a laptop that was found</span>
+<span class="hl-key">description</span>: <span class="hl-string">Unlock a device on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">unlock-device</span>
+    <span class="hl-key">type</span>: <span class="hl-string">unlock_device</span></pre></div>
+</div></details>
+<details class="action" id="action-request_wipe" data-group="vigil" data-risk="high" data-keywords="request_wipe"><summary><code class="action-name">request_wipe</code><span class="risk risk-high">high</span><span class="action-label">Ask for a device to be wiped</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">Windows only. Nothing is erased until a second admin approves it on the machine&#x27;s page. It can&#x27;t be in a playbook.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Ask for a stolen laptop to be wiped</span>
+<span class="hl-key">description</span>: <span class="hl-string">Ask for a device to be wiped on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">request-wipe</span>
+    <span class="hl-key">type</span>: <span class="hl-string">request_wipe</span></pre></div>
+</div></details>
+<details class="action" id="action-wake_host" data-group="vigil" data-risk="low" data-keywords="wake_host host"><summary><code class="action-name">wake_host</code><span class="risk risk-low">low</span><span class="action-label">Wake a machine</span><span class="action-required">host</span></summary><div class="action-body">
+<p class="prose">A machine on the same network sends the packet.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>host</code></td><td><span class="param-req">required</span></td><td>The name of the machine to wake. This step can run on any machine that is on.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Wake the office PC</span>
+<span class="hl-key">description</span>: <span class="hl-string">Wake a machine on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">wake-host</span>
+    <span class="hl-key">type</span>: <span class="hl-string">wake_host</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">host</span>: <span class="hl-string">desk-02</span></pre></div>
 </div></details>
 </div>
 <div class="action-group" data-group="hunts">

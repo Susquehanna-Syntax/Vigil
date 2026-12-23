@@ -532,7 +532,7 @@ actions:
 
 ### Available actions
 
-All 53 primitives are defined in `server/apps/tasks/spec.py` and executed in `agent/vigil_agent/executor.py`. `run_command` and `execute_script` require `full_control` mode; all others require `managed` or higher.
+The most used ones are below; the wiki's action reference has every one, with an example. They are defined in `server/apps/tasks/registry.py` and executed in `agent/vigil_agent/executor.py`. `run_command` and `execute_script` require `full_control` mode; all others require `managed` or higher.
 
 **Service management**
 
@@ -674,6 +674,38 @@ again when the tags are applied.
 | `update_agent` | — | `platform` |
 
 `update_agent` replaces the agent executable, so the server stamps the verified SHA-256 of each platform binary into the signed task — TLS alone is not proof enough for that swap.
+
+**Backups, passwords and devices** (2027.1)
+
+| Action | Params | Optional | Risk |
+|---|---|---|---|
+| `run_backup` | `backup` | — | standard |
+| `restore_backup` | `backup` | `target` | high |
+| `rotate_password` | `account` | — | high |
+| `collect_recovery_keys` | — | — | low |
+| `rotate_recovery_keys` | — | — | high |
+| `disable_account`, `enable_account` | `username` | — | high |
+| `check_baseline` | `baseline` | — | low |
+| `fix_baseline` | `baseline` | — | high |
+| `scan_benchmark` | — | — | low |
+| `lock_device` | `message` | — | high |
+| `unlock_device`, `request_wipe` | — | — | high |
+| `wake_host` | `host` | — | low |
+
+These do what the page of the feature does, through the same code
+(`server/apps/tasks/vigil_steps.py`). The agent only reports the step; the server
+then starts the work for the person who started the task, or who made the playbook's
+automation. That person needs the same role as on the page. If Vigil can't start it,
+the step fails and the task's output says why. The step is done once the work has
+started: a backup or a password change ends later, and its own page shows how.
+
+- `restore_backup` puts the newest copy beside what is in use, never over it.
+- `request_wipe` only asks. A second admin approves it on the machine's page, and it
+  is refused in every playbook.
+- Params can use `inputs`, but not the result of an earlier step: Vigil goes by the
+  task it signed, never by what an agent reports.
+- A host in managed mode needs the step in its allowlist, next to what the agent needs
+  for the work itself.
 
 **Reprovisioning** (see [`docs/reprovisioning.md`](reprovisioning.md))
 

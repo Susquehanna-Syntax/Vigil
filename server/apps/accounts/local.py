@@ -297,17 +297,24 @@ def change_local_accounts(request):
     if error := require_totp_confirmation(request.user, request.data):
         return Response({"error": error, "needs_totp": True}, status=status.HTTP_401_UNAUTHORIZED)
 
-    # Decided again with the machines locked, so two requests at once cannot each
-    # leave the other's account as the last admin.
+    queued, skipped = change_accounts(request.user, action, wanted)
+    return Response({"queued": queued, "skipped": skipped}, status=status.HTTP_202_ACCEPTED)
+
+
+def change_accounts(user, action, wanted) -> tuple[int, list[dict]]:
+    """Change the (host id, name) pairs in *wanted*, as far as *user* may. Returns how
+    many are on their way, and the ones left out with the reason."""
+    # Decided with the machines locked, so two requests at once cannot each leave
+    # the other's account as the last admin.
     with transaction.atomic():
         list(Host.objects.select_for_update().filter(
-            pk__in={row.host_id for row in change}).order_by("pk").values_list("pk", flat=True))
-        change, skipped, protected = _split(request.user, action, wanted)
-        queued = [(row, _queue(row, action, request.user, protected[row.host_id])) for row in change]
+            pk__in={host_id for host_id, _name in wanted}).order_by("pk").values_list("pk", flat=True))
+        change, skipped, protected = _split(user, action, wanted)
+        queued = [(row, _queue(row, action, user, protected[row.host_id])) for row in change]
     for row, task in queued:
-        hooks.emit("local_account_changed", host=row.host, user=request.user, task=task,
+        hooks.emit("local_account_changed", host=row.host, user=user, task=task,
                    account=row.name, action=action)
-    return Response({"queued": len(queued), "skipped": _left_out(skipped)}, status=status.HTTP_202_ACCEPTED)
+    return len(queued), _left_out(skipped)
 
 
 def _left_out(skipped) -> list[dict]:

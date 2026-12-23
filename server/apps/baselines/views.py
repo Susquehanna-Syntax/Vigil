@@ -219,10 +219,15 @@ def baseline_fix(request, baseline_id):
         return Response({"detail": error, "needs_totp": True}, status=status.HTTP_401_UNAUTHORIZED)
     hosts = _admin_hosts(request.user, runnable(request.user, baseline_hosts(baseline, capable_only=False).filter(
         pk__in=asked.validated_data["hosts"])))
+    return Response({"dispatched": fix_now(baseline, hosts, request.user)}, status=status.HTTP_202_ACCEPTED)
+
+
+def fix_now(baseline: Baseline, hosts, user) -> int:
+    """Put *hosts* right. Returns on how many something was started."""
     sent = apply.fix_now(baseline, hosts) if baseline.playbook else _fix_rules(baseline, hosts)
     if sent:
-        hooks.emit("baseline_changed", baseline=baseline, user=request.user, change="fixed")
-    return Response({"dispatched": sent}, status=status.HTTP_202_ACCEPTED)
+        hooks.emit("baseline_changed", baseline=baseline, user=user, change="fixed")
+    return sent
 
 
 def _fix_rules(baseline: Baseline, hosts) -> int:

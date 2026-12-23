@@ -174,7 +174,7 @@ def _apply(policy, data, full_admin: bool) -> None:
         _apply_volumes(policy, data)
     else:
         if "folders" in data:
-            policy.folders = _folders(data["folders"], os_family(policy.host.os))
+            policy.folders = checked_folders(data["folders"], os_family(policy.host.os))
         if not policy.folders:
             raise ValueError("name at least one folder to back up")
     if "store" in data:
@@ -190,7 +190,7 @@ def _apply(policy, data, full_admin: bool) -> None:
                          "another one")
 
 
-def _folders(value, family: str) -> list[str]:
+def checked_folders(value, family: str) -> list[str]:
     """Full paths, each once, none inside another. Raises ValueError."""
     if not isinstance(value, list) or not 1 <= len(value) <= 50 \
             or not all(isinstance(path, str) for path in value):
@@ -526,7 +526,7 @@ def backup_restore(request, backup_id):
     policy, in_place = backup.policy, request.data.get("in_place") is True
     stack, target = policy.stack, str(request.data.get("target") or "").strip()
     try:
-        target = _folders([target], os_family(policy.host.os))[0] if target and not stack else ""
+        target = checked_folders([target], os_family(policy.host.os))[0] if target and not stack else ""
     except ValueError as exc:
         return _wrong(exc)
     # Before the code is asked for, which is good for one use only.

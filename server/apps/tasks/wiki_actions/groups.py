@@ -78,6 +78,12 @@ GROUPS: list[tuple[str, str, list[str]]] = [
     # the agent's report. With Jackil turned off the steps do nothing.
     ("jackil", "Jackil helpdesk", ["jackil_ticket", "jackil_note",
                                    "jackil_resolve"]),
+    ("vigil", "Backups, passwords and devices", [
+        "run_backup", "restore_backup", "rotate_password", "collect_recovery_keys",
+        "rotate_recovery_keys", "disable_account", "enable_account", "check_baseline",
+        "fix_baseline", "scan_benchmark", "lock_device", "unlock_device", "request_wipe",
+        "wake_host",
+    ]),
     ("hunts", "Hunts", ["hunt_file", "hunt_package", "hunt_process", "hunt_port",
                         "hunt_service", "hunt_registry", "hunt_content"]),
     ("vuln", "Vulnerability scanning", [
@@ -122,6 +128,11 @@ GROUP_NOTES: dict[str, str] = {
     "agent": "The agent replaces its own binary and restarts its service.",
     "reprovision": "A staged OS rebuild. Read docs/reprovisioning.md before "
                    "using any of these.",
+    "vigil": "What the pages of these features do, as a step. The agent reports "
+             "the step, and Vigil then does the work for whoever started the "
+             "task, who needs the same role as on the page. The step fails, with "
+             "the reason, when it could not be started. How the work itself ends "
+             "shows on the feature's page.",
     "tags": "Tags are server-side metadata about a host. The agent reports "
             "the step and the server applies the change from the definition "
             "it signed.",

@@ -15,7 +15,7 @@ from apps.aisuggest.prompt import HIDDEN_ACTIONS
 from apps.tasks.registry import ACTION_REGISTRY, SERVER_ONLY_ACTIONS
 from apps.tasks.spec._common import _APP_ENSURE_STATES, _APP_SOURCE_CHOICES, _CUSTOM_KINDS, _SCRIPT_SHELLS
 from apps.tasks.wiki_actions.groups import GROUPS
-from apps.tasks.wiki_actions.params import ACTION_PARAM_NOTES, PARAM_EXAMPLES, PARAM_NOTES
+from apps.tasks.wiki_actions.params import ACTION_PARAM_EXAMPLES, ACTION_PARAM_NOTES, PARAM_EXAMPLES, PARAM_NOTES
 
 #: Actions that only make sense inside the feature that sends them.
 NOT_OFFERED = HIDDEN_ACTIONS | SERVER_ONLY_ACTIONS | {
@@ -65,8 +65,8 @@ def offered(action: str) -> bool:
     return action in ACTION_REGISTRY and action not in NOT_OFFERED
 
 
-def _example(name: str):
-    text = _EXAMPLES.get(name) or PARAM_EXAMPLES.get(name, "")
+def _example(action: str, name: str):
+    text = ACTION_PARAM_EXAMPLES.get((action, name)) or _EXAMPLES.get(name) or PARAM_EXAMPLES.get(name, "")
     try:
         return yaml.safe_load(text) if text else ""
     except yaml.YAMLError:
@@ -74,7 +74,7 @@ def _example(name: str):
 
 
 def _field(action: str, name: str, required: bool) -> dict:
-    example = _example(name)
+    example = _example(action, name)
     choices = _CHOICES.get((action, name)) or _CHOICES.get(name)
     if name == "source" and action.startswith("app_"):
         choices = sorted(_APP_SOURCE_CHOICES)

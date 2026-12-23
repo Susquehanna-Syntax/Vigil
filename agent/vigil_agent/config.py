@@ -150,6 +150,12 @@ _ALL_ACTIONS = {
     # agent reports the step and the server opens, notes or resolves it from
     # the params it signed into the task.
     "jackil_ticket", "jackil_note", "jackil_resolve",
+    # Steps Vigil carries out itself (actions/vigil_steps.py). What follows comes as a
+    # task of its own, which the settings below allow or refuse.
+    "run_backup", "restore_backup", "rotate_password", "collect_recovery_keys",
+    "rotate_recovery_keys", "scan_benchmark", "check_baseline", "fix_baseline",
+    "disable_account", "enable_account", "lock_device", "unlock_device", "request_wipe",
+    "wake_host",
     # Vulnerability scanning
     "request_nessus_scan", "request_network_scan",
     "run_trivy_scan", "trivy_db_update",

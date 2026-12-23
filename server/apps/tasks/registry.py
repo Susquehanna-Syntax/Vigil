@@ -729,6 +729,110 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": ["note", "status"],
         "outputs": {"key": "str"},
     },
+    # ── Steps Vigil carries out itself (vigil_steps.py) ──────────────────────
+    #
+    # Markers as well: the agent reports the step, and the server then does what the
+    # page of that feature does, for the person who started the task. That needs
+    # sealed secrets or a choice only Vigil can make, so the task names what to do
+    # and never holds how.
+    "run_backup": {
+        "label": "Run a backup",
+        "risk": "standard",
+        "required": ["backup"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "restore_backup": {
+        "label": "Restore a backup",
+        "risk": "high",
+        "required": ["backup"],
+        "optional": ["target"],
+        "outputs": {"requested": "bool"},
+    },
+    "rotate_password": {
+        "label": "Change a local admin password",
+        "risk": "high",
+        "required": ["account"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "collect_recovery_keys": {
+        "label": "Collect the recovery keys",
+        "risk": "low",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "rotate_recovery_keys": {
+        "label": "Change the recovery keys",
+        "risk": "high",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "scan_benchmark": {
+        "label": "Scan against the CIS benchmark",
+        "risk": "low",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "check_baseline": {
+        "label": "Check a baseline",
+        "risk": "low",
+        "required": ["baseline"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "fix_baseline": {
+        "label": "Put a baseline right",
+        "risk": "high",
+        "required": ["baseline"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "disable_account": {
+        "label": "Turn a local account off",
+        "risk": "high",
+        "required": ["username"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "enable_account": {
+        "label": "Turn a local account on",
+        "risk": "high",
+        "required": ["username"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "lock_device": {
+        "label": "Lock a lost device",
+        "risk": "high",
+        "required": ["message"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "unlock_device": {
+        "label": "Unlock a device",
+        "risk": "high",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "request_wipe": {
+        "label": "Ask for a device to be wiped",
+        "risk": "high",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "wake_host": {
+        "label": "Wake a machine",
+        "risk": "low",
+        "required": ["host"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
     # The agent emits a "please scan me" marker; the server picks it up
     # on task completion and creates a VulnScan(requested). The actual
     # scan is launched by the central Nessus instance, not the agent.
@@ -885,15 +989,34 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
 }
 
 
-#: Actions only Vigil itself queues (see apps.escrow.tasks.queue_recovery_keys and
-#: apps.stacks.backups).
-#: They stay out of ACTION_REGISTRY, and the spec parser and the step signer
-#: refuse them by name, so no task, playbook, automation, policy or rollout an
-#: operator builds can carry one.
-SERVER_ONLY_ACTIONS = frozenset({"recovery_keys_collect", "local_admin_rotate", "ssh_keys_apply",
-                                 "set_user_disabled", "volume_backup", "volume_restore",
-                                 "folder_backup", "folder_restore",
-                                 "baseline_check", "baseline_apply"})
+#: Actions of the agent that only Vigil itself queues, each with the action a task
+#: uses instead. They carry sealed secrets or a list only Vigil can make, so the spec
+#: parser and the step signer refuse them by name.
+STARTED_BY: dict[str, str] = {
+    "volume_backup": "run_backup",
+    "folder_backup": "run_backup",
+    "volume_restore": "restore_backup",
+    "folder_restore": "restore_backup",
+    "local_admin_rotate": "rotate_password",
+    "recovery_keys_collect": "collect_recovery_keys",
+    "cis_scan": "scan_benchmark",
+    "baseline_check": "check_baseline",
+    "baseline_apply": "fix_baseline",
+    "set_user_disabled": "disable_account",
+    "device_lock": "lock_device",
+    "device_unlock": "unlock_device",
+    "device_wipe": "request_wipe",
+    "wake_on_lan": "wake_host",
+}
+
+#: SSH key sets are kept in place all the time, so there is nothing to start.
+SERVER_ONLY_ACTIONS = frozenset(STARTED_BY) | {"ssh_keys_apply"}
+
+
+def server_only_error(action: str) -> str:
+    """Why *action* cannot be in a task, and what can."""
+    instead = f"; use {STARTED_BY[action]} instead" if action in STARTED_BY else ""
+    return f"{action!r} is queued by Vigil itself and can't be used in a task{instead}"
 
 
 def action_outputs(action_type: str) -> dict[str, str]:

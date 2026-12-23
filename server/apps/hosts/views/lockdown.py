@@ -43,13 +43,13 @@ WIPE_FEATURE = "device_wipe_windows"
 MAX_MESSAGE_LEN = 500
 
 
-def _audit(request, action: str, target: str) -> None:
+def _audit(user, action: str, target: str) -> None:
     """Audit a mutation. Core must not hard-depend on apps_business."""
     try:
         from apps_business.audits.models import record
     except ImportError:
         return
-    record(action, user=request.user, target=target)
+    record(action, user=user, target=target)
 
 
 def _capability_denied(request, host):
@@ -63,7 +63,7 @@ def _capability_denied(request, host):
     return None
 
 
-def _agent_refusal(host, action):
+def agent_refusal(host, action):
     """Why this host's agent would refuse *action*, or None to run it.
 
     Mirrors ``apps.tasks.refusals`` (the warning the deploy picker shows):
@@ -82,7 +82,7 @@ def _agent_refusal(host, action):
     return None
 
 
-def _live_task(host, action):
+def live_task(host, action):
     return Task.objects.filter(
         host=host, action=action,
         state__in=[Task.State.PENDING, Task.State.DISPATCHED, Task.State.EXECUTING],
@@ -128,27 +128,32 @@ def _host_action(request, host, action):
             return Response(
                 {"error": "A message is required — the agent shows it on the locked device."},
                 status=status.HTTP_400_BAD_REQUEST)
-    refusal = _agent_refusal(host, action)
+    refusal = agent_refusal(host, action)
     if refusal:
         return Response({"error": refusal}, status=status.HTTP_400_BAD_REQUEST)
     # Checked before the code is spent, like the update-agent duplicate guard.
-    existing = _live_task(host, action)
+    existing = live_task(host, action)
     if existing:
         return _already_queued(existing)
     error = require_totp_confirmation(request.user, request.data)
     if error:
         return Response({"error": error}, status=status.HTTP_401_UNAUTHORIZED)
+    return _queued(start(host, request.user, action, message))
+
+
+def start(host, user, action, message="") -> Task:
+    """Send the lock or the unlock. The caller has asked everything there is to ask."""
     task = Task.objects.create(
         host=host,
-        requested_by=request.user,
+        requested_by=user,
         action=action,
         params=_lock_params(host, message) if action == "device_lock" else {},
         risk_level=Task.RiskLevel.HIGH,
         state=Task.State.PENDING,
         nonce=secrets.token_hex(32),
     )
-    _audit(request, f"host.{action}", host.hostname)
-    return _queued(task)
+    _audit(user, f"host.{action}", host.hostname)
+    return task
 
 
 @extend_schema(request=HostsLockRequestSerializer,
@@ -225,16 +230,8 @@ def host_wipe_request(request, host_id):
         return Response(
             {"error": "Type the hostname to confirm the wipe."},
             status=status.HTTP_400_BAD_REQUEST)
-    refusal = _agent_refusal(host, "device_wipe")
-    if refusal:
+    if refusal := wipe_refusal(host):
         return Response({"error": refusal}, status=status.HTTP_400_BAD_REQUEST)
-    if "windows" not in (host.os or "").lower():
-        # Every 2027.1 agent advertises the feature; only Windows has the MDM
-        # wipe. Say so now rather than after two admins have signed off.
-        return Response(
-            {"error": "Remote wipe is Windows only: there is no MDM wipe on macOS or Linux. "
-                      "Lock the device instead."},
-            status=status.HTTP_400_BAD_REQUEST)
     # A second request would only date the first one's clock. Before the code
     # is spent, for the same reason as the hostname.
     if _pending_wipe(host):
@@ -246,16 +243,34 @@ def host_wipe_request(request, host_id):
     error = require_totp_confirmation(request.user, request.data)
     if error:
         return Response({"error": error}, status=status.HTTP_401_UNAUTHORIZED)
-    approval = DangerousActionApproval.objects.create(
-        requester=request.user, host=host, action="device_wipe",
-        expires_at=now() + APPROVAL_WINDOW)
-    _audit(request, "host.device_wipe_request", host.hostname)
+    approval = request_wipe(host, request.user)
     return Response({"status": "pending_approval", "approval_id": str(approval.id),
                      "expires_at": approval.expires_at.isoformat()},
                     status=status.HTTP_201_CREATED)
 
 
-def _pending_wipe_approval(host):
+def wipe_refusal(host):
+    """Why this host cannot be wiped, or None.
+
+    Every 2027.1 agent advertises the feature; only Windows has the MDM wipe. Said
+    now rather than after two admins have signed off."""
+    if refusal := agent_refusal(host, "device_wipe"):
+        return refusal
+    if "windows" not in (host.os or "").lower():
+        return ("Remote wipe is Windows only: there is no MDM wipe on macOS or Linux. "
+                "Lock the device instead.")
+    return None
+
+
+def request_wipe(host, user) -> DangerousActionApproval:
+    """Open the request that a different admin has to approve."""
+    approval = DangerousActionApproval.objects.create(
+        requester=user, host=host, action="device_wipe", expires_at=now() + APPROVAL_WINDOW)
+    _audit(user, "host.device_wipe_request", host.hostname)
+    return approval
+
+
+def pending_wipe_approval(host):
     """The one wipe request a second admin still stands behind, if any
     (lock.1b refuses a second pending request, so there is at most one)."""
     return DangerousActionApproval.objects.filter(
@@ -264,7 +279,7 @@ def _pending_wipe_approval(host):
 
 
 def _pending_wipe(host):
-    return _pending_wipe_approval(host) is not None
+    return pending_wipe_approval(host) is not None
 
 
 @extend_schema(request=HostsTotpSerializer,
@@ -326,7 +341,7 @@ def host_wipe_approve(request, host_id, approval_id):
         state=Task.State.PENDING,
         nonce=secrets.token_hex(32),
     )
-    _audit(request, "host.device_wipe", host.hostname)
+    _audit(request.user, "host.device_wipe", host.hostname)
     return _queued(task)
 
 
@@ -357,7 +372,7 @@ def lost_mode_state(host) -> dict:
                                 state=Task.State.COMPLETED)
             .order_by("-completed_at", "-id").first())
     locked = bool(last and last.action == "device_lock")
-    approval = _pending_wipe_approval(host)
+    approval = pending_wipe_approval(host)
     return {
         "locked": locked,
         "locked_at": last.completed_at.isoformat() if locked and last.completed_at else None,
@@ -384,7 +399,7 @@ def lost_device_permissions(request, host) -> dict:
     """
     drive = _capability_denied(request, host) is None
     admin = drive and _is_admin(request, host)
-    approval = _pending_wipe_approval(host)
+    approval = pending_wipe_approval(host)
     return {
         "drive": drive,
         "wipe": admin,

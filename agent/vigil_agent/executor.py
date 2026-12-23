@@ -584,6 +584,7 @@ from .actions.jackil import (  # noqa: E402,F401
     _jackil_resolve,
     _jackil_ticket,
 )
+from .actions.vigil_steps import HANDLERS as _VIGIL_STEPS  # noqa: E402
 from .actions.lockdown import (  # noqa: E402,F401
     _device_lock,
     _device_unlock,
@@ -698,6 +699,7 @@ _HANDLERS: dict[str, callable] = {
     "jackil_ticket": _jackil_ticket,
     "jackil_note": _jackil_note,
     "jackil_resolve": _jackil_resolve,
+    **_VIGIL_STEPS,
     "request_nessus_scan": _request_nessus_scan,
     "request_network_scan": _request_network_scan,
     "run_trivy_scan": _run_trivy_scan,

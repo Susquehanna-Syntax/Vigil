@@ -2,7 +2,8 @@
 
 ``apps/tasks/management/commands/render_wiki_actions.py`` reads these to write
 that page: ``PARAM_EXAMPLES`` is the example value of each param,
-``PARAM_NOTES`` what each param means, ``ACTION_PARAM_NOTES`` the per-action
+``ACTION_PARAM_EXAMPLES`` the ones that
+need another, ``PARAM_NOTES`` what each param means, ``ACTION_PARAM_NOTES`` the per-action
 overrides of that meaning, and ``EXAMPLE_INPUTS`` the ``inputs:`` block an
 example definition needs when a param references an input.
 """
@@ -14,6 +15,11 @@ from __future__ import annotations
 #: who copies one and forgets to edit it gets a clear failure rather than a
 #: surprising success.
 PARAM_EXAMPLES: dict[str, str] = {
+    "backup": "Finance share",
+    "account": "vigil-admin",
+    "baseline": "Windows laptops",
+    "host": "desk-02",
+    "target": "/srv/restored",
     "action": "allow",
     "build": "true",
     "classifications": '"Critical Updates, Security Updates"',
@@ -102,6 +108,11 @@ PARAM_EXAMPLES: dict[str, str] = {
     "username": "deploy",
 }
 
+
+#: Where the example above does not fit an action, by (action, param).
+ACTION_PARAM_EXAMPLES: dict[tuple[str, str], str] = {
+    ("lock_device", "message"): '"This laptop is lost. Please call 555 0134."',
+}
 
 #: What each param means, one line, shown in the param table.
 PARAM_NOTES: dict[str, str] = {
@@ -318,6 +329,17 @@ ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
     ("jackil_resolve", "key"): "The key whose open ticket to resolve. Does nothing when none is open.",
     ("jackil_resolve", "note"): "A closing note added before the status change — what fixed it. Cut at 4,000 characters.",
     ("jackil_resolve", "status"): "resolved (default) or closed. Taken from the task the server signed, not from the agent's report.",
+
+    ("run_backup", "backup"): "The backup's name, as the Backups page shows it for this machine.",
+    ("restore_backup", "backup"): "The backup's name, as the Backups page shows it. Its newest copy is restored beside what is in use now, never over it.",
+    ("restore_backup", "target"): "The new folder to restore to, for a backup of one folder. Leave it out for a folder beside the old one.",
+    ("rotate_password", "account"): "The account, one that Vigil looks after on this machine (Credentials page).",
+    ("check_baseline", "baseline"): "The baseline's name, as the Baselines tab shows it. It has to cover this machine.",
+    ("fix_baseline", "baseline"): "The baseline's name, as the Baselines tab shows it. It has to cover this machine.",
+    ("disable_account", "username"): "The local account. Vigil never turns off the last admin account of a machine.",
+    ("enable_account", "username"): "The local account to turn back on.",
+    ("lock_device", "message"): "What the locked screen says, such as whom to call. The machine restarts.",
+    ("wake_host", "host"): "The name of the machine to wake. This step can run on any machine that is on.",
 
     ("set_sleep_timeout", "ac_minutes"): "Minutes on AC power before the machine sleeps. 0 means never.",
     ("set_sleep_timeout", "dc_minutes"): "Minutes on battery. Defaults to the AC value.",

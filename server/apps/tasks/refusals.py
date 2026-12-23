@@ -144,6 +144,21 @@ AGENT_ACTIONS = frozenset({
     "device_wipe",
     "local_admin_rotate",
     "baseline_apply",
+    # The agent only reports these; Vigil carries them out (vigil_steps.py).
+    "run_backup",
+    "restore_backup",
+    "rotate_password",
+    "collect_recovery_keys",
+    "rotate_recovery_keys",
+    "scan_benchmark",
+    "check_baseline",
+    "fix_baseline",
+    "disable_account",
+    "enable_account",
+    "lock_device",
+    "unlock_device",
+    "request_wipe",
+    "wake_host",
 })
 _REPROVISION = frozenset({"reprovision_stage", "reprovision_commit", "reprovision_cleanup"})
 #: lock.1b: gated on their own agent.yml opt-ins, not the allowlist, exactly
