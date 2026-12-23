@@ -71,15 +71,17 @@ patch release fixes things. Business-only items say so; everything else is in ev
   check-ins of agents that no longer send a token.
 - A host rebuilt by Vigil enrols its new key by itself.
 
-**Backups of stack volumes** (off by default)
-- A stack's editor has a Backups tab: back up its Docker volumes on a schedule or right away, to the storage Vigil's own
-  backups go to or to S3 storage of their own. Files are encrypted on the host with a key per backup; the storage login
-  never leaves the server.
-- Restore to a new volume, or in place. In place, the backup is first unpacked and checked in full beside the volume in
-  use, and what was there comes back if anything goes wrong. A backup can also be downloaded as a `.tar.gz`.
+**Backups of folders and Docker volumes** (off by default)
+- The new Backups page lists every backup with what it copies, from which machine and where to. **New backup** asks one
+  thing at a time: copy folders, copy the Docker volumes of a stack, or watch a backup that another tool makes.
+- Copies go to storage places you name once and choose from after that, or to the storage Vigil's own backups go to.
+  Files are encrypted on the host with a key per backup; the storage login never leaves the server.
+- A folder is restored to a new folder, never over the old one. A volume is restored to a new volume, or in place: the
+  backup is first unpacked and checked in full beside the volume in use, and what was there comes back if anything goes
+  wrong. A copy can also be downloaded as a `.tar.gz`.
 - A backup that fails, or that nobody made, raises an alert. A host allows it in its own `agent.yml`
-  (`allow_volume_backup`, `allow_volume_restore`). Setup: `docs/volume-backups.md`.
-- A host or stack that still has volume backups can no longer be deleted: the keys that open them would go with it.
+  (`allow_folder_backup`, `allow_folder_restore`, `allow_volume_backup`, `allow_volume_restore`). Setup: `docs/backups.md`.
+- A host or stack that still has copies can no longer be deleted: the keys that open them would go with it.
 - Large downloads are now sent as they are read. The server used to put the whole file together in memory first.
 
 **Remote control with RustDesk** (issue #97, off by default)
@@ -208,7 +210,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **Count error lines in Linux and FreeBSD logs** (issue #100): a log watch rule can also count journal or syslog errors that
   match a pattern, for one service or all of them. **Alert on it** next to a rule makes the alert for its count.
 - **Backup jobs that report in:** any backup tool that can call a URL reports each run to Vigil (Backups page).
-  A reported failure alerts at once, and so does a backup that has not succeeded in time. Each job has its own token,
+  A reported failure alerts at once, and so does a backup that has not succeeded in time. The list says what it covers and where it goes. Each has its own token,
   shown once and stored as a hash; a new token ends the old one.
 - **Windows Server Backup and restic report themselves:** list them under `backup_watch` in a host's `agent.yml`, with the
   job's id and token, and the agent sends each job the time and result of its last run.

@@ -1,6 +1,7 @@
 /* Dialogs that ask one thing at a time (vigil-steps.js), and the parts pages share:
    names as links, facts, notes. Colours, radii and fonts come from the tokens. */
 
+.modal:has(.steps-path) { width: min(760px, calc(100vw - 32px)); max-width: none; }
 .steps-path { list-style: none; display: flex; gap: 6px; margin: 0 0 24px; padding: 0; overflow-x: auto; }
 .steps-path li { flex: 1 0 110px; min-width: 0; }
 .steps-path button {
@@ -20,6 +21,7 @@
   background: rgba(var(--rgb-rose), var(--tint-a)); color: var(--rose-ink);
 }
 
+.field-help { margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: var(--text-3); }
 .empty-hint { color: var(--text-3); }
 .pick-control { text-align: left; cursor: pointer; }
 
@@ -44,7 +46,7 @@
 .back-link { margin-bottom: 12px; }
 .back-link::before { content: '←'; margin-right: 6px; }
 
-.facts { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 10px 24px; margin: 0; }
+.facts { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 10px 24px; margin: 0; font-size: 14px; }
 .facts dt { color: var(--text-3); }
 .facts dd { margin: 0; }
 .facts-card { background: var(--s1); border: 0; border-radius: var(--r-lg); padding: 22px; margin-bottom: 24px; }

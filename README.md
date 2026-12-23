@@ -312,7 +312,7 @@ feature matrix.
 | [Remote access](docs/REMOTE-ACCESS.md) | Checking in from off the LAN, reverse proxy, Cloudflare Tunnel |
 | [RustDesk relay](docs/rustdesk.md) | Optional attended remote-control relay server — off by default |
 | [Containers](docs/containers.md) | The live Containers page, who can do what there, and its keyboard shortcuts |
-| [Volume backups](docs/volume-backups.md) | Encrypted backups of stack volumes to S3, and restoring them |
+| [Backups](docs/backups.md) | Encrypted backups of folders and Docker volumes to S3, and restoring them |
 | [Reprovisioning](docs/reprovisioning.md) | Rebuilding hosts from an image library |
 | [Roles and permissions](docs/rbac.md) | Who can do what |
 | [Code map](docs/CODE-MAP.md) | Where to start reading when you want to change something |

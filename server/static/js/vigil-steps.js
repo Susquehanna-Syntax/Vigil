@@ -98,7 +98,7 @@ function stepsHtml(title, names, at, body, next) {
 /** A field with its label and one line of help. @returns {string} */
 function stepField(label, control, hint) {
   return `<div class="form-group"><label><span class="form-label">${escHtml(label)}</span>${control}</label>
-    ${hint ? `<p class="field-hint">${escHtml(hint)}</p>` : ''}</div>`;
+    ${hint ? `<p class="field-help">${escHtml(hint)}</p>` : ''}</div>`;
 }
 
 /** Large choices, one of which is picked. @param {string} name @param {string} picked

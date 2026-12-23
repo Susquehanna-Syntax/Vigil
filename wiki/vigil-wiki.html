@@ -393,6 +393,10 @@
       <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
       Reboot Behaviour
     </a>
+    <a href="#backups" class="nav-link">
+      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 103-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15.5 14"/></svg>
+      Backups
+    </a>
 
     <span class="nav-section-label">Security</span>
     <a href="#remote-sessions" class="nav-link">
@@ -935,12 +939,13 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li>Update your relays too. An older relay passes signed requests on, but while its link to Vigil is down it does not keep the check-ins of agents that no longer send a token.</li>
         <li>A host rebuilt by Vigil enrols its new key by itself.</li>
       </ul>
-      <p class="prose"><strong>Backups of stack volumes</strong> (off by default)</p>
+      <p class="prose"><strong>Backups of folders and Docker volumes</strong> (off by default)</p>
       <ul class="prose">
-        <li>A stack's editor has a Backups tab: back up its Docker volumes on a schedule or right away, to the storage Vigil's own backups go to or to S3 storage of their own. Files are encrypted on the host with a key per backup; the storage login never leaves the server.</li>
-        <li>Restore to a new volume, or in place. In place, the backup is first unpacked and checked in full beside the volume in use, and what was there comes back if anything goes wrong. A backup can also be downloaded as a <code>.tar.gz</code>.</li>
-        <li>A backup that fails, or that nobody made, raises an alert. A host allows it in its own <code>agent.yml</code> (<code>allow_volume_backup</code>, <code>allow_volume_restore</code>). Setup: <code>docs/volume-backups.md</code>.</li>
-        <li>A host or stack that still has volume backups can no longer be deleted: the keys that open them would go with it.</li>
+        <li>The new Backups page lists every backup with what it copies, from which machine and where to. <strong>New backup</strong> asks one thing at a time: copy folders, copy the Docker volumes of a stack, or watch a backup that another tool makes.</li>
+        <li>Copies go to storage places you name once and choose from after that, or to the storage Vigil's own backups go to. Files are encrypted on the host with a key per backup; the storage login never leaves the server.</li>
+        <li>A folder is restored to a new folder, never over the old one. A volume is restored to a new volume, or in place: the backup is first unpacked and checked in full beside the volume in use, and what was there comes back if anything goes wrong. A copy can also be downloaded as a <code>.tar.gz</code>.</li>
+        <li>A backup that fails, or that nobody made, raises an alert. A host allows it in its own <code>agent.yml</code> (<code>allow_folder_backup</code>, <code>allow_folder_restore</code>, <code>allow_volume_backup</code>, <code>allow_volume_restore</code>). Setup: <code>docs/backups.md</code>.</li>
+        <li>A host or stack that still has copies can no longer be deleted: the keys that open them would go with it.</li>
         <li>Large downloads are now sent as they are read. The server used to put the whole file together in memory first.</li>
       </ul>
       <p class="prose"><strong>Remote control with RustDesk</strong> (issue #97, off by default)</p>
@@ -1043,7 +1048,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li><strong>Get a file from a host</strong> (issue #98): an admin asks for one file, up to 25 MB, confirms with a 2FA code and downloads it. Password files, private keys and the agent's own secrets are refused. Needs agent 2027.1 (<code>upload_file</code>).</li>
         <li><strong>Count Windows Event Log entries</strong> (issue #100): log watch rules on the Alerts page tell Windows agents which events to count (log, levels, event ids, provider, window), and each count comes back as an <code>eventlog / count</code> metric labelled with the rule's name. An alert rule's new <code>labels</code> field picks one series. The Security log is read only where the host's own <code>agent.yml</code> sets <code>allow_security_log: true</code>. Needs agent 2027.1 (<code>event_watch</code>).</li>
         <li><strong>Count error lines in Linux and FreeBSD logs</strong> (issue #100): a log watch rule can also count journal or syslog errors that match a pattern, for one service or all of them. <strong>Alert on it</strong> next to a rule makes the alert for its count.</li>
-        <li><strong>Backup jobs that report in:</strong> any backup tool that can call a URL reports each run to Vigil (Backups page). A reported failure alerts at once, and so does a backup that has not succeeded in time. Each job has its own token, shown once and stored as a hash; a new token ends the old one.</li>
+        <li><strong>Backup jobs that report in:</strong> any backup tool that can call a URL reports each run to Vigil (Backups page). A reported failure alerts at once, and so does a backup that has not succeeded in time. The list says what it covers and where it goes. Each has its own token, shown once and stored as a hash; a new token ends the old one.</li>
         <li><strong>Windows Server Backup and restic report themselves:</strong> list them under <code>backup_watch</code> in a host's <code>agent.yml</code>, with the job's id and token, and the agent sends each job the time and result of its last run.</li>
         <li><strong>Baselines page:</strong> say what a group of hosts should look like (lines in files, whole files, services, packages, kernel and registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (<code>baselines</code>), and <code>baseline_check</code> in the allowlist of a host in managed mode.</li>
         <li><strong>Host page:</strong> a host now opens on a page of its own instead of the panel at the side, with tabs for its overview, security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share. Links from Jackil open this page rather than Monitor.</li>
@@ -2502,6 +2507,41 @@ actions:
 
       <h3>The <code>reboot_required</code> indicator</h3>
       <p class="prose">Each agent reports a <code>reboot_required</code> boolean at every check-in, probed from the OS (Windows' pending-reboot registry keys on Windows, <code>/var/run/reboot-required</code> / dnf on Linux). The fleet view and the host page surface it, so a host that was updated but not yet rebooted is visible instead of discovered later. An absent key in a check-in payload leaves the stored value unchanged, so a mixed fleet does not flap the indicator.</p>
+    </section>
+
+    <!-- BACKUPS -->
+    <section class="section" id="backups">
+      <p class="section-label">Insights</p>
+      <h2 class="section-title" style="color:var(--mint-ink)">Backups</h2>
+      <p class="section-desc">One list of every backup: what is copied, from which machine, where it goes, and when the last good copy was made. The ones that need you are at the top. For admins.</p>
+
+      <h3 id="backups-kinds">Three kinds, one button</h3>
+      <p class="prose"><strong>New backup</strong> first asks what you want:</p>
+      <ul class="prose">
+        <li><strong>Copy folders.</strong> Vigil copies folders of a Linux, macOS or Windows machine to storage you choose.</li>
+        <li><strong>Copy Docker volumes.</strong> The same for the data of a stack Vigil manages. The Backups tab of the stack editor opens these steps too.</li>
+        <li><strong>Watch a backup another tool makes.</strong> Veeam, restic, Borg, a NAS. Vigil copies nothing. You get one command to run at the end of the backup, and Vigil tells you when one fails or never comes.</li>
+      </ul>
+      <p class="prose">Then it asks where to, how often and how many good copies to keep, and shows it all once more before anything is saved. Click a backup's name for its own page: its copies, <em>Back up now</em>, <em>Restore</em> and <em>Download</em>.</p>
+
+      <h3 id="backups-allow">A machine has to allow it</h3>
+      <p class="prose">Reading all of a machine's files is a lot of power, so each machine says so in its own <code>agent.yml</code>. Nothing else grants it. Restart the agent afterwards. Until then the backup's page names the line that is missing.</p>
+      <div class="code-block"><div class="code-label">agent.yml</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">allow_folder_backup</span>: true
+<span class="hl-key">allow_folder_restore</span>: true
+<span class="hl-key">allow_volume_backup</span>: true
+<span class="hl-key">allow_volume_restore</span>: true</pre></div>
+
+      <h3 id="backups-places">Storage places</h3>
+      <p class="prose">A storage place is a bucket on any S3-compatible storage, with a name. A full admin sets it up once on the <strong>Storage places</strong> tab; after that every admin can pick it by name. The storage Vigil's own nightly backups go to can be used as well. The secret key is stored encrypted, never shown again and never sent to a machine.</p>
+
+      <h3 id="backups-restore">Getting files back</h3>
+      <ul class="prose">
+        <li><strong>A folder</strong> goes to a new folder beside the old one, or to a path you type. It never overwrites anything.</li>
+        <li><strong>A volume</strong> goes to a new volume, or in place of the current content once the whole backup has been checked.</li>
+        <li><strong>Download</strong> gives you a decrypted <code>.tar.gz</code>.</li>
+      </ul>
+      <p class="prose">Each takes a two-factor code and is in the audit log. Copies are encrypted on the machine with a key of their own, and those keys are only in Vigil: back up Vigil itself too, or the copies cannot be opened.</p>
+      <p class="prose">What is not kept in a folder backup, and what a database needs: <code>docs/backups.md</code>.</p>
     </section>
     <div class="divider"></div>
 

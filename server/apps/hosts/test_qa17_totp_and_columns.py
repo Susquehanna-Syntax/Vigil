@@ -25,7 +25,7 @@ TOTP_CALLERS = (
     "vigil-policies.js",
     "vigil-vulns.js",
     "vigil-stacks.js",
-    "vigil-stack-backups.js",
+    "vigil-backups.js",
 )
 
 

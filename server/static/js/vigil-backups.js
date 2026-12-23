@@ -198,8 +198,8 @@ function _whatHtml(v) {
       : _pickButton('data-pick-stack', v.stack && v.stack.name, t('Choose a stack')))}
       ${v.stack ? `<div class="form-group"><span class="form-label">${escHtml(t('Volumes'))}</span>
         ${names.map((name) => `<label class="form-check"><input type="checkbox" data-volume="${escAttr(name)}" ${v.volumes.includes(name) ? 'checked' : ''}> ${escHtml(name)}</label>`).join('')
-          || `<p class="field-hint">${escHtml(t('The compose file of this stack declares no volumes of its own.'))}</p>`}
-        ${names.length ? `<p class="field-hint">${escHtml(t('Tick none to copy all of them, also ones added later.'))}</p>` : ''}</div>` : ''}`;
+          || `<p class="field-help">${escHtml(t('The compose file of this stack declares no volumes of its own.'))}</p>`}
+        ${names.length ? `<p class="field-help">${escHtml(t('Tick none to copy all of them, also ones added later.'))}</p>` : ''}</div>` : ''}`;
   }
   return kinds;
 }
@@ -265,7 +265,7 @@ function _whenHtml(v) {
     ${v.every === 'own' ? stepField(t('Schedule (cron)'), `<input class="form-control mono" name="cron" value="${escAttr(v.cron)}" autocomplete="off">`, t('Minute, hour, day of month, month, weekday. Such as 0 3 * * 1-5.')) : ''}
     ${stepField(t('Good copies to keep'), `<input class="form-control" type="number" name="retention" min="1" max="3650" value="${escAttr(v.retention)}">`, t('Older ones are deleted. A failed one never counts.'))}</div>
     ${v.kind === 'volumes' ? `<label class="form-check"><input type="checkbox" name="stop_services" ${v.stop_services ? 'checked' : ''}> ${escHtml(t('Stop the stack while its files are read'))}</label>
-      <p class="field-hint">${escHtml(t('A database that is running can change its files halfway through a copy. Stop it, or have it write a dump first.'))}</p>
+      <p class="field-help">${escHtml(t('A database that is running can change its files halfway through a copy. Stop it, or have it write a dump first.'))}</p>
       <div class="steps-pair">${hook('pre', t('Run before'))}${hook('post', t('Run after'))}</div>` : ''}`;
 }
 
