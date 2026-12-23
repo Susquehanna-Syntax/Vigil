@@ -418,6 +418,9 @@ def deploy_task(s: Session):
     s.page.wait_for_selector("#deploy-host-rows .deploy-host-row")
     s.page.locator(".deploy-host-row", has_text="e2e-west-1").locator("input[type=checkbox]").check()
     s.shot("deploy-modal")
+    next_step = s.page.locator("#deploy-modal").get_by_role("button", name="Next", exact=True)
+    while next_step.is_visible():
+        next_step.click()
     s.page.click("#deploy-submit-btn")
     s.answer_totp()
     s.page.wait_for_load_state("networkidle")
@@ -515,13 +518,13 @@ def rollout_playbook(s: Session):
     s.go("playbooks")
     s.page.click('.sub-tab[data-subtab="rollout-panel"]')
     s.page.click('[data-act="openRolloutStart"]')
-    s.page.wait_for_selector("#rollout-start-modal.open")
-    s.page.click("#rollout-start-def-btn")
+    s.page.click("[data-rollout-pick]")
     s.page.locator(".picker-row", has_text="e2e baseline").first.locator("[data-pick-sel]").click()
     s.page.wait_for_function(
-        "() => document.getElementById('rollout-start-def').value.startsWith('playbook:')")
+        "() => document.querySelector('[data-rollout-pick]')?.textContent.includes('e2e baseline')")
     s.shot("rollout-start")
-    s.page.click("#rollout-start-submit")
+    for _ in range(3):
+        s.page.click("[data-steps-next]")
     s.answer_totp()
     s.page.wait_for_load_state("networkidle")
     s.page.wait_for_timeout(1500)

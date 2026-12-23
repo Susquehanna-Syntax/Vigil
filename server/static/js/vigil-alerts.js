@@ -495,20 +495,21 @@ async function openRuleForm(rule) {
         <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
+    <section data-form-step="${escAttr(t('What it watches'))}">
     <div class="form-group"><label class="form-label" for="arf-name">${escHtml(t('Name'))}</label>
-      <input type="text" class="form-control" id="arf-name" maxlength="255" autocomplete="off"
+      <input type="text" class="form-control" id="arf-name" data-needed="${escAttr(t('Name'))}" maxlength="255" autocomplete="off"
              value="${seeded ? escAttr(rule.name) : ''}"></div>
     <div class="form-group"><label class="form-label" for="arf-metric">${escHtml(t('Metric'))}</label>
-      <input type="text" class="form-control" id="arf-metric" maxlength="100" autocomplete="off"
+      <input type="text" class="form-control" id="arf-metric" data-needed="${escAttr(t('Metric'))}" maxlength="100" autocomplete="off"
              value="${seeded ? escAttr(rule.metric) : ''}"></div>
     <div class="form-group"><label class="form-label" for="arf-category">${escHtml(t('Category'))}</label>
-      <input type="text" class="form-control" id="arf-category" maxlength="50" autocomplete="off"
+      <input type="text" class="form-control" id="arf-category" data-needed="${escAttr(t('Category'))}" maxlength="50" autocomplete="off"
              value="${seeded ? escAttr(rule.category) : ''}">
       ${Object.keys(labels).length ? `<div class="totp-sub">${escHtml(t('Reads only: {labels}', { labels: Object.entries(labels).map(([k, v]) => `${k} = ${v}`).join(', ') }))}</div>` : ''}</div>
     <div class="form-group"><label class="form-label" for="arf-threshold">${escHtml(t('Threshold'))}</label>
       <div class="auto-cond-row">
         <select class="form-control" id="arf-operator">${_RULE_OPERATOR_OPTIONS}</select>
-        <input type="number" class="form-control auto-cond-value" id="arf-threshold" step="any"
+        <input type="number" class="form-control auto-cond-value" id="arf-threshold" data-needed="${escAttr(t('Threshold'))}" step="any"
                value="${seeded ? escAttr(rule.threshold) : ''}">
       </div></div>
     <div class="form-group"><label class="form-label" for="arf-severity">${escHtml(t('Severity'))}</label>
@@ -516,14 +517,15 @@ async function openRuleForm(rule) {
     <div class="form-group"><label class="form-label" for="arf-duration">${escHtml(t('Sustained for (seconds)'))}</label>
       <input type="number" class="form-control" id="arf-duration" min="0" step="1"
              value="${seeded ? escAttr(rule.duration_seconds || 0) : 0}"></div>
+    </section><section data-form-step="${escAttr(t('Which machines'))}">
     <div class="form-group"><span class="form-label">${escHtml(t('Applies to'))}</span>
       <div class="mwf-tag-row"><input type="text" class="form-control" id="arf-tags" autocomplete="off"
              placeholder="${escAttr(t('db, edge'))}" value="${seeded ? escAttr((rule.target_tags || []).join(', ')) : ''}"></div>
       <div class="arf-site-field" hidden><label class="form-label" for="arf-site">${escHtml(t('Site'))}</label>
         <select class="form-control" id="arf-site"></select></div>
       <div class="totp-sub">${escHtml(t('Leave both empty to apply to every host.'))}</div></div>
-    ${editing ? _exceptionSectionHtml() : ''}
     <label class="setting-check"><input type="checkbox" id="arf-enabled" checked> ${escHtml(t('Enabled'))}</label>
+    </section>${editing ? `<section data-form-step="${escAttr(t('Exceptions'))}">${_exceptionSectionHtml()}</section>` : ''}
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" id="arf-cancel">${escHtml(t('Cancel'))}</button>
       <button class="btn btn-mint btn-sm" id="arf-save">${escHtml(t('Save'))}</button>
@@ -610,6 +612,7 @@ async function openRuleForm(rule) {
       showToast(e.body && e.body.error ? e.body.error : e.message, 'error');
     }
   };
+  pageDialog(m.modal, { finish: '#arf-save', anytime: editing });
   requestAnimationFrame(() => { m.open(); $('#arf-name').focus(); });
 }
 
@@ -928,8 +931,9 @@ async function openLogWatchForm(rule) {
         <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
+    <section data-form-step="${escAttr(t('What to count'))}">
     <div class="form-group"><label class="form-label" for="lwf-name">${escHtml(t('Name'))}</label>
-      <input type="text" class="form-control" id="lwf-name" maxlength="60" autocomplete="off"
+      <input type="text" class="form-control" id="lwf-name" data-needed="${escAttr(t('Name'))}" maxlength="60" autocomplete="off"
              placeholder="${escAttr(t('disk-errors'))}"></div>
     <div class="form-group"><label class="form-label" for="lwf-kind">${escHtml(t('Kind'))}</label>
       <select class="form-control" id="lwf-kind">${_logwatchKindOptions(eventWatchers, editing ? rule.kind : null, logWatchers)}</select>
@@ -959,14 +963,16 @@ async function openLogWatchForm(rule) {
         <div class="totp-sub">${escHtml(t('A Python regular expression, at most 200 characters.'))}</div></div>
     </div>
     <div class="form-group"><label class="form-label" for="lwf-window">${escHtml(t('Window in minutes'))}</label>
-      <input type="number" class="form-control" id="lwf-window" min="1" max="1440" step="1"
+      <input type="number" class="form-control" id="lwf-window" data-needed="${escAttr(t('Window in minutes'))}" min="1" max="1440" step="1"
              value="${editing && p.window_minutes ? escAttr(p.window_minutes) : (initialKind === 'logwatch' ? 10 : 60)}"></div>
+    </section><section data-form-step="${escAttr(t('Which machines'))}">
     <div class="form-group"><label class="form-label" for="lwf-tags">${escHtml(t('Tags'))}</label>
       <input type="text" class="form-control" id="lwf-tags" autocomplete="off"
              placeholder="${escAttr(t('web, edge'))}" value="${editing ? escAttr((rule.target_tags || []).join(', ')) : ''}">
       <div class="totp-sub">${escHtml(t('Leave empty to reach every host in the site that reports the feature.'))}</div></div>
     <div class="form-group" id="lwf-site-field" hidden><label class="form-label" for="lwf-site">${escHtml(t('Site'))}</label>
       <select class="form-control" id="lwf-site"></select></div>
+    </section>
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" id="lwf-cancel">${escHtml(t('Cancel'))}</button>
       <button class="btn btn-mint btn-sm" id="lwf-save">${escHtml(t('Save'))}</button>
@@ -993,8 +999,10 @@ async function openLogWatchForm(rule) {
     }
     shownKind = kind;
   };
+  attachTagPicker($('#lwf-tags'), { title: t('Hosts this rule applies to are tagged'), includeReserved: true });
   $('#lwf-kind').addEventListener('change', updateKindFields);
   updateKindFields();
+  pageDialog(m.modal, { finish: '#lwf-save', anytime: editing });
   const close = () => m.close();
   $('#lwf-x').onclick = close;
   $('#lwf-cancel').onclick = close;

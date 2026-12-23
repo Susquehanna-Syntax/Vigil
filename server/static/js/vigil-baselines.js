@@ -3,7 +3,7 @@
 // Owns: Deployments → Baselines: the list, the page of one baseline, and its editor.
 //   A baseline says what a group of machines should have: a playbook, checks, or both.
 // HTML: templates/pages/_playbooks.html (#base-panel, #baseline-one)
-// Depends on: vigil-utils.js, vigil-table.js (listTable, stateChip), vigil-steps.js (openSteps,
+// Depends on: vigil-utils.js, vigil-table.js (listTable, stateChip), vigil-cards.js (thingCard), vigil-steps.js (openSteps,
 //   stepField, choiceTiles), vigil-target.js, vigil-pickers.js (openPicker), vigil-sitepick.js, vigil-nav.js.
 // API: /api/v1/config-baselines/ , /<id>/ , /<id>/run/ , /<id>/fix/ , /<id>/results/ , /<id>/changes/
 
@@ -72,8 +72,8 @@ const BASELINE_STATES = {
 const BASELINE_STATE_ORDER = ['stuck', 'failed', 'drift', 'unknown', 'running', 'waiting', 'good'];
 
 /** `open` is the baseline whose page is shown, `hosts` its machines.
- *  @type {{rows: any[], list: any, open: string, one: any, hosts: any[], all: boolean}} */
-const baselinesState = { rows: [], list: null, open: '', one: null, hosts: [], all: false };
+ *  @type {{rows: any[], open: string, one: any, hosts: any[], all: boolean}} */
+const baselinesState = { rows: [], open: '', one: null, hosts: [], all: false };
 
 /** @param {any} rule @returns {string} */
 function baselineRuleText(rule) {
@@ -109,13 +109,15 @@ function baselineBarHtml(b) {
   return `<div class="in-place"><span>${escHtml(text)}</span><progress max="${b.hosts}" value="${b.good}" aria-label="${escAttr(text)}"></progress></div>`;
 }
 
-function _baselineColumns() {
-  return [
-    { key: 'name', label: t('Baseline'), sort: (b) => b.name,
-      html: (b) => `<button class="name-link" type="button" data-baseline-open="${escAttr(b.id)}">${escHtml(b.name)}</button><div class="cell-sub">${escHtml(baselineWhat(b))}</div>` },
-    { key: 'good', label: t('As they should be'), sort: (b) => (b.hosts ? b.good / b.hosts : 2), html: baselineBarHtml },
-    { key: 'mode', label: t('When a machine drifts'), sort: (b) => `${b.enabled}${b.mode}`, html: baselineModeChip },
-  ];
+/** @param {any} b @returns {string} */
+function baselineCard(b) {
+  const id = escAttr(b.id);
+  return thingCard({ name: b.name, open: `data-baseline-open="${id}"`, chips: baselineModeChip(b), text: escHtml(baselineWhat(b)),
+    body: `<div class="bl-meta">${baselineBarHtml(b)}${b.rules.length ? `<span>${escHtml(t('Checked'))} ${escHtml(baselineWhenText(b))}</span>` : ''}</div>`,
+    actions: [...(b.enabled && b.rules.length ? [{ attrs: `data-baseline-check="${id}"`, label: t('Check now'), kind: 'btn-mint' }] : []),
+      { attrs: `data-baseline-edit="${id}"`, label: t('Edit'), menu: true },
+      { attrs: `data-baseline-switch="${id}"`, label: b.enabled ? t('Switch off') : t('Switch on'), menu: true },
+      { attrs: `data-baseline-delete="${id}"`, label: t('Delete'), menu: true, danger: true }] });
 }
 
 function _baselineQuery() { return (/** @type {HTMLInputElement|null} */ (document.getElementById('baselines-q'))?.value || '').trim().toLowerCase(); }
@@ -123,10 +125,12 @@ function _baselineQuery() { return (/** @type {HTMLInputElement|null} */ (docume
 function drawBaselines() {
   const place = document.getElementById('baselines-list');
   if (!place) return;
-  baselinesState.list ||= listTable(place, { columns: _baselineColumns(), rowKey: (b) => b.id, sortBy: 'good',
-    empty: t('No baselines here yet. Make one for the first thing every machine should have.') });
   const q = _baselineQuery();
-  baselinesState.list.show(baselinesState.rows.filter((b) => `${b.name} ${baselineWhat(b)}`.toLowerCase().includes(q)));
+  const rows = baselinesState.rows.filter((b) => `${b.name} ${baselineWhat(b)}`.toLowerCase().includes(q))
+    // The ones that need a look first.
+    .sort((a, b) => (a.hosts ? a.good / a.hosts : 2) - (b.hosts ? b.good / b.hosts : 2) || a.name.localeCompare(b.name));
+  place.innerHTML = rows.map(baselineCard).join('') || `<div class="empty-block"><h4>${escHtml(q ? t('No baseline matches') : t('No baselines yet'))}</h4>
+    <p>${escHtml(q ? t('Clear the search to see them all.') : t('Make one for the first thing every machine should have.'))}</p></div>`;
 }
 
 async function loadBaselines() {
@@ -222,8 +226,8 @@ function baselinePageHtml(b, changes) {
     <div class="page-header"><div><div class="page-title">${escHtml(b.name)}<span>.</span></div>
       <div class="page-sub">${escHtml(!b.hosts ? t('No machine matches') : t('{good} of {all} machines are as they should be', { good: b.good, all: b.hosts }))}</div></div>
       <div class="right"><button class="btn btn-outline btn-sm" type="button" data-baseline-edit="${escAttr(b.id)}">${escHtml(t('Edit'))}</button>
-        <button class="btn btn-outline btn-sm" type="button" data-baseline-switch>${escHtml(b.enabled ? t('Switch off') : t('Switch on'))}</button>
-        ${b.rules.length ? `<button class="btn btn-accent btn-sm" type="button" data-baseline-check>${escHtml(t('Check now'))}</button>` : ''}</div></div>
+        <button class="btn btn-outline btn-sm" type="button" data-baseline-switch="${escAttr(b.id)}">${escHtml(b.enabled ? t('Switch off') : t('Switch on'))}</button>
+        ${b.rules.length ? `<button class="btn btn-accent btn-sm" type="button" data-baseline-check="${escAttr(b.id)}">${escHtml(t('Check now'))}</button>` : ''}</div></div>
     ${b.description ? `<p class="page-note">${escHtml(b.description)}</p>` : ''}
     <div class="fix-about">
       <div class="facts-card"><dl class="facts">${facts.map(([name, value]) => `<dt>${escHtml(name)}</dt><dd class="wrap-any">${value}</dd>`).join('')}</dl></div>
@@ -238,7 +242,7 @@ function baselinePageHtml(b, changes) {
     ${changes.length ? `<h3 class="section-title">${escHtml(t('What the agent changed'))}</h3>
       <div class="table-wrap"><table class="hunt-table table-roomy"><thead><tr><th>${escHtml(t('Machine'))}</th><th>${escHtml(t('Check'))}</th><th>${escHtml(t('When'))}</th></tr></thead>
         <tbody>${baselineChangesHtml(changes)}</tbody></table></div>` : ''}
-    <p class="page-end"><button class="btn btn-ghost btn-sm" type="button" data-baseline-delete>${escHtml(t('Delete this baseline'))}</button></p>`;
+    <p class="page-end"><button class="btn btn-ghost btn-sm" type="button" data-baseline-delete="${escAttr(b.id)}">${escHtml(t('Delete this baseline'))}</button></p>`;
 }
 
 /** @param {any[]} changes @returns {string} */
@@ -304,24 +308,33 @@ async function fixBaselineHosts(b, rows) {
   } catch (e) { showToast(e.message, 'error'); }
 }
 
-async function _baselineCheckNow() {
+/** @param {string} id */
+async function _baselineCheckNow(id) {
   try {
-    const { dispatched } = await apiJson(`${BASELINES_API}${baselinesState.open}/run/`, { method: 'POST' });
+    const { dispatched } = await apiJson(`${BASELINES_API}${id}/run/`, { method: 'POST' });
     showToast(dispatched ? tn('Checking {n} machine', 'Checking {n} machines', dispatched)
       : t('Nothing to check: they are being checked already, or need agent 2027.1'), dispatched ? 'success' : 'info');
   } catch (e) { showToast(e.message, 'error'); }
 }
 
-async function _baselineSwitch() {
-  const b = baselinesState.one;
+/** One that is on its page, or in the list. @param {string} id @returns {any} */
+function _baselineOf(id) { return baselinesState.open === id ? baselinesState.one : baselinesState.rows.find((b) => b.id === id); }
+
+/** Draw again wherever it was changed from. @param {string} id */
+function _baselineAgain(id) { if (baselinesState.open === id) showBaseline(id); else loadBaselines(); }
+
+/** @param {string} id */
+async function _baselineSwitch(id) {
+  const b = _baselineOf(id);
   if (!b.enabled && !await confirmModal(t('Switch {name} on? It starts on {machines} within five minutes.', { name: b.name, machines: targetText(b) }), { confirmText: t('Switch on'), danger: false })) return;
-  try { if (await _sendBaseline(b.id, { enabled: !b.enabled }, b)) showBaseline(b.id); } catch (e) { showToast(e.message, 'error'); }
+  try { if (await _sendBaseline(id, { enabled: !b.enabled }, b)) _baselineAgain(id); } catch (e) { showToast(e.message, 'error'); }
 }
 
-async function _baselineDelete() {
-  const b = baselinesState.one;
+/** @param {string} id */
+async function _baselineDelete(id) {
+  const b = _baselineOf(id);
   if (!await confirmModal(t('Delete {name}? Nothing changes on the machines, and its playbook stays.', { name: b.name }), { confirmText: t('Delete') })) return;
-  try { await apiJson(`${BASELINES_API}${b.id}/`, { method: 'DELETE' }); closeBaseline(); } catch (e) { showToast(e.message, 'error'); }
+  try { await apiJson(`${BASELINES_API}${id}/`, { method: 'DELETE' }); closeBaseline(); } catch (e) { showToast(e.message, 'error'); }
 }
 
 /** Save, asking for a code when the server wants one. @param {string} id "" for a new one
@@ -520,9 +533,9 @@ async function editBaseline(id, start) {
 delegateClick('[data-baseline-open]', (el) => showBaseline(String(el.dataset.baselineOpen)));
 delegateClick('[data-baseline-back]', closeBaseline);
 delegateClick('[data-baseline-edit]', (el) => editBaseline(String(el.dataset.baselineEdit)));
-delegateClick('[data-baseline-check]', _baselineCheckNow);
-delegateClick('[data-baseline-switch]', _baselineSwitch);
-delegateClick('[data-baseline-delete]', _baselineDelete);
+delegateClick('[data-baseline-check]', (el) => _baselineCheckNow(String(el.dataset.baselineCheck)));
+delegateClick('[data-baseline-switch]', (el) => _baselineSwitch(String(el.dataset.baselineSwitch)));
+delegateClick('[data-baseline-delete]', (el) => _baselineDelete(String(el.dataset.baselineDelete)));
 document.getElementById('baselines-q')?.addEventListener('input', drawBaselines);
 document.querySelector('.sub-tab[data-subtab="base-panel"]')?.addEventListener('click', loadBaselines);
 

@@ -1037,6 +1037,15 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li><strong>Make your own without writing YAML:</strong> build it once in the builder, choose <strong>Save as a wizard</strong> and tick what the wizard should ask. Wizards can also be duplicated, exported, imported and written by hand.</li>
         <li><strong>Open in the builder</strong> takes the answers along, to change anything before it is made.</li>
       </ul>
+      <p class="prose"><strong>Easier to use</strong></p>
+      <ul class="prose">
+        <li><strong>Big windows are gone.</strong> Anything with many fields now asks one thing at a time and ends with a check: automations, waves, rollouts, deploys, policies, devices, alert rules, channels, install and agent profiles, reports and more.</li>
+        <li><strong>Playbooks, stacks, tasks and the builders fill the page</strong>, and all of them can be minimised while you look something up.</li>
+        <li><strong>Click a name to open it.</strong> Playbooks, baselines, automations, waves, rollouts and sites are cards; everything else you can do is under three dots.</li>
+        <li><strong>Search wherever you pick</strong> machines, tags, sites, rules or channels, and tick as many as you need.</li>
+        <li><strong>Compliance is rebuilt:</strong> by machine, by rule and exceptions, each a list you can search and sort. Pick machines to scan them now, and make one exception for several rules, machines or tags.</li>
+        <li><strong>Client reports say what they send</strong> (Business): choose the parts, and add charts from your own reports.</li>
+      </ul>
       <p class="prose"><strong>Containers</strong></p>
       <ul class="prose">
         <li>Container pages update live from Docker on hosts with agent 2027.1 (<code>allow_live_docker</code>, on by default).</li>
@@ -1895,7 +1904,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <p class="prose">The <strong>My Library</strong> tab carries every task definition you've saved. Each card has three controls:</p>
       <ul class="prose">
         <li><strong>Edit</strong> re-opens the definition in the YAML editor.</li>
-        <li><strong>Deploy</strong> opens the deploy modal pre-pointed at this definition.</li>
+        <li><strong>Deploy</strong> asks which machines (by name or by tag), what the task wants to know, and when it may run, then shows a check before anything is sent.</li>
         <li><strong>Delete</strong> (small ghost trash icon to the left) removes the definition. Past runs in <strong>History</strong> survive because their <code>TaskRun → TaskDefinition</code> FK is nullable; the audit trail stays intact even after the definition is gone.</li>
       </ul>
       <p class="prose">Delete is owner-gated. Trying to delete someone else's private definition returns 404 (not 403) so a non-owner can't even confirm it exists.</p>
@@ -2121,8 +2130,9 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <h3 id="client-reports">Client reports (Business)</h3>
       <p class="prose">A monthly email for the people whose computers you look after: last month's uptime, problems, updates, security problems and backups, with your logo and color. Email must be set up in Settings. It is a tab of Reports, for admins.</p>
       <ol class="prose">
-        <li>Press <em>New client report</em>. Give it a title, choose the site it is about and type who gets it. They see each other's address.</li>
-        <li>Choose a day of the month, from 1 to 28. The report is always about the month before. Untick <em>Send it every month</em> to send it only by hand.</li>
+        <li>Press <em>New client report</em>. Choose the site it is about and give it a title. A few words at the top are optional.</li>
+        <li>Choose what is in it: uptime, problems, updates, security problems, backups and new machines. <em>Choose reports and charts</em> adds charts from the reports you built on the Run charts tab. A chart there counts this client's machines and that month only.</li>
+        <li>Type who gets it, one address per line, up to 20. They see each other's address. Choose a day of the month, from 1 to 28. The report is always about the month before. Untick <em>Send it every month</em> to send it only by hand.</li>
         <li>Open the report to look at any month first, or to send one now. Below that is every earlier month, exactly as it was sent.</li>
       </ol>
 
@@ -2458,7 +2468,7 @@ actions:
       <p class="section-desc">A policy says what a group of hosts should look like — which apps are present, current, pinned or absent, and which OS updates install — and Vigil keeps them that way in a maintenance window. It never acts on its own: every policy compiles to an ordinary task, so signing, the allowlist, approval, audit, waves and windows apply unchanged.</p>
 
       <h3>What a policy holds</h3>
-      <p class="prose">Open <strong>Policies</strong> in the sidebar and press <em>New policy</em>. A policy names its hosts by tag (blank means every managed host; with Business sites, by site too), opens a window on a cron schedule for a number of hours, and optionally rolls out wave by wave on a <a href="#deployments">patch-wave ladder</a>. Its <strong>Apps</strong> tab holds one rule per app:</p>
+      <p class="prose">Open <strong>Policies</strong> in the sidebar and press <em>New policy</em>. A policy names its hosts by tag (blank means every managed host; with Business sites, by site too), opens a window on a cron schedule for a number of hours, and optionally rolls out wave by wave on a <a href="#deployments">patch-wave ladder</a>. Its <strong>Apps</strong> step holds one rule per app:</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>State</th><th>Not installed</th><th>Installed</th></tr></thead>
@@ -2473,10 +2483,10 @@ actions:
       <p class="prose">An app is named by the id the Apps page shows, from a given source or (blank) whichever source the host lists it under. snap, flatpak and the registry cannot install a given version, so they cannot be pinned.</p>
 
       <h3>Drift: only hosts that need it</h3>
-      <p class="prose">Before a run, Vigil compares each host's reported inventory and pending updates with the policy. Hosts already in line get nothing — not a task that reports "no change", no task at all. A host that has never reported its software is listed as <em>not reported yet</em> rather than treated as missing everything. The editor's <strong>Preview</strong> tab shows the drift host by host, and <em>Run now</em> (with your TOTP code) runs the policy outside its window.</p>
+      <p class="prose">Before a run, Vigil compares each host's reported inventory and pending updates with the policy. Hosts already in line get nothing — not a task that reports "no change", no task at all. A host that has never reported its software is listed as <em>not reported yet</em> rather than treated as missing everything. The editor's <strong>Preview</strong> step shows the drift host by host, and <em>Run now</em> (with your TOTP code) runs the policy outside its window.</p>
       <p class="prose">Without a wave ladder, every drifted host gets the task at once and it expires when the window closes, so nothing starts late. With one, the run is a normal staged rollout restricted to the drifted hosts, and the task carries the window as its <code>schedule</code>, so later waves still land inside a window.</p>
 
-      <h3>The Patching tab</h3>
+      <h3>The Patching step</h3>
       <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. macOS hosts get the same window step and run a full Homebrew upgrade — formulae and casks (security-only is Linux-only). On a Mac the policy also runs <code>macos_update_scan</code>, which lists the Apple updates macOS is offering on the Software page, and installs the ones you approved or that are past the deferral, unless declined, one label at a time. Each Mac installs only what its own scan listed. The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
       <p class="prose">A pending Linux package says which version would install but not whether it is a security update, so with <em>Security updates only</em> Vigil does not list those packages as drift; switch the policy to <em>All updates</em> to have them counted. The step still installs the security updates the host's own manager reports.</p>
       <p class="prose">A restart follows the policy: <em>in the window</em> when an update asks for one, <em>ask the user</em> (they can postpone a few times), or <em>never</em>. A restart is high risk, so the policy must be allowed to restart unattended — a checkbox that asks for your TOTP code, as automations do. Until then, a run refuses and says why.</p>
@@ -2541,9 +2551,18 @@ actions:
       <h3 id="by-update">By update</h3>
       <p class="prose"><strong>Apps → By update</strong> turns pending updates inside out: one row per Windows KB or Linux package, with its severity, how many hosts miss it and how long the oldest has. Windows agents send their pending list after each update scan; Linux hosts count every outdated package from their own manager, and macOS hosts every outdated Homebrew formula and cask. Select updates and <em>Approve</em> (skip every policy's deferral) or <em>Decline</em> (keep it off every host — it joins every policy's exclude list). Decisions are fleet-wide and can be cleared.</p>
 
-      <h3 id="compliance">Compliance</h3>
+      <h3 id="compliance">Patch compliance</h3>
       <p class="prose">The Policies page opens with the share of hosts that have no update pending past its SLA. The SLA is the <a href="#vulns">remediation policy</a>'s day tiers by severity; Linux packages, which carry none, are held to the medium tier; a declined update is not counted. These numbers are Free (<code>GET /api/v1/policies/compliance/</code>).</p>
       <p class="prose">With <strong>Business</strong>, <em>Compliance report</em> adds what a third party asks for: pass or fail per site, every host's overdue count, missing critical and important updates by age (0–7, 8–30, 31–90, 90+ days), a CSV export (<code>/api/v1/compliance/report.csv</code>) and a printable page in your branding with "Licensed to" in the footer — print it to PDF.</p>
+
+      <h3 id="cis">CIS security rules (the Compliance page)</h3>
+      <p class="prose">The Center for Internet Security (CIS) publishes security rules for each operating system. Vigil checks your machines against them once a week and shows the result under <strong>Security → Compliance</strong>. A score is the share of rules a machine passes.</p>
+      <ol class="prose">
+        <li><strong>By machine</strong> lists every machine, the lowest score first. One that cannot be scanned says why. Click a name to see which rules fail there.</li>
+        <li><strong>By rule</strong> lists what fails, the rule that fails on the most machines first. Click a rule to see those machines.</li>
+        <li><em>Scan machines</em> scans the ones you pick now, with your two-factor code. A scan can take some minutes, and it changes nothing on the machine.</li>
+        <li>If a rule does not suit a machine, tick it and press <em>Make an exception</em>, or press <em>New exception</em> on the <strong>Exceptions</strong> tab. An exception covers machines or tags, needs a reason and an end date, and counts again after that date. The rule still shows, marked as excused.</li>
+      </ol>
 
       <h3>Limits</h3>
       <ul class="prose">

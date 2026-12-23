@@ -498,7 +498,8 @@
       <div class="section-label">{% translate "Sites" %}</div>
       <div class="totp-card">
         <div class="totp-sub ad-sub-flush">{% blocktranslate %}Sites are administrative boundaries — a campus, a department, a client org — that group hosts. Free installs use the single default site; a Business license lets you add more and assign hosts.{% endblocktranslate %}</div>
-        <div id="sites-list"></div>
+        <input type="search" class="form-control" id="sites-q" placeholder="{% translate "Search sites" %}" aria-label="{% translate "Search sites" %}" autocomplete="off">
+        <div id="sites-list" class="bl-list"></div>
       </div>
 
       <div class="section-label set-label-far">{% translate "Add a site" %}</div>

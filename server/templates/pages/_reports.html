@@ -35,9 +35,10 @@
       <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
   </div>
+  <section data-form-step="{% translate "What it covers" %}">
   <div class="bl-field">
     <label for="rpt-name">{% translate "Name" %}</label>
-    <input type="text" class="form-control" id="rpt-name" maxlength="120">
+    <input type="text" class="form-control" id="rpt-name" maxlength="120" data-needed="{% translate "Name" %}">
   </div>
   <div class="bl-field">
     <label for="rpt-description">{% translate "Description" %}</label>
@@ -57,12 +58,15 @@
     <input type="text" class="form-control" id="rpt-auto-filter" placeholder="{% translate "Filter automations…" %}">
     <div class="rpt-picks" id="rpt-auto-picks"></div>
   </div>
+  </section>
+  <section data-form-step="{% translate "Charts" %}">
   <div class="bl-field">
     <label for="rpt-widget-add">{% translate "Charts" %}</label>
     <div class="rpt-hint muted">{% translate "Each chart picks its own data and how to draw it. The preview uses your real run history." %}</div>
     <div class="rpt-widgets" id="rpt-widgets"></div>
     <select class="form-control" id="rpt-widget-add"></select>
   </div>
+  </section>
   <div class="modal-actions">
     <button class="btn btn-outline" id="rpt-cancel-btn-2" type="button">{% translate "Cancel" %}</button>
     <button class="btn btn-mint" id="rpt-save-btn">{% translate "Save report" %}</button>

@@ -42,8 +42,8 @@ class PoliciesWikiTests(SimpleTestCase):
                         text.index('<a href="#policies" class="nav-link">'))
         section = _section(text)
         for heading in ("What a policy holds", "Drift: only hosts that need it",
-                        "The Patching tab", "Approve each change", "The generated task",
-                        "By update", "Compliance", "Limits"):
+                        "The Patching step", "Approve each change", "The generated task",
+                        "By update", "Patch compliance", "CIS security rules (the Compliance page)", "Limits"):
             self.assertIn(f">{heading}</h3>", section)
         for word in ("app_ensure", "present", "latest", "pinned", "absent", "deferral",
                      "Licensed to", "Business", "TOTP", "/api/v1/policies/compliance/"):

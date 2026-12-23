@@ -2,6 +2,23 @@
    names as links, facts, notes. Colours, radii and fonts come from the tokens. */
 
 .modal:has(.steps-body) { width: min(760px, calc(100vw - 32px)); max-width: none; }
+/* The same look for a dialog that was already in the page (pageDialog). */
+.modal.is-paged:not(.modal-full) { width: min(820px, calc(100vw - 32px)); max-width: none; height: auto; max-height: 90vh; overflow: hidden auto; }
+.is-paged .steps-path { flex-shrink: 0; }
+[data-form-step] > .steps-lead { margin: 0 0 16px; }
+
+/* A full page: a dialog that needs all the room (the playbook editor). It can be minimised. */
+.modal.modal-full {
+  inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none;
+  border: 0; border-radius: 0; transform: none; display: flex; flex-direction: column;
+}
+.modal.modal-full.open, .modal.modal-full.open.recede { transform: none; }
+.modal-full > [data-form-step] { flex: 1 0 auto; width: 100%; }
+.modal-full > [data-form-step]:not(.is-roomy) { max-width: 820px; margin-inline: auto; }
+.modal-full > .steps-path, .modal-full > .steps-error { width: 100%; max-width: 1180px; margin-inline: auto; flex-shrink: 0; }
+.modal-full > .modal-title { flex-shrink: 0; }
+.modal-full > .modal-actions { position: sticky; bottom: -32px; margin: 24px -32px -32px; padding: 16px 32px; background: var(--s1); border-top: 1px solid var(--border); flex-shrink: 0; }
+
 .steps-path { list-style: none; display: flex; gap: 6px; margin: 0 0 24px; padding: 0; overflow-x: auto; }
 .steps-path li { flex: 1 0 110px; min-width: 0; }
 .steps-path button {
@@ -81,11 +98,16 @@ button.choice-tile { display: flex; flex-direction: column; color: inherit; font
 }
 .tag-choice:hover { background: var(--s3); }
 .tag-choice[aria-pressed=true] { background: var(--grp); color: var(--on-accent); }
-.machines-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0 8px; color: var(--text-2); font-size: 13px; }
-.machines-list { max-height: min(46vh, 380px); overflow-y: auto; margin-bottom: 16px; }
-.machine-choice { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: var(--r-sm); cursor: pointer; font-size: 14px; }
-.machine-choice:hover { background: var(--s2); }
-.machine-choice small { margin-left: auto; color: var(--text-3); font-size: 12px; text-align: right; }
+.many-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0 8px; color: var(--text-2); font-size: 13px; }
+.many-list { max-height: min(46vh, 380px); overflow-y: auto; margin-bottom: 16px; }
+.many-choice { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: var(--r-sm); cursor: pointer; font-size: 14px; }
+.many-choice:hover { background: var(--s2); }
+.many-choice small { margin-left: auto; color: var(--text-3); font-size: 12px; text-align: right; }
+
+/* Boxes to tick, each with a line about it. */
+.check-rows { display: grid; gap: 12px; margin-top: 8px; }
+.check-rows .setting-check { align-items: flex-start; }
+.check-rows b, .check-rows .field-help { display: block; margin: 0; }
 
 /* Sorting and ticking rows (vigil-table.js). */
 .sort-by { padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; white-space: nowrap; }

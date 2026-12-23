@@ -227,6 +227,7 @@ function openLogReview(id) {
   document.getElementById('logs-review-error').textContent = '';
   changeLogReviewEvery();
   _reviewModal(true);
+  pageDialog(document.getElementById('logs-review-modal'), { finish: '#logs-review-save', anytime: !!r });
   _reviewEl('name').focus();
 }
 

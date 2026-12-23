@@ -229,9 +229,10 @@
         <div class="modal-title"><span id="logs-review-title">{% translate "New review" %}</span></div>
         <form id="logs-review-form" data-submit="saveLogReview" data-a1="$event" novalidate>
           <input type="hidden" id="logs-review-id" value="">
+          <section data-form-step="{% translate "Name and time" %}">
           <div class="form-group">
             <label class="form-label" for="logs-review-name">{% translate "Name" %}</label>
-            <input class="form-control" type="text" id="logs-review-name" maxlength="200">
+            <input class="form-control" type="text" id="logs-review-name" maxlength="200" data-needed="{% translate "Name" %}">
           </div>
           <div class="form-group">
             <label class="form-label" for="logs-review-enabled">{% translate "On" %}</label>
@@ -270,6 +271,8 @@
             <label class="form-label" for="logs-review-cron">{% translate "Cron: minute hour day month weekday" %}</label>
             <input class="form-control" type="text" id="logs-review-cron" maxlength="330">
           </div>
+          </section>
+          <section data-form-step="{% translate "Which lines" %}">
           <div class="form-group">
             <span class="form-label" id="logs-review-host-label">{% translate "Machine" %}</span>
             <input type="hidden" id="logs-review-host">
@@ -298,6 +301,8 @@
             <label class="form-label" for="logs-review-q">{% translate "Contains" %}</label>
             <input class="form-control" type="text" id="logs-review-q" maxlength="500" placeholder="{% translate "Any text" %}">
           </div>
+          </section>
+          <section data-form-step="{% translate "What to look for" %}">
           <div class="form-group">
             <label class="form-label" for="logs-review-focus">{% translate "What to look for (optional)" %}</label>
             <textarea class="form-control" id="logs-review-focus" rows="2" maxlength="1000"></textarea>
@@ -315,6 +320,7 @@
             <label class="form-label" for="logs-review-max">{% translate "Lines per run, shared between the hosts" %}</label>
             <input class="form-control" type="number" id="logs-review-max" min="1" max="10000" value="2000">
           </div>
+          </section>
           <div class="logs-field-error" id="logs-review-error" role="alert"></div>
           <div class="modal-actions">
             <button type="button" class="btn btn-ghost" data-act="closeLogReview">{% translate "Cancel" %}</button>

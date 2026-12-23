@@ -197,6 +197,9 @@ def dashboard(request, open_pane=""):
         "is_admin": role_of(request.user) in (Role.ADMIN, OWNER),
         "remote_control": bool(setting("RUSTDESK_ENABLED")) and can(request.user, None, "hosts", "shell"),
         "is_instance_admin": scoping.is_instance_admin(request.user),
+        # What the Compliance page offers; its API refuses the rest.
+        "compliance_can_scan": can(request.user, None, "tasks", "run"),
+        "compliance_can_except": can(request.user, None, "policies", "edit"),
         "wizards_can_run": can(request.user, None, "wizards", "run"),
     })
 

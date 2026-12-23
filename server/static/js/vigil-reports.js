@@ -255,6 +255,7 @@ function openReportEditor(report) {
   _renderRptWidgets();
   document.getElementById('rpt-editor-overlay').classList.add('open');
   document.getElementById('rpt-editor-modal').classList.add('open');
+  pageDialog(document.getElementById('rpt-editor-modal'), { finish: '#rpt-save-btn', anytime: !!report });
   _rptRunPreview();
 }
 

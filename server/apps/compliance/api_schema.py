@@ -66,21 +66,60 @@ class ComplianceHostRowSerializer(serializers.Serializer):
     failed = serializers.IntegerField()
     excepted_count = serializers.IntegerField()
     scanned_at = serializers.DateTimeField(allow_null=True)
-    #: Why this host has no fresh scan — the "needs agent 2027.1" line among them.
-    status = serializers.CharField()
+    #: Why this host cannot be scanned now ("needs agent 2027.1"), or null.
+    refusal = serializers.CharField(allow_null=True)
 
 
 class ComplianceFleetSerializer(serializers.Serializer):
-    """The fleet headline: an average, and who drags it down.
-
-    ``status`` on each worst-case row is why that host has no fresh scan — the
-    "needs agent 2027.1" line among them.
-    """
+    """The average, and every host with its newest scan or without one."""
 
     average_score = serializers.FloatField(allow_null=True)
     scanned_hosts = serializers.IntegerField()
     host_count = serializers.IntegerField()
-    worst = ComplianceHostRowSerializer(many=True)
+    hosts = ComplianceHostRowSerializer(many=True)
+
+
+class ComplianceRuleRowSerializer(serializers.Serializer):
+    rule_id = serializers.CharField()
+    title = serializers.CharField(allow_blank=True)
+    severity = serializers.CharField()
+    failed = serializers.IntegerField(help_text="On how many hosts it fails and is not excused")
+    excepted = serializers.IntegerField(help_text="On how many it fails and is excused")
+
+
+class ComplianceRuleListSerializer(serializers.Serializer):
+    rules = ComplianceRuleRowSerializer(many=True)
+    scanned_hosts = serializers.IntegerField()
+
+
+class ComplianceRuleHostSerializer(serializers.Serializer):
+    host_id = serializers.UUIDField()
+    hostname = serializers.CharField()
+    os = serializers.CharField(allow_blank=True)
+    excepted = serializers.BooleanField()
+
+
+class ComplianceRuleHostsSerializer(serializers.Serializer):
+    rule_id = serializers.CharField()
+    title = serializers.CharField(allow_blank=True)
+    severity = serializers.CharField(allow_blank=True)
+    hosts = ComplianceRuleHostSerializer(many=True)
+
+
+class ComplianceScanManySerializer(serializers.Serializer):
+    hosts = serializers.ListField(child=serializers.UUIDField())
+    totp = serializers.CharField()
+
+
+class ComplianceScanSkippedSerializer(serializers.Serializer):
+    host_id = serializers.UUIDField()
+    hostname = serializers.CharField()
+    reason = serializers.CharField()
+
+
+class ComplianceScanManyResponseSerializer(serializers.Serializer):
+    started = serializers.IntegerField()
+    skipped = ComplianceScanSkippedSerializer(many=True)
 
 
 class ComplianceDetailSerializer(serializers.Serializer):
@@ -121,13 +160,14 @@ class ComplianceExceptionListSerializer(serializers.Serializer):
 class ComplianceExceptionWriteSerializer(serializers.Serializer):
     """Body of ``POST /api/v1/compliance/exceptions/``.
 
-    An exception covers a host, a tag, or both; the view refuses one that names
-    neither, and one without a reason — an exception without a reason is not an
+    An exception covers hosts or tags; the view refuses one that names neither
+    or both, and one without a reason — an exception without a reason is not an
     exception, it is a silence.
     """
 
     rule_id = serializers.CharField()
-    host = serializers.UUIDField(required=False, allow_null=True)
+    hosts = serializers.ListField(child=serializers.UUIDField(), required=False,
+                                  help_text="One exception is made for each")
     tags = serializers.ListField(child=serializers.CharField(), required=False)
     os = serializers.CharField(required=False, allow_blank=True)
     reason = serializers.CharField()

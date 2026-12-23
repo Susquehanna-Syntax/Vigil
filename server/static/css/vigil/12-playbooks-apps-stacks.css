@@ -270,15 +270,10 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 .pol-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; align-items: start; }
 .pol-grid label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pol-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.pol-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .pol-hint { font-size: 11px; color: var(--text-3); margin-top: 4px; line-height: 1.35; }
 .pol-time { display: flex; align-items: center; gap: 6px; color: var(--text-3); }
 .pol-time .form-control { min-width: 0; flex: 1 1 0; text-align: center; }
 .pol-inline { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 18px; }
-.pol-tabs { margin-bottom: 16px; }
-.pol-tabs .sub-tab { background: none; border-top: 0; border-left: 0; border-right: 0; font-family: inherit; cursor: pointer; }
-.pol-panel { display: none; }
-.pol-panel.active { display: block; }
 .pol-rules { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
 .pol-rule { display: grid; grid-template-columns: minmax(0, 1fr) 150px 130px 130px auto; gap: 8px; align-items: center; }
 .pol-rule [hidden] { display: block; visibility: hidden; }

@@ -520,17 +520,9 @@ select.form-control:hover, .pick-control:hover { border-color: var(--s4); }
   background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink);
   font-size: 0.68rem; font-weight: 600; letter-spacing: 0.02em; vertical-align: middle;
 }
-.assign-list { max-height: 320px; overflow-y: auto; margin-bottom: 10px; }
-.assign-row {
-  display: flex; align-items: center; gap: 10px;
-  padding: 8px 2px; border-bottom: 1px solid var(--border); font-size: 0.86rem;
-}
-.assign-row:last-child { border-bottom: none; }
 :root[data-density="compact"] .site-row { padding: 8px 0; }
-:root[data-density="compact"] .assign-row { padding: 5px 2px; }
 
-/* Host membership editor: search + status/tag chips + current-site column */
-.sa-intro { margin-bottom: 10px; }
+/* Small chips that filter or list */
 .sa-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .sa-chip {
   font-size: 12px; padding: 3px 10px; border-radius: 11px; cursor: pointer;
@@ -540,13 +532,6 @@ select.form-control:hover, .pick-control:hover { border-color: var(--s4); }
 }
 .sa-chip:hover { color: var(--text-2); }
 .sa-chip.on { color: var(--sky-ink); border-color: var(--sky); background: var(--sa-chip-on-bg); }
-.assign-row { display: grid; grid-template-columns: auto 1fr auto auto; }
-.sa-name { font-weight: 500; }
-.sa-status { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-3); }
-.sa-online { color: var(--mint-ink); }
-.sa-offline { color: var(--text-3); }
-.sa-pending { color: var(--peach-ink); }
-.sa-site { font-size: 12px; color: var(--text-3); min-width: 90px; text-align: right; }
 
 /* ═══════════════════════════════════════════
    BRANDING — instance footer + login logo

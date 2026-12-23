@@ -156,18 +156,33 @@ def compute_for(playbooks_qs, automations_qs, range_days, widget_specs, user,
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    days = _days(now, range_days)
-    start = _day_start(days[0])
+    return _compute(_visible(playbooks_qs, user), _visible(automations_qs, user),
+                    _days(now, range_days), widget_specs,
+                    lambda tasks: scoping.filter_by_site(tasks, user, path="host__"))
 
-    playbooks = {p.pk: p.name for p in _visible(playbooks_qs, user)}
-    automations = {a.pk: a.name for a in _visible(automations_qs, user)}
 
-    runs = _runs_in_scope(start, playbooks, automations)
+def compute_for_hosts(playbooks, automations, hosts, days, widget_specs) -> dict:
+    """The same, about these hosts only and whoever asks. *days* are ISO dates.
+
+    For a report that is sent by the clock, when nobody is signed in. The caller
+    decides which hosts and sources may be in it.
+    """
+    return _compute(playbooks, automations, days, widget_specs,
+                    lambda tasks: tasks.filter(host__in=hosts))
+
+
+def _compute(playbooks_seen, automations_seen, days, widget_specs, allowed_tasks) -> dict:
+    """Every widget over *days*. *allowed_tasks* narrows a query of tasks to the
+    hosts that may be shown."""
+    playbooks = {p.pk: p.name for p in playbooks_seen}
+    automations = {a.pk: a.name for a in automations_seen}
+
+    runs = _runs_in_scope(days, playbooks, automations)
     sources, run_source = _sources(runs, automations, playbooks)
     # The one task query every widget reads. Its row cap is asked of the
     # queryset itself: slicing at the cap would report every smaller report
     # as truncated too.
-    rows = _task_rows(runs, user, _MAX_TASK_ROWS + 1)
+    rows = _task_rows(runs, allowed_tasks, _MAX_TASK_ROWS + 1)
     truncated = len(rows) > _MAX_TASK_ROWS
     tasks = _task_dicts(rows[:_MAX_TASK_ROWS])
     # A source the viewer may open can still run on hosts they may not (a
@@ -533,7 +548,7 @@ def _source_flows(runs, run_source) -> dict:
     return {source: flows.get(pk) for source, pk in playbook_of.items()}
 
 
-def _runs_in_scope(start, playbook_names, automation_names):
+def _runs_in_scope(days, playbook_names, automation_names):
     from apps.tasks.models import TaskRun
 
     if not playbook_names and not automation_names:
@@ -543,7 +558,9 @@ def _runs_in_scope(start, playbook_names, automation_names):
         scope |= Q(playbook_id__in=playbook_names)
     if automation_names:
         scope |= Q(automation_id__in=automation_names)
-    runs = (TaskRun.objects.filter(created_at__gte=start).filter(scope)
+    runs = (TaskRun.objects.filter(created_at__gte=_day_start(days[0]),
+                                   created_at__lt=_day_start(days[-1]) + timedelta(days=1))
+            .filter(scope)
             .order_by("-created_at")
             .values("id", "created_at", "playbook_id", "automation_id"))
     return [{"pk": run["id"], "created_at": run["created_at"],
@@ -552,15 +569,15 @@ def _runs_in_scope(start, playbook_names, automation_names):
             for run in runs]
 
 
-def _task_rows(runs, user, limit):
+def _task_rows(runs, allowed_tasks, limit):
     from apps.tasks.models import Task
 
     run_ids = [run["pk"] for run in runs]
     if not run_ids:
         return []
     qs = Task.objects.filter(run_id__in=run_ids).exclude(action__in=_EXCLUDED_ACTIONS)
-    # Hosts the viewer cannot see stay out of every widget.
-    qs = scoping.filter_by_site(qs, user, path="host__")
+    # Hosts that may not be shown stay out of every widget.
+    qs = allowed_tasks(qs)
     return list(
         qs.order_by("-created_at")
         .values("id", "run_id", "host_id", "host__hostname", "state", "on_failure",

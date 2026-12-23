@@ -23,6 +23,10 @@
   .facts b { display: block; font-size: 24px; }
   .list { font-size: 14px; }
   .list th, .list td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #dcd9e0; }
+  .line td { padding: 8px 0 2px; font-size: 13px; }
+  .columns { table-layout: fixed; border-bottom: 1px solid #dcd9e0; }
+  .columns td, .list .bar td { padding: 0; border: 0; font-size: 0; line-height: 0; }
+  .columns, .bar { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .foot { margin-top: 36px; padding-top: 12px; border-top: 1px solid #dcd9e0; }
   .print { float: right; padding: 8px 14px; font: inherit; }
   @media print { body { padding: 0; } .print { display: none; } tr { page-break-inside: avoid; } }
@@ -39,13 +43,16 @@
 
   {% if report.intro %}<p class="intro">{{ report.intro }}</p>{% endif %}
 
+  {% if "uptime" in sections or "alerts" in sections or "updates" in sections or "vulnerabilities" in sections %}
   <table class="facts" role="presentation"><tr>
-    <td><b>{% if data.uptime.percent is None %}–{% else %}{{ data.uptime.percent|floatformat:"-2" }}%{% endif %}</b>{% translate "online this month" %}</td>
-    <td><b>{{ data.alerts.solved }} / {{ data.alerts.total }}</b>{% translate "problems solved" %}</td>
-    <td><b>{% if data.updates.hosts %}{{ data.updates.percent|floatformat:"-1" }}%{% else %}–{% endif %}</b>{% translate "of computers up to date" %}</td>
-    <td><b>{{ data.vulnerabilities.critical.open }}</b>{% translate "critical security problems open" %}</td>
+    {% if "uptime" in sections %}<td><b>{% if data.uptime.percent is None %}–{% else %}{{ data.uptime.percent|floatformat:"-2" }}%{% endif %}</b>{% translate "online this month" %}</td>{% endif %}
+    {% if "alerts" in sections %}<td><b>{{ data.alerts.solved }} / {{ data.alerts.total }}</b>{% translate "problems solved" %}</td>{% endif %}
+    {% if "updates" in sections %}<td><b>{% if data.updates.hosts %}{{ data.updates.percent|floatformat:"-1" }}%{% else %}–{% endif %}</b>{% translate "of computers up to date" %}</td>{% endif %}
+    {% if "vulnerabilities" in sections %}<td><b>{{ data.vulnerabilities.critical.open }}</b>{% translate "critical security problems open" %}</td>{% endif %}
   </tr></table>
+  {% endif %}
 
+  {% if "uptime" in sections %}
   <h2>{% translate "Availability" %}</h2>
   {% if not data.uptime.measured %}<p class="muted">{% translate "Nothing was measured this month." %}</p>
   {% elif not data.uptime.below %}<p>{% translate "Every computer was online all month." %}</p>
@@ -58,6 +65,9 @@
   <p class="muted">{% translate "A laptop or desktop that is switched off counts as not online." %}</p>
   {% endif %}
 
+  {% endif %}
+
+  {% if "alerts" in sections %}
   <h2>{% translate "Problems found" %}</h2>
   {% if not data.alerts.total %}<p>{% translate "None this month." %}</p>
   {% else %}
@@ -70,6 +80,9 @@
   </table>{% endif %}
   {% endif %}
 
+  {% endif %}
+
+  {% if "updates" in sections %}
   <h2>{% translate "Updates" %}</h2>
   {% if not data.updates.hosts %}<p class="muted">{% translate "Updates are not followed on these computers." %}</p>
   {% elif not data.updates.late %}<p>{% translate "No important update is late on any computer." %}</p>
@@ -83,6 +96,9 @@
 
   {% if data.updates.hosts and data.updates.unknown %}<p class="muted">{% blocktranslate count n=data.updates.unknown %}{{ n }} computer has not reported its updates and is not counted.{% plural %}{{ n }} computers have not reported their updates and are not counted.{% endblocktranslate %}</p>{% endif %}
 
+  {% endif %}
+
+  {% if "vulnerabilities" in sections %}
   <h2>{% translate "Security problems in installed software" %}</h2>
   <table class="list">
     <tr><th></th><th>{% translate "Critical" %}</th><th>{% translate "High" %}</th><th>{% translate "Medium" %}</th><th>{% translate "Low" %}</th></tr>
@@ -91,7 +107,9 @@
     <tr><td>{% translate "Still open" %}</td>{% for row in data.vulnerabilities.values %}<td>{{ row.open }}</td>{% endfor %}</tr>
   </table>
 
-  {% if data.backups %}
+  {% endif %}
+
+  {% if data.backups and "backups" in sections %}
   <h2>{% translate "Backups" %}</h2>
   <table class="list">
     <tr><th>{% translate "Backup" %}</th><th>{% translate "Computer" %}</th><th>{% translate "Last success" %}</th><th></th></tr>
@@ -99,10 +117,29 @@
   </table>
   {% endif %}
 
-  {% if data.new_hosts %}
+  {% if data.new_hosts and "new_hosts" in sections %}
   <h2>{% translate "New computers" %}</h2>
   <p>{{ data.new_hosts|join:", " }}</p>
   {% endif %}
+
+  {# Drawn with table cells: a mail program shows neither pictures of our own nor scripts. #}
+  {% for chart in charts %}
+  <h2>{{ chart.title }}</h2>
+  {% if chart.lines %}
+  {% for line in chart.lines %}
+  <table class="line" role="presentation"><tr><td>{{ line.name }}</td><td align="right"><b>{{ line.summary }}</b></td></tr></table>
+  <table class="columns" role="presentation" cellspacing="1" cellpadding="0"><tr valign="bottom">
+    {% for height in line.columns %}<td><table role="presentation" cellspacing="0" cellpadding="0"><tr><td height="{{ height }}"{% if height %} bgcolor="{{ accent }}"{% endif %}></td></tr></table></td>{% endfor %}
+  </tr></table>
+  {% endfor %}
+  <p class="muted">{% blocktranslate with from=chart.from|date:"j M" to=chart.to|date:"j M" %}One column for each day, from {{ from }} to {{ to }}.{% endblocktranslate %}</p>
+  {% elif chart.bars %}
+  <table class="list">
+    {% for bar in chart.bars %}<tr><td width="45%">{{ bar.name }}</td><td><table class="bar" role="presentation" cellspacing="0" cellpadding="0"><tr><td width="{{ bar.width }}%" height="12" bgcolor="{{ accent }}"></td><td></td></tr></table></td><td width="12%" align="right">{{ bar.value }}</td></tr>{% endfor %}
+  </table>
+  {% else %}<p class="muted">{% translate "Nothing ran this month." %}</p>{% endif %}
+  {% if chart.more %}<p class="muted">{% blocktranslate count n=chart.more %}{{ n }} more is not shown.{% plural %}{{ n }} more are not shown.{% endblocktranslate %}</p>{% endif %}
+  {% endfor %}
 
   <div class="foot muted">{% blocktranslate with at=made_at|date:"j F Y, H:i" %}Updates, open security problems and backups are as they were on {{ at }}.{% endblocktranslate %}<br>{{ brand.footer_text|default:product }}</div>
 </div>

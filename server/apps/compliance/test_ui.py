@@ -17,7 +17,9 @@ import re
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import now
 
 from apps.accounts.models import Role, UserProfile
@@ -74,8 +76,8 @@ class CompliancePageViewTests(TestCase):
         html = self.client.get("/").content.decode()
         self.assertIn('data-page="compliance"', html)
         self.assertIn("js/vigil-compliance.js", html)
-        for element_id in ("page-compliance", "compl-average", "compl-worst-body", "compl-rules-body",
-                           "compl-exc-rule", "compl-exc-reason", "compl-exc-expiry"):
+        for element_id in ("page-compliance", "compl-average", "compl-machines", "compl-rules",
+                           "compl-exceptions", "compl-one"):
             self.assertIn(f'id="{element_id}"', html)
 
     def test_the_old_address_opens_the_page(self):
@@ -99,19 +101,46 @@ class FleetEndpointTests(TestCase):
                                        ("w_pass", "pass", "medium")))
         self.client.force_login(_user("boss", Role.ADMIN))
 
-    def test_the_average_and_the_worst_are_both_reported(self):
+    def test_the_average_and_every_host_are_both_reported(self):
         data = self.client.get("/api/v1/compliance/fleet/").json()
         # good: 2 of 3, bad: 1 of 2 — the average is over hosts, not over rules.
         self.assertAlmostEqual(data["average_score"], (0.6667 + 0.5) / 2, places=3)
-        self.assertEqual([w["hostname"] for w in data["worst"]], ["bad-01", "good-01"])
-        self.assertEqual(data["worst"][0]["failed"], 1)
+        self.assertEqual([(h["hostname"], h["failed"]) for h in data["hosts"]], [("bad-01", 1), ("good-01", 1)])
 
     def test_an_unscanned_host_is_counted_but_never_scores(self):
         _host("new-01")
         data = self.client.get("/api/v1/compliance/fleet/").json()
         self.assertEqual(data["host_count"], 3)
         self.assertEqual(data["scanned_hosts"], 2)
-        self.assertNotIn("new-01", [w["hostname"] for w in data["worst"]])
+        new = next(h for h in data["hosts"] if h["hostname"] == "new-01")
+        self.assertEqual((new["score"], new["scanned_at"], new["refusal"]), (None, None, None))
+
+    def test_many_hosts_take_no_more_queries_than_one(self):
+        with CaptureQueriesContext(connection) as few:
+            self.client.get("/api/v1/compliance/fleet/")
+        for n in range(8):
+            _host(f"more-{n}")
+        with CaptureQueriesContext(connection) as many:
+            self.client.get("/api/v1/compliance/fleet/")
+        self.assertEqual(len(many), len(few))
+
+    def test_a_rule_counts_the_hosts_it_fails_on_now(self):
+        ingest_report(self.good, _rules(("w_fail", "fail", "high"), ("r_fail", "pass")))   # a newer scan
+        rules = {r["rule_id"]: r for r in self.client.get("/api/v1/compliance/rules/").json()["rules"]}
+        self.assertEqual({k: r["failed"] for k, r in rules.items()}, {"w_fail": 2})
+        ComplianceException.objects.create(rule_id="w_fail", host=self.bad, reason="ok", expires_at=now() + timedelta(days=9))
+        rule = self.client.get("/api/v1/compliance/rules/").json()["rules"][0]
+        self.assertEqual((rule["failed"], rule["excepted"]), (1, 1))
+        hosts = self.client.get("/api/v1/compliance/rules/hosts/?rule=w_fail").json()["hosts"]
+        self.assertEqual([(h["hostname"], h["excepted"]) for h in hosts], [("bad-01", True), ("good-01", False)])
+        self.assertEqual(self.client.get("/api/v1/compliance/rules/hosts/").status_code, 400)
+
+    def test_a_tag_exception_covers_the_hosts_with_the_tag(self):
+        self.bad.tags = ["build"]
+        self.bad.save()
+        ComplianceException.objects.create(rule_id="w_fail", tags=["build"], reason="ok", expires_at=now() + timedelta(days=9))
+        rules = {r["rule_id"]: r for r in self.client.get("/api/v1/compliance/rules/").json()["rules"]}
+        self.assertEqual((rules["w_fail"]["failed"], rules["w_fail"]["excepted"]), (0, 1))
 
 
 class HostDetailTests(TestCase):
@@ -155,7 +184,7 @@ class HostDetailTests(TestCase):
 
     def test_a_viewer_may_read_but_not_grant(self):
         resp = self.client.post("/api/v1/compliance/exceptions/", {
-            "rule_id": "rule_high", "host": str(self.host.id),
+            "rule_id": "rule_high", "hosts": [str(self.host.id)],
             "reason": "because", "expires_at": (now() + timedelta(days=7)).isoformat(),
         }, content_type="application/json")
         self.assertEqual(resp.status_code, 403)

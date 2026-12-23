@@ -12,9 +12,6 @@
 /** Whether the switcher is for this account, its sites, and the ones shown (none: all).
  *  @typedef {{enabled: boolean, all: boolean, sites: SiteSwitchSite[], selected: string[]}} SiteSwitchState */
 
-/** From how many sites the page has a search. */
-const SITE_SEARCH_FROM = 8;
-
 /** @type {SiteSwitchState|null} */
 let _siteSwitch = null;
 
@@ -66,7 +63,7 @@ function siteRowHtml(id, name, here) {
 function siteSwitchHtml(state, several) {
   const shown = sitesShown(state);
   const all = shown.size === state.sites.length;
-  const find = state.sites.length < SITE_SEARCH_FROM ? '' : `<input class="form-control" type="search" data-sq-find="#site-switch-list"
+  const find = `<input class="form-control" type="search" data-sq-find="#site-switch-list"
       placeholder="${escAttr(t('Find a site'))}" aria-label="${escAttr(t('Find a site'))}" autocomplete="off">`;
   const rows = several
     ? state.sites.map((s) => `<label class="sq-switch-row"><input type="checkbox" value="${escAttr(s.id)}"${shown.has(s.id) ? ' checked' : ''}>

@@ -97,6 +97,9 @@ class StubElement {
     return i < 0 ? null : sibs[i + 1] || null;
   }
   remove() { if (this._parent) this._parent.removeChild(this); }
+  before(...nodes) { for (const n of nodes) this._parent.insertBefore(n, this); }
+  hasAttribute(k) { return this.getAttribute(k) !== null; }
+  toggleAttribute(k, on = !this.hasAttribute(k)) { if (on) this.setAttribute(k, ''); else this.removeAttribute(k); return on; }
   after(n) {
     const parent = this._parent;
     if (!parent) return;

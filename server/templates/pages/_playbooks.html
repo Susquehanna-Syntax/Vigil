@@ -42,7 +42,7 @@
       <input type="search" class="form-control" id="baselines-q" placeholder="{% translate "Search baselines" %}" aria-label="{% translate "Search baselines" %}" autocomplete="off">
       <button class="btn btn-accent btn-sm" type="button" data-act="editBaseline">{% translate "New baseline" %}</button>
     </div>
-    <div id="baselines-list"></div>
+    <div id="baselines-list" class="bl-list"></div>
   </div>
   {% endif %}
 
@@ -107,71 +107,80 @@
 
 <!-- ── Playbook editor modal ─────────────────────────────────────────── -->
 <div class="modal-overlay" id="bl-editor-overlay"></div>
-<div class="modal modal-wide modal-flow" id="bl-editor-modal" data-editing="">
+<div class="modal modal-flow modal-full" id="bl-editor-modal" data-editing="">
   <div class="modal-title">
     <span id="bl-editor-title">{% translate "New playbook" %}</span>
     <button class="modal-close" id="bl-cancel-btn" aria-label="{% translate "Close" %}">
       <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
   </div>
-  <div class="bl-field">
-    <label>{% translate "Name" %}</label>
-    <input type="text" class="form-control" id="bl-name" placeholder="{% translate "e.g. Linux bootstrap" %}" maxlength="120">
-    <div class="bl-hint">{% translate 'Tasks call it by this name: <code class="inline">- type: playbook / params: { name: "…" }</code>' %}</div>
-  </div>
-  <div class="bl-field" id="bl-site-field" hidden>
-    <label for="bl-site">{% translate "Site" %}</label>
-    <select class="form-control" id="bl-site"></select>
-    <div class="bl-hint">{% translate "Who may see and change it. A site's playbook runs on that site's hosts only." %}</div>
-  </div>
-  <div class="bl-field">
-    <label>{% translate "Description" %} <span class="bl-label-optional">{% translate "(optional)" %}</span></label>
-    <textarea class="form-control bl-desc" id="bl-desc" rows="3" placeholder="{% translate "What this playbook does" %}" maxlength="2000"></textarea>
-  </div>
-  <div class="bl-field">
-    <label>{% translate "Steps" %}</label><span class="field-hint" tabindex="0" aria-label="{% translate "About this field" %}" data-hint="{% translate "Each step is a task, run left to right on the target machine. Press + on a line to add a task or an If / else there to choose between tasks from an earlier step's result — its status (ok, failed, not applicable, skipped) or any output its task reports.&#10;&#10;Not applicable: stop here, or go on to the next step.&#10;If it fails: stop here, or carry on so a later branch can recover.&#10;&#10;Colours are yours: use them to group steps that belong together." %}">?</span>
-    <div class="bl-flow">
-      <div class="bl-editor-steps" id="bl-editor-steps"></div>
-      <aside class="bl-inspector" id="bl-inspector" aria-label="{% translate "Selected step" %}"></aside>
+  <section data-form-step="{% translate "Steps" %}" class="is-roomy">
+    <div class="bl-field">
+      <label>{% translate "Steps" %}</label><span class="field-hint" tabindex="0" aria-label="{% translate "About this field" %}" data-hint="{% translate "Each step is a task, run left to right on the target machine. Press + on a line to add a task or an If / else there to choose between tasks from an earlier step's result — its status (ok, failed, not applicable, skipped) or any output its task reports.&#10;&#10;Not applicable: stop here, or go on to the next step.&#10;If it fails: stop here, or carry on so a later branch can recover.&#10;&#10;Colours are yours: use them to group steps that belong together." %}">?</span>
+      <div class="bl-flow">
+        <div class="bl-editor-steps" id="bl-editor-steps"></div>
+        <aside class="bl-inspector" id="bl-inspector" aria-label="{% translate "Selected step" %}"></aside>
+      </div>
+      <div id="bl-flow-analysis"></div>
     </div>
-    <div id="bl-flow-analysis"></div>
-  </div>
-  <div class="bl-field">
-    <label class="bl-check"><input type="checkbox" id="bl-auto-sync"> {% translate "Use each task's latest version automatically" %}</label>
-    <div class="bl-hint">{% translate "Off, each step keeps the version of its task it was given, so an edit to a task by its owner does not change what this playbook runs until you sync it." %}</div>
-    <div class="muted-note muted-note-below" id="bl-stale-note" hidden>
-      <span id="bl-stale-text"></span>
-      <button class="btn btn-outline btn-xs" type="button" id="bl-sync-latest">{% translate "Sync latest" %}</button>
+  </section>
+  <section data-form-step="{% translate "Questions" %}">
+  <p class="steps-lead">{% translate "Leave this empty if the playbook does the same every time." %}</p>
+    <div class="bl-field">
+      <label>{% translate "Inputs" %}</label>
+      <div class="bl-inputs" id="bl-inputs"></div>
+      <button class="btn btn-outline btn-xs" type="button" id="bl-input-add">{% translate "Add input" %}</button>
+      {% comment %} A translate tag holds the literal ${{ … }} verbatim — outside one the braces would be read as a template variable. {% endcomment %}
+      <div class="muted-note muted-note-below">{% translate "Ask for values when the playbook runs. A step uses them as ${{ inputs.&lt;id&gt; }}; a task input with the same id gets the value by itself." %}</div>
     </div>
-  </div>
-  <div class="bl-field">
-    <label>{% translate "Runs on hosts tagged" %} <span class="bl-label-optional">{% translate "(comma-separated; blank = every approved host)" %}</span></label>
-    <input type="text" class="form-control" id="bl-tags" placeholder="{% translate "os:linux, role:web" %}">
-  </div>
-  <div class="bl-field">
-    <label>{% translate "Completion tag" %} <span class="bl-label-optional">{% translate "(applied to a host when the playbook finishes there)" %}</span></label>
-    <input type="text" class="form-control" id="bl-completion-tag" placeholder="{% translate "hardened" %}" maxlength="120">
-    <div class="muted-note muted-note-below">{% translate "A host carrying this tag is treated as done and is not run again. Remove it from a host to run the playbook there a second time." %}</div>
-  </div>
-  <div class="bl-field">
-    <label>{% translate "Inputs" %}</label>
-    <div class="bl-inputs" id="bl-inputs"></div>
-    <button class="btn btn-outline btn-xs" type="button" id="bl-input-add">{% translate "Add input" %}</button>
-    {% comment %} A translate tag holds the literal ${{ … }} verbatim — outside one the braces would be read as a template variable. {% endcomment %}
-    <div class="muted-note muted-note-below">{% translate "Ask for values when the playbook runs. A step uses them as ${{ inputs.&lt;id&gt; }}; a task input with the same id gets the value by itself." %}</div>
-  </div>
-  <label class="setting-check"><input type="checkbox" id="bl-allow-high-risk"> {% translate "Allow high-risk steps in this playbook" %}</label>
-  {% comment %}
-    Shown only while the box is being ticked. Run by hand, a high-risk task
-    costs 2FA and a 60-second delay with someone watching; in a playbook it
-    runs unattended on every matching enrollment. So the authorization moves
-    to the moment the box is ticked, and that moment costs a TOTP code.
-    Untick freely — withdrawing an authorization needs none.
-  {% endcomment %}
-  <div class="bl-highrisk-warn" id="bl-highrisk-warn" style="display:none;">
-    <div class="bl-highrisk-lede">{% blocktranslate %}High-risk steps will run <strong>unattended</strong> on every host this playbook matches, with nobody at the keyboard to approve or stop them. Saving asks for your TOTP code to authorize that — it stands for every future enrollment.{% endblocktranslate %}</div>
-    <div class="muted-note bl-highrisk-note">{% blocktranslate %}<code>update_agent</code> stays excluded either way — it replaces the executable that enforces the agent's own allowlist.{% endblocktranslate %}</div>
-  </div>
+  </section>
+  <section data-form-step="{% translate "Machines" %}">
+    <div class="bl-field">
+      <label>{% translate "Runs on hosts tagged" %} <span class="bl-label-optional">{% translate "(none = every approved machine)" %}</span></label>
+      <input type="text" class="form-control" id="bl-tags">
+    </div>
+    <div class="bl-field">
+      <label>{% translate "Completion tag" %} <span class="bl-label-optional">{% translate "(applied to a host when the playbook finishes there)" %}</span></label>
+      <input type="text" class="form-control" id="bl-completion-tag" placeholder="{% translate "hardened" %}" maxlength="120">
+      <div class="muted-note muted-note-below">{% translate "A host carrying this tag is treated as done and is not run again. Remove it from a host to run the playbook there a second time." %}</div>
+    </div>
+  </section>
+  <section data-form-step="{% translate "Finish" %}">
+    <div class="bl-field">
+      <label>{% translate "Name" %}</label>
+      <input type="text" class="form-control" id="bl-name" data-needed="{% translate "Name" %}" placeholder="{% translate "e.g. Linux bootstrap" %}" maxlength="120">
+      <div class="bl-hint">{% translate 'Tasks call it by this name: <code class="inline">- type: playbook / params: { name: "…" }</code>' %}</div>
+    </div>
+    <div class="bl-field">
+      <label>{% translate "Description" %} <span class="bl-label-optional">{% translate "(optional)" %}</span></label>
+      <textarea class="form-control bl-desc" id="bl-desc" rows="3" placeholder="{% translate "What this playbook does" %}" maxlength="2000"></textarea>
+    </div>
+    <div class="bl-field" id="bl-site-field" hidden>
+      <label for="bl-site">{% translate "Site" %}</label>
+      <select class="form-control" id="bl-site"></select>
+      <div class="bl-hint">{% translate "Who may see and change it. A site's playbook runs on that site's hosts only." %}</div>
+    </div>
+    <div class="bl-field">
+      <label class="bl-check"><input type="checkbox" id="bl-auto-sync"> {% translate "Use each task's latest version automatically" %}</label>
+      <div class="bl-hint">{% translate "Off, each step keeps the version of its task it was given, so an edit to a task by its owner does not change what this playbook runs until you sync it." %}</div>
+      <div class="muted-note muted-note-below" id="bl-stale-note" hidden>
+        <span id="bl-stale-text"></span>
+        <button class="btn btn-outline btn-xs" type="button" id="bl-sync-latest">{% translate "Sync latest" %}</button>
+      </div>
+    </div>
+    <label class="setting-check"><input type="checkbox" id="bl-allow-high-risk"> {% translate "Allow high-risk steps in this playbook" %}</label>
+    {% comment %}
+      Shown only while the box is being ticked. Run by hand, a high-risk task
+      costs 2FA and a 60-second delay with someone watching; in a playbook it
+      runs unattended on every matching enrollment. So the authorization moves
+      to the moment the box is ticked, and that moment costs a TOTP code.
+      Untick freely — withdrawing an authorization needs none.
+    {% endcomment %}
+    <div class="bl-highrisk-warn" id="bl-highrisk-warn" style="display:none;">
+      <div class="bl-highrisk-lede">{% blocktranslate %}High-risk steps will run <strong>unattended</strong> on every host this playbook matches, with nobody at the keyboard to approve or stop them. Saving asks for your TOTP code to authorize that — it stands for every future enrollment.{% endblocktranslate %}</div>
+      <div class="muted-note bl-highrisk-note">{% blocktranslate %}<code>update_agent</code> stays excluded either way — it replaces the executable that enforces the agent's own allowlist.{% endblocktranslate %}</div>
+    </div>
+  </section>
   <div class="modal-actions">
     <button class="btn btn-ghost" id="bl-cancel-btn-2" type="button">{% translate "Cancel" %}</button>
     <button class="btn btn-lav" id="bl-yaml-btn" type="button" title="{% translate "Edit this playbook as YAML, or copy it to share" %}">{% translate "Edit as YAML" %}</button>
@@ -201,140 +210,5 @@
     <button class="btn btn-lav" id="content-yaml-copy" type="button">{% translate "Copy" %}</button>
     <button class="btn btn-lav" id="content-yaml-submit" type="button" title="{% translate "Open a pull request against the public community repo" %}">{% translate "Submit to Community" %}</button>
     <button class="btn btn-mint" id="content-yaml-save" type="button">{% translate "Save from YAML" %}</button>
-  </div>
-</div>
-
-<!-- ── Automation editor modal ───────────────────────────────────────── -->
-<div class="modal-overlay" id="auto-editor-overlay"></div>
-<div class="modal modal-wide" id="auto-editor-modal" data-editing="">
-  <div class="modal-title">
-    <span id="auto-editor-title">{% translate "New automation" %}</span>
-    <button class="modal-close" id="auto-cancel-btn" aria-label="{% translate "Close" %}">
-      <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-    </button>
-  </div>
-  <div class="bl-field">
-    <label>{% translate "Name" %}</label>
-    <input type="text" class="form-control" id="auto-name" placeholder="{% translate "e.g. Clean disk when critical" %}" maxlength="120">
-  </div>
-  <div class="bl-field" id="auto-site-field" hidden>
-    <label for="auto-site">{% translate "Site" %}</label>
-    <select class="form-control" id="auto-site"></select>
-    <div class="bl-hint">{% translate "Who may see and change it." %}</div>
-  </div>
-  <div class="bl-field">
-    <label>{% translate "When" %}</label><span class="field-hint" tabindex="0" aria-label="{% translate "About this field" %}" data-hint="{% translate "What starts this automation. Pick the thing that happens, or a schedule to run it on a clock." %}">?</span>
-    {% comment %}
-      One select. It used to be a trigger kind AND an event, which meant two
-      choices to express one thing, and the kind said "When an event fires" —
-      a word that stopped being true once the alert event was renamed.
-    {% endcomment %}
-    <select class="form-control" id="auto-trigger"></select>
-    {% comment %}
-      Rule and host stay as pickers rather than folding into conditions: both
-      reference a row by id, and a condition matches a name, so folding them
-      would turn "this exact rule" into "anything called that" and break
-      silently the day someone renames it. Both scope the TRIGGER — an
-      automation can watch one host and act on another, so neither is the
-      same as "Run on" below.
-    {% endcomment %}
-    <div class="auto-when auto-when-below" id="auto-event-fields">
-      <span id="auto-rule-wrap">{% translate "for" %}
-        <select class="form-control" id="auto-event-rule"><option value="">{% translate "any alert" %}</option></select>
-      </span>
-      <span id="auto-event-host-wrap">{% translate "on" %}
-        <button class="btn btn-outline picker-btn" id="auto-event-host-btn" type="button">
-          <span id="auto-event-host-label">{% translate "any host" %}</span>
-        </button>
-        <button class="btn btn-ghost btn-sm" id="auto-event-host-clear" type="button">{% translate "Clear" %}</button>
-        <input type="hidden" id="auto-event-host">
-      </span>
-    </div>
-    <div class="auto-when auto-when-below" id="auto-sched-fields" hidden>
-      <span>{% translate "cron" %}</span>
-      <input type="text" class="form-control cron-field" id="auto-cron-min" value="0" title="{% translate "minute" %}">
-      <input type="text" class="form-control cron-field" id="auto-cron-hour" value="2" title="{% translate "hour" %}">
-      <input type="text" class="form-control cron-field" id="auto-cron-dom" value="*" title="{% translate "day of month" %}">
-      <input type="text" class="form-control cron-field" id="auto-cron-mon" value="*" title="{% translate "month" %}">
-      <input type="text" class="form-control cron-field" id="auto-cron-dow" value="*" title="{% translate "day of week" %}">
-      <span class="bl-hint">{% translate "min hour dom mon dow" %}</span>
-    </div>
-    {% comment %}
-      Every value-based filter lives here now — severity, tags and the text
-      match each had their own box in their own layout, saying what a
-      condition says. Rows are built by vigil-automations.js from the field
-      and operator list the server advertises, so adding a field is a server
-      change only.
-    {% endcomment %}
-    <div class="bl-hint auto-cond-wrap" id="auto-cond-wrap">
-      <div class="auto-cond-head">
-        <span>{% translate "Only when" %}</span>
-        <select class="form-control auto-cond-logic" id="auto-cond-logic">
-          <option value="all">{% translate "Match all of these" %}</option>
-          <option value="any">{% translate "Match any of these" %}</option>
-        </select>
-        <button class="btn btn-outline btn-sm" type="button" data-act="addAutoCondition">{% translate "Add condition" %}</button>
-      </div>
-      <div id="auto-cond-rows"></div>
-      <span class="bl-hint auto-cond-note">{% translate "No conditions means it runs on every one of these events." %}</span>
-    </div>
-  </div>
-  <div class="bl-field">
-    <label>{% translate "Run" %}</label>
-    <div class="auto-when">
-      <select class="form-control" id="auto-action-kind">
-        <option value="task">{% translate "Task" %}</option>
-        <option value="playbook">{% translate "Playbook" %}</option>
-      </select>
-      <button class="btn btn-outline picker-btn" id="auto-action-btn" type="button"><span id="auto-action-label">{% translate "Choose…" %}</span></button>
-      <button class="btn btn-sky btn-sm" id="auto-view-action" type="button">{% translate "View / edit" %}</button>
-      <button class="btn btn-outline btn-sm" id="auto-inputs-btn" type="button">{% translate "Inputs" %}</button>
-    </div>
-    <span class="muted-note auto-inputs-note" id="auto-inputs-note" hidden></span>
-    <input type="hidden" id="auto-action-task">
-    <input type="hidden" id="auto-action-playbook">
-  </div>
-  <div class="bl-field">
-    <label>{% translate "On" %}</label>
-    <div class="auto-when">
-      <select class="form-control" id="auto-target">
-        <option value="event_host">{% translate "The host from the event" %}</option>
-        <option value="tags">{% translate "Hosts matching tags" %}</option>
-        <option value="host">{% translate "A specific host" %}</option>
-        <option value="hosts">{% translate "Several machines" %}</option>
-        <option value="all">{% translate "All managed hosts" %}</option>
-      </select>
-      <input type="text" class="form-control" id="auto-target-tags" placeholder="{% translate "role:backup" %}" hidden>
-      <button class="btn btn-outline picker-btn" id="auto-target-host-btn" type="button" hidden><span id="auto-target-host-label">{% translate "Choose a host…" %}</span></button>
-      <input type="hidden" id="auto-target-host">
-      <button class="btn btn-outline picker-btn" id="auto-target-hosts-btn" type="button" hidden></button>
-    </div>
-  </div>
-  <div class="bl-field">
-    <label>{% translate "How" %}</label>
-    <div class="auto-when">
-      <select class="form-control" id="auto-dispatch-mode">
-        <option value="direct">{% translate "All at once" %}</option>
-        <option value="rollout">{% translate "Wave by wave" %}</option>
-      </select>
-      <span class="field-hint" tabindex="0" aria-label="{% translate "Dispatch modes" %}"
-            data-hint="{% translate "All at once sends the work to every host matched by the target above.&#10;&#10;Wave by wave hands it to the rollout machinery instead — a canary wave first, then wider, halting if too many fail. In this mode the waves decide which hosts get it, so the target above is ignored." %}">?</span>
-    </div>
-    <div class="confirm-hint auto-dispatch-hint" id="auto-dispatch-hint" hidden>{% blocktranslate %}Waves decide which hosts get this &mdash; the target above is ignored.{% endblocktranslate %}</div>
-  </div>
-  <label class="setting-check"><input type="checkbox" id="auto-allow-high-risk"> {% translate "Allow high-risk steps in this automation" %}</label>
-  {% comment %}
-    The same opt-in a playbook has, for the same reason: the automation runs
-    unattended, so ticking it costs a TOTP code on save, once, for every
-    future run. Without it the engine dispatches nothing and says why.
-  {% endcomment %}
-  <div class="bl-highrisk-warn" id="auto-highrisk-warn" style="display:none;">
-    <div class="bl-highrisk-lede">{% blocktranslate %}High-risk steps will run <strong>unattended</strong> every time this automation fires, with nobody at the keyboard to approve or stop them. Saving asks for your TOTP code to authorize that.{% endblocktranslate %}</div>
-  </div>
-  <label class="setting-check"><input type="checkbox" id="auto-enabled" checked> {% translate "Enabled" %}</label>
-  <div class="modal-actions">
-    <button class="btn btn-ghost" id="auto-cancel-btn-2" type="button">{% translate "Cancel" %}</button>
-    <button class="btn btn-lav" id="auto-yaml-btn" type="button" title="{% translate "Edit this automation as YAML, or copy it to share" %}">{% translate "Edit as YAML" %}</button>
-    <button class="btn btn-mint" id="auto-save-btn">{% translate "Save automation" %}</button>
   </div>
 </div>

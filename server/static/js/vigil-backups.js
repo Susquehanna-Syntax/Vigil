@@ -222,12 +222,15 @@ function _whatReady(root, v, redraw) {
       try {
         const all = await apiJson('/api/v1/stacks/');
         openPicker({ type: 'stack', title: t('Choose a stack'), allowAdd: false,
-          items: (all.stacks || all).map((s) => ({ key: s.id, name: s.name, meta: s.hostname || s.host_name || '' })),
+          items: stackChoices(all),
           onSelect: async (item) => { v.stack = { id: item.key, name: item.name }; v.volumes = []; await _loadStackParts(v); redraw(); } });
       } catch (e) { showToast(e.message, 'error'); }
     };
   }
 }
+
+/** What a stack is picked from: the page of stacks the server answers with. @param {{results: any[]}} page @returns {any[]} */
+function stackChoices(page) { return page.results.map((s) => ({ key: s.id, name: s.name, meta: s.hostname || '' })); }
 
 function planFolders(text) { return String(text).split('\n').map((line) => line.trim()).filter(Boolean); }
 

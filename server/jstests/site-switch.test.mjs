@@ -23,8 +23,6 @@ test('several sites are named, and ticked to begin with', () => {
   assert.equal(count(page.siteSwitchHtml(state, true), ' checked'), 2);
 });
 
-test('a long list has a search', () => {
-  const many = Array.from({ length: 30 }, (_, i) => ({ id: String(i), name: `Site ${i}` }));
-  assert.match(page.siteSwitchHtml({ enabled: true, sites: many, selected: [] }, false), /data-sq-find="#site-switch-list"/);
-  assert.doesNotMatch(page.siteSwitchHtml({ enabled: true, sites, selected: [] }, false), /data-sq-find/);
+test('the list has a search, however short', () => {
+  assert.match(page.siteSwitchHtml({ enabled: true, sites, selected: [] }, false), /data-sq-find="#site-switch-list"/);
 });

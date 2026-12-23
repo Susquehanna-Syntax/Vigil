@@ -21,6 +21,7 @@
     "static/js/shared/sq-dates.js",
     "static/js/shared/sq-find.js",
     "static/js/vigil-modal.js",
+    "static/js/vigil-cards.js",
     "static/js/vigil-playbook-flow.js",
     "static/js/vigil-session.js",
     "static/js/vigil-jackil-shapes.js",

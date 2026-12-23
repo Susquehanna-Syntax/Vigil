@@ -4,14 +4,15 @@
 //   which site, and a page for each one to look at a month, send it, and see what was sent.
 // HTML: templates/pages/_client_reports.html
 // Depends on: vigil-utils.js (apiJson, escHtml, escAttr, confirmModal, showLoadFailure,
-//   showToast, t), vigil-nav.js (navigateTo, wrapped below), vigil-local-admin.js (smallDialog),
-//   vigil-table.js (listTable, stateChip), vigil-steps.js (stepField), vigil-pickers.js (openPicker).
+//   showToast, t), vigil-nav.js (navigateTo, wrapped below), vigil-target.js (chooseMany),
+//   vigil-table.js (listTable, stateChip), vigil-steps.js (openSteps, stepField), vigil-pickers.js (openPicker).
 // API: /api/v1/client-reports/ , .../<id>/ , .../<id>/preview.html , .../<id>/send/ ,
 //   .../issues/<id>.html
 
+const SAMPLE_ADDRESS = 'owner@example.com';   // i18n-ignore
 const CLIENT_REPORTS_API = '/api/v1/client-reports/';
-/** What the server last answered: {reports, sites, every_host}. @type {any} */
-let _clientReports = { reports: [], sites: [], every_host: false };
+/** What the server last answered: {reports, sites, every_host, charts}. @type {any} */
+let _clientReports = { reports: [], sites: [], every_host: false, charts: [] };
 
 let _clientReportsList = /** @type {any} */ (null);
 /** The id of the report whose page is open. @type {string|null} */
@@ -39,6 +40,22 @@ function _clientReportsQuery() { return /** @type {HTMLInputElement|null} */ (do
 function clientReportsFound(reports, text) {
   const find = text.trim().toLowerCase();
   return reports.filter((r) => [r.name, r.site || '', ...r.recipients].some((word) => word.toLowerCase().includes(find)));
+}
+
+/** The parts a report can have: [name for the server, title, what it says]. @returns {string[][]} */
+const clientReportParts = () => [
+  ['uptime', t('Availability'), t('How much of the month the machines were online, and which were not.')],
+  ['alerts', t('Problems'), t('How many were found and solved, and the critical ones by name.')],
+  ['updates', t('Updates'), t('How many machines are up to date, and which are late.')],
+  ['vulnerabilities', t('Security problems'), t('Found, fixed and still open in installed software.')],
+  ['backups', t('Backups'), t('Every backup, and when it last worked.')],
+  ['new_hosts', t('New machines'), t('Machines that were added that month.')],
+];
+
+/** What is in it, in one line. @param {any} r @returns {string} */
+function clientReportContents(r) {
+  const parts = clientReportParts().filter(([key]) => r.sections.includes(key)).map(([, title]) => title);
+  return [...parts, ...(r.charts.length ? [tn('{n} chart', '{n} charts', r.charts.length)] : [])].join(', ');
 }
 
 /** @param {any} r @returns {string} */
@@ -77,7 +94,7 @@ function lastFullMonth(today = new Date()) {
 
 /** @param {any} r @returns {string} */
 function clientReportHtml(r) {
-  const facts = [[t('Covers'), r.site || t('Every machine')], [t('Goes to'), r.recipients.join(', ')], [t('Sent on'), clientReportWhen(r)]];
+  const facts = [[t('Covers'), r.site || t('Every machine')], [t('What is in it'), clientReportContents(r)], [t('Goes to'), r.recipients.join(', ')], [t('Sent on'), clientReportWhen(r)]];
   const months = r.issues.map((/** @type {any} */ issue) => `<tr>
       <td><a class="name-link" href="${CLIENT_REPORTS_API}issues/${escAttr(issue.id)}.html" target="_blank" rel="noopener">${escHtml(issue.month)}</a></td>
       <td>${_issueStateHtml(issue)}</td></tr>`).join('');
@@ -143,41 +160,100 @@ function addClientReport() {
   editClientReport(null);
 }
 
-/** @param {any} report null for a new one */
-function editClientReport(report) {
-  const r = report || { name: '', recipients: [], intro: '', day_of_month: 1, enabled: true };
-  const places = [..._clientReports.sites.map((s) => ({ key: s.id, name: s.name })), ...(_clientReports.every_host ? [{ key: '', name: t('Every machine') }] : [])];
-  const m = smallDialog('client-report', report ? report.name : t('New client report'), `<form>
-    ${stepField(t('Title of the report'), `<input class="form-control" name="name" maxlength="120" value="${escAttr(r.name)}" required autocomplete="off">`, t('It is also the subject of the email.'))}
-    ${report ? '' : stepField(t('What it is about'), `<button class="form-control pick-control" type="button" data-site-pick>${escHtml(places[0].name)}</button><input type="hidden" name="site_id" value="${escAttr(places[0].key)}">`,
-    t('A site, usually one client.'))}
-    ${stepField(t('Who gets it'), `<textarea class="form-control" name="recipients" rows="2" required>${escHtml(r.recipients.join(', '))}</textarea>`,
-    t('Email addresses, separated by commas. They see each other\'s address.'))}
-    ${stepField(t('A few words at the top (optional)'), `<textarea class="form-control" name="intro" rows="3" maxlength="2000">${escHtml(r.intro)}</textarea>`)}
-    ${stepField(t('Day of the month'), `<input class="form-control" name="day_of_month" type="number" min="1" max="28" value="${escAttr(r.day_of_month)}" required>`, t('From 1 to 28. The report is about the month before.'))}
-    <div class="form-group"><label class="form-check"><input type="checkbox" name="enabled" ${r.enabled ? 'checked' : ''}> ${escHtml(t('Send it every month'))}</label></div>
-    <div class="confirm-actions"><button class="btn btn-mint btn-sm" type="submit">${escHtml(t('Save'))}</button></div></form>`);
-  const pick = /** @type {HTMLElement|null} */ (m.modal.querySelector('[data-site-pick]'));
-  if (pick) pick.onclick = () => openPicker({ type: 'client-report-site', title: t('What it is about'), allowAdd: false, items: places,
-    onSelect: (item) => {
-      pick.textContent = item.name;
-      /** @type {HTMLInputElement} */ (m.modal.querySelector('[name=site_id]')).value = item.key;
-    } });
-  const form = /** @type {HTMLFormElement} */ (m.modal.querySelector('form'));
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    const saved = await _sendClientReport(report ? `${report.id}/` : '', report ? 'PATCH' : 'POST', clientReportValues(new FormData(form)));
-    if (saved) m.close();
-  };
-  m.open();
+/** A chart as the picker names it. @param {any} c @returns {string} */
+const _chartKey = (c) => `${c.report}/${c.index}`;
+
+/** What the wizard starts with. @param {any} report null for a new one @param {any[]} places @returns {any} */
+function clientReportValues(report, places) {
+  return { name: '', intro: '', day_of_month: 1, enabled: true, site_id: places[0]?.key || '', ...report,
+    sections: [...(report?.sections || clientReportParts().map(([key]) => key))], charts: [...(report?.charts || [])],
+    recipients: (report?.recipients || []).join('\n') };
 }
 
-/** What the form says, as the server wants it. @param {FormData} form @returns {any} */
-function clientReportValues(form) {
-  const values = Object.fromEntries(form);
-  const recipients = String(values.recipients).split(/[\s,;]+/).filter(Boolean);
-  const site = 'site_id' in values ? { site_id: values.site_id || null } : {};
-  return { ...values, ...site, recipients, enabled: 'enabled' in values };
+/** One address on each line. Commas and spaces are fine too. @param {string} text @returns {string[]} */
+function clientReportAddresses(text) { return [...new Set(text.split(/[\s,;]+/).filter(Boolean))]; }
+
+/** What the server is sent. The site is chosen once, when the report is made. @param {any} v @param {boolean} isNew @returns {any} */
+function clientReportBody(v, isNew) {
+  return { name: v.name.trim(), intro: v.intro, day_of_month: Number(v.day_of_month), enabled: v.enabled, sections: v.sections,
+    charts: v.charts.map((/** @type {any} */ c) => ({ report: c.report, index: c.index, kind: c.kind, title: c.title })),
+    recipients: clientReportAddresses(v.recipients), ...(isNew ? { site_id: v.site_id || null } : {}) };
+}
+
+/** @param {any} v @returns {string} */
+function _clientReportPartsHtml(v) {
+  const boxes = clientReportParts().map(([key, title, text]) => `<label class="setting-check"><input type="checkbox" data-client-part="${key}" ${v.sections.includes(key) ? 'checked' : ''}>
+    <span><b>${escHtml(title)}</b><span class="field-help">${escHtml(text)}</span></span></label>`).join('');
+  return `<div><span class="form-label">${escHtml(t('About their machines'))}</span><div class="check-rows">${boxes}</div></div>
+    <div><span class="form-label">${escHtml(t('Charts from your reports (optional)'))}</span>
+      <button class="form-control pick-control" type="button" data-client-charts>${escHtml(v.charts.map((/** @type {any} */ c) => c.title).join(', ') || t('Choose reports and charts'))}</button>
+      <p class="field-help">${escHtml(t('A chart shows this client’s machines and that month only, whatever the report itself covers.'))}</p></div>`;
+}
+
+/** Pick charts by report. One the picker does not know was chosen by somebody else: it stays.
+ *  @param {any} v @param {any[]} offered @param {() => void} redraw */
+function _chooseClientCharts(v, offered, redraw) {
+  const known = new Set(offered.map(_chartKey));
+  const all = [...v.charts.filter((/** @type {any} */ c) => !known.has(_chartKey(c))), ...offered];
+  chooseMany({ title: t('Choose reports and charts'), find: t('Search by report or chart'), chosen: v.charts.map(_chartKey),
+    items: all.map((c) => ({ id: _chartKey(c), name: c.title, meta: c.report_name || '', words: c.report_name || '' })),
+    done: (ids) => { v.charts = ids.map((id) => all.find((c) => _chartKey(c) === id)); redraw(); },
+    count: (n) => tn('{n} chart chosen', '{n} charts chosen', n), none: t('No charts. Make a report first, in the Reports tab.') });
+}
+
+/** @param {any[]} places @param {any} report @returns {any[]} */
+function _clientReportSteps(places, report) {
+  const placeName = (/** @type {any} */ v) => (report ? report.site || t('Every machine') : places.find((p) => p.key === v.site_id)?.name || '');
+  return [
+    { name: t('Client'), html: (v) => `${report ? '' : `<div><span class="form-label">${escHtml(t('Which machines it is about'))}</span>
+        <button class="form-control pick-control" type="button" data-client-site>${escHtml(placeName(v))}</button>
+        <p class="field-help">${escHtml(t('A site, usually one client. This cannot be changed later.'))}</p></div>`}
+        ${stepField(t('Title of the report'), `<input class="form-control" name="name" maxlength="120" value="${escAttr(v.name)}" autocomplete="off">`, t('It is also the subject of the email.'))}
+        ${stepField(t('A few words at the top (optional)'), `<textarea class="form-control" name="intro" rows="3" maxlength="2000">${escHtml(v.intro)}</textarea>`)}`,
+      ready: (root, v, redraw) => {
+        const pick = /** @type {HTMLElement|null} */ (root.querySelector('[data-client-site]'));
+        if (pick) pick.onclick = () => openPicker({ type: 'client-report-site', title: t('Which machines it is about'), allowAdd: false, items: places,
+          onSelect: (item) => { v.site_id = item.key; redraw(); } });
+      },
+      check: (v) => (v.name.trim() ? '' : t('Give it a title.')) },
+    { name: t('What is in it'), html: _clientReportPartsHtml,
+      ready: (root, v, redraw) => {
+        root.querySelectorAll('[data-client-part]').forEach((node) => {
+          const box = /** @type {HTMLInputElement} */ (node);
+          box.onchange = () => { v.sections = clientReportParts().map(([key]) => key).filter((key) => (key === box.dataset.clientPart ? box.checked : v.sections.includes(key))); };
+        });
+        /** @type {HTMLElement} */ (root.querySelector('[data-client-charts]')).onclick = () => _chooseClientCharts(v, _clientReports.charts, redraw);
+      },
+      check: (v) => (v.sections.length || v.charts.length ? '' : t('Choose at least one part or chart.')) },
+    { name: t('Who and when'), html: (v) => `${stepField(t('Email addresses, one per line'), `<textarea class="form-control mono" name="recipients" rows="4" spellcheck="false" placeholder="${escAttr(SAMPLE_ADDRESS)}">${escHtml(v.recipients)}</textarea>`,
+        t('Up to 20. They see each other’s address.'))}
+        ${stepField(t('Day of the month'), `<input class="form-control" name="day_of_month" type="number" min="1" max="28" value="${escAttr(v.day_of_month)}">`, t('From 1 to 28. The report is about the month before.'))}
+        <label class="setting-check"><input type="checkbox" name="enabled" ${v.enabled ? 'checked' : ''}> ${escHtml(t('Send it every month'))}</label>`,
+      check: (v) => {
+        const wrong = clientReportAddresses(v.recipients).find((one) => !/^[^@\s]+@[^@\s]+$/.test(one));
+        if (wrong) return t('{address} is not an email address.', { address: wrong });
+        if (!clientReportAddresses(v.recipients).length) return t('Add at least one address.');
+        return Number(v.day_of_month) >= 1 && Number(v.day_of_month) <= 28 ? '' : t('The day is between 1 and 28.');
+      } },
+    { name: t('Check'), html: (v) => {
+      const facts = [[t('Title'), v.name], [t('Covers'), placeName(v)], [t('What is in it'), clientReportContents(v)],
+        [t('Goes to'), clientReportAddresses(v.recipients).join(', ')], [t('Sent on'), clientReportWhen(v)]];
+      return `<dl class="facts">${facts.map(([name, value]) => `<dt>${escHtml(name)}</dt><dd class="wrap-any">${escHtml(value)}</dd>`).join('')}</dl>
+        <p class="page-note">${escHtml(t('Saving sends nothing yet. You can look at a month on its page first.'))}</p>`;
+    } },
+  ];
+}
+
+/** @param {any} report null for a new one */
+function editClientReport(report) {
+  const places = [..._clientReports.sites.map((/** @type {any} */ s) => ({ key: s.id, name: s.name })), ...(_clientReports.every_host ? [{ key: '', name: t('Every machine') }] : [])];
+  openSteps('client-report', { title: report ? report.name : t('New client report'), steps: _clientReportSteps(places, report), values: clientReportValues(report, places), finish: t('Save'),
+    save: async (v) => {
+      const saved = await apiJson(CLIENT_REPORTS_API + (report ? `${report.id}/` : ''), { method: report ? 'PATCH' : 'POST', body: JSON.stringify(clientReportBody(v, !report)) });
+      _clientReportOpen = saved.id;
+      loadClientReports();
+      return true;
+    } });
 }
 
 /** Send a change and reload the list. @returns {Promise<any>} the answer, or null when it failed */

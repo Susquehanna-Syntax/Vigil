@@ -16,7 +16,7 @@ import uuid
 from datetime import timedelta
 
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.utils.dateparse import parse_datetime
 from django.utils.timezone import now
 from drf_spectacular.types import OpenApiTypes
@@ -38,24 +38,29 @@ from .api_schema import (
     ComplianceExceptionWriteSerializer,
     ComplianceFleetSerializer,
     ComplianceScanCreateResponseSerializer,
+    ComplianceRuleHostsSerializer,
+    ComplianceRuleListSerializer,
     ComplianceScanListSerializer,
+    ComplianceScanManyResponseSerializer,
+    ComplianceScanManySerializer,
 )
 from .models import (
     BenchmarkProfile,
     ComplianceException,
+    ComplianceResult,
     ComplianceScan,
     active_exceptions,
+    excepted_pairs,
     host_os,
 )
-from .schedule import ACTION, dispatch_scan, scan_refusal
+from .schedule import ACTION, dispatch_scan, scan_refusal, scan_refusals
 
 #: Failed rules listed per host. A STIG profile fails more than this; the point
 #: of the list is what to fix first, and cis.2d paginates the rest.
 MAX_RULES_SHOWN = 500
 
-#: How many hosts the fleet view prints. Worst-first, so a truncated list still
-#: answers "where do I start".
-FLEET_ROWS = 100
+#: How many hosts one "Scan" may start, and one exception may name.
+MAX_HOSTS = 1000
 
 #: How many exception rows one listing reads. The cap exists so a walk of the
 #: table stays bounded; it is applied before the per-row visibility check, so what
@@ -161,48 +166,99 @@ def scan_list(request):
     return Response({"scans": [_row(s) for s in qs[:limit]]})
 
 
+def _listed_hosts(user) -> list[Host]:
+    return list(fleet_hosts(user).exclude(status=Host.Status.REJECTED).order_by("hostname"))
+
+
 @extend_schema(responses={200: ComplianceFleetSerializer})
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 @scoping.module_view("compliance")
 def fleet_compliance(request):
-    """Average score across scanned hosts, and the worst of them.
+    """Every host and its newest scan, and the average of those that have a score.
 
-    Hosts with no scan are counted in ``host_count`` but not in the average: a
-    machine nobody has benchmarked has no compliance position, and scoring it
-    100 % would make an unscanned fleet look perfect.
+    A host nobody has scanned has no score. It does not count in the average:
+    as 100 % it would make an unscanned fleet look perfect.
     """
-    hosts = list(fleet_hosts(request.user).exclude(
-        status=Host.Status.REJECTED).order_by("hostname"))
+    hosts = _listed_hosts(request.user)
     latest = _latest_by_host(hosts)
-    rows = []
-    for host in hosts:
-        scan = latest.get(str(host.pk))
-        if scan is None:
-            continue
-        counts = scan.counts or {}
-        rows.append({
-            "host_id": str(host.pk),
-            "hostname": host.hostname,
-            "os": host_os(host),
-            "score": scan.score,
-            "counts": counts,
-            "failed": int(counts.get("fail", 0)),
-            "excepted_count": scan.excepted_count,
-            "scanned_at": scan.finished_at.isoformat() if scan.finished_at else None,
-            # The newest scan's own exception count is a fact about the past;
-            # what the host needs now is whether it can be scanned again.
-            "status": scan_refusal(host) or "scanned",
-        })
-    scored = [r["score"] for r in rows if r["score"] is not None]
-    worst = sorted((r for r in rows if r["score"] is not None),
-                   key=lambda r: (r["score"], r["hostname"]))[:FLEET_ROWS]
+    refusals = scan_refusals(hosts)
+    rows = [_fleet_row(host, latest.get(str(host.pk)), refusals[str(host.pk)]) for host in hosts]
+    scored = [row["score"] for row in rows if row["score"] is not None]
     return Response({
         "average_score": round(sum(scored) / len(scored), 4) if scored else None,
-        "scanned_hosts": len(rows),
+        "scanned_hosts": len(latest),
         "host_count": len(hosts),
-        "worst": worst,
+        "hosts": rows,
     })
+
+
+def _fleet_row(host, scan, refusal) -> dict:
+    counts = (scan.counts or {}) if scan else {}
+    return {
+        "host_id": str(host.pk),
+        "hostname": host.hostname,
+        "os": host_os(host),
+        "score": scan.score if scan else None,
+        "counts": counts,
+        "failed": int(counts.get("fail", 0)),
+        "excepted_count": scan.excepted_count if scan else 0,
+        "scanned_at": scan.finished_at.isoformat() if scan and scan.finished_at else None,
+        "refusal": refusal,
+    }
+
+
+@extend_schema(responses={200: ComplianceRuleListSerializer})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+@scoping.module_view("compliance")
+def failed_rules(request):
+    """Every rule that fails somewhere now, and on how many hosts. A host whose
+    failure is excused does not count."""
+    hosts, failing = _failing_now(request.user)
+    found: dict[str, dict] = {}
+    for result in failing:
+        row = found.setdefault(result["rule_id"], {
+            "rule_id": result["rule_id"], "title": result["title"], "severity": result["severity"],
+            "failed": 0, "excepted": 0})
+        row["excepted" if result["excepted"] else "failed"] += 1
+    return Response({"rules": sorted(found.values(), key=lambda row: (-row["failed"], row["rule_id"])),
+                     "scanned_hosts": len(hosts)})
+
+
+@extend_schema(parameters=[OpenApiParameter("rule", OpenApiTypes.STR, required=True,
+                                            description="The rule id")],
+               responses={200: ComplianceRuleHostsSerializer, 400: ComplianceErrorResponse})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+@scoping.module_view("compliance")
+def failed_rule_hosts(request):
+    """The hosts one rule fails on now."""
+    rule_id = (request.query_params.get("rule") or "").strip()
+    if not rule_id:
+        return Response({"error": "rule is required"}, status=400)
+    hosts, failing = _failing_now(request.user, rule_id=rule_id)
+    rows = [{"host_id": str(result["scan__host_id"]), "hostname": hosts[result["scan__host_id"]].hostname,
+             "os": host_os(hosts[result["scan__host_id"]]), "excepted": result["excepted"]}
+            for result in failing]
+    return Response({"rule_id": rule_id, "title": failing[0]["title"] if failing else "",
+                     "severity": failing[0]["severity"] if failing else "",
+                     "hosts": sorted(rows, key=lambda row: row["hostname"])})
+
+
+def _failing_now(user, **only) -> tuple[dict, list[dict]]:
+    """The scanned hosts by id, and each failed result of their newest scans."""
+    listed = {host.pk: host for host in fleet_hosts(user).exclude(
+        status=Host.Status.REJECTED).prefetch_related("tag_rows")}
+    scans = _latest_by_host(list(listed.values()))
+    hosts = {scan.host_id: listed[scan.host_id] for scan in scans.values()}
+    failing = list(ComplianceResult.objects.filter(scan__in=[scan.pk for scan in scans.values()],
+                                                   result="fail", **only)
+                   .values("rule_id", "title", "severity", "scan__host_id"))
+    excepted = excepted_pairs(hosts.values(), {result["rule_id"] for result in failing})
+    for result in failing:
+        result["excepted"] = (result["rule_id"], str(result["scan__host_id"])) in excepted
+    return hosts, failing
 
 
 @extend_schema(responses={200: ComplianceDetailSerializer})
@@ -313,12 +369,55 @@ def scan_create(request, host_id):
     }, status=status.HTTP_201_CREATED)
 
 
+@extend_schema(request=ComplianceScanManySerializer, responses={
+    201: ComplianceScanManyResponseSerializer,
+    400: ComplianceErrorResponse, 401: ComplianceErrorResponse,
+    403: ComplianceErrorResponse, 404: ComplianceErrorResponse})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def scan_many(request):
+    """Scan several hosts with one TOTP code. A host that cannot be scanned is
+    named with its reason; the others start."""
+    from apps.accounts.totp import require_totp_confirmation
+    from apps.tasks.authz import run_denied
+
+    hosts, denied = _named_hosts(request, request.data.get("hosts"))
+    if denied:
+        return denied
+    if refused := run_denied(request.user, hosts):
+        return refused
+    if error := require_totp_confirmation(request.user, request.data):
+        return Response({"error": error}, status=status.HTTP_401_UNAUTHORIZED)
+    started, skipped = 0, []
+    for host in hosts:
+        try:
+            dispatch_scan(host, user=request.user)
+            started += 1
+        except ValueError as exc:
+            skipped.append({"host_id": str(host.pk), "hostname": host.hostname, "reason": str(exc)})
+    return Response({"started": started, "skipped": skipped}, status=status.HTTP_201_CREATED)
+
+
+def _named_hosts(request, raw) -> tuple[list, Response | None]:
+    """The hosts a request names, or a refusal: one that is not there and one this
+    person may not see answer alike."""
+    if not isinstance(raw, list) or not raw or not all(_is_uuid(item) for item in raw):
+        return [], Response({"error": "hosts must be a list of host ids"}, status=400)
+    if len(raw) > MAX_HOSTS:
+        return [], Response({"error": f"At most {MAX_HOSTS} hosts at once"}, status=400)
+    wanted = {str(item) for item in raw}
+    hosts = list(fleet_hosts(request.user).filter(pk__in=wanted).order_by("hostname"))
+    if len(hosts) < len(wanted):
+        return [], Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+    return hosts, None
+
+
 @extend_schema(methods=["GET"], parameters=[
     OpenApiParameter("host", OpenApiTypes.UUID, description="Only this host's exceptions."),
     OpenApiParameter("rule", OpenApiTypes.STR, description="Only exceptions for this rule id."),
 ], responses={200: ComplianceExceptionListSerializer})
 @extend_schema(methods=["POST"], request=ComplianceExceptionWriteSerializer,
-               responses={201: ComplianceExceptionSerializer,
+               responses={201: ComplianceExceptionListSerializer,
                           400: ComplianceErrorResponse,
                           403: ComplianceErrorResponse,
                           404: ComplianceErrorResponse})
@@ -394,25 +493,15 @@ def _create_exception(request):
         return Response({"error": "A reason is required — an exception without "
                                   "one is a silence, not a decision"}, status=400)
 
-    host = None
-    if raw_host := data.get("host"):
-        # Looked up through the scope helper, not the caller's own: a host in a
-        # site they cannot see answers 404 as if it did not exist.
-        host = scoping.visible_host(request.user, str(raw_host))
-        if host is None:
-            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
-
+    hosts: list = []
+    if data.get("hosts"):
+        hosts, denied = _named_hosts(request, data["hosts"])
+        if denied:
+            return denied
     tags = _clean_tags(data.get("tags"))
-    if not tags:
-        # A host exception that also names a tag would be re-granted twice — once
-        # by host and once to every future host wearing the tag — so a scope is
-        # chosen, not combined. An admin deciding "this whole fleet of hosts"
-        # posts one exception per tag instead, which is what shows up in the list.
-        if host is None:
-            return Response({"error": "An exception covers a host or a tag"}, status=400)
-    elif host is not None:
-        return Response({"error": "An exception covers one host or a set of tags, "
-                                  "not both"}, status=400)
+    if bool(tags) == bool(hosts):
+        # With both, a host would be covered twice: by name and by its tag.
+        return Response({"error": "An exception covers hosts or tags: name one of the two"}, status=400)
 
     expires_at, error = _expiry(data.get("expires_at"))
     if error:
@@ -422,25 +511,40 @@ def _create_exception(request):
     if os_key not in ("", "any", "linux", "windows", "macos"):
         return Response({"error": "os must be any, linux, windows or macos"}, status=400)
 
-    if denied := _policy_authority_denied(request.user, host):
-        return denied
+    for host in hosts or [None]:
+        if denied := _policy_authority_denied(request.user, host):
+            return denied
 
-    exc = ComplianceException(
-        rule_id=rule_id, os=os_key or ComplianceException.ANY_OS,
-        host=host, reason=reason, expires_at=expires_at, created_by=request.user,
-    )
-    exc.tags = tags
+    values = {"os": os_key or ComplianceException.ANY_OS, "reason": reason,
+              "expires_at": expires_at, "created_by": request.user}
     try:
-        exc.full_clean()
-    except ValidationError as exc_error:
-        return Response({"error": _field_errors(exc_error)}, status=400)
+        with transaction.atomic():
+            made = ([_excuse_host(rule_id, host, values) for host in hosts]
+                    or [_excuse_tags(rule_id, tags, values)])
+    except ValidationError as problem:
+        return Response({"error": _field_errors(problem)}, status=400)
+    return Response({"exceptions": [_exception_row(exc) for exc in made]}, status=status.HTTP_201_CREATED)
+
+
+def _excuse_host(rule_id, host, values) -> ComplianceException:
+    """One host has one exception per rule, so granting it again renews the old one."""
+    exc = (ComplianceException.objects.filter(rule_id=rule_id, host=host).first()
+           or ComplianceException(rule_id=rule_id, host=host))
+    for name, value in values.items():
+        setattr(exc, name, value)
+    exc.full_clean()
     exc.save()
-    if host is None and not exc.tag_rows.exists():
-        # ``save()`` mirrors the strings to rows; a tag list that named nothing
-        # real would leave an exception covering no host at all.
-        exc.delete()
-        return Response({"error": "Those tags do not exist"}, status=400)
-    return Response(_exception_row(exc), status=status.HTTP_201_CREATED)
+    return exc
+
+
+def _excuse_tags(rule_id, tags, values) -> ComplianceException:
+    exc = ComplianceException(rule_id=rule_id, tags=tags, **values)
+    exc.full_clean()
+    exc.save()
+    if not exc.tag_rows.exists():
+        # The strings became rows on save. With no row it would cover no host at all.
+        raise ValidationError({"tags": "Those tags do not exist"})
+    return exc
 
 
 def _clean_tags(raw) -> list[str]:

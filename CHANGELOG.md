@@ -179,6 +179,17 @@ patch release fixes things. Business-only items say so; everything else is in ev
   wizard should ask. Wizards can also be duplicated, exported, imported and written by hand.
 - **Open in the builder** takes the answers along, to change anything before it is made.
 
+**Easier to use**
+- **Big windows are gone.** Anything with many fields now asks one thing at a time and ends with a check: automations, waves,
+  rollouts, deploys, policies, devices, alert rules, channels, install and agent profiles, reports and more.
+- **Playbooks, stacks, tasks and the builders fill the page**, and all of them can be minimised while you look something up.
+- **Click a name to open it.** Playbooks, baselines, automations, waves, rollouts and sites are cards; everything else you can do
+  is under three dots.
+- **Search wherever you pick** machines, tags, sites, rules or channels, and tick as many as you need.
+- **Compliance is rebuilt:** by machine, by rule and exceptions, each a list you can search and sort. Pick machines to scan them
+  now, and make one exception for several rules, machines or tags.
+- **Client reports say what they send** (Business): choose the parts, and add charts from your own reports.
+
 **Containers**
 - Container pages update live from Docker on hosts with agent 2027.1 (`allow_live_docker`, on by default).
 - Keyboard shortcuts: `j` and `k` move through the containers, `?` lists the rest. Notices are read out by screen readers.

@@ -18,7 +18,7 @@
 
 const stackEd = {
   hostId: null, stack: null, env: [], stacks: [], policies: [], listed: new Set(), running: new Set(), revisions: [], dirty: false,
-  source: 'editor', gitCreds: null, gitSnapshot: null, empty: false,
+  source: 'editor', gitCreds: null, gitSnapshot: null, empty: false, parking: false,
   edge: null, domains: [], dnsCreds: null, sdomOnce: {},
 };
 let _stackCheckSeq = 0;
@@ -309,6 +309,7 @@ function _clearStackDirty() {
 }
 
 async function openStackEditor(stackId) {
+  if (!await pageFree('stack-editor')) return;
   const stack = stackId ? stackEd.stacks.find(s => s.id === stackId) : null;
   stackEd.stack = stack;
   stackEd.env = stack ? stack.env.map(e => ({ key: e.key, value: '', stored: true })) : [];
@@ -350,6 +351,14 @@ async function openStackEditor(stackId) {
   if (stack) _loadStackRevisions();
   _loadGitCredentials();   // fills #sted-git-cred; _renderGitCredentials() re-selects from gitSnapshot
   _validateStack();
+}
+
+/** Put the editor aside as it is; the dock brings it back. */
+function parkStackEditor() {
+  stackEd.parking = true;
+  pagePark('stack-editor', stackEd.stack ? stackEd.stack.name : t('New stack'),
+    { leave: () => navigateTo('containers'), back: () => navigateTo('stack-editor') });
+  stackEd.parking = false;
 }
 
 async function closeStackEditor() {
@@ -1331,7 +1340,7 @@ document.addEventListener('keydown', (ev) => {
   window.navigateTo = function (pageName) {
     if (!navigating && pageName !== 'stack-editor'
         && document.getElementById('page-stack-editor')?.classList.contains('active')
-        && stackEd.dirty) {
+        && stackEd.dirty && !stackEd.parking) {
       navigating = true;
       confirmModal(t('Discard unsaved changes to this stack?'), { danger: true, confirmText: t('Discard') })
         .then((go) => {

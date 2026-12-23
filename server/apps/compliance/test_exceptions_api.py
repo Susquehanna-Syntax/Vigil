@@ -29,7 +29,7 @@ def _body(host=None, **over):
         "expires_at": (now() + timedelta(days=30)).isoformat(),
     }
     if host is not None:
-        payload["host"] = str(host.id)
+        payload["hosts"] = [str(host.id)]
     payload.update(over)
     return payload
 
@@ -79,7 +79,7 @@ class ExceptionPermissionTests(TestCase):
         created = self.client.post("/api/v1/compliance/exceptions/", _body(self.host),
                                    content_type="application/json")
         self.assertEqual(created.status_code, 201, created.content)
-        row = created.json()
+        [row] = created.json()["exceptions"]
         self.assertTrue(row["active"])
         self.assertEqual(row["created_by"], "u-admin")
         exc = ComplianceException.objects.get()
@@ -88,10 +88,20 @@ class ExceptionPermissionTests(TestCase):
     def test_an_admin_withdraws_it(self):
         self._login(Role.ADMIN)
         created = self.client.post("/api/v1/compliance/exceptions/", _body(self.host),
-                                   content_type="application/json").json()
+                                   content_type="application/json").json()["exceptions"][0]
         gone = self.client.delete(f"/api/v1/compliance/exceptions/{created['id']}/")
         self.assertEqual(gone.status_code, 200)
         self.assertFalse(ComplianceException.objects.exists())
+
+    def test_several_hosts_get_one_each_and_a_second_time_renews_it(self):
+        self._login(Role.ADMIN)
+        other = Host.objects.create(hostname="web-02", agent_token="tok-2", status=Host.Status.ONLINE)
+        ComplianceException.objects.create(rule_id=RULE, host=self.host, reason="ran out", expires_at=now() - timedelta(days=5))
+        created = self.client.post("/api/v1/compliance/exceptions/", _body(hosts=[str(self.host.id), str(other.id)]),
+                                   content_type="application/json")
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(ComplianceException.objects.active().count(), 2)
+        self.assertEqual(ComplianceException.objects.count(), 2)
 
     def test_a_tag_scoped_exception_names_its_tags(self):
         self._login(Role.ADMIN)
@@ -124,7 +134,7 @@ class ExceptionValidationTests(TestCase):
     def test_an_exception_must_cover_a_host_or_a_tag(self):
         resp = self._post()
         self.assertEqual(resp.status_code, 400)
-        self.assertIn("host or a tag", resp.json()["error"])
+        self.assertIn("hosts or tags", resp.json()["error"])
 
     def test_the_expiry_must_be_in_the_future(self):
         target = Host.objects.create(hostname="past", agent_token="t-past",
@@ -174,7 +184,7 @@ class ExceptionValidationTests(TestCase):
 
         target = Host.objects.create(hostname="secret", agent_token="t-s",
                                      status=Host.Status.ONLINE)
-        with patch("apps.compliance.views.scoping.visible_host", return_value=None):
+        with patch("apps.compliance.views.scoping.filter_by_site", return_value=Host.objects.none()):
             resp = self._post(host=target)
         self.assertEqual(resp.status_code, 404)
         self.assertFalse(ComplianceException.objects.filter(host=target).exists())

@@ -214,13 +214,6 @@ async function _loadAppPicker() {
   }
 }
 
-/** @param {string} name @returns {void} */
-function setPolicyTab(name) {
-  for (const t of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-pol-tab]'))) t.classList.toggle('active', t.dataset.polTab === name);
-  for (const p of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.pol-panel'))) p.classList.toggle('active', p.id === `pol-panel-${name}`);
-  if (name === 'preview') loadPolicyPreview();
-}
-
 /** @returns {void} */
 function renderPolicyRules() {
   const wrap = _polEl('pol-rules');
@@ -233,7 +226,7 @@ function renderPolicyRules() {
         `<option value="${v}"${v === r.state ? ' selected' : ''}>${l}</option>`).join('')}</select>
       <input class="form-control" data-field="version" value="${escAttr(r.version || '')}" placeholder="${escAttr(t('Version'))}" aria-label="${escAttr(t('Version'))}"${r.state === 'pinned' ? '' : ' hidden'}>
       <button class="btn btn-ghost btn-xs" type="button" data-pol-remove="${i}" aria-label="${escAttr(t('Remove'))}">${escHtml(t('Remove'))}</button>
-    </div>`).join('') || `<div class="apps-empty-state">${escHtml(t('No app rules. Add one, or use only the Patching tab.'))}</div>`;
+    </div>`).join('') || `<div class="apps-empty-state">${escHtml(t('No app rules. Add one, or use only the Patching step.'))}</div>`;
 }
 
 /** @returns {void} */
@@ -273,9 +266,12 @@ async function openPolicyEditor(policyId) {
   _polEl('pol-run').hidden = !p;
   _polEl('pol-error').classList.remove('show');
   renderPolicyRules();
-  setPolicyTab('apps');
   _polEl('pol-overlay').classList.add('open');
   _polEl('pol-modal').classList.add('open');
+  // There is nothing to preview before it exists.
+  _polEl('pol-step-preview').toggleAttribute('data-step-off', !p);
+  pageDialog(_polEl('pol-modal'), { finish: '[data-act="savePolicy"]', anytime: !!p,
+    moved: (part) => { if (part.id === 'pol-step-preview') loadPolicyPreview(); } });
   /** @type {HTMLInputElement} */ (_polEl('pol-name')).focus();
   _loadAppPicker();
 }
@@ -405,7 +401,8 @@ async function savePolicy() {
 async function deletePolicy() {
   if (!polState.editing) return;
   const p = polState.rows.find(r => r.id === polState.editing);
-  if (!window.confirm(t('Delete the policy "{name}"? Its generated task is archived, not deleted.', { name: p ? p.name : '' }))) return;
+  if (!await confirmModal(t('Delete the policy "{name}"? Its generated task is archived, not deleted.', { name: p ? p.name : '' }),
+    { danger: true, confirmText: t('Delete') })) return;
   try {
     await fetch(`/api/v1/policies/${polState.editing}/`, {
       method: 'DELETE', credentials: 'same-origin', headers: { 'X-CSRFToken': getCsrf() },
@@ -461,7 +458,6 @@ async function runPolicyNow() {
 
 /* ── Wiring ──────────────────────────────────────────────────────────── */
 delegateClick('[data-pol-row]', (el) => openPolicyEditor(el.dataset.polRow));
-delegateClick('[data-pol-tab]', (el) => setPolicyTab(el.dataset.polTab));
 delegateClick('[data-pol-remove]', (el) => {
   polState.rules.splice(parseInt(el.dataset.polRemove, 10), 1);
   renderPolicyRules();

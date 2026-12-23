@@ -140,67 +140,48 @@ function _renderPlaybookList(playbooks) {
     const tags = (b.target_tags || []).length
       ? (b.target_tags || []).map(tag => `<span class="chip">${escHtml(tag)}</span>`).join(' ')
       : `<span class="muted-note">${escHtml(t('every approved host'))}</span>`;
-    return `<div class="bl-card">
-      <div class="bl-card-head">
-        <div>
-          <span class="bl-name">${escHtml(b.name)}</span>
-          ${b.auto_enroll ? `<span class="bl-badge on">${escHtml(t('In a baseline'))}</span>` : ''}
-          ${b.completion_tag ? `<span class="chip">${escHtml(t('done: {tag}', { tag: b.completion_tag }))}</span>` : ''}
-          ${b.failing_hosts ? `<span class="chip chip-rose">${escHtml(tn('held back on {n} host', 'held back on {n} hosts', b.failing_hosts))}</span>` : ''}
-          ${b.description ? `<div class="muted-note bl-desc-line">${escHtml(b.description)}</div>` : ''}
-        </div>
-        <div class="card-actions">
-          <button class="btn btn-mint btn-xs" data-bl-keep="${b.id}">${escHtml(t('Keep it on machines'))}</button>
-          ${b.failing_hosts ? `<button class="btn btn-accent btn-xs" data-bl-failures="${b.id}" data-name="${escAttr(b.name)}">${escHtml(t('Review failures'))}</button>` : ''}
-          <button class="btn btn-peach btn-xs" data-bl-dup="${b.id}">${escHtml(t('Duplicate'))}</button>
-          <button class="btn btn-sky btn-xs" data-bl-edit="${b.id}">${escHtml(t('Edit'))}</button>
-          <button class="btn btn-lemon btn-xs" data-bl-archive="${b.id}">${escHtml(t('Archive'))}</button>
-          <button class="btn btn-rose btn-xs" data-bl-del="${b.id}">${escHtml(t('Delete'))}</button>
-        </div>
-      </div>
-      <div class="bl-seq">${steps}</div>
-      <div class="bl-meta">
-        <span>${tn('{n} step', '{n} steps', b.steps.length, { n: `<b>${b.steps.length}</b>` })}</span>
-        <span>${escHtml(t('Runs on:'))} ${tags}</span>
-      </div>
-      <div class="bl-call">
-        <div class="bl-call-label">${escHtml(t('Call from a task:'))}</div>
-        <pre>${yamlToHtml(blCallSnippet(b.name))}</pre>
-      </div>
-    </div>`;
+    const id = escAttr(b.id);
+    return thingCard({ name: b.name, open: `data-bl-edit="${id}"`, text: escHtml(b.description || ''),
+      chips: `${b.auto_enroll ? stateChip(t('In a baseline'), 'ok') : ''}
+        ${b.completion_tag ? `<span class="chip">${escHtml(t('done: {tag}', { tag: b.completion_tag }))}</span>` : ''}
+        ${b.failing_hosts ? `<span class="chip chip-rose">${escHtml(tn('held back on {n} host', 'held back on {n} hosts', b.failing_hosts))}</span>` : ''}`,
+      body: `<div class="bl-seq">${steps}</div>
+        <div class="bl-meta"><span>${tn('{n} step', '{n} steps', b.steps.length, { n: `<b>${b.steps.length}</b>` })}</span>
+          <span>${escHtml(t('Runs on:'))} ${tags}</span></div>
+        <div class="bl-call"><div class="bl-call-label">${escHtml(t('Call from a task:'))}</div><pre>${yamlToHtml(blCallSnippet(b.name))}</pre></div>`,
+      actions: [{ attrs: `data-bl-keep="${id}"`, label: t('Keep it on machines'), kind: 'btn-mint' },
+        ...(b.failing_hosts ? [{ attrs: `data-bl-failures="${id}" data-name="${escAttr(b.name)}"`, label: t('Review failures'), kind: 'btn-accent' }] : []),
+        { attrs: `data-bl-edit="${id}"`, label: t('Edit'), menu: true }, { attrs: `data-bl-dup="${id}"`, label: t('Duplicate'), menu: true },
+        { attrs: `data-bl-yaml="${id}"`, label: t('Edit as YAML'), menu: true }, { attrs: `data-bl-archive="${id}"`, label: t('Archive'), menu: true },
+        { attrs: `data-bl-del="${id}"`, label: t('Delete'), menu: true, danger: true }] });
   }).join('');
-  _wireCards(playbooks);
 }
 
-function _wireCards(playbooks) {
-  const list = document.getElementById('playbooks-list');
-  list.querySelectorAll('[data-bl-del]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', async () => {
-    if (!(await confirmModal(t('Delete this playbook? Tasks that call it by name will start failing.'), { danger: true, confirmText: t('Delete') }))) return;
-    await fetch(`/api/v1/playbooks/${btn.dataset.blDel}/`, { method: 'DELETE', headers: { 'X-CSRFToken': getCsrf() }, credentials: 'same-origin' });
-    loadPlaybooks();
-  }));
-  list.querySelectorAll('[data-bl-keep]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', () => {
-    const p = playbooks.find((x) => String(x.id) === btn.dataset.blKeep);
-    editBaseline('', { name: p.name, playbook: p.id, playbook_name: p.name, target: p.target_tags.length ? 'tags' : 'all', target_tags: [...p.target_tags] });
-  }));
-  list.querySelectorAll('[data-bl-archive]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', async () => {
-    if (!(await confirmModal(
-      t('Archive this playbook? Baselines that run it are switched off, and it leaves the list. Anything already referencing it keeps working, and its run history stays.'),
-      { confirmText: t('Archive'), danger: false }))) return;
-    await apiJson(`/api/v1/playbooks/${btn.dataset.blArchive}/archive/`, {
-      method: 'POST', body: JSON.stringify({}) });
-    loadPlaybooks();
-  }));
-  list.querySelectorAll('[data-bl-failures]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener(
-    'click', () => _openFailures(btn.dataset.blFailures, btn.dataset.name)));
-  list.querySelectorAll('[data-bl-edit]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', () => _startEdit(btn.dataset.blEdit)));
-  list.querySelectorAll('[data-bl-dup]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', () => {
-    const b = playbooks.find(x => x.id === btn.dataset.blDup);
-    _openEditor({ name: b.name + ' (copy)', description: b.description,
-      target_tags: b.target_tags, completion_tag: b.completion_tag,
-      steps: b.steps, flow: b.flow }, null);
-  }));
-}
+const _playbookRow = (/** @type {string|undefined} */ id) => _allPlaybooks.find((b) => String(b.id) === String(id));
+
+delegateClick('[data-bl-edit]', (el) => _startEdit(el.dataset.blEdit));
+delegateClick('[data-bl-yaml]', (el) => openContentYaml('playbook', el.dataset.blYaml));
+delegateClick('[data-bl-failures]', (el) => _openFailures(el.dataset.blFailures, el.dataset.name));
+delegateClick('[data-bl-keep]', (el) => {
+  const p = _playbookRow(el.dataset.blKeep);
+  editBaseline('', { name: p.name, playbook: p.id, playbook_name: p.name, target: p.target_tags.length ? 'tags' : 'all', target_tags: [...p.target_tags] });
+});
+delegateClick('[data-bl-dup]', (el) => {
+  const b = _playbookRow(el.dataset.blDup);
+  _openEditor({ name: t('{name} (copy)', { name: b.name }), description: b.description, target_tags: b.target_tags, completion_tag: b.completion_tag, steps: b.steps, flow: b.flow }, null);
+});
+delegateClick('[data-bl-archive]', async (el) => {
+  if (!(await confirmModal(
+    t('Archive this playbook? Baselines that run it are switched off, and it leaves the list. Anything already referencing it keeps working, and its run history stays.'),
+    { confirmText: t('Archive'), danger: false }))) return;
+  try { await apiJson(`/api/v1/playbooks/${el.dataset.blArchive}/archive/`, { method: 'POST', body: '{}' }); } catch (e) { showToast(e.message, 'error'); }
+  loadPlaybooks();
+});
+delegateClick('[data-bl-del]', async (el) => {
+  if (!(await confirmModal(t('Delete this playbook? Tasks that call it by name will start failing.'), { danger: true, confirmText: t('Delete') }))) return;
+  try { await apiJson(`/api/v1/playbooks/${el.dataset.blDel}/`, { method: 'DELETE' }); } catch (e) { showToast(e.message, 'error'); }
+  loadPlaybooks();
+});
 
 /* ── Held-back hosts ─────────────────────────────────────────────────── */
 /* A baseline stops on a host whose last run of the playbook failed. That
@@ -329,12 +310,12 @@ function _blElifAdd(at) {
   _renderEditorSteps();
 }
 
-function _blElifRemove(addr) {
+async function _blElifRemove(addr) {
   const at = addr.split('#')[0];
   const node = _blAt(at).node;
   const k = +addr.split('#')[1].slice(4) - 1;
   const inside = flowSteps(node.elifs[k].then).length;
-  if (inside && !confirm(`Remove this exit and the ${inside} step${inside === 1 ? '' : 's'} inside it?`)) return;
+  if (inside && !await confirmModal(tn('Remove this exit and the {n} step inside it?', 'Remove this exit and the {n} steps inside it?', inside), { confirmText: t('Remove') })) return;
   node.elifs.splice(k, 1);
   _renderEditorSteps();
 }
@@ -408,11 +389,11 @@ function _wireFlowCanvas(wrap) {
   wrap.querySelectorAll('[data-flow-insert]').forEach(el => el.addEventListener('click', () => _blInsertMenu(el)));
 }
 
-function _blRemove(at) {
+async function _blRemove(at) {
   const { list, i, node } = _blAt(at);
   const inside = node && node.kind === 'if'
     ? flowArms(node).reduce((k, arm) => k + flowSteps(arm.list).length, 0) : 0;
-  if (inside && !confirm(`Remove this if and the ${inside} step${inside === 1 ? '' : 's'} inside it?`)) return;
+  if (inside && !await confirmModal(tn('Remove this if and the {n} step inside it?', 'Remove this if and the {n} steps inside it?', inside), { confirmText: t('Remove') })) return;
   list.splice(i, 1);
   _blSel = null;
   _renderEditorSteps();
@@ -849,6 +830,7 @@ function _openEditor(data, editingId) {
   _blView = null;
   document.getElementById('bl-editor-overlay').classList.add('open');
   modal.classList.add('open');
+  pageDialog(modal, { finish: '#bl-save-btn', anytime: !!editingId });
   _renderEditorSteps();
 }
 
@@ -962,7 +944,6 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('bl-library-btn')?.addEventListener('click', _openPlaybookTemplatePicker);
   document.getElementById('bl-cancel-btn')?.addEventListener('click', _closeBlEditor);
   document.getElementById('bl-cancel-btn-2')?.addEventListener('click', _closeBlEditor);
-  document.getElementById('bl-editor-overlay')?.addEventListener('click', _closeBlEditor);
   const search = document.getElementById('bl-search');
   if (search) search.addEventListener('input', () => _renderPlaybookList(_filterPlaybooks()));
 

@@ -680,7 +680,7 @@ async function _wbGuarded(action) {
 }
 
 window.addEventListener('beforeunload', (ev) => {
-  if (!wbState.dirty) return;
+  if (!wbState.dirty && !pageParked('wizard-builder')) return;
   ev.preventDefault();
   /** @type {BeforeUnloadEvent} */ (ev).returnValue = '';
 });
@@ -708,6 +708,10 @@ document.addEventListener('click', (ev) => {
 /** Opens the builder on a draft. `savedId` is null for a wizard not saved yet.
  *  @param {any} draft @param {number|null} savedId */
 function _wbOpen(draft, savedId) {
+  if (pageParked('wizard-builder')) {
+    pageFree('wizard-builder').then((ok) => { if (ok) _wbOpen(draft, savedId); });
+    return;
+  }
   wbState.mode = 'builder';
   wbState.draft = draft;
   wbState.savedId = savedId;
@@ -720,6 +724,22 @@ function _wbOpen(draft, savedId) {
   _wbToggleModes();
   wbRenderBuilder();
   wbMarkDirty();
+}
+
+/** Put the builder aside with what was typed; the dock brings it back. */
+function wizardPark() {
+  const kept = { ...wbState };
+  pagePark('wizard-builder', kept.draft.name || t('New wizard'), {
+    leave: () => { _wbClose(); wizardsLoad(); },
+    back: () => _wbGuarded(() => {
+      navigateTo('wizards');
+      const { draft, savedId, saved, si, fi, tab, errors, tryResult } = kept;
+      Object.assign(wbState, { mode: 'builder', draft, savedId, saved, si, fi, tab, errors, tryResult });
+      _wbToggleModes();
+      wbRenderBuilder();
+      wbMarkDirty();
+    }),
+  });
 }
 
 function _wbToggleModes() {

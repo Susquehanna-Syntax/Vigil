@@ -347,6 +347,8 @@ function _modalDragStart(el, grip, ev) {
 }
 
 function _resizableInit(el) {
+  // A full page has no edge to drag, but it can be put aside like a window.
+  if (el.matches('.modal-full')) { _windowChrome(el); return; }
   if (!el.matches(_RESIZABLE_SEL) || el.matches('.m-pop')) return;
 
   if (!el.dataset.resizableReady) {
@@ -458,7 +460,7 @@ function _windowChrome(el) {
   } else if (!el.dataset.popout && pop) {
     pop.remove();
   }
-  if (!title.dataset.dragReady) {
+  if (!title.dataset.dragReady && !el.matches('.modal-full')) {
     title.dataset.dragReady = '1';
     title.classList.add('modal-title-drag');
     title.addEventListener('pointerdown', ev => _windowDragStart(el, title, ev));
@@ -569,6 +571,39 @@ function _windowChipFor(el) {
   const dock = document.getElementById('modal-dock');
   if (!dock) return null;
   return [...dock.children].find(c => /** @type {any} */ (c)._vigilWindow === el) || null;
+}
+
+/** Put a full page aside: it waits in the dock as it is, and `back` shows what was before.
+ *  @param {string} key names the page, one chip each @param {string} title
+ *  @param {{leave: () => void, back: () => void}} go */
+function pagePark(key, title, { leave, back }) {
+  pageParked(key)?.remove();
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'modal-dock-chip';
+  chip.dataset.parked = key;
+  chip.textContent = title;
+  chip.title = t('Restore');
+  /** @type {any} */ (chip)._vigilWindow = document.body;
+  chip.addEventListener('click', () => { chip.remove(); back(); });
+  leave();
+  _windowDock().appendChild(chip);
+}
+
+/** @param {string} key @returns {HTMLElement|null} the chip of a page that was put aside */
+function pageParked(key) {
+  return document.querySelector(`#modal-dock [data-parked="${key}"]`);
+}
+
+/** Before a full page starts on something else: may what waits in the dock go?
+ *  @param {string} key @returns {Promise<boolean>} */
+async function pageFree(key) {
+  const chip = pageParked(key);
+  if (!chip) return true;
+  const name = String(chip.textContent);
+  if (!await confirmModal(t('{name} is still open, minimised. Close it, and what was not saved in it?', { name }), { danger: true, confirmText: t('Close it') })) return false;
+  chip.remove();
+  return true;
 }
 
 //: A window closed by any route goes back to an ordinary dialog, so the next

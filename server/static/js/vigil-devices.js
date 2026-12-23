@@ -95,6 +95,9 @@ function openDeviceModal(id) {
   document.getElementById('device-overlay').classList.add('open');
   document.getElementById('device-modal').classList.add('open');
   openDeviceChecks(d);
+  // A new device has nothing to check yet.
+  document.getElementById('device-step-checks').toggleAttribute('data-step-off', !d);
+  pageDialog(document.getElementById('device-modal'), { finish: '[data-act="saveDevice"]', anytime: !!d });
 }
 
 function closeDeviceModal() {

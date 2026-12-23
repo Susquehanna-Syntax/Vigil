@@ -169,7 +169,8 @@ function builderHtml() {
   return `<button class="btn btn-ghost btn-sm back-link" type="button" data-builder-close>${escHtml(t('Deployments'))}</button>
     <div class="page-header"><div><div class="page-title">${escHtml(p.name || t('Build something'))}</div>
         <div class="page-sub">${escHtml(builder.note || t('From a single task to something that runs by itself. Stop whenever you have enough.'))}</div></div>
-      <div class="right"><button class="btn btn-outline btn-sm" type="button" data-builder-undo ${builder.past.length ? '' : 'disabled'}>${escHtml(t('Undo'))}</button>
+      <div class="right"><button class="btn btn-ghost btn-sm" type="button" data-builder-park>${escHtml(t('Minimise'))}</button>
+        <button class="btn btn-outline btn-sm" type="button" data-builder-undo ${builder.past.length ? '' : 'disabled'}>${escHtml(t('Undo'))}</button>
         ${document.getElementById('page-wizards')?.dataset.manage === 'true' ? `<button class="btn btn-outline btn-sm" type="button" data-builder-wizard>${escHtml(t('Save as a wizard'))}</button>` : ''}
         <button class="btn btn-outline btn-sm" type="button" data-builder-save>${escHtml(t('Save as a draft'))}</button></div></div>
     <ol class="steps-path">${names.map((name, i) => `<li><button type="button" data-builder-go="${i}" ${i === at ? 'aria-current="step"' : ''}>
@@ -271,7 +272,7 @@ async function _builderLoad() {
 async function openBuilder(start = {}) {
   const page = document.getElementById('builder-one');
   if (!page) return;
-  if (!await _builderMayLeave()) return;
+  if (!await pageFree('builder') || !await _builderMayLeave()) return;
   builder.plan = null;
   navigateTo('playbooks');
   _baselineShow(false);
@@ -320,6 +321,14 @@ async function _builderClose() {
   builder.plan = null;
   _builderShow(false);
   loadBuilderDrafts();
+}
+
+/** Put the builder aside as it is; the dock brings it back. */
+function parkBuilder() {
+  pagePark('builder', builder.plan.name || t('New deployment'), {
+    leave: () => { /** @type {HTMLElement} */ (document.getElementById('builder-one')).hidden = true; /** @type {HTMLElement} */ (document.getElementById('deploy-all')).hidden = false; },
+    back: () => { navigateTo('playbooks'); _baselineShow(false); /** @type {HTMLElement} */ (document.getElementById('builder-one')).hidden = false; /** @type {HTMLElement} */ (document.getElementById('deploy-all')).hidden = true; },
+  });
 }
 
 async function _builderSave() {
@@ -439,6 +448,7 @@ delegateClick('[data-hunt-build]', () => openBuilderFrom('hunt', [String(huntRes
 delegateClick('[data-builder-close]', _builderClose);
 delegateClick('[data-builder-save]', _builderSave);
 delegateClick('[data-builder-undo]', _builderUndo);
+delegateClick('[data-builder-park]', parkBuilder);
 delegateClick('[data-builder-make]', _builderMake);
 delegateClick('[data-builder-describe]', _builderDescribe);
 delegateClick('[data-builder-from]', (el) => _builderPickStart(String(el.dataset.builderFrom)));

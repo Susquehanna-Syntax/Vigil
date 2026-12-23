@@ -31,8 +31,6 @@ const ROLLOUT_STATE_COLOR = {
 const _rolloutState = {
   items: [],
   pollTimer: null,
-  groups: [],            // picked wave-group tags, in pick order — order decides where a host on two ladders goes
-  groupChoices: [],      // the enabled groups GET /api/v1/wave-groups/ offered on open
 };
 
 const RLT_ACTIVE = ['pending', 'running', 'validating'];
@@ -131,23 +129,21 @@ async function openWaveHosts(rolloutId, waveId) {
 function _rolloutCard(r) {
   const color = ROLLOUT_STATE_COLOR[r.state] || 'var(--text-3)';
   const active = r.state === 'running' || r.state === 'validating';
-  let actions = '';
-  if (active) {
-    actions = `<button class="btn btn-ghost btn-sm" data-rlt="${escAttr(r.id)}" data-rlt-act="halt" data-stop>${escHtml(t('Halt now'))}</button>`;
-  } else if (r.state === 'halted') {
-    actions = `<button class="btn btn-mint btn-sm" data-rlt="${escAttr(r.id)}" data-rlt-act="resume" data-stop>${escHtml(t('Resume'))}</button>`;
-  }
+  /** @type {CardAction[]} */
+  const actions = [{ attrs: `data-rlt-open="${escAttr(r.id)}"`, label: t('Details'), menu: true }];
+  if (r.playbook || r.definition) actions.push({ attrs: `data-rlt-again="${escAttr(r.id)}"`, label: t('Start it again'), menu: true });
+  if (active) actions.unshift({ attrs: `data-rlt="${escAttr(r.id)}" data-rlt-act="halt"`, label: t('Halt now') });
+  else if (r.state === 'halted') actions.unshift({ attrs: `data-rlt="${escAttr(r.id)}" data-rlt-act="resume"`, label: t('Resume'), kind: 'btn-mint' });
   const reason = r.halted_reason
     ? `<div class="rlt-halted">
         <strong>${escHtml(t('Halted:'))}</strong> ${escHtml(r.halted_reason)}
         ${r.halted_by_name ? `<span class="rlt-halted-by">${escHtml(t('by {name}', { name: r.halted_by_name }))}</span>` : ''}
        </div>`
     : '';
-  return `<div class="def-card rlt-card"
-       data-rlt-open="${escAttr(r.id)}" role="button" tabindex="0">
+  return `<div class="def-card rlt-card">
     <div class="rlt-body">
       <div class="rlt-head">
-        <strong>${escHtml(r.target_name || r.definition_name || r.playbook_name || '(deleted)')}</strong>${r.action_kind === 'playbook' ? ` <span class="chip">${escHtml(t('playbook'))}</span>` : ''}
+        <button class="name-link" type="button" data-rlt-open="${escAttr(r.id)}">${escHtml(rolloutName(r))}</button>${r.action_kind === 'playbook' ? ` <span class="chip">${escHtml(t('playbook'))}</span>` : ''}
         <span class="rlt-state" data-css="color:${color};">${escHtml(r.state)}</span>
         ${r.current_wave_name ? `<span class="rlt-wave-count">${escHtml(t('wave:'))} ${escHtml(r.current_wave_name)}</span>` : ''}
         <span class="rlt-head-meta">${escHtml(r.created_by_name || '')} · ${escHtml(t('started'))} ${_fmtTs(r.started_at)}</span>
@@ -159,11 +155,14 @@ function _rolloutCard(r) {
           ${escHtml(t('gate: halt above {pct}% · min {min} results', { pct: r.failure_threshold_pct, min: r.min_results_before_halt }))}
           ${r.resumed_by_name ? ` · ${escHtml(t('resumed by {name}', { name: r.resumed_by_name }))}` : ''}
         </span>
-        ${actions}
+        ${moreActions(rolloutName(r), actions)}
       </div>
     </div>
   </div>`;
 }
+
+/** @param {any} r @returns {string} what is being rolled out */
+function rolloutName(r) { return r.target_name || r.definition_name || r.playbook_name || t('(deleted)'); }
 
 async function refreshRollouts() {
   const box = document.getElementById('rollout-list');
@@ -228,7 +227,7 @@ function _batchCard(rs) {
         <span class="chip chip-muted">${escHtml(tn('parallel · {n} group', 'parallel · {n} groups', rs.length))}</span>
         <span class="rlt-state" data-css="color:${ROLLOUT_STATE_COLOR[overall] || 'var(--text-3)'};">${escHtml(overall)}</span>
         <span class="rlt-head-meta">${escHtml(rs[0].created_by_name || '')} · ${escHtml(t('started'))} ${_fmtTs(rs[0].started_at)}</span>
-        ${anyActive ? `<button class="btn btn-ghost btn-xs" data-rlt-batch="${escAttr(batch)}" data-rlt-act="halt-batch" data-stop title="${escAttr(t('Stop every group now'))}">${escHtml(t('Halt all'))}</button>` : ''}
+        ${anyActive ? `<button class="btn btn-ghost btn-xs" data-rlt-batch="${escAttr(batch)}" data-rlt-act="halt-batch" title="${escAttr(t('Stop every group now'))}">${escHtml(t('Halt all'))}</button>` : ''}
       </div>
       <div class="rlt-lanes">${rs.map(_batchLane).join('')}</div>
     </div>
@@ -237,13 +236,13 @@ function _batchCard(rs) {
 
 function _batchLane(r) {
   const actions = r.state === 'halted'
-    ? `<button class="btn btn-ghost btn-xs" data-rlt="${escAttr(r.id)}" data-rlt-act="resume" data-stop title="${escAttr(t('Clear the halt and continue from this wave'))}">${escHtml(t('Resume'))}</button>`
+    ? `<button class="btn btn-ghost btn-xs" data-rlt="${escAttr(r.id)}" data-rlt-act="resume" title="${escAttr(t('Clear the halt and continue from this wave'))}">${escHtml(t('Resume'))}</button>`
     : (RLT_ACTIVE.includes(r.state)
-      ? `<button class="btn btn-ghost btn-xs" data-rlt="${escAttr(r.id)}" data-rlt-act="halt" data-stop title="${escAttr(t('Stop this group now'))}">${escHtml(t('Halt'))}</button>`
+      ? `<button class="btn btn-ghost btn-xs" data-rlt="${escAttr(r.id)}" data-rlt-act="halt" title="${escAttr(t('Stop this group now'))}">${escHtml(t('Halt'))}</button>`
       : '');
   return `<div class="rlt-lane">
-    <div class="rlt-lane-head" data-rlt-open="${escAttr(r.id)}" role="button" tabindex="0">
-      <strong>${escHtml(r.wave_group_tag || t('Ungrouped'))}</strong>
+    <div class="rlt-lane-head">
+      <button class="name-link" type="button" data-rlt-open="${escAttr(r.id)}">${escHtml(r.wave_group_tag || t('Ungrouped'))}</button>
       <span class="rlt-state" data-css="color:${ROLLOUT_STATE_COLOR[r.state] || 'var(--text-3)'};">${escHtml(r.state)}</span>
       ${r.current_wave_name ? `<span class="rlt-wave-count">${escHtml(r.current_wave_name)}</span>` : ''}
       ${actions}
@@ -302,173 +301,104 @@ function _scheduleRolloutPolling() {
   }
 }
 
-/* ── Start modal ─────────────────────────────────────────────────────── */
+/* ── Starting one ────────────────────────────────────────────────────── */
 
-async function openRolloutStart() {
-  const modal = document.getElementById('rollout-start-modal');
-  if (!modal) return;
-  // Cleared on every open so a previous pick can't be submitted by accident.
-  /** @type {HTMLSelectElement} */ (document.getElementById('rollout-start-def')).value = '';
-  document.getElementById('rollout-start-def-label').textContent = t('Choose a task or playbook…');
-  // The chips need no reset beyond clearing the pick: they are re-fetched and
-  // repainted on every open.
-  _rolloutState.groups = [];
-  await _renderRolloutGroupChips();
-  _refreshRolloutGroupHint();
-  document.getElementById('rollout-start-overlay').classList.add('open');
-  modal.classList.add('open');
+/** @param {any} [from] a rollout to start again @returns {any} */
+function rolloutValues(from) {
+  return { kind: from?.playbook ? 'playbook' : 'task', id: from?.playbook || from?.definition || '', name: from?.target_name || '',
+    declared: [], inputs: {}, inputsWrong: '', which: from?.wave_group_tag ? 'groups' : 'every', groups: from?.wave_group_tag ? [from.wave_group_tag] : [],
+    threshold: from?.failure_threshold_pct ?? 10, min: from?.min_results_before_halt ?? 3 };
 }
 
-/* The ladders to pick from, fetched on open so a wave added in the waves tab
-   shows up without a reload. A group with no enabled wave cannot start a
-   rollout, so it isn't offered. */
-async function _renderRolloutGroupChips() {
-  const box = document.getElementById('rollout-start-groups');
-  if (!box) return;
-  _rolloutState.groupChoices = [];
-  box.innerHTML = loadingHtml(t('Loading wave groups…'));
+/** What the server is sent. It wants a playbook or a task, never both; and one group as an
+ *  ordinary rollout, several as a parallel batch. @param {any} v @returns {any} */
+function rolloutBody(v) {
+  const picked = v.which === 'groups' ? v.groups : [];
+  return {
+    ...(v.kind === 'playbook' ? { playbook_id: v.id } : { definition_id: v.id }),
+    failure_threshold_pct: Number(v.threshold), min_results_before_halt: Number(v.min),
+    ...(v.declared.length ? { inputs: v.inputs } : {}),
+    ...(picked.length === 1 ? { wave_group_tag: picked[0] } : picked.length > 1 ? { wave_group_tags: picked } : {}),
+  };
+}
+
+/** The waves a choice walks, in order, each once. @param {any} v @param {any[]} waves @returns {any[]} */
+function rolloutWaves(v, waves) {
+  return waves.filter((w) => w.enabled && (v.which === 'every' || (w.group_tags || []).some((/** @type {string} */ g) => v.groups.includes(g))));
+}
+
+/** @param {any} v @param {any[]} waves @returns {string} */
+function _rolloutWavesHtml(v, waves) {
+  const walked = rolloutWaves(v, waves);
+  const list = walked.map((w) => `<li><b>${escHtml(`${w.order}. ${w.name}`)}</b><div class="cell-sub">${escHtml([
+    tn('{n} machine', '{n} machines', w.exclusive_host_count), w.validation_hours ? tn('then waits {n} hour', 'then waits {n} hours', w.validation_hours) : ''].filter(Boolean).join(', '))}</div></li>`).join('');
+  return `${choiceTiles('which', v.which, [{ value: 'every', title: t('Every wave'), text: t('All waves that are on, in their order.') },
+    { value: 'groups', title: t('Wave groups'), text: t('One group, or several side by side.') }])}
+    ${v.which === 'groups' ? `<button class="form-control pick-control" type="button" data-rollout-groups>${escHtml(v.groups.join(', ') || t('Choose wave groups'))}</button>` : ''}
+    ${v.which === 'groups' && v.groups.length > 1 ? `<p class="field-help">${escHtml(t('The groups run side by side. A machine in more than one of them goes with the first one you chose.'))}</p>` : ''}
+    ${list ? `<ol class="plain-list">${list}</ol>` : `<p class="page-note">${escHtml(v.which === 'groups' ? t('Choose a group to see its waves.') : t('There are no waves yet. Make one in Deployments, under Waves.'))}</p>`}`;
+}
+
+/** @param {any} v @param {any[]} waves @returns {string} */
+function rolloutSentence(v, waves) {
+  const walked = rolloutWaves(v, waves);
+  return t('{name} runs on {machines} now. Each later wave waits for the one before it. It stops when more than {pct}% of a wave fails.', {
+    name: v.name, pct: v.threshold, machines: walked[0] ? t('{count} of the wave {wave}', { wave: walked[0].name, count: tn('{n} machine', '{n} machines', walked[0].exclusive_host_count) }) : t('nothing') });
+}
+
+/** @param {any[]} waves @param {any[]} groups @returns {any[]} */
+function _rolloutSteps(waves, groups) {
+  const number = (/** @type {any} */ value, /** @type {number} */ min, /** @type {number} */ max) => /^\d+$/.test(String(value)) && Number(value) >= min && Number(value) <= max;
+  return [
+    { name: t('What'), html: (v) => `<p class="steps-lead">${escHtml(t('A rollout puts one task or playbook on your machines a wave at a time, so that a problem shows itself on a few of them first.'))}</p>
+        <button class="form-control pick-control" type="button" data-rollout-pick>${escHtml(v.name || t('Choose a task or playbook'))}</button>
+        <div class="inputs-form" data-rollout-inputs ${v.declared.length ? '' : 'hidden'}></div>`,
+      ready: (root, v, redraw) => {
+        /** @type {HTMLElement} */ (root.querySelector('[data-rollout-pick]')).onclick = () => openPicker({ type: 'rollout_target', title: t('Choose a task or playbook'), allowAdd: false,
+          onSelect: async (item) => {
+            const [kind, id] = String(item.key).split(':');
+            Object.assign(v, { kind, id, name: item.name, declared: [], inputs: {}, inputsWrong: '' });
+            // Without its form the rollout can still be started; the server says what is missing.
+            try { v.declared = await declaredInputs(kind, id); } catch (e) { showToast(e.message, 'error'); }
+            redraw();
+          } });
+        if (v.declared.length) inputsInStep(/** @type {HTMLElement} */ (root.querySelector('[data-rollout-inputs]')), v.declared, v);
+      },
+      check: (v) => (v.id ? v.inputsWrong : t('Choose a task or playbook.')) },
+    { name: t('Waves'), html: (v) => _rolloutWavesHtml(v, waves),
+      ready: (root, v, redraw) => {
+        root.querySelectorAll('[name=which]').forEach((el) => { /** @type {HTMLElement} */ (el).onchange = redraw; });
+        const pick = /** @type {HTMLElement|null} */ (root.querySelector('[data-rollout-groups]'));
+        if (pick) pick.onclick = () => chooseWaveGroups(groups, v.groups, (tags) => { v.groups = tags; redraw(); }, false);
+      },
+      check: (v) => (v.which === 'groups' && !v.groups.length ? t('Choose at least one group.') : rolloutWaves(v, waves).length ? '' : t('There is no wave to run it on.')) },
+    { name: t('When to stop'), html: (v) => `<div class="steps-pair">
+        ${stepField(t('Stop when more than this % fails'), `<input class="form-control" type="number" name="threshold" min="0" max="100" value="${escAttr(v.threshold)}">`, t('Of one wave’s machines. 0 stops at the first failure.'))}
+        ${stepField(t('After at least this many results'), `<input class="form-control" type="number" name="min" min="1" value="${escAttr(v.min)}">`, t('Without this, one failure in a wave of one machine would be 100%.'))}</div>
+        <p class="page-note">${escHtml(rolloutSentence(v, waves))}</p>`,
+      check: (v) => (!number(v.threshold, 0, 100) ? t('The percentage is between 0 and 100.') : number(v.min, 1, 100000) ? '' : t('Wait for at least 1 result.')) },
+  ];
+}
+
+/** @param {any} [from] a rollout to start again */
+async function openRolloutStart(from) {
+  const v = rolloutValues(from);
+  let waves, groups;
   try {
-    const data = await apiJson('/api/v1/wave-groups/');
-    _rolloutState.groupChoices = (data.groups || []).filter(g => g.enabled_waves > 0);
-    _paintRolloutGroupChips();
-  } catch (e) {
-    showLoadFailure(box, t('wave groups'), e, _renderRolloutGroupChips);
-  }
+    [waves, groups, v.declared] = await Promise.all([apiJson('/api/v1/waves/'), apiJson('/api/v1/wave-groups/'), v.id ? declaredInputs(v.kind, v.id) : []]);
+  } catch (e) { showToast(e.message, 'error'); return; }
+  // A group with no wave that is on cannot start anything.
+  openSteps('rollout-steps', { title: t('New rollout'), steps: _rolloutSteps(waves, groups.groups.filter((/** @type {any} */ g) => g.enabled_waves > 0)), values: v, finish: t('Start rollout'), save: startRollout });
 }
 
-function _paintRolloutGroupChips() {
-  const box = document.getElementById('rollout-start-groups');
-  if (!box) return;
-  const groups = _rolloutState.groupChoices || [];
-  if (!groups.length) {
-    box.innerHTML = `<span class="muted-note">${escHtml(t('No wave groups defined — every enabled wave is one ladder.'))}</span>`;
-    return;
-  }
-  box.innerHTML = groups.map(g => {
-    const at = _rolloutState.groups.indexOf(g.tag);
-    const waves = tn('{n} wave', '{n} waves', g.enabled_waves);
-    return `<button type="button" class="chip rlt-group-chip" data-rlt-group="${escAttr(g.tag)}" aria-pressed="${at >= 0}">
-      ${escHtml(g.tag)}<span class="rlt-group-chip-count">${escHtml(waves)}</span>
-      ${at >= 0 ? `<span class="rlt-group-chip-order">${at + 1}</span>` : ''}
-    </button>`;
-  }).join('');
-}
-
-// Pick order is the tie-break for a machine tagged into two of the picked
-// groups, so a picked chip shows its position.
-delegateClick('[data-rlt-group]', (el) => {
-  const tag = el.dataset.rltGroup;
-  const at = _rolloutState.groups.indexOf(tag);
-  if (at >= 0) _rolloutState.groups.splice(at, 1);
-  else _rolloutState.groups.push(tag);
-  _paintRolloutGroupChips();
-  _refreshRolloutGroupHint();
-});
-
-function pickRolloutTarget() {
-  openPicker({
-    type: 'rollout_target',
-    title: t('Pick a task or playbook to roll out'),
-    allowAdd: false,
-    onSelect: (item) => {
-      /** @type {HTMLSelectElement} */ (document.getElementById('rollout-start-def')).value = item.key;
-      document.getElementById('rollout-start-def-label').textContent = item.name;
-      _loadRolloutStartInputs();
-    },
-  });
-}
-
-/* What the picked target asks for, as a form. A playbook's inputs are its
-   row's; a task's are the ones its spec declares. Empty (or a target that
-   declares nothing) leaves the section hidden, and then the POST sends no
-   `inputs` key at all. */
-async function _loadRolloutStartInputs() {
-  const box = document.getElementById('rollout-start-inputs');
-  if (!box) return;
-  const key = /** @type {HTMLSelectElement} */ (document.getElementById('rollout-start-def')).value;
-  box.hidden = true;
-  box.replaceChildren();
-  if (!key) return;
-  try {
-    let inputs = [];
-    if (key.startsWith('playbook:')) {
-      const row = await apiJson(`/api/v1/playbooks/${key.slice('playbook:'.length)}/`);
-      inputs = row.inputs || [];
-    } else if (key.startsWith('task:')) {
-      const def = await apiJson(`/api/v1/tasks/definitions/${key.slice('task:'.length)}/`);
-      inputs = (def.parsed_spec && def.parsed_spec.inputs) || [];
-    }
-    if (!inputs.length) return;
-    inputsFormMount(box, inputs);
-    box.hidden = false;
-  } catch (e) {
-    // The form is a convenience here; starting the rollout without it is the
-    // server's call to make, so say what failed and let the pick stand.
-    showToast(t("Could not load this target's inputs: {msg}", { msg: e.message || t('Request failed') }), 'error');
-  }
-}
-
-function closeRolloutStart() {
-  document.getElementById('rollout-start-overlay').classList.remove('open');
-  document.getElementById('rollout-start-modal').classList.remove('open');
-}
-
-async function submitRolloutStart() {
-  const sel = /** @type {HTMLSelectElement} */ (document.getElementById('rollout-start-def'));
-  const threshold = parseInt(/** @type {HTMLInputElement} */ (document.getElementById('rollout-start-threshold')).value, 10);
-  const minResults = parseInt(/** @type {HTMLInputElement} */ (document.getElementById('rollout-start-min')).value, 10);
-  const btn = /** @type {HTMLButtonElement} */ (document.getElementById('rollout-start-submit'));
-  if (!sel.value) { showToast(t('Pick something to roll out first'), 'error'); return; }
-  const inputBox = document.getElementById('rollout-start-inputs');
-  const withInputs = !!(inputBox && !inputBox.hidden);
-  let values = null;
-  if (withInputs) {
-    const read = inputsFormRead(inputBox);
-    if (read.error) { showToast(read.error, 'error'); return; }
-    values = read.values;
-  }
-  const picked = _rolloutState.groups;
-  const totp = await totpPrompt(t('Wave 1 starts as soon as you confirm.'),
-    { title: t('Start rollout'), confirmText: t('Start rollout') });
-  if (!totp) return;
-  btn.disabled = true;
-  try {
-    const r = await apiJson('/api/v1/rollouts/', {
-      method: 'POST',
-      // The option value is "task:<id>" or "playbook:<id>"; the API wants
-      // exactly one of the two id fields and rejects both or neither.
-      // Likewise exactly one of wave_group_tag / wave_group_tags: one group is
-      // an ordinary rollout, two or more are a parallel batch.
-      body: JSON.stringify({
-        ...(sel.value.startsWith('playbook:')
-          ? { playbook_id: sel.value.slice('playbook:'.length) }
-          : { definition_id: sel.value.replace(/^task:/, '') }),
-        failure_threshold_pct: threshold,
-        min_results_before_halt: minResults,
-        ...(withInputs ? { inputs: values } : {}),
-        ...(picked.length === 1 ? { wave_group_tag: picked[0] }
-          : picked.length > 1 ? { wave_group_tags: picked.slice() }
-          : {}),
-        totp,
-      }),
-    });
-    closeRolloutStart();
-    if (r && r.batch) {
-      showToast(t('Started {n} rollouts in parallel', { n: r.rollouts.length }), 'success');
-    } else {
-      showToast(t('Rollout started — wave 1 dispatched ({n} host(s))', { n: r.waves?.[0]?.tasks_total ?? 0 }), 'success');
-    }
-    refreshRollouts();
-  } catch (e) {
-    const msg = e.message || t('Request failed');
-    if (/TOTP|two-factor/i.test(msg)) {
-      showToast(t('TOTP code rejected — check your authenticator'), 'error');
-    } else {
-      showToast(t('Could not start rollout: {msg}', { msg }), 'error');
-    }
-  } finally {
-    btn.disabled = false;
-  }
+/** @param {any} v @returns {Promise<boolean>} */
+async function startRollout(v) {
+  const totp = await totpPrompt(t('Wave 1 starts as soon as you confirm.'), { title: t('Start rollout'), confirmText: t('Start rollout') });
+  if (!totp) return false;
+  const r = await apiJson('/api/v1/rollouts/', { method: 'POST', body: JSON.stringify({ ...rolloutBody(v), totp }) });
+  showToast(r.batch ? t('Started {n} rollouts in parallel', { n: r.rollouts.length }) : t('Rollout started'), 'success');
+  refreshRollouts();
+  return true;
 }
 
 /* ── Halt / resume (confirmed with TOTP) ─────────────────────────────── */
@@ -480,8 +410,8 @@ async function promptRolloutAction(/** @type {HTMLElement|null} */ btn, /** @typ
   const lane = btn ? btn.closest('.rlt-lane') : null;
   const r = _rolloutState.items.find(x => x.id === rolloutId);
   // Inside a lane the group's own name reads better than the shared target.
-  const name = lane && lane.querySelector('strong')
-    ? lane.querySelector('strong').textContent
+  const name = lane && lane.querySelector('.name-link')
+    ? lane.querySelector('.name-link').textContent
     : (r ? (r.target_name || r.definition_name || r.playbook_name) : t('the rollout'));
   const lanes = card ? card.querySelectorAll('.rlt-lane').length : 0;
   const batchName = (card && card.querySelector('strong')?.textContent) || t('the rollout');
@@ -538,7 +468,6 @@ async function promptRolloutAction(/** @type {HTMLElement|null} */ btn, /** @typ
 // Both live on the playbooks page now — the sidebar entry is labelled
 // "Deployments" but its data-page is still `playbooks`.
 document.getElementById('rollout-search')?.addEventListener('input', _renderRollouts);
-document.getElementById('rollout-start-def-btn')?.addEventListener('click', pickRolloutTarget);
 
 document.querySelectorAll('.sub-tab[data-subtab]').forEach((/** @type {HTMLElement} */ tab) => {
   tab.addEventListener('click', () => {
@@ -552,20 +481,6 @@ window.navigateTo = function (pageName) {
 };
 document.addEventListener('DOMContentLoaded', () => {
   if (_rolloutsTabVisible()) refreshRollouts();
-  // "when the dialog opens with a value" — the pick sets the hidden input, so
-  // this is what loads the inputs form for a target already chosen.
-  document.getElementById('rollout-start-def')
-    ?.addEventListener('change', _loadRolloutStartInputs);
-});
-
-
-// Escape closes the modal, matching the deploy modal and host detail. Without
-// it the overlay stays up and swallows every click on the page behind it.
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  if (document.getElementById('rollout-start-modal')?.classList.contains('open')) {
-    closeRolloutStart();
-  }
 });
 
 
@@ -651,56 +566,9 @@ document.addEventListener('keydown', (e) => {
 });
 
 
-/* The picker is the one place the blast radius is chosen, so it says what the
-   pick covers before you start it — and warns that a machine on two of the
-   picked ladders goes with the first group you picked. */
-async function _refreshRolloutGroupHint() {
-  const hint = document.getElementById('rollout-start-group-hint');
-  if (!hint) return;
-  const picked = _rolloutState.groups;
-  if (!picked.length) {
-    hint.textContent = t('Every enabled wave, in order.');
-    return;
-  }
-  if (picked.length > 1) {
-    hint.textContent = t('{n} groups in parallel — each walks its own waves; nothing waits for another group. A machine on more than one picked group goes with the first one you picked.', { n: picked.length });
-    return;
-  }
-  try {
-    const waves = await apiJson(`/api/v1/waves/?group=${encodeURIComponent(picked[0])}`);
-    const live = waves.filter(w => w.enabled);
-    if (!live.length) {
-      hint.innerHTML = `<span class="bad">${t('No enabled wave is tagged {tag} — the rollout would be refused.', { tag: `<strong>${escHtml(picked[0])}</strong>` })}</span>`;
-      return;
-    }
-    const machines = live.reduce((n, w) => n + (w.exclusive_host_count || 0), 0);
-    hint.textContent = t('{waves} · {machines}, walked in order. Nothing outside this group is touched.', { waves: tn('{n} wave', '{n} waves', live.length), machines: tn('{n} machine', '{n} machines', machines) });
-  } catch (e) {
-    hint.textContent = t('Send this to one ladder only.');
-  }
-}
-
-
-/* Rollout actions. promptRolloutAction takes the element itself (it reads
-   data-rlt off it), so the delegated handler passes the same thing the inline
-   attribute used to pass as `this`. data-stop marks the buttons that sit
-   inside a clickable card and must not also open it. */
-delegateClick('[data-rlt-act]', (el, ev) => {
-  if (el.hasAttribute('data-stop')) ev.stopPropagation();
+/* promptRolloutAction reads which rollout off the button itself. */
+delegateClick('[data-rlt-act]', (el) => {
   promptRolloutAction(el, el.dataset.rltAct);
 });
-delegateClick('[data-rlt-open]', (el, ev) => {
-  if (ev.target.closest('button')) return;
-  openRolloutDetail(el.dataset.rltOpen);
-});
-/* The card is role="button" tabindex="0", so the keyboard has to open it too.
-   An onkeydown attribute would do it but CSP forbids inline handlers, and a
-   listener per card would not survive the 5-second re-render — so one
-   delegated listener, keyed off the same attribute the click uses. */
-document.addEventListener('keydown', (ev) => {
-  const card = /** @type {HTMLElement|null} */ (/** @type {HTMLElement} */ (ev.target).closest && /** @type {HTMLElement} */ (ev.target).closest('[data-rlt-open]'));
-  if (!card || (ev.key !== 'Enter' && ev.key !== ' ')) return;
-  if (/** @type {HTMLElement} */ (ev.target).closest('button')) return;
-  ev.preventDefault();
-  openRolloutDetail(card.dataset.rltOpen);
-});
+delegateClick('[data-rlt-open]', (el) => openRolloutDetail(el.dataset.rltOpen));
+delegateClick('[data-rlt-again]', (el) => openRolloutStart(_rolloutState.items.find((r) => String(r.id) === el.dataset.rltAgain)));

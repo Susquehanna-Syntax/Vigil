@@ -528,20 +528,6 @@ input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
   margin-bottom: 10px;
 }
 
-/* Section heading inside the editor — the form is long enough that it needs
-   to be read in stages rather than as one wall of fields. */
-.repro-prof-step {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-3);
-  margin: 22px 0 12px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
-}
-.repro-prof-step:first-of-type { margin-top: 4px; }
-
 .repro-prof-hint { margin-top: 6px; font-size: 12px; }
 .repro-prof-access-note { margin-bottom: 14px; }
 

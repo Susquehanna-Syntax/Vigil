@@ -47,6 +47,7 @@ PERSONAL = {
 #: tried again with a complete request in test_a_viewer_with_a_complete_request.
 CHECKS_THE_REQUEST_FIRST = {
     "POST api/v1/alerts/bulk/", "POST api/v1/compliance/exceptions/", "POST api/v1/rollouts/",
+    "POST api/v1/compliance/scan/",
 }
 #: For machines, which prove themselves with a token of their own.
 FOR_AGENTS = {"POST api/v1/register", "POST api/v1/reprovision/enroll"}
@@ -152,8 +153,9 @@ class RoleTests(TestCase):
         def post(path, body):
             return self.client.post(f"/api/v1/{path}", body, content_type="application/json")
 
-        exception = {"rule_id": "r1", "reason": "test", "host": str(host.pk), "expires_at": str(date.today() + timedelta(days=30))}
+        exception = {"rule_id": "r1", "reason": "test", "hosts": [str(host.pk)], "expires_at": str(date.today() + timedelta(days=30))}
         self.assertEqual(post("compliance/exceptions/", exception).status_code, 403)
+        self.assertEqual(post("compliance/scan/", {"hosts": [str(host.pk)], "totp": "123456"}).status_code, 403)
         self.assertEqual(post("rollouts/", {"definition_id": str(task.pk)}).status_code, 403)
 
         bulk = post("alerts/bulk/", {"ids": [str(alert.pk)], "action": "acknowledge"})

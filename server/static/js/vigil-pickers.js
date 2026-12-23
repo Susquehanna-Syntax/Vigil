@@ -378,6 +378,23 @@ function inputsFormRead(container) {
   return { values, error };
 }
 
+/** What a task or playbook asks for when it runs. @param {string} kind task or playbook @param {string|number} id
+ *  @returns {Promise<DeclaredInput[]>} */
+async function declaredInputs(kind, id) {
+  if (kind === 'playbook') return (await apiJson(`/api/v1/playbooks/${id}/`)).inputs || [];
+  return (await apiJson(`/api/v1/tasks/definitions/${id}/`)).parsed_spec?.inputs || [];
+}
+
+/** The same form inside a step of openSteps(). Once something in it is changed, v.inputs has
+ *  its values; v.inputsWrong says what is still missing. @param {HTMLElement} box @param {DeclaredInput[]} declared @param {any} v */
+function inputsInStep(box, declared, v) {
+  inputsFormMount(box, declared, v.inputs);
+  v.inputsWrong = inputsFormRead(box).error;
+  const read = () => { const now = inputsFormRead(box); v.inputs = now.values; v.inputsWrong = now.error; };
+  box.addEventListener('input', read);
+  box.addEventListener('change', read);
+}
+
 /* ═══ In-modal task editor ═══════════════════════════════════════════════ */
 /** @type {((def: any) => void)|null} */
 let _taskModalSaved = null;

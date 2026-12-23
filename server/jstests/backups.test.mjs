@@ -71,3 +71,8 @@ test('everything shown is text', () => {
     page.backupStoresHtml({ stores: [{ id, name: bad, s3_url: bad, s3_bucket: bad, plans: 1 }], vigilStorage: true, canManage: true })].join('');
   assert.doesNotMatch(html, /<img|"><i>/);
 });
+
+test('a stack is picked by name, with its machine beside it', () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(page.stackChoices({ count: 1, results: [{ id: 's1', name: 'web', hostname: 'docker-1' }] }))),
+    [{ key: 's1', name: 'web', meta: 'docker-1' }]);
+});

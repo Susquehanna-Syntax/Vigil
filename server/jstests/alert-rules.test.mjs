@@ -112,6 +112,7 @@ function formFlow(rows = []) {
   };
   c.mountModal = () => ({ modal, open: () => { opened.n += 1; }, close: () => {}, setBody: (html) => { body.html = html; } });
   c.sitePickFill = () => {};
+  c.pageDialog = () => {};
   c.showToast = (message, type) => toasts.push([message, type]);
   c.fetch = async (url, opts) => {
     const method = (opts && opts.method) || 'GET';
@@ -134,7 +135,7 @@ test('the Exceptions section opens with a saved rule, not a new one or a draft',
   assert.ok(f.body.html.includes('Never alert'));
   assert.ok(f.body.html.includes('beats a tag'), 'the help line says who wins');
   assert.ok(f.body.html.indexOf('arf-tags') < f.body.html.indexOf('arf-exception-list'), 'below Applies to');
-  assert.ok(f.body.html.indexOf('arf-exception-list') < f.body.html.indexOf('arf-enabled'), 'above the save row');
+  assert.ok(f.body.html.indexOf('arf-exception-list') < f.body.html.indexOf('arf-save'), 'above the save row');
 
   const fresh = formFlow();
   await fresh.c.openRuleForm(null);

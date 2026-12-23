@@ -250,7 +250,14 @@ async function forkDefinition(id) {
   }
 }
 
+/** Put the task editor aside as it is; the dock brings it back. */
+function parkTaskEditor() {
+  const name = /^name:\s*["']?(.+?)["']?\s*$/m.exec(/** @type {HTMLTextAreaElement} */ (document.getElementById('editor-yaml')).value);
+  pagePark('task-editor', name ? name[1] : t('New Task'), { leave: () => navigateTo('tasks'), back: () => navigateTo('task-editor') });
+}
+
 async function openDefinitionEditor(definitionId, initialYaml = null) {
+  if (!await pageFree('task-editor')) return;
   editorState.definitionId = definitionId || null;
   document.getElementById('editor-error').classList.remove('show');
   document.getElementById('editor-page-title').innerHTML = (definitionId ? escHtml(t('Edit Task')) : escHtml(t('New Task'))) + '<span>.</span>';

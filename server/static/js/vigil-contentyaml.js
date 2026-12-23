@@ -134,16 +134,11 @@ document.addEventListener('DOMContentLoaded', () => {
   _cyEl('copy')?.addEventListener('click', copyContentYaml);
   _cyEl('submit')?.addEventListener('click', submitContentYaml);
 
-  // The editors carry the id of the row they are editing in data-editing.
+  // The playbook editor carries the id of the row it is editing in data-editing.
   // Empty means "new", and there is no server-side document for that yet.
   document.getElementById('bl-yaml-btn')?.addEventListener('click', () => {
     const id = document.getElementById('bl-editor-modal')?.dataset.editing;
     if (!id) { showToast(t('Save the playbook first, then edit it as YAML'), 'error'); return; }
     openContentYaml('playbook', id);
-  });
-  document.getElementById('auto-yaml-btn')?.addEventListener('click', () => {
-    const id = document.getElementById('auto-editor-modal')?.dataset.editing;
-    if (!id) { showToast(t('Save the automation first, then edit it as YAML'), 'error'); return; }
-    openContentYaml('automation', id);
   });
 });

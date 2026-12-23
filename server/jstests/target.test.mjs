@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { load } from './harness.mjs';
 
 const { window: page } = load('vigil-utils.js', 'vigil-steps.js', 'vigil-target.js');
-const from = { sites: [{ id: 's1', name: 'Bakery' }], tags: ['db', 'web'],
+const from = { sites: [{ id: 's1', name: 'Bakery' }], 
   hosts: Array.from({ length: 1500 }, (_, i) => ({ id: `h${i}`, hostname: `pc-${i}`, tags: i < 3 ? ['Web'] : [], site_id: i < 2 ? 's1' : null })) };
 const v = (more) => ({ target: 'all', target_site: null, target_tags: [], target_hosts: [], ...more });
 
@@ -25,15 +25,16 @@ test('it says what is missing before it can go on', () => {
 });
 
 test('1,500 machines are searched, not scrolled', () => {
-  const html = page.machinesHtml(from, from.hosts, new Set(['h0']));
+  const items = page.machineChoices(from);
+  const html = page.manyHtml(items, new Set(['h0']), 'none');
   assert.equal(html.match(/type="checkbox"/g).length, 60);
   assert.match(html, /1440 more/);
-  assert.deepEqual(page.machinesFound(from, 'web BAKERY').map((h) => h.id), ['h0', 'h1']);
+  assert.deepEqual(page.manyFound(items, 'web BAKERY').map((h) => h.id), ['h0', 'h1']);
 });
 
 test('names from machines never become markup', () => {
-  const evil = { sites: [{ id: '"><b>', name: '<i>' }], tags: ['"><u>'], hosts: [{ id: '"><b>', hostname: '<script>', tags: ['<i>'], site_id: null }] };
+  const evil = { sites: [{ id: '"><b>', name: '<i>' }], hosts: [{ id: '"><b>', hostname: '<script>', tags: ['<i>'], site_id: null }] };
   const html = ['site', 'tags', 'hosts'].map((target) => page.targetHtml(v({ target, target_site: '"><b>', target_tags: ['"><u>'] }), evil)).join('')
-    + page.machinesHtml(evil, evil.hosts, new Set());
+    + page.manyHtml(page.machineChoices(evil), new Set(), 'none');
   assert.doesNotMatch(html, /<script>|<i>|<u>|"><b>/);
 });

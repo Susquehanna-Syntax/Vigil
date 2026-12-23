@@ -216,18 +216,18 @@
 {% endcomment %}
 <div class="modal-overlay" id="repro-profile-overlay"></div>
 <div class="modal modal-wide" id="repro-profile-modal" data-editing="">
-  <div class="modal-header">
+  <div class="modal-title">
     <span id="repro-profile-title">{% translate "New install profile" %}</span>
     <button class="modal-close" id="repro-profile-close" aria-label="{% translate "Close" %}">
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
   </div>
 
-  <div class="repro-prof-step">{% translate "Image and disk" %}</div>
+  <section data-form-step="{% translate "Image and disk" %}">
   <div class="repro-field-grid">
     <div class="form-group">
       <label class="form-label" for="repro-prof-name">{% translate "Profile name" %}</label>
-      <input type="text" class="form-control" id="repro-prof-name" placeholder="{% translate "e.g. Web server, Ubuntu 24.04" %}" maxlength="120">
+      <input type="text" class="form-control" id="repro-prof-name" placeholder="{% translate "e.g. Web server, Ubuntu 24.04" %}" maxlength="120" data-needed="{% translate "Profile name" %}">
     </div>
     <div class="form-group" id="repro-prof-site-field" hidden>
       <label class="form-label" for="repro-prof-site">{% translate "Site" %}</label>
@@ -242,7 +242,7 @@
   <div class="repro-field-grid">
     <div class="form-group">
       <label class="form-label" for="repro-prof-disk">{% translate "Target disk" %}</label>
-      <input type="text" class="form-control mono" id="repro-prof-disk" placeholder="{% translate "/dev/sda" %}" maxlength="120">
+      <input type="text" class="form-control mono" id="repro-prof-disk" placeholder="{% translate "/dev/sda" %}" maxlength="120" data-needed="{% translate "Target disk" %}">
       <div class="muted-note repro-prof-hint">{% translate "Wiped completely. Name the device, not a partition." %}</div>
     </div>
     <div class="form-group">
@@ -269,7 +269,10 @@
     </div>
   </div>
 
-  <div class="repro-prof-step">{% translate "Network" %}</div>
+  </section>
+
+  <section data-form-step="{% translate "Network and locale" %}">
+  <h3 class="section-title">{% translate "Network" %}</h3>
   <div class="repro-field-grid">
     <div class="form-group">
       <label class="form-label" for="repro-prof-netmode">{% translate "Addressing" %}</label>
@@ -294,7 +297,7 @@
     </div>
   </div>
 
-  <div class="repro-prof-step">{% translate "Locale" %}</div>
+  <h3 class="section-title">{% translate "Locale" %}</h3>
   <div class="repro-field-grid repro-field-grid-three">
     <div class="form-group">
       <label class="form-label" for="repro-prof-timezone">{% translate "Timezone" %}</label>
@@ -310,7 +313,9 @@
     </div>
   </div>
 
-  <div class="repro-prof-step">{% translate "Access" %}</div>
+  </section>
+
+  <section data-form-step="{% translate "Access" %}">
   {% comment %}
     The serializer refuses a profile with neither a key nor a password hash:
     it produces a machine nobody can log into, discovered after the disk is
@@ -338,7 +343,9 @@
     <textarea class="form-control mono" id="repro-prof-keys" rows="3" placeholder="{% translate "ssh-ed25519 AAAA… you@laptop" %}"></textarea>
   </div>
 
-  <div class="repro-prof-step">{% translate "After the rebuild" %}</div>
+  </section>
+
+  <section data-form-step="{% translate "After the rebuild" %}">
   <div class="form-group">
     <label class="form-label" for="repro-prof-agentprofile">{% translate "Agent profile" %}</label>
     <select class="form-control" id="repro-prof-agentprofile"></select>
@@ -356,7 +363,7 @@
     </div>
   </div>
 
-  <div class="repro-prof-step">{% translate "Extras" %}</div>
+  <h3 class="section-title">{% translate "Extras" %}</h3>
   <div class="form-group">
     <label class="form-label" for="repro-prof-packages">{% translate "Extra packages" %}</label>
     <input type="text" class="form-control mono" id="repro-prof-packages" placeholder="{% translate "curl, vim, htop" %}">
@@ -369,6 +376,8 @@
       {% translate "Not validated. A syntax error here fails the install after the disk is wiped." %}
     </div>
   </div>
+
+  </section>
 
   <div class="modal-actions">
     <button class="btn btn-ghost" id="repro-profile-cancel" type="button">{% translate "Cancel" %}</button>
