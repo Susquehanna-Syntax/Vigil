@@ -52,6 +52,7 @@
     "static/js/vigil-stepper.js",
     "static/js/vigil-wizard-builder.js",
     "static/js/vigil-wizard-runner.js",
+    "static/js/vigil-wizards.js",
     "static/js/vigil-compliance.js",
     "static/js/vigil-vulns.js",
     "static/js/vigil-vuln-fixes.js",

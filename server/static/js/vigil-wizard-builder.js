@@ -16,10 +16,10 @@
 /* ── Pure helpers (tested in jstests/wizard-builder.test.mjs) ─────────── */
 
 const WB_TYPES = ['text', 'number', 'duration', 'choice', 'multi_choice', 'bool',
-  'host', 'hosts', 'site', 'tag', 'credential', 'task', 'policy', 'schedule'];
-const WB_TARGETS = ['task', 'automation', 'update_policy', 'app_rule'];
+  'host', 'hosts', 'machines', 'site', 'tag', 'credential', 'task', 'policy', 'schedule'];
+const WB_TARGETS = ['plan', 'task', 'automation', 'update_policy', 'app_rule'];
 /** The attributes a picker's placeholder may read, as the renderer allows. */
-const WB_PICKER_ATTRS = { host: ['id', 'name', 'hostname'], site: ['id', 'name'],
+const WB_PICKER_ATTRS = { machines: ['target', 'target_site', 'target_tags', 'target_hosts'], host: ['id', 'name', 'hostname'], site: ['id', 'name'],
   credential: ['id', 'name'], tag: ['name'], task: ['id', 'name'], policy: ['id', 'name'],
   schedule: ['minute', 'hour', 'day', 'month', 'weekday'] };
 const WB_CRON = ['minute', 'hour', 'day', 'month', 'weekday'];
@@ -36,6 +36,15 @@ const WB_STEP_PATH = /^steps\[(\d+)\](?:\.fields\[(\d+)\])?(?:\.([a-z_]+))?/;
  *  template passes the server's checks once its answers are given. */
 function _wbStarters() {
   return {
+    plan: {
+      steps: [{ id: 'who', title: t('Machines'), fields: [
+        { id: 'machines', type: 'machines', label: t('Which machines is this for?') }] },
+      { id: 'what', title: t('Service'), fields: [
+        { id: 'service_name', type: 'text', label: t('Service name'), max_length: 100 },
+        { id: 'name', type: 'text', label: t('Name'), max_length: 120 }] }],
+      template: "name: '{{ answers.name }}'\nmachines: '{{ answers.machines }}'\nsteps:\n  - kind: action\n"
+        + "    action: restart_service\n    params:\n      service_name: '{{ answers.service_name }}'\nwhen: now\n",
+    },
     task: {
       steps: [{ id: 'service', title: t('Service'), fields: [
         { id: 'service_name', type: 'text', label: t('Service name'), max_length: 100 }] }],
@@ -556,6 +565,8 @@ function wbSampleAnswers(steps, values) {
       out[id] = Number.isFinite(n) ? n : text;
     } else if (type === 'multi_choice' || type === 'hosts') {
       out[id] = text.split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (type === 'machines') {
+      out[id] = text === 'all' ? { target: 'all' } : { target: 'tags', target_tags: text.split(',').map((s) => s.trim()).filter(Boolean) };
     } else if (type === 'schedule') {
       const parts = text.split(/\s+/);
       out[id] = parts.length === WB_CRON.length
@@ -692,154 +703,6 @@ document.addEventListener('click', (ev) => {
   });
 }, true);
 
-/* ── The library list ────────────────────────────────────────────────── */
-
-/** The library's rows as the list shows them. */
-function wbRenderList() {
-  const body = _wbEl('wizards-rows');
-  if (!body) return;
-  const manage = _wbCanManage();
-  const rows = wbState.rows.filter((row) => !wbState.filter || row.target === wbState.filter);
-  body.innerHTML = rows.map((row) => {
-    const actions = [
-      row.can_run ? `<button type="button" class="btn btn-sm btn-sky" data-act="wizardRun" data-a1="${escAttr(row.id)}">${escHtml(t('Run'))}</button>` : '',
-      `<a class="btn btn-sm btn-outline" href="/api/v1/wizards/${escAttr(row.id)}/export/" download>${escHtml(t('Export'))}</a>`,
-    ];
-    if (manage) {
-      if (!row.builtin) {
-        actions.push(`<button type="button" class="btn btn-sm btn-outline" data-act="wizardEdit" data-a1="${escAttr(row.id)}">${escHtml(t('Edit'))}</button>`);
-      }
-      actions.push(`<button type="button" class="btn btn-sm btn-outline" data-act="wizardDuplicate" data-a1="${escAttr(row.id)}">${escHtml(t('Duplicate'))}</button>`);
-      if (!row.builtin) {
-        actions.push(`<button type="button" class="btn btn-sm btn-rose" data-act="wizardDelete" data-a1="${escAttr(row.id)}">${escHtml(t('Delete'))}</button>`);
-      }
-    }
-    const badge = row.builtin ? `<span class="chip">${escHtml(t('Built-in'))}</span>` : '';
-    const off = row.enabled ? '' : `<span class="chip chip-muted">${escHtml(t('Off'))}</span>`;
-    return `<tr><td><div>${escHtml(row.name)}</div>${badge}${off}`
-      + `<div class="logs-meta">${escHtml(row.description || '')}</div></td>`
-      + `<td>${escHtml(wbTargetLabel(row.target))}</td>`
-      + `<td><div class="wb-actions">${actions.join('')}</div></td></tr>`;
-  }).join('');
-  const empty = _wbEl('wizards-empty');
-  if (empty) empty.hidden = rows.length > 0;
-  const bar = _wbEl('wizards-filter');
-  if (bar) {
-    bar.hidden = !wbState.filter;
-    _wbEl('wizards-filter-text').textContent = t('Showing the wizards that make: {target}', { target: wbTargetLabel(wbState.filter) });
-  }
-}
-
-/** @param {string} target */
-function wbTargetLabel(target) {
-  switch (target) {
-    case 'task': return t('Task definition');
-    case 'automation': return t('Automation');
-    case 'update_policy': return t('Update policy');
-    case 'app_rule': return t('App rule');
-    default: return target;
-  }
-}
-
-async function wizardsLoad() {
-  try {
-    const page = await apiJson('/api/v1/wizards/');
-    wbState.rows = page.results || [];
-    wbState.loaded = true;
-    wbRenderList();
-  } catch (err) {
-    showToast(err instanceof Error ? err.message : t('Request failed'), 'error');
-  }
-}
-
-/** The library, narrowed to the wizards that make one kind of object; '' for
- *  all. The "From a wizard" buttons on the other pages land here.
- *  @param {string=} target */
-function wizardsFor(target) {
-  navigateTo('wizards');
-  if (wbState.mode === 'runner') {
-    _wbClose();
-    wizardsLoad();
-  }
-  wbState.filter = target || '';
-  wbRenderList();
-}
-
-function wizardNew() {
-  _wbGuarded(() => {
-    const taken = wbState.rows.map((r) => r.name);
-    const slugs = wbState.rows.map((r) => r.slug);
-    _wbOpen(wbNewDraft('task', taken, slugs), null);
-  });
-}
-
-/** @param {number|string} id */
-function _wbRow(id) {
-  return wbState.rows.find((r) => String(r.id) === String(id));
-}
-
-/** @param {number|string} id */
-function wizardEdit(id) {
-  const row = _wbRow(id);
-  if (!row || row.builtin) return;
-  _wbGuarded(() => _wbOpen(wbDraftFromRow(row), row.id));
-}
-
-/** @param {number|string} id */
-function wizardDuplicate(id) {
-  const row = _wbRow(id);
-  if (!row) return;
-  const draft = wbDuplicateDraft(row, wbState.rows.map((r) => r.name), wbState.rows.map((r) => r.slug));
-  _wbGuarded(async () => {
-    try {
-      const made = await apiJson('/api/v1/wizards/', { method: 'POST', body: JSON.stringify(wbPayload(draft)) });
-      showToast(t('Copied. The copy is ready to edit.'), 'success');
-      await wizardsLoad();
-      _wbOpen(wbDraftFromRow(made), made.id);
-    } catch (err) {
-      _wbShowRefusal(err);
-    }
-  });
-}
-
-/** @param {number|string} id */
-async function wizardDelete(id) {
-  const row = _wbRow(id);
-  if (!row || row.builtin) return;
-  const ok = await confirmModal(t('Delete the wizard "{name}"? What it has already made stays.', { name: row.name }), {
-    title: t('Delete wizard'), confirmText: t('Delete'), danger: true,
-  });
-  if (!ok) return;
-  try {
-    await apiJson(`/api/v1/wizards/${encodeURIComponent(row.id)}/`, { method: 'DELETE' });
-    showToast(t('Wizard deleted.'), 'success');
-    await wizardsLoad();
-  } catch (err) {
-    showToast(err instanceof Error ? err.message : t('Request failed'), 'error');
-  }
-}
-
-/** Imports the YAML in the paste box, from a file or typed. */
-async function wizardImportSubmit() {
-  const text = _wbEl('wizards-import-text').value;
-  try {
-    const made = await apiJson('/api/v1/wizards/import/', { method: 'POST', body: JSON.stringify({ yaml: text }) });
-    showToast(t('Imported and saved. Review it before anyone runs it.'), 'success');
-    _wbEl('wizards-import-text').value = '';
-    await wizardsLoad();
-    _wbGuarded(() => _wbOpen(wbDraftFromRow(made), made.id));
-  } catch (err) {
-    _wbShowRefusal(err);
-  }
-}
-
-/** A file chosen for import is read into the paste box. @param {any} el */
-async function wizardImportFile(el) {
-  const file = el.files && el.files[0];
-  if (!file) return;
-  _wbEl('wizards-import-text').value = await file.text();
-}
-
 /* ── The builder ─────────────────────────────────────────────────────── */
 
 /** Opens the builder on a draft. `savedId` is null for a wizard not saved yet.
@@ -968,7 +831,7 @@ function wbRenderFields() {
 function wbTypeLabel(type) {
   const names = {
     text: t('Text'), number: t('Number'), duration: t('Duration'), choice: t('Choice'),
-    multi_choice: t('Multiple choice'), bool: t('Yes or no'), host: t('Host'), hosts: t('Hosts'),
+    multi_choice: t('Multiple choice'), bool: t('Yes or no'), host: t('Host'), hosts: t('Hosts'), machines: t('Which machines'),
     site: t('Site'), tag: t('Tag'), credential: t('Credential'), schedule: t('Schedule'),
     task: t('Task'), policy: t('Update policy'),
   };
@@ -1011,7 +874,9 @@ function wbEditorHtml(manage) {
   let typeOptions = '';
   if (field.type === 'text') {
     typeOptions = num('min_length', t('Minimum length')) + num('max_length', t('Maximum length'))
-      + text('regex', t('Pattern (regular expression)'));
+      + text('regex', t('Pattern (regular expression)'))
+      + `<div class="form-group">${label('wizards-f-multiline', t('Room to write'))}<select class="form-control" id="wizards-f-multiline" data-change="wbFieldProp" data-a1="multiline" data-a2="$el"${dis}>`
+      + _wbValueOptionsHtml([['', t('One line')], ['true', t('Several lines')]], field.multiline ? 'true' : '') + '</select></div>';
   } else if (field.type === 'number' || field.type === 'duration') {
     typeOptions = num('min', t('Minimum')) + num('max', t('Maximum'));
   } else if (field.type === 'choice' || field.type === 'multi_choice') {
@@ -1107,6 +972,7 @@ function _wbTryHint(type) {
   switch (type) {
     case 'host': case 'site': case 'credential': case 'task': case 'policy': return t('{type}: its id', { type: wbTypeLabel(type) });
     case 'hosts': return t('Hosts: ids, separated by commas');
+    case 'machines': return t('Machines: all, or tags separated by commas');
     case 'multi_choice': return t('Multiple choice: separated by commas');
     case 'tag': return t('Tag: its name');
     case 'duration': return t('Duration: seconds');
@@ -1361,7 +1227,7 @@ function wbFieldProp(key, el) {
   if (raw === '') value = undefined;
   else if (['min', 'max', 'min_length', 'max_length'].includes(key)
     || (key === 'default' && ['number', 'duration'].includes(_wbCurrentField().type))) value = Number(raw);
-  else if (key === 'default' && _wbCurrentField().type === 'bool') value = raw === 'true';
+  else if (key === 'multiline' || (key === 'default' && _wbCurrentField().type === 'bool')) value = raw === 'true';
   else value = raw;
   wbState.draft.steps = wbUpdateField(wbState.draft.steps, wbState.si, wbState.fi, { [key]: value });
   wbMarkDirty();
@@ -1674,7 +1540,7 @@ if (typeof navigateTo === 'function') {
       // up; the sidebar's own entry, pressed while here, goes to the library.
       if (wbState.mode === 'runner' && !here) return;
       if (wbState.mode !== 'list' && !wbState.dirty) _wbClose();
-      if (wbState.mode !== 'builder' && _wbEl('wizards-rows')) wizardsLoad();
+      if (wbState.mode !== 'builder' && _wbEl('wizards-cards')) wizardsLoad();
     }
   };
 }

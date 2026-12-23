@@ -1027,7 +1027,9 @@ cosign verify-blob vigil-agent-linux-amd64 \
       </ul>
       <p class="prose"><strong>Wizards</strong></p>
       <ul class="prose">
-        <li>A Wizards page under Endpoint Management asks a few questions and fills in a task, an automation or a policy for you to check before it is created. Administrators can build their own in the dashboard; ready-made ones are included.</li>
+        <li><strong>A Wizards page</strong> (Endpoint Management) asks a few questions, one step at a time, and makes a task, a playbook with what runs it, an automation or a policy from the answers. The last step says what will be made and how many machines it reaches. Five come with Vigil: clean up a full disk, install an app, new starter workstation, patch window and scheduled reboot.</li>
+        <li><strong>Make your own without writing YAML:</strong> build it once in the builder, choose <strong>Save as a wizard</strong> and tick what the wizard should ask. Wizards can also be duplicated, exported, imported and written by hand.</li>
+        <li><strong>Open in the builder</strong> takes the answers along, to change anything before it is made.</li>
       </ul>
       <p class="prose"><strong>Containers</strong></p>
       <ul class="prose">
@@ -1921,6 +1923,29 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <p class="prose"><strong>Save as a draft</strong> keeps what you have at any step. Only you can see your drafts, and nothing in them runs. A two-factor code is asked for when something is sent out right away or in waves, when a step is high risk, and when a baseline puts machines back by itself.</p>
       <p class="prose">Other pages open the builder with the steps or the machines filled in: <strong>Make a playbook from this</strong> on a run in History, <strong>Do something about these</strong> on hunt results, <strong>Draft a new fix</strong> on drifted machines of a baseline, and <strong>Fix these together</strong> for several fixes under Vulnerabilities, By fix.</p>
       <p class="prose">A playbook that branches further, jumps between steps or asks questions at each run is made in the <strong>Flow editor</strong>, next to New playbook.</p>
+
+      <h3 id="wizards">Wizards: a few questions instead of a form</h3>
+      <p class="prose">Open <strong>Wizards</strong> and choose one. It asks one thing at a time. The last step says what will be made, how many machines it reaches now, and what is still wrong. Nothing is made before you choose <strong>Create</strong>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Comes with Vigil</th><th>What it makes</th></tr></thead>
+        <tbody>
+          <tr><td>Clean up a full disk</td><td>A playbook that clears old files, Docker logs, images or build cache, and an automation that starts it on the machine whose disk alert goes off</td></tr>
+          <tr><td>Install an app</td><td>A task for Windows, Linux or both, ready to deploy</td></tr>
+          <tr><td>New starter workstation</td><td>A task that makes a person's account and installs their apps</td></tr>
+          <tr><td>Patch window</td><td>An update policy</td></tr>
+          <tr><td>Scheduled reboot</td><td>A playbook and an automation that restarts the machines you choose. It can tell whoever is signed in first.</td></tr>
+        </tbody></table></div>
+      <p class="prose"><strong>Open in the builder</strong>, on the last step, takes your answers to <a href="#builder" style="color:var(--sky-ink)">Build something</a>, where you can change everything. For admins, and for wizards that make a task or a playbook.</p>
+      <p class="prose"><strong>Make your own.</strong> For admins of the whole install.</p>
+      <ol class="prose">
+        <li>Choose <strong>New wizard</strong>, then <strong>Build it once</strong>. The builder opens.</li>
+        <li>Put it together with your usual values.</li>
+        <li>Choose <strong>Save as a wizard</strong> and tick what it should ask: any field of a step, which machines, when, or the schedule. What you filled in becomes the suggested answer. Everything you do not tick stays as it is.</li>
+        <li>Give the wizard a name. It is on the Wizards page for everyone whose role allows what it makes.</li>
+      </ol>
+      <p class="prose">Everyone who can see wizards can read what you filled in, so keep passwords out of it. If a step uses a private task of yours, the wizard carries a copy of that task.</p>
+      <p class="prose"><strong>Duplicate</strong> copies any wizard so you can change the copy. <strong>Export</strong> saves one as a file and <strong>Import</strong> reads it back, here or in another Vigil. <strong>Write it</strong>, under New wizard, is for questions that depend on earlier answers: there you write the questions, their conditions and the YAML they fill in.</p>
+      <p class="prose">A wizard never does more than the person using it could do by hand: the same role, the same sites and the same two-factor code apply.</p>
 
       <h3 id="baselines">Baselines: what every machine should have</h3>
       <p class="prose">A baseline says which machines should have had a playbook, and can check that they stay that way. Open <strong>Deployments</strong>, then <strong>Baselines</strong>. For admins.</p>

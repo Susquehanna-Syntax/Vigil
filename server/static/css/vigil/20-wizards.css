@@ -1,23 +1,16 @@
-/* Wizards page: the library table, the import panel and the builder. Colours,
+/* Wizards page: the cards, answering one and writing one by hand. Colours,
    radii and fonts come from the tokens so both themes follow. Every grid child
    takes min-width: 0, so a long id or a long template line wraps inside its
    column rather than widening the page. */
 
-.wb-import {
-  display: grid;
-  gap: 8px;
-  background: var(--s1);
-  border-radius: var(--r-lg);
-  padding: 12px 16px;
-  margin-bottom: 14px;
-  min-width: 0;
-}
-.wb-import summary { cursor: pointer; font-size: 13px; font-weight: 600; }
-.wb-import .form-control { min-width: 0; }
-
-.wb-table { width: 100%; }
-.wb-table td { vertical-align: top; }
-.wb-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.wizards-find { max-width: 420px; margin-bottom: 18px; }
+/* The cards of the Tasks page, side by side. */
+.wizard-card { flex-direction: column; cursor: default; }
+.wizard-card:hover { transform: none; }
+.wizard-card .def-card-title { margin: 0; }
+.wizard-card .def-card-title .name-link { font: inherit; }
+.wizard-card .def-card-footer { flex-wrap: wrap; margin-top: auto; }
+.wizard-card .def-card-footer .btn { padding: 7px 12px; }
 
 .wb-meta {
   display: grid;
@@ -124,7 +117,6 @@
 .wb-placeholders { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .wb-placeholders .btn { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
 .wb-placeholders-title { font-size: 12px; color: var(--text-3); margin-top: 8px; }
-.wb-import-text { min-height: 160px; resize: vertical; }
 .wb-template { min-height: 360px; resize: vertical; }
 
 #wizards-panel-try { display: grid; gap: 12px; min-width: 0; }
@@ -145,24 +137,16 @@
   .wb-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
-  .wb-table thead { display: none; }
-  .wb-table tr { display: block; border-bottom: 1px solid var(--border); padding: 8px 0; }
-  .wb-table td { display: block; border: 0; padding: 4px 0; }
   .wb-meta { grid-template-columns: minmax(0, 1fr); }
   .wb-meta-wide { grid-column: auto; }
 }
 
 /* Running a wizard */
-.wr-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wr { max-width: 760px; margin: 0 auto; }
 .wr-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; font-size: 13px; }
-.wr-title { font-size: 24px; margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.wr-title { font-size: 28px; margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .wr-title:focus { outline: none; }
-.wr-intro { color: var(--text-2); margin: 8px 0 0; max-width: 70ch; }
-.wr-num { font-variant-numeric: tabular-nums; opacity: 0.7; }
-.wr .uw-stepper { margin: 14px 0 0; }
-.wr .uw-step-btn { font-family: inherit; }
-.wr .uw-step-btn:disabled { opacity: 0.5; cursor: default; }
-.wr-card { margin-top: 16px; background: var(--s1); border-radius: var(--r-lg); padding: 20px; max-width: 760px; min-width: 0; }
+.wr-intro { color: var(--text-2); margin: 8px 0 22px; max-width: 70ch; }
 #wizards-run-body { display: grid; gap: 16px; min-width: 0; }
 #wizards-run-body > * { min-width: 0; margin-bottom: 0; }
 .wr-step-title { font-size: 18px; margin: 0; }
@@ -178,7 +162,6 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.wr-ticks label[hidden] { display: none; }
 .wr-schedule { display: flex; flex-wrap: wrap; gap: 10px; }
 .wr-part { display: grid; gap: 4px; min-width: 90px; flex: 1 1 110px; }
 .wr-nav { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 20px; }
@@ -202,3 +185,13 @@
 .wr-verdict.is-bad { background: rgba(var(--rgb-rose), var(--tint-a)); color: var(--rose-ink); }
 .wr-yaml summary { cursor: pointer; font-size: 13px; }
 .wr-yaml pre { margin: 10px 0 0; max-height: 420px; }
+.wr .steps-path button:disabled { cursor: default; opacity: 0.6; }
+.wr .facts-card { margin-bottom: 0; }
+.wr-group { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 12px; }
+.wr-group > legend { font-size: 15px; font-weight: 600; margin-bottom: 12px; padding: 0; }
+.wr-tasks { display: grid; gap: 12px; max-height: 420px; overflow-y: auto; }
+.wr-tasks .builder-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+.builder-card[aria-pressed=true] { border-color: var(--grp); background: rgba(var(--rgb-grp), var(--tint-a)); }
+.ask-group { border: 0; margin: 0; padding: 0; min-width: 0; }
+.ask-group legend { font-weight: 600; padding: 0 0 6px; }
+.ask-group small { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

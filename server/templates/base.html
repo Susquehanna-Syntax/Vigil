@@ -172,10 +172,6 @@
             data-tip="{% translate "Wizards" %}" aria-label="{% translate "Wizards" %}">
       <svg viewBox="0 0 24 24"><path d="M4 20L16 8"/><path d="M15 3l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/><path d="M19 13l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>
           </button>
-          <button type="button" class="sb-sub-toggle" data-sb-sub-toggle="wizards" aria-expanded="false" aria-controls="sb-subs-wizards" aria-label="{% translate "Show sections" %}"><svg class="sb-chev" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg></button>
-          <div class="sb-subs" id="sb-subs-wizards" data-sb-subs="wizards" hidden>
-            <button type="button" class="sb-sub" data-sb-goto="wizards" data-sb-kind="tab" data-sb-key="wizards-library">{% translate "Library" %}</button>
-          </div>
         </div>
       </div>
     </div>
@@ -1082,6 +1078,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-logs-reviews.js' %}"></script>
 <!-- vigil-wizard-builder.js — Wizards page: library, builder, try it -->
 <script src="{% static 'js/vigil-wizard-builder.js' %}"></script>
+<!-- vigil-wizards.js — Wizards page: the cards, import, new, from the builder -->
+<script src="{% static 'js/vigil-wizards.js' %}"></script>
 <!-- vigil-wizard-runner.js — Wizards page: answer a wizard, review, create -->
 <script src="{% static 'js/vigil-wizard-runner.js' %}"></script>
 <!-- vigil-escrow.js — host drawer Encryption card: recovery-key escrow (esc.1b) -->

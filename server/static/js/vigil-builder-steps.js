@@ -53,16 +53,22 @@ function builderFound(typed) {
   return all.filter((c) => { const text = `${c.name} ${c.text} ${c.group}`.toLowerCase(); return words.every((w) => text.includes(w)); });
 }
 
+/** A task to pick, in the look of the Tasks page. @param {{name: string, text: string, risk: string, group: string}} c
+ *  @param {string} attrs what a click on it means @param {string} said a word on it once it is picked @returns {string} */
+function taskCardHtml(c, attrs, said) {
+  return `<button class="def-card builder-card" type="button" ${attrs}>
+    <span class="def-card-body"><span class="def-card-title">${escHtml(c.name)}</span>
+      <span class="def-card-desc">${escHtml(c.text)}</span>
+      <span class="def-card-meta">${riskBadgeHtml(c.risk)}<span class="chip chip-muted">${escHtml(c.group)}</span>
+        ${said ? `<span class="state-chip ok">${escHtml(said)}</span>` : ''}</span></span></button>`;
+}
+
 /** @param {string} typed @returns {string} */
 function builderCardsHtml(typed) {
   const found = builderFound(typed);
   if (!found.length) return `<p class="field-help">${escHtml(t('No task matches. You can write one yourself below.'))}</p>`;
   const used = (/** @type {string} */ key) => builder.plan.steps.filter((/** @type {any} */ s) => `${s.kind}:${s.definition_id || s.action}` === key).length;
-  const card = (/** @type {any} */ c) => `<button class="def-card builder-card" type="button" data-builder-add="${escAttr(c.key)}">
-    <span class="def-card-body"><span class="def-card-title">${escHtml(c.name)}</span>
-      <span class="def-card-desc">${escHtml(c.text)}</span>
-      <span class="def-card-meta">${riskBadgeHtml(c.risk)}<span class="chip chip-muted">${escHtml(c.group)}</span>
-        ${used(c.key) ? `<span class="state-chip ok">${escHtml(tn('{n} added', '{n} added', used(c.key)))}</span>` : ''}</span></span></button>`;
+  const card = (/** @type {any} */ c) => taskCardHtml(c, `data-builder-add="${escAttr(c.key)}"`, used(c.key) ? tn('{n} added', '{n} added', used(c.key)) : '');
   return `<div class="builder-cards">${found.slice(0, BUILDER_CARDS_SHOWN).map(card).join('')}</div>
     ${found.length > BUILDER_CARDS_SHOWN ? `<p class="field-help">${escHtml(t('{n} more. Type to find them.', { n: found.length - BUILDER_CARDS_SHOWN }))}</p>` : ''}`;
 }

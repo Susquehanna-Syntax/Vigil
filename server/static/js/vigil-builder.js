@@ -19,15 +19,19 @@ const builder = { plan: null, at: 0, note: '', draft: '', saved: '', last: '', p
 
 /** @param {any} [more] @returns {any} */
 function builderPlan(more) {
-  return { name: '', description: '', steps: [], target: 'all', target_site: null, target_tags: [], target_hosts: [], when: 'now', wave_groups: [],
-    checks: [], mode: 'enforce', max_tries: 3, schedule: { minute: '0', hour: '2', dow: '*' },
-    event: { trigger: 'schedule', event: '', min_severity: '', match_text: '', same_host: false }, ...more };
+  const plan = { name: '', description: '', steps: [], target: 'all', target_site: null, target_tags: [], target_hosts: [], when: 'now', wave_groups: [],
+    checks: [], mode: 'enforce', max_tries: 3, ...more };
+  // A plan that came from elsewhere may leave parts of these two out.
+  plan.schedule = { minute: '0', hour: '2', dow: '*', dom: '*', month: '*', ...more?.schedule };
+  plan.event = { trigger: 'schedule', event: '', min_severity: '', match_text: '', same_host: false, ...more?.event };
+  return plan;
 }
 
 /* ── In words ────────────────────────────────────────────────────────── */
 
 /** The clock time of a plain schedule, undefined for one written by hand. @param {any} s @returns {string|undefined} */
 function builderTime(s) {
+  if ((s.dom || '*') !== '*' || (s.month || '*') !== '*') return undefined;
   return /^\d{1,2}$/.test(s.hour) && /^\d{1,2}$/.test(s.minute) ? `${s.hour.padStart(2, '0')}:${s.minute.padStart(2, '0')}` : undefined;
 }
 
@@ -35,7 +39,7 @@ function builderTime(s) {
 function builderScheduleText(p) {
   const { schedule: s } = p;
   const day = BASELINE_DAYS.find((d) => d[0] === s.dow);
-  return builderTime(s) && day ? `${day[1]}, ${builderTime(s)}` : `${s.minute} ${s.hour} * * ${s.dow}`;
+  return builderTime(s) && day ? `${day[1]}, ${builderTime(s)}` : `${s.minute} ${s.hour} ${s.dom} ${s.month} ${s.dow}`;
 }
 
 /** The whole plan in a few sentences. @param {any} p @returns {string} */
@@ -74,8 +78,8 @@ function builderDrift(p) {
 
 /** @param {any} p @returns {string} */
 function builderWhenHtml(p) {
-  const clock = () => `<div class="field-row">${builderTime(p.schedule) === undefined ? '' : stepField(t('At'), `<input class="form-control" type="time" name="time" required value="${escAttr(builderTime(p.schedule))}">`)}
-    ${stepField(t('On'), `<select class="form-control" name="cron_dow">${optionsHtml(BASELINE_DAYS, p.schedule.dow)}</select>`)}</div>`;
+  const clock = () => (builderTime(p.schedule) === undefined || !BASELINE_DAYS.some((d) => d[0] === p.schedule.dow) ? `<p class="page-note">${escHtml(t('Its schedule is written by hand: {schedule}. You can change it afterwards, on the automation.', { schedule: builderScheduleText(p) }))}</p>` : `<div class="field-row">${builderTime(p.schedule) === undefined ? '' : stepField(t('At'), `<input class="form-control" type="time" name="time" required value="${escAttr(builderTime(p.schedule))}">`)}
+    ${stepField(t('On'), `<select class="form-control" name="cron_dow">${optionsHtml(BASELINE_DAYS, p.schedule.dow)}</select>`)}</div>`);
   const alerts = p.event.event.startsWith('alert');
   const more = {
     now: () => '', later: () => '',
@@ -166,6 +170,7 @@ function builderHtml() {
     <div class="page-header"><div><div class="page-title">${escHtml(p.name || t('Build something'))}</div>
         <div class="page-sub">${escHtml(builder.note || t('From a single task to something that runs by itself. Stop whenever you have enough.'))}</div></div>
       <div class="right"><button class="btn btn-outline btn-sm" type="button" data-builder-undo ${builder.past.length ? '' : 'disabled'}>${escHtml(t('Undo'))}</button>
+        ${document.getElementById('page-wizards')?.dataset.manage === 'true' ? `<button class="btn btn-outline btn-sm" type="button" data-builder-wizard>${escHtml(t('Save as a wizard'))}</button>` : ''}
         <button class="btn btn-outline btn-sm" type="button" data-builder-save>${escHtml(t('Save as a draft'))}</button></div></div>
     <ol class="steps-path">${names.map((name, i) => `<li><button type="button" data-builder-go="${i}" ${i === at ? 'aria-current="step"' : ''}>
       <span>${escHtml(counts[i] || t('Step {n}', { n: i + 1 }))}</span>${escHtml(name)}</button></li>`).join('')}</ol>

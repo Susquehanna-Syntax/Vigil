@@ -1,68 +1,37 @@
 {% load i18n %}{# Wizards page section #}
-{# Logic: static/js/vigil-wizard-builder.js, vigil-wizard-runner.js (#wizards-runner) | Styles: css/vigil/20-wizards.css .wb-* | Data: client-side fetch /api/v1/wizards/ (list, detail, import, try, export) #}
+{# Logic: static/js/vigil-wizards.js (cards, import, new), vigil-wizard-builder.js (#wizards-builder), vigil-wizard-runner.js (#wizards-runner) | Styles: css/vigil/20-wizards.css .wb-* | Data: client-side fetch /api/v1/wizards/ (list, detail, import, try, export) #}
     <section id="page-wizards" class="page" data-manage="{% if wizards_can_manage %}true{% else %}false{% endif %}">
-
-      <div class="page-header">
-        <div>
-          <div class="page-title">{% translate "Wizards" %}<span>.</span></div>
-          <div class="page-sub">{% translate "Questions that turn into tasks, automations and rules" %}</div>
-        </div>
-        {% if wizards_can_manage %}
-        <div class="logs-actions" id="wizards-page-actions">
-          <button type="button" class="btn btn-mint btn-sm" id="wizards-new-btn" data-act="wizardNew">{% translate "New wizard" %}</button>
-        </div>
-        {% endif %}
-      </div>
 
       {% if wizards_can_view %}
       <div id="wizards-list-view">
-        <div class="tab-bar" data-tab-group="wizards" role="tablist">
-          <div class="tab t-sky active" data-tab="wizards-library" role="tab">{% translate "Library" %}</div>
-        </div>
-
-        <div class="tab-content active" id="wizards-library">
+        <div class="page-header">
+          <div>
+            <div class="page-title">{% translate "Wizards" %}<span>.</span></div>
+            <div class="page-sub">{% translate "Answer a few questions and Vigil makes the task, playbook or automation for you" %}</div>
+          </div>
           {% if wizards_can_manage %}
-          <details class="wb-import">
-            <summary>{% translate "Import a wizard" %}</summary>
-            <label class="form-label" for="wizards-import-file">{% translate "Choose a YAML file" %}</label>
-            <input class="form-control" type="file" id="wizards-import-file" accept=".yaml,.yml,text/yaml" data-change="wizardImportFile" data-a1="$el">
-            <label class="form-label" for="wizards-import-text">{% translate "Or paste the YAML" %}</label>
-            <textarea class="editor-textarea wb-import-text" id="wizards-import-text" rows="8" spellcheck="false"></textarea>
-            <button type="button" class="btn btn-sky btn-sm" id="wizards-import-btn" data-act="wizardImportSubmit">{% translate "Import" %}</button>
-          </details>
+          <div class="right">
+            <button type="button" class="btn btn-outline btn-sm" id="wizards-import-btn" data-act="wizardImport">{% translate "Import" %}</button>
+            <button type="button" class="btn btn-mint btn-sm" id="wizards-new-btn" data-act="wizardNew">{% translate "New wizard" %}</button>
+          </div>
           {% endif %}
-          <div class="wr-filter" id="wizards-filter" hidden>
-            <span id="wizards-filter-text"></span>
-            <button type="button" class="btn btn-outline btn-sm" data-act="wizardsFor">{% translate "Show all" %}</button>
-          </div>
-          <div class="table-wrap">
-            <table class="hunt-table wb-table">
-              <thead>
-                <tr>
-                  <th scope="col">{% translate "Name" %}</th>
-                  <th scope="col">{% translate "Makes" %}</th>
-                  <th scope="col">{% translate "Actions" %}</th>
-                </tr>
-              </thead>
-              <tbody id="wizards-rows"></tbody>
-            </table>
-          </div>
-          <div class="empty-state" id="wizards-empty" hidden>
-            <div class="empty-state-title">{% translate "No wizards yet" %}</div>
-            <div class="empty-state-desc">{% translate "Built-in wizards ship with the install. Your own appear here once saved." %}</div>
-          </div>
         </div>
+        <input type="search" class="form-control wizards-find" id="wizards-q" data-input="wbRenderList" placeholder="{% translate "Search wizards" %}" aria-label="{% translate "Search wizards" %}" autocomplete="off">
+        <div class="wr-filter" id="wizards-filter" hidden>
+          <span id="wizards-filter-text"></span>
+          <button type="button" class="btn btn-outline btn-sm" data-act="wizardsFor">{% translate "Show all" %}</button>
+        </div>
+        <div class="builder-cards" id="wizards-cards"></div>
+        <p class="empty-hint" id="wizards-empty" role="status" hidden><span id="wizards-empty-text"></span></p>
       </div>
 
       {% if wizards_can_run %}
       <div id="wizards-runner" class="wr" hidden>
-        <div class="wb-heading">
-          <button type="button" class="btn btn-outline btn-sm" data-act="wizardsBackToList">{% translate "Back to library" %}</button>
-          <h2 class="wr-title" id="wizards-run-title" tabindex="-1"></h2>
-        </div>
+        <button type="button" class="btn btn-ghost btn-sm back-link" data-act="wizardsBackToList">{% translate "Wizards" %}</button>
+        <h2 class="wr-title" id="wizards-run-title" tabindex="-1"></h2>
         <p class="wr-intro" id="wizards-run-intro"></p>
-        <div class="uw-stepper" id="wizards-run-steps" role="tablist" aria-label="{% translate 'Steps of this wizard' %}"></div>
-        <div class="wr-card">
+        <ol class="steps-path" id="wizards-run-steps" aria-label="{% translate 'Steps of this wizard' %}"></ol>
+        <div class="facts-card">
           <div id="wizards-run-body"></div>
           <div class="wb-error-general" id="wizards-run-errors" aria-live="assertive"></div>
           <div class="wr-nav" id="wizards-run-nav"></div>
@@ -74,7 +43,7 @@
       <div id="wizards-builder" hidden>
         <div class="editor-toolbar">
           <div class="wb-heading">
-            <button type="button" class="btn btn-outline btn-sm" data-act="wizardsBackToList">{% translate "Back to library" %}</button>
+            <button type="button" class="btn btn-outline btn-sm" data-act="wizardsBackToList">{% translate "Back to wizards" %}</button>
             <div class="page-title" id="wizards-builder-title"></div>
             <span class="logs-status" id="wizards-status" aria-live="polite"></span>
           </div>
@@ -95,6 +64,7 @@
           <div class="form-group">
             <label class="form-label" for="wizards-target">{% translate "Makes" %}</label>
             <select class="form-control" id="wizards-target" data-change="wbTargetChange" data-a1="$el">
+              <option value="plan">{% translate "A playbook and what runs it" %}</option>
               <option value="task">{% translate "Task definition" %}</option>
               <option value="automation">{% translate "Automation" %}</option>
               <option value="update_policy">{% translate "Update policy" %}</option>

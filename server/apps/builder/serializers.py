@@ -27,6 +27,9 @@ class ScheduleSerializer(serializers.Serializer):
     minute = serializers.CharField(default="0", max_length=64)
     hour = serializers.CharField(default="2", max_length=64)
     dow = serializers.CharField(default="*", max_length=64)
+    #: Day of the month and month. Only an automation runs by them.
+    dom = serializers.CharField(default="*", max_length=64)
+    month = serializers.CharField(default="*", max_length=64)
 
 
 class EventSerializer(serializers.Serializer):

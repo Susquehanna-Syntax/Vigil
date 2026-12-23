@@ -164,8 +164,13 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - Collecting and live logs need agent 2027.1. `log_ship: false` in a host's `agent.yml` switches both off.
 
 **Wizards**
-- A Wizards page under Endpoint Management asks a few questions and fills in a task, an automation or a policy for you
-  to check before it is created. Administrators can build their own in the dashboard; ready-made ones are included.
+- **A Wizards page** (Endpoint Management) asks a few questions, one step at a time, and makes a task, a playbook with
+  what runs it, an automation or a policy from the answers. The last step says what will be made and how many machines it
+  reaches. Five come with Vigil: clean up a full disk, install an app, new starter workstation, patch window and
+  scheduled reboot.
+- **Make your own without writing YAML:** build it once in the builder, choose **Save as a wizard** and tick what the
+  wizard should ask. Wizards can also be duplicated, exported, imported and written by hand.
+- **Open in the builder** takes the answers along, to change anything before it is made.
 
 **Containers**
 - Container pages update live from Docker on hosts with agent 2027.1 (`allow_live_docker`, on by default).

@@ -25,6 +25,7 @@ class StepsFieldPinnedTests(SimpleTestCase):
             {"id": "value", "type": "bool"},
             {"id": "value", "type": "host"},
             {"id": "value", "type": "hosts"},
+            {"id": "value", "type": "machines"},
             {"id": "value", "type": "site"},
             {"id": "value", "type": "tag"},
             {"id": "value", "type": "credential"},

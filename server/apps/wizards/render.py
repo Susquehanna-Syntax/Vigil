@@ -15,6 +15,8 @@ import uuid
 import yaml
 
 from apps.hosts.models import Host, Tag
+from apps.hosts.targets import MAX_HOSTS as MAX_MACHINES
+from apps.hosts.targets import MAX_TAGS, TARGET_FIELDS
 from apps.stacks.models import GitCredential
 
 _DROP = object()
@@ -35,6 +37,7 @@ _PICKER_ATTRS = {
     "task": ("id", "name"),
     "policy": ("id", "name"),
     "schedule": ("minute", "hour", "day", "month", "weekday"),
+    "machines": TARGET_FIELDS,
 }
 
 #: Field types ``$each`` may iterate.
@@ -272,6 +275,51 @@ def _validate_hosts_answer(field, value, user):
     return out, None
 
 
+def _picked_machines(value, user):
+    """The ids among *value* of machines the person can see, or what is wrong."""
+    if not isinstance(value, list) or not value:
+        return None, "choose at least one machine"
+    if len(value) > MAX_MACHINES:
+        return None, f"too many machines (maximum {MAX_MACHINES})"
+    try:
+        wanted = {uuid.UUID(item) for item in value if isinstance(item, str)}
+    except ValueError:
+        return None, "must name machines"
+    rows = Host.objects.filter(pk__in=wanted)
+    if user is not None:
+        from vigil import scoping
+        rows = scoping.filter_by_site(rows, user)
+    found = sorted(str(pk) for pk in rows.values_list("pk", flat=True))
+    return (found, None) if len(found) == len(value) else (None, "no such machine")
+
+
+def _validate_machines_answer(field, value, user):
+    """Which machines, as every targeted thing says it (apps.hosts.targets). Only
+    the part the choice uses is kept."""
+    if not isinstance(value, dict) or not set(value) <= set(TARGET_FIELDS):
+        return None, "must say which machines"
+    target, out = value.get("target"), {"target_site": None, "target_tags": [], "target_hosts": []}
+    if target not in ("all", "site", "tags", "hosts"):
+        return None, "must say which machines"
+    if target == "site":
+        site, message = _resolve_site(value.get("target_site"), user)
+        if message is not None:
+            return None, "choose a site" if not value.get("target_site") else message
+        out["target_site"] = site["id"]
+    elif target == "tags":
+        tags = value.get("target_tags")
+        if not isinstance(tags, list) or not tags:
+            return None, "choose at least one tag"
+        if len(tags) > MAX_TAGS or any(not isinstance(tag, str) or not 0 < len(tag) <= 120 for tag in tags):
+            return None, "must be a list of tags"
+        out["target_tags"] = list(tags)
+    elif target == "hosts":
+        out["target_hosts"], message = _picked_machines(value.get("target_hosts"), user)
+        if message is not None:
+            return None, message
+    return {"target": target, **out}, None
+
+
 def _validate_site_answer(field, value, user):
     return _resolve_site(value, user)
 
@@ -327,6 +375,7 @@ _ANSWER_FIELD_CHECKERS = {
     "multi_choice": _validate_multi_choice_answer,
     "host": _validate_host_answer,
     "hosts": _validate_hosts_answer,
+    "machines": _validate_machines_answer,
     "site": _validate_site_answer,
     "tag": _validate_tag_answer,
     "credential": _validate_credential_answer,
@@ -595,6 +644,12 @@ def _walk_each(node, path, fields, resolved, each, errors, in_list):
 
 
 def _walk_mapping(node, path, fields, resolved, each, errors, in_list=False):
+    if "$text" in node:
+        # Text that is not looked into, such as a task with placeholders of its own.
+        if len(node) != 1 or not isinstance(node["$text"], str):
+            errors.append(f"{path}: $text takes one text and nothing beside it")
+            return None
+        return node["$text"]
     if "$if" in node:
         keep = _if_result(node["$if"], path, fields, resolved, errors)
         if not keep:

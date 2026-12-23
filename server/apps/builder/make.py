@@ -114,7 +114,8 @@ def _automate(user, plan, playbook, reading) -> str:
         "event": event.get("event", ""), "min_severity": event.get("min_severity", ""),
         "match_text": event.get("match_text", ""),
         "cron": {"minute": schedule.get("minute", "0"), "hour": schedule.get("hour", "2"),
-                 "dow": schedule.get("dow", "*")},
+                 "dow": schedule.get("dow", "*"), "dom": schedule.get("dom", "*"),
+                 "month": schedule.get("month", "*")},
         "action_kind": "playbook", "playbook_name": playbook.name,
         "target": target, "target_tags": plan["target_tags"], "target_hosts": plan["target_hosts"],
     })

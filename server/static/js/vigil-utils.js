@@ -888,6 +888,14 @@ function toggleSidebar() {
 document.addEventListener('DOMContentLoaded', () => {
   _sidebarLabels();
   _applySidebarToggle(document.documentElement.getAttribute('data-sidebar') === 'expanded');
+  // A window made as narrow as a phone folds it too, and a wide one gets back what was chosen.
+  window.matchMedia('(max-width: 760px)').addEventListener('change', (ev) => {
+    let folded = ev.matches;
+    try { folded = folded || localStorage.getItem('vigil-sidebar') === 'collapsed'; } catch (e) { /* state-ok: a preference, no list behind it */ }
+    if (folded) document.documentElement.removeAttribute('data-sidebar');
+    else document.documentElement.setAttribute('data-sidebar', 'expanded');
+    _applySidebarToggle(!folded);
+  });
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.target && /** @type {HTMLElement} */ (ev.target).id === 'sidebar-toggle' && (ev.key === 'Enter' || ev.key === ' ')) {

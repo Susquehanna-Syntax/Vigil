@@ -26,6 +26,7 @@ from rest_framework.response import Response
 
 from apps.accounts.models import Role
 from apps.accounts.permissions import OWNER, can, role_of
+from apps.builder.plan import PlanError
 from apps.tasks.authz import author_denied
 from apps.tasks.models import TaskDefinition
 from apps.tasks.serializers import TaskDefinitionSerializer
@@ -34,12 +35,14 @@ from apps.tasks.views._common import _save_definition_from_yaml
 from vigil import scoping
 from vigil.contentyaml import slugify
 
+from . import plans
 from .api_schema import (
     WizardCreateRequestSerializer,
     WizardCreateResponseSerializer,
     WizardDetailSerializer,
     WizardErrorSerializer,
     WizardErrorsSerializer,
+    WizardFromPlanSerializer,
     WizardImportSerializer,
     WizardListSerializer,
     WizardPreviewRequestSerializer,
@@ -286,8 +289,21 @@ def _target_errors(target: str, rendered) -> list[str]:
         return [_WRONG_TYPE_MESSAGE]
 
 
-def _preview(target: str, rendered) -> Response:
-    return Response({"object": rendered, "errors": _target_errors(target, rendered),
+def _preview(user, target: str, rendered) -> Response:
+    needs_code, hosts = False, None
+    if target == Wizard.Target.PLAN and isinstance(rendered, dict):
+        try:
+            judged = plans.judge(user, rendered)
+        except _WRONG_TYPE:
+            logger.info("wizard preview: the builder could not read the plan", exc_info=True)
+            errors = [_WRONG_TYPE_MESSAGE]
+        else:
+            rendered, errors, needs_code = judged.document, list(judged.errors), judged.needs_code
+            hosts = len(judged.reading.hosts) if judged.reading else None
+    else:
+        errors = _target_errors(target, rendered)
+        needs_code = isinstance(rendered, dict) and rendered.get("allow_high_risk") is True
+    return Response({"object": rendered, "errors": errors, "needs_code": needs_code, "hosts": hosts,
                      "yaml": yaml.safe_dump(rendered, sort_keys=False, allow_unicode=True)})
 
 
@@ -414,7 +430,13 @@ def _make_app_rule(request, rendered):
                                       "policy": str(policy.pk)})
 
 
+def _make_plan(request, rendered):
+    """A playbook and what runs it, made by the builder's own code."""
+    return plans.make(request, rendered) if isinstance(rendered, dict) else _mapping_error()
+
+
 _TARGET_CREATORS = {
+    Wizard.Target.PLAN: _make_plan,
     Wizard.Target.TASK: _make_task,
     Wizard.Target.AUTOMATION: _make_automation,
     Wizard.Target.UPDATE_POLICY: _make_update_policy,
@@ -482,6 +504,37 @@ def wizard_import(request):
                     status=status.HTTP_201_CREATED)
 
 
+@extend_schema(request=WizardFromPlanSerializer,
+               responses={201: WizardSerializer, 400: WizardRefusalSerializer,
+                          403: WizardErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def wizard_from_plan(request):
+    """Turn what somebody built in the builder into a wizard others can answer."""
+    if denied := _manage_denied(request.user):
+        return denied
+    wanted = WizardFromPlanSerializer(data=request.data)
+    wanted.is_valid(raise_exception=True)
+    asked = wanted.validated_data
+    try:
+        steps, template = plans.wizard_from_plan(request.user, asked["plan"], asked["ask"])
+    except PlanError as exc:
+        return Response({"errors": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+    fields, errors, _ = _validate_wizard_body(
+        {"name": asked["name"], "description": asked["description"], "target": Wizard.Target.PLAN,
+         "slug": _free_slug(asked["name"]), "steps": steps, "template": template}, None)
+    if refusal := _refusal(errors, ""):
+        return refusal
+    return Response(_row(_write_wizard(fields, None, request.user), request.user),
+                    status=status.HTTP_201_CREATED)
+
+
+def _free_slug(name: str) -> str:
+    base = slugify(name)[:110] or "wizard"
+    taken = set(Wizard.objects.filter(slug__startswith=base).values_list("slug", flat=True))
+    return next(slug for slug in [base, *(f"{base}-{n}" for n in range(2, len(taken) + 3))] if slug not in taken)
+
+
 @extend_schema(methods=["GET"], responses={200: WizardSerializer,
                                            403: WizardErrorSerializer,
                                            404: WizardDetailSerializer})
@@ -538,7 +591,7 @@ def wizard_preview(request, pk: int):
         rendered = render_template(wizard.template, wizard.steps or [], answers, request.user)
     except RenderError as exc:
         return Response({"errors": exc.errors}, status=status.HTTP_400_BAD_REQUEST)
-    return _preview(wizard.target, rendered)
+    return _preview(request.user, wizard.target, rendered)
 
 
 @extend_schema(request=WizardTryRequestSerializer,
@@ -572,7 +625,7 @@ def wizard_try(request):
         rendered = render_template(fields["template"], fields["steps"], answers, request.user)
     except RenderError as exc:
         return Response({"errors": exc.errors}, status=status.HTTP_400_BAD_REQUEST)
-    return _preview(fields["target"], rendered)
+    return _preview(request.user, fields["target"], rendered)
 
 
 @extend_schema(request=WizardCreateRequestSerializer,
