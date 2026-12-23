@@ -126,3 +126,30 @@ button.choice-tile { display: flex; flex-direction: column; color: inherit; font
 
 /* A last, rarely used action under a page, kept clear of what is above it. */
 .page-end { margin-top: 28px; }
+
+/* The builder: Deployments, Build something. */
+#builder-one { max-width: 1180px; }
+.builder-body { display: grid; gap: 16px; min-width: 0; margin-bottom: 24px; }
+.builder-body > * { min-width: 0; }
+.builder-body .facts-card { margin-bottom: 0; }
+.builder-body .facts-card > .section-title:first-child { margin-top: 0; }
+.builder-say { grid-template-columns: minmax(0, 1fr) auto; }
+.builder-say + .field-help { margin-bottom: 14px; }
+/* The cards of the Tasks page, as buttons that add a step. */
+.builder-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.builder-card { align-items: stretch; font: inherit; color: inherit; text-align: left; }
+.builder-card .def-card-title, .builder-card .def-card-desc { white-space: normal; }
+.builder-card .def-card-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.builder-card .def-card-meta { flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 10px; }
+.builder-when { display: grid; gap: 14px; }
+.builder-when > *, .builder-body .section-title { margin-top: 0; margin-bottom: 0; }
+.builder-body > .btn { justify-self: start; }
+.builder-body .view-head { margin: 0; }
+.builder-step > * + * { margin-top: 14px; }
+.builder-step .form-group { margin-bottom: 0; }
+#builder-one .page-header { flex-wrap: wrap; gap: 16px; }
+.builder-steps { list-style: none; display: grid; gap: 26px; margin: 0; padding: 0; }
+.builder-step { position: relative; }
+.builder-step + .builder-step::before { content: ''; position: absolute; left: 30px; top: -26px; width: 2px; height: 26px; background: var(--s4); }
+.builder-wrong { margin: 12px 0 0; font-size: 13px; color: var(--rose-ink); }
+.builder-draft { display: inline-flex; align-items: center; }

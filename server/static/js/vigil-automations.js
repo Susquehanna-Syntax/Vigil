@@ -143,7 +143,7 @@ function _renderAutomations(autos) {
       ? t('playbook {name}', { name: `<b>${escHtml(a.playbook_name)}</b>` })
       : t('task {name}', { name: `<b>${escHtml(a.task_name || '?')}</b>` });
     const target = { event_host: t('the event host'), tags: t('hosts tagged {tags}', { tags: (a.target_tags || []).join(', ') }),
-                     host: t('a specific host'), all: t('all managed hosts') }[a.target] || a.target;
+                     host: t('a specific host'), hosts: tn('{n} machine', '{n} machines', (a.target_hosts || []).length), all: t('all managed hosts') }[a.target] || a.target;
     const last = a.last_run ? new Date(a.last_run).toLocaleString() : t('never');
     return `<div class="bl-card">
       <div class="bl-card-head">
@@ -229,6 +229,9 @@ function _autoPickAction() {
     } });
   }
 }
+
+/** The machines of the “Several machines” target. @type {string[]} */
+let _autoTargetHosts = [];
 
 function _autoPickHost() {
   openPicker({ type: 'machine', title: t('Pick a host'), allowAdd: false, onSelect: (item) => {
@@ -362,6 +365,9 @@ function _autoSyncVisibility() {
   const tgt = /** @type {HTMLSelectElement} */ (document.getElementById('auto-target')).value;
   document.getElementById('auto-target-tags').hidden = tgt !== 'tags';
   document.getElementById('auto-target-host-btn').hidden = tgt !== 'host';
+  const several = /** @type {HTMLElement} */ (document.getElementById('auto-target-hosts-btn'));
+  several.hidden = tgt !== 'hosts';
+  several.textContent = _autoTargetHosts.length ? tn('{n} machine chosen', '{n} machines chosen', _autoTargetHosts.length) : t('Choose machines');
   // scheduled automations can't target the event host
   const evOpt = /** @type {HTMLOptionElement} */ (document.querySelector('#auto-target option[value="event_host"]'));
   if (evOpt) evOpt.disabled = trig === 'schedule';
@@ -436,6 +442,7 @@ function _openAutoEditor(a) {
   set('auto-dispatch-mode', a ? (a.dispatch_mode || 'direct') : 'direct');
   set('auto-target-tags', a ? (a.target_tags || []).join(', ') : '');
   set('auto-target-host', a && a.target_host ? a.target_host : '');
+  _autoTargetHosts = (a && a.target_hosts) || [];
   _autoParamsOverride = (a && a.params_override) || {};
   _autoInputs = (a && a.inputs) || {};
   _autoDefCache = {};
@@ -499,6 +506,7 @@ async function _saveAutomation() {
     dispatch_mode: v('auto-dispatch-mode'),
     target_tags: v('auto-target-tags').split(',').map(s => s.trim()).filter(Boolean),
     target_host: v('auto-target-host') || null,
+    target_hosts: _autoTargetHosts,
     params_override: _autoParamsOverride,
     inputs: _autoInputs,
     enabled: /** @type {HTMLInputElement} */ (document.getElementById('auto-enabled')).checked,
@@ -540,6 +548,11 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('auto-view-action')?.addEventListener('click', _viewAutoAction);
   document.getElementById('auto-action-btn')?.addEventListener('click', _autoPickAction);
   document.getElementById('auto-target-host-btn')?.addEventListener('click', _autoPickHost);
+  document.getElementById('auto-target-hosts-btn')?.addEventListener('click', async () => {
+    try {
+      chooseMachines(await loadTargets(), _autoTargetHosts, (ids) => { _autoTargetHosts = ids; _autoSyncVisibility(); });
+    } catch (e) { showToast(e.message, 'error'); }
+  });
   // Changing task↔playbook clears the previous choice so the label is honest.
   document.getElementById('auto-action-kind')?.addEventListener('change', () => {
     /** @type {HTMLInputElement} */ (document.getElementById('auto-action-task')).value = '';

@@ -216,6 +216,18 @@ patch release fixes things. Business-only items say so; everything else is in ev
   shown once and stored as a hash; a new token ends the old one.
 - **Windows Server Backup and restic report themselves:** list them under `backup_watch` in a host's `agent.yml`, with the
   job's id and token, and the agent sends each job the time and result of its last run.
+- **Build something** (Deployments): one path from a few tasks to something that runs by itself. Pick what should happen,
+  put it in order, choose the machines and choose when: now, in waves (all of them, or the wave groups you pick), always
+  (makes a baseline), on a schedule or an event (makes an automation), or later (keeps a playbook). Every action has a form
+  with hints, so nothing needs YAML. It says in words what will happen and what is still missing. Save it as a draft at any
+  point; only you see your drafts, and nothing runs. For admins, with a two-factor code where the same thing takes one now.
+- **Start from what is there**: an example, a playbook, an earlier run, the machines a hunt found or that drifted from a
+  baseline, or several vulnerabilities picked under By fix. With an AI provider set up, describe it in a sentence and Vigil
+  drafts the steps. You check a draft before anything runs.
+- **An automation can run on several machines picked by hand**, not only on one, a tag or all of them.
+- **`check_service` with `expect: active` now fails when the service is not running.** The word in every example was ignored,
+  and only `running` and `stopped` worked. Both spellings work now, any other is refused, and a task that always passed may
+  start to fail because its service really is down. Needs the agent from this release.
 - **Baselines** (Deployments, Baselines tab): say which machines should have had a playbook. Vigil runs it once on each, new
   machines included. Add checks (files, services, packages, kernel and registry settings, accounts, the firewall) to notice when
   a machine drifts: Vigil then only tells you, or runs the playbook again, up to 1, 3 or 5 times before it stops and alerts. At most

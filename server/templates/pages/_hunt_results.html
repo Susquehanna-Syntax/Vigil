@@ -7,6 +7,7 @@
           <div class="page-sub" id="hunt-page-sub">{% translate "Select a hunt run to see its results." %}</div>
         </div>
         <div class="right">
+          {% if is_admin %}<button class="btn btn-accent" type="button" data-hunt-build>{% translate "Do something about these" %}</button>{% endif %}
           <button class="btn btn-ghost" id="hunt-back" type="button">{% translate "Back" %}</button>
         </div>
       </div>

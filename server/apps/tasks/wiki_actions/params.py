@@ -125,7 +125,7 @@ PARAM_NOTES: dict[str, str] = {
     "disk_target": "Device the rebuild will write to.",
     "engine": "Which scanner to ask. Defaults to the configured one.",
     "exclude_kb": "Comma-separated KB numbers to skip.",
-    "expect": "State to check for. The step fails if the service is not in it.",
+    "expect": "active (or running), or inactive (or stopped). The step fails if the service is not in that state; without it, the step only reports.",
     "group": "Existing group name.",
     "groups": "Comma-separated supplementary groups.",
     "hostname": "New hostname. Applied to the host and to its Vigil record.",
@@ -196,6 +196,15 @@ PARAM_NOTES: dict[str, str] = {
 #: Notes for a param whose meaning differs by action (the same name means
 #: something else elsewhere: "name" is a playbook's name, "scope" a Trivy scope).
 ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
+    ("container_update", "health_wait_seconds"): "How long the new container gets to become healthy before Vigil puts the old image back (10 to 3600, default 120).",
+    ("app_install", "app"): "The package id, as the Apps page or the host's package manager shows it.",
+    ("app_install", "version"): "Install exactly this version. Leave it out for the newest one.",
+    ("app_upgrade", "app"): "The package id to upgrade. Leave it out to upgrade every outdated app.",
+    ("app_uninstall", "app"): "The package id, as the Apps page shows it.",
+    ("hunt_registry", "data"): "Only values whose data matches this text or glob (* ?).",
+    ("hunt_registry", "view"): "64 (default) or 32: which half of the registry to look in on 64-bit Windows.",
+    ("hunt_content", "max_file_size"): "Skip files larger than this many bytes (default 10 MiB, at most 100 MiB).",
+    ("hunt_content", "return"): "lines (default): the line numbers. match: only that the file matches. text: the matching text too, which makes the task high risk.",
     ("hunt_file", "name"): "Exact file name, or a glob (* ?) matched against the base name.",
     ("hunt_file", "scope"): "targeted (default: install and home directories) or full (every filesystem root).",
     ("hunt_file", "older_than_days"): "Only files last modified more than this many days ago.",

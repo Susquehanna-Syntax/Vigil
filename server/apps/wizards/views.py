@@ -303,7 +303,7 @@ def _editor_errors(target: str, rendered) -> list[str]:
     if target == Wizard.Target.AUTOMATION:
         from apps.automations import views as automation_views
         from apps.automations.models import Automation
-        return [error for error in (automation_views._apply(Automation(), rendered),) if error]
+        return [error for error in (automation_views.apply_fields(Automation(), rendered),) if error]
     if target == Wizard.Target.UPDATE_POLICY:
         from apps.policies.models import UpdatePolicy
         from apps.policies.validation import PolicyError, apply_fields, clean_rules
@@ -350,7 +350,7 @@ def _make_automation(request, rendered):
     automation = Automation(created_by=request.user,
                             trigger=rendered.get("trigger", "event"),
                             action_kind=rendered.get("action_kind", "task"))
-    if error := automation_views._apply(automation, rendered):
+    if error := automation_views.apply_fields(automation, rendered):
         return Response({"errors": [error]}, status=status.HTTP_400_BAD_REQUEST)
     if gate := automation_views._high_risk_gate(request, automation,
                                                 rendered.get("allow_high_risk")):

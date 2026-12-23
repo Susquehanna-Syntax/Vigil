@@ -131,6 +131,8 @@ def _resolve_hosts(automation, event_host):
         if not wanted:
             return []
         return list(qs.filter(tag_rows__in=wanted).distinct())
+    if automation.target == T.HOSTS:
+        return list(qs.filter(pk__in=automation.target_hosts))
     return list(qs)  # ALL
 
 
@@ -261,6 +263,8 @@ def _no_hosts_reason(automation, event_host) -> str:
                 "Run now has none. Pick a host, tags or all hosts instead.")
     if automation.target == T.HOST:
         return "Its target host was deleted."
+    if automation.target == T.HOSTS:
+        return "None of the hosts picked for it is there any more."
     if automation.target == T.TAGS:
         return ("No approved host carries its target tags. Monitor-mode hosts "
                 "are never targeted.")

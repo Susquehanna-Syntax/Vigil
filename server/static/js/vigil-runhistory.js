@@ -164,11 +164,13 @@ async function _openRunDetail(runId) {
     ${typeof runSummaryHtml === 'function' ? runSummaryHtml(run.summary) : ''}
     ${typeof flowRunHtml === 'function' ? flowRunHtml(run) : ''}
     <div class="run-task-list">${rows}</div>
-    <div class="confirm-actions">${huntBtn}<button class="btn btn-outline btn-sm" id="rd-close">${escHtml(t('Close'))}</button></div>`);
+    <div class="confirm-actions">${mayBuild() ? `<button class="btn btn-outline btn-sm" id="rd-build" type="button">${escHtml(t('Make a playbook from this'))}</button>` : ''}${huntBtn}<button class="btn btn-outline btn-sm" id="rd-close">${escHtml(t('Close'))}</button></div>`);
   const close = () => m.close();
   /** @type {HTMLElement} */ (m.modal.querySelector('#rd-x')).onclick = close;
   /** @type {HTMLElement} */ (m.modal.querySelector('#rd-close')).onclick = close;
   if (typeof wireRunSummary === 'function') wireRunSummary(m.modal, run.summary, run);
+  const build = /** @type {HTMLElement|null} */ (m.modal.querySelector('#rd-build'));
+  if (build) build.onclick = () => { m.close(); openBuilderFrom('run', [String(run.id)]); };
   // A playbook run draws its flow: give it the room the lanes need.
   if (run.flow_snapshot) m.modal.classList.add('modal-flow');
   const huntBtnEl = /** @type {HTMLElement} */ (m.modal.querySelector('#rd-hunt'));

@@ -276,7 +276,8 @@ function _baselineDrawHosts(page, b) {
   const table = listTable(/** @type {HTMLElement} */ (page.querySelector('#baseline-hosts')), {
     columns: baselineHostColumns(b), rowKey: (h) => h.host_id, sortBy: 'state', empty: t('Nothing here. Every machine is as it should be.'),
     canPick: (h) => h.state !== 'running', picked: (n) => tn('{n} machine selected', '{n} machines selected', n),
-    actions: b.enabled ? [{ key: 'fix', label: t('Fix now'), kind: 'btn-mint', run: (rows) => fixBaselineHosts(b, rows) }] : [],
+    actions: b.enabled ? [{ key: 'fix', label: t('Fix now'), kind: 'btn-mint', run: (rows) => fixBaselineHosts(b, rows) },
+      { key: 'draft', label: t('Draft a new fix'), kind: 'btn-outline', run: (rows) => openBuilderFrom('drift', [b.id, ...rows.map((h) => h.host_id)]) }] : [],
   });
   const show = () => {
     page.querySelectorAll('[data-baseline-all]').forEach((el) => el.setAttribute('aria-pressed', String(!!(/** @type {HTMLElement} */ (el).dataset.baselineAll) === baselinesState.all)));
@@ -391,14 +392,14 @@ function baselineRulesMissing(v) {
 }
 
 /** @param {any} v @returns {string} */
-function _baselineChecksHtml(v) {
+function baselineChecksHtml(v) {
   return `<p class="field-help">${escHtml(t('A check notices when a machine is no longer as it should be. Without one, the playbook runs once on each machine and that is it.'))}</p>
     <div class="tag-choices">${Object.entries(BASELINE_KINDS).map(([kind, k]) => `<button class="tag-choice" type="button" data-rule-add="${kind}">+ ${escHtml(k.name)}</button>`).join('')}</div>
     <div class="card-stack">${v.rules.map(baselineRuleHtml).join('')}</div>`;
 }
 
 /** Keeps v.rules up to date while the cards are being filled in. @param {HTMLElement} root @param {any} v @param {() => void} redraw */
-function _baselineChecksReady(root, v, redraw) {
+function baselineChecksReady(root, v, redraw) {
   const read = () => { v.rules = [...root.querySelectorAll('[data-rule]')].map(baselineReadRule); };
   root.querySelectorAll('[data-rule]').forEach((card) => {
     card.addEventListener('input', read);
@@ -416,20 +417,25 @@ function _baselineChecksReady(root, v, redraw) {
   });
 }
 
-/** @param {any} v @returns {string} */
-function _baselineDriftHtml(v) {
+/** When the checks run and what a drifted machine gets. The builder asks the same.
+ *  @param {any} v {time, cron_dow, mode, playbook, max_tries} @returns {string} */
+function baselineDriftFields(v) {
   const days = BASELINE_DAYS.some((d) => d[0] === v.cron_dow) ? BASELINE_DAYS : [...BASELINE_DAYS, [v.cron_dow, v.cron_dow]];
-  const options = (/** @type {any[]} */ pairs, /** @type {any} */ now) => pairs.map(([value, name]) => `<option value="${escAttr(value)}"${String(value) === String(now) ? ' selected' : ''}>${escHtml(name)}</option>`).join('');
-  const when = !v.rules.length ? '' : `<div class="field-row">${v.time === undefined ? ''
+  return `<div class="field-row">${v.time === undefined ? ''
     : stepField(t('Check at'), `<input class="form-control" type="time" name="time" required value="${escAttr(v.time)}">`)}
-      ${stepField(t('On'), `<select class="form-control" name="cron_dow">${options(days, v.cron_dow)}</select>`)}</div>
+      ${stepField(t('On'), `<select class="form-control" name="cron_dow">${optionsHtml(days, v.cron_dow)}</select>`)}</div>
     <span class="form-label">${escHtml(t('When a machine drifts'))}</span>
     ${choiceTiles('mode', v.mode, [
       { value: 'enforce', title: t('Fix it'), text: v.playbook ? t('The playbook runs again by itself.') : t('The agent puts back what changed.') },
       { value: 'audit', title: t('Only tell me'), text: t('You get an alert. Nothing is changed.') }])}
-    ${v.mode === 'enforce' && v.playbook ? stepField(t('Give up after'), `<select class="form-control" name="max_tries">${options([1, 3, 5].map((n) => [n, tn('{n} try', '{n} tries', n)]), v.max_tries)}</select>`,
+    ${v.mode === 'enforce' && v.playbook ? stepField(t('Give up after'), `<select class="form-control" name="max_tries">${optionsHtml([1, 3, 5].map((n) => [n, tn('{n} try', '{n} tries', n)]), v.max_tries)}</select>`,
       t('Then you get an alert. Vigil never fixes more than 25 machines at once, and leaves the ones in maintenance alone.')) : ''}
     ${v.mode === 'enforce' && !v.playbook ? `<p class="field-help">${escHtml(t('A machine only lets the agent do this with {setting} in its agent.yml.', { setting: 'allow_baseline_enforce: true' }))}</p>` : ''}`;
+}
+
+/** @param {any} v @returns {string} */
+function _baselineDriftHtml(v) {
+  const when = v.rules.length ? baselineDriftFields(v) : '';
   return `${stepField(t('Name'), `<input class="form-control" name="name" maxlength="120" value="${escAttr(v.name)}" autocomplete="off">`, t('Say what is true when it is in place, such as “Web servers are hardened”.'))}
     ${when}
     ${stepField(t('What it is for'), `<input class="form-control" name="description" value="${escAttr(v.description)}" autocomplete="off">`)}
@@ -458,7 +464,7 @@ function _baselineSteps(from, { old, playbooks }) {
           items: playbooks.map((p) => ({ key: p.id, name: p.name, meta: tn('{n} step', '{n} steps', p.steps.length) })), onSelect: (item) => set(playbooks.find((p) => p.id === item.key)) });
         /** @type {HTMLElement|null} */ (root.querySelector('[data-playbook-none]'))?.addEventListener('click', () => set(null));
       } },
-    { name: t('Checks'), html: _baselineChecksHtml, ready: _baselineChecksReady, check: baselineRulesMissing },
+    { name: t('Checks'), html: baselineChecksHtml, ready: baselineChecksReady, check: baselineRulesMissing },
     { name: t('Finish'), html: _baselineDriftHtml,
       ready: (root, v, redraw) => {
         root.querySelectorAll('[name=mode]').forEach((el) => { /** @type {HTMLElement} */ (el).onchange = redraw; });

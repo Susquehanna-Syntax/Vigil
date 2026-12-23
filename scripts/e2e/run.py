@@ -203,10 +203,10 @@ def dialog_band(s: Session):
     s.page.evaluate("openEnrollWizard()")
     s.page.wait_for_selector("#enroll-modal.open")
     assert s.page.evaluate(band, "enroll") == "page"
-    # Over another dialog: no second band, even for a destructive one.
+    # Over another dialog it wears its own.
     s.page.evaluate("void confirmModal('x', {title: 'Over another', danger: true})")
     s.page.wait_for_selector("#confirm-modal.open")
-    assert s.page.evaluate(band, "confirm") == ""
+    assert s.page.evaluate(band, "confirm") == "rose"
     s.page.keyboard.press("Escape")
     s.page.wait_for_selector("#confirm-modal:not(.open)", state="attached")
     # Escape once minimised this dialog: it clicked the first header button.

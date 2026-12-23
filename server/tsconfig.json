@@ -92,6 +92,8 @@
     "static/js/vigil-widgets.js",
     "static/js/vigil-policies.js",
     "static/js/vigil-baselines.js",
+    "static/js/vigil-builder-steps.js",
+    "static/js/vigil-builder.js",
     "static/js/vigil-docker-live.js",
     "static/js/vigil-containers.js",
     "static/js/vigil-container-resources.js",

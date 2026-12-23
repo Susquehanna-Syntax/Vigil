@@ -6,7 +6,9 @@
       <div class="page-title">{% translate "Deployments" %}</div>
       <div class="page-sub">{% translate "Put your tasks to work: once, always, or when something happens." %}</div>
     </div>
+    {% if is_admin %}<div class="right"><button class="btn btn-accent" type="button" data-builder-new="">{% translate "Build something" %}</button></div>{% endif %}
   </div>
+  <div id="builder-drafts"></div>
 
   <div class="sub-tabs">
     <div class="sub-tab t-lav active" data-subtab="bl-panel">{% translate "Playbooks" %}</div>
@@ -22,7 +24,8 @@
     <div class="bl-toolbar">
       <input type="text" class="form-control bl-search" id="bl-search" placeholder="{% translate "Search playbooks by name, step, or tag…" %}">
       <button class="btn btn-outline btn-sm" id="bl-library-btn">{% translate "Templates" %}</button>
-      <button class="btn btn-accent" id="bl-new-btn">{% translate "New playbook" %}</button>
+      <button class="btn btn-outline btn-sm" id="bl-new-btn" title="{% translate "For branches, jumps and questions to answer at each run" %}">{% translate "Flow editor" %}</button>
+      {% if is_admin %}<button class="btn btn-accent" type="button" data-builder-new="later">{% translate "New playbook" %}</button>{% endif %}
     </div>
     <div id="playbooks-list" class="bl-list"></div>
   </div>
@@ -75,7 +78,7 @@
       <input type="text" class="form-control bl-search" id="auto-search"
              placeholder="{% translate "Search automations by name, trigger, task, or tag…" %}">
       {% if wizards_can_run %}<button class="btn btn-outline" type="button" data-act="wizardsFor" data-a1="automation">{% translate "From a wizard" %}</button>{% endif %}
-      <button class="btn btn-accent" id="auto-new-btn">{% translate "New automation" %}</button>
+      <button class="btn btn-accent" type="button" {% if is_admin %}data-builder-new="event"{% else %}id="auto-new-btn"{% endif %}>{% translate "New automation" %}</button>
     </div>
     <div id="automations-list" class="bl-list"></div>
   </div>
@@ -98,6 +101,8 @@
 
   </div>
   <div id="baseline-one" hidden></div>
+  {# Logic: static/js/vigil-builder.js | API: /api/v1/builder/ #}
+  {% if is_admin %}<div id="builder-one" hidden></div>{% endif %}
 </section>
 
 <!-- ── Playbook editor modal ─────────────────────────────────────────── -->
@@ -296,11 +301,13 @@
         <option value="event_host">{% translate "The host from the event" %}</option>
         <option value="tags">{% translate "Hosts matching tags" %}</option>
         <option value="host">{% translate "A specific host" %}</option>
+        <option value="hosts">{% translate "Several machines" %}</option>
         <option value="all">{% translate "All managed hosts" %}</option>
       </select>
       <input type="text" class="form-control" id="auto-target-tags" placeholder="{% translate "role:backup" %}" hidden>
       <button class="btn btn-outline picker-btn" id="auto-target-host-btn" type="button" hidden><span id="auto-target-host-label">{% translate "Choose a host…" %}</span></button>
       <input type="hidden" id="auto-target-host">
+      <button class="btn btn-outline picker-btn" id="auto-target-hosts-btn" type="button" hidden></button>
     </div>
   </div>
   <div class="bl-field">

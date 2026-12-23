@@ -76,6 +76,7 @@ CROSSINGS: dict[str, list[str]] = {
     'apps/metrics/tasks.py': ['background job: database size is install-wide'],
     'apps/playbooks/expansion.py': ['playbook include: resolved by name on every site, then bounded by including_from'],
     'apps/playbooks/tasks.py': ['background job: baselines run their playbooks on every site, each bounded by its own site'],
+    'apps/builder/plan.py': ['playbook names are unique across the install'],
     'apps/playbooks/views.py': ['playbook names are unique across the install',
                                 'playbook names are unique across the install',
                                 'playbook names are unique across the install',

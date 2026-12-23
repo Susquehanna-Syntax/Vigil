@@ -158,6 +158,7 @@ WIZARDS = ("one library for the whole install; a wizard holds no site's data, an
 
 ALLOWLIST = {
     "api/v1/backups/<uuid:job_id>/report": "a backup tool reporting in; the job's own token is the access control",
+    "api/v1/builder/drafts/<uuid:draft_id>/": "your own drafts only, whatever the site",
     "api/v1/ssh-keys/<uuid:set_id>/": "a key set reaches hosts by tag on every site; install admins only",
     "api/v1/health/": "unauthenticated liveness probe; carries no rows",
     "api/v1/playbooks/library/<str:template_id>/use/": "a bundled template, identical for every site",

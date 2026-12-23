@@ -59,6 +59,7 @@ class AutomationRowSerializer(serializers.Serializer):
     target = serializers.CharField()
     target_tags = serializers.ListField(child=serializers.CharField())
     target_host = serializers.CharField(allow_null=True)
+    target_hosts = serializers.ListField(child=serializers.CharField())
     last_run = serializers.CharField(allow_null=True)
     run_count = serializers.IntegerField()
 
@@ -114,6 +115,7 @@ class AutomationWriteRequestSerializer(serializers.Serializer):
     inputs = serializers.DictField(required=False)
     target_tags = serializers.ListField(child=serializers.CharField(), required=False)
     target_host = serializers.CharField(required=False, allow_null=True)
+    target_hosts = serializers.ListField(child=serializers.CharField(), required=False)
     # The guarded and enumerated ones, typed loosely on purpose: `trigger`,
     # `action_kind`, `match_field`, `match_mode`, `condition_logic` and
     # `target` each take one of the model's choices, and `allow_high_risk`

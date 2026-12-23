@@ -144,12 +144,14 @@ def fix_definition(user, fix_key: str):
     after. None when the group has no deterministic fix."""
     from apps.tasks.models import TaskDefinition
     from apps.tasks.spec import parse_and_validate
+    from vigil import scoping
 
-    lead = (VulnFinding.objects.filter(fix_key=fix_key, state=VulnFinding.State.OPEN)
-            .order_by("-cvss_score").first())
-    if lead is None:
+    members = list(scoping.filter_by_site(
+        VulnFinding.objects.filter(fix_key=fix_key, state=VulnFinding.State.OPEN),
+        user, path="host__").order_by("-cvss_score"))
+    if not members:
         return None, []
-    members = list(VulnFinding.objects.filter(fix_key=fix_key, state=VulnFinding.State.OPEN))
+    lead = members[0]
     detections = detection_tasks_by_cve(user)
     fix = _fix_for(lead, detections)
     if fix["kind"] == "none":

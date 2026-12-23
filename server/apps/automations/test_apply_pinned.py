@@ -8,7 +8,7 @@ from apps.playbooks.models import Playbook
 from apps.tasks.models import TaskDefinition
 
 from .models import Automation
-from .views import _apply
+from .views import apply_fields
 
 
 class ApplyPinnedTests(TestCase):
@@ -95,7 +95,7 @@ class ApplyPinnedTests(TestCase):
         ]
         for label, automation, data, expected in cases:
             with self.subTest(label=label):
-                self.assertEqual(_apply(automation, data), expected)
+                self.assertEqual(apply_fields(automation, data), expected)
 
     def test_first_error_wins(self):
         cases = [
@@ -111,11 +111,11 @@ class ApplyPinnedTests(TestCase):
         ]
         for data, expected in cases:
             with self.subTest(data=data):
-                self.assertEqual(_apply(self.make_automation(), data), expected)
+                self.assertEqual(apply_fields(self.make_automation(), data), expected)
 
     def test_fields_before_an_error_keep_their_existing_mutation_behavior(self):
         automation = self.make_automation()
-        self.assertEqual(_apply(automation, {
+        self.assertEqual(apply_fields(automation, {
             "name": "  renamed  ", "enabled": False, "trigger": "bad",
         }), "invalid trigger")
         self.assertEqual(automation.name, "renamed")
@@ -124,7 +124,7 @@ class ApplyPinnedTests(TestCase):
 
     def test_valid_field_groups_are_applied(self):
         automation = self.make_automation()
-        error = _apply(automation, {
+        error = apply_fields(automation, {
             "name": "  renamed  ", "enabled": False, "trigger": "schedule", "event": "",
             "min_severity": "critical", "event_tags": [" one ", "", "two"],
             "event_host": str(self.host.id), "match_text": "  text  ",

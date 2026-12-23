@@ -699,16 +699,16 @@ class AutomationHighRiskGateTests(TestCase):
         self.assertFalse(automation.allow_high_risk)
 
     def test_the_yaml_import_path_cannot_route_around_the_gate(self):
-        """_apply is shared with the community importer, so setting the flag
+        """apply_fields is shared with the community importer, so setting the flag
         there would make importing the way around the TOTP — the exact hole
         the playbook importer carries a comment about avoiding."""
-        from apps.automations.views import _apply
+        from apps.automations.views import apply_fields
 
         automation = self._automation()
-        _apply(automation, {"allow_high_risk": True, "name": "renamed"})
+        apply_fields(automation, {"allow_high_risk": True, "name": "renamed"})
         self.assertEqual(automation.name, "renamed")
         self.assertFalse(automation.allow_high_risk,
-                         "_apply set the 2FA-guarded flag")
+                         "apply_fields set the 2FA-guarded flag")
 
 
 class NothingDispatchedReasonTests(TestCase):

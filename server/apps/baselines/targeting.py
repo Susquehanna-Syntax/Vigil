@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 
 from apps.hosts.models import Host
+from apps.hosts.targets import aimed_hosts
 from apps.tasks.models import Task
 
 from .models import BaselineResult
@@ -18,18 +19,7 @@ _ACTIVE_STATES = (Task.State.PENDING, Task.State.DISPATCHED, Task.State.EXECUTIN
 
 def baseline_hosts(baseline, *, capable_only: bool = True):
     """The managed hosts it covers. One that belongs to a site never leaves it."""
-    from apps.policies.drift import hosts_of_site, hosts_with_tags, managed_hosts
-
-    hosts = managed_hosts()
-    if baseline.site_id:
-        hosts = hosts_of_site(hosts, baseline.site_id)
-    if baseline.target == baseline.Target.SITE:
-        hosts = hosts_of_site(hosts, baseline.target_site)
-    elif baseline.target == baseline.Target.TAGS:
-        hosts = hosts_with_tags(hosts, baseline.target_tags)
-    elif baseline.target == baseline.Target.HOSTS:
-        hosts = hosts.filter(pk__in=baseline.target_hosts)
-    hosts = hosts.distinct().order_by("hostname")
+    hosts = aimed_hosts(baseline, baseline.site_id)
     if capable_only:
         hosts = [host for host in hosts if FEATURE in (host.agent_features or [])]
     return hosts

@@ -19,10 +19,10 @@ from django.db.models import F, Q
 from apps.hosts.models import Host
 from apps.playbooks.models import IN_FLIGHT_STATES, dispatch_to_host, outcomes_for
 from apps.tasks.models import Task
-from vigil import scoping
+from vigil import hooks, scoping
 from vigil.locks import advisory_lock
 
-from .models import Baseline, BaselineHost, BaselineResult
+from .models import Baseline, BaselineHost, BaselineResult, BaselineRule
 from .targeting import FEATURE, baseline_hosts, covered_by, dispatch_baseline
 
 logger = logging.getLogger("vigil.baselines")
@@ -203,7 +203,6 @@ def set_auto_enroll(playbook, on: bool, *, user=None) -> None:
 
     On makes, or switches back on, a baseline that covers the playbook's own
     tags; off switches off every baseline that runs it."""
-    from vigil import hooks
 
     if not on:
         for baseline in playbook.baselines.filter(enabled=True):
@@ -223,8 +222,6 @@ def set_auto_enroll(playbook, on: bool, *, user=None) -> None:
 
 
 def switch_off(baseline, *, user=None) -> None:
-    from vigil import hooks
-
     from .alerts import resolve_departed
 
     baseline.enabled = False
@@ -237,3 +234,33 @@ def aim_like(baseline, playbook) -> None:
     """Cover the machines the playbook's own tags name."""
     baseline.target_tags = list(playbook.target_tags or [])
     baseline.target = Baseline.Target.TAGS if baseline.target_tags else Baseline.Target.ALL
+
+
+def _replace_rules(baseline: Baseline, rules: list[dict]) -> None:
+    """Make *rules* the baseline's rules. One that stays as it was keeps its row,
+    and with it what every host last reported about it."""
+    kept = list(baseline.rules.all())
+    for wanted in rules:
+        same = next((rule for rule in kept if (rule.kind, rule.os, rule.params)
+                     == (wanted["kind"], wanted["os"], wanted["params"])), None)
+        if same is None:
+            BaselineRule.objects.create(baseline=baseline, **wanted)
+            continue
+        kept.remove(same)
+        BaselineRule.objects.filter(pk=same.pk).update(order=wanted["order"])
+    BaselineRule.objects.filter(pk__in=[rule.pk for rule in kept]).delete()
+
+
+def store(baseline: Baseline, rules: list[dict] | None, *, user) -> None:
+    """Save *baseline*, with *rules* when it is given new ones, and start it off:
+    every host is up to be looked at again."""
+    new = baseline._state.adding
+    if new:
+        baseline.created_by = user
+    with transaction.atomic():
+        baseline.save()
+        if rules is not None:
+            _replace_rules(baseline, rules)
+        start_over(baseline)
+    hooks.emit("baseline_changed", baseline=baseline, user=user, change="created" if new else "changed")
+    dispatch_baseline(baseline, user=user)

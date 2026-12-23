@@ -322,6 +322,7 @@ urlpatterns = [
     path("api/v1/escrow/", include("apps.escrow.urls")),
     path("api/v1/local-admin/", include("apps.localadmin.urls")),
     path("api/v1/ssh-keys/", include("apps.sshkeys.urls")),
+    path("api/v1/builder/", include("apps.builder.urls")),
     path("api/v1/backups/", include("apps.backups.urls")),
     # Staged file transfer (issue #98 phase 1): upload once, push the same
     # bytes to many hosts through per-host tickets.

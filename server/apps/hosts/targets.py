@@ -89,3 +89,21 @@ class TargetSerializerMixin(serializers.Serializer):
 
 
 TARGET_FIELDS = ("target", "target_site", "target_tags", "target_hosts")
+
+
+def aimed_hosts(aim, site_id=None):
+    """The managed hosts *aim* takes in now: anything with the four target fields.
+    With *site_id* it never leaves that site."""
+    from apps.policies.drift import hosts_of_site, hosts_with_tags, managed_hosts
+
+    Target = Targeted.Target
+    hosts = managed_hosts()
+    if site_id:
+        hosts = hosts_of_site(hosts, site_id)
+    if aim.target == Target.SITE:
+        hosts = hosts_of_site(hosts, aim.target_site)
+    elif aim.target == Target.TAGS:
+        hosts = hosts_with_tags(hosts, aim.target_tags)
+    elif aim.target == Target.HOSTS:
+        hosts = hosts.filter(pk__in=aim.target_hosts)
+    return hosts.distinct().order_by("hostname")

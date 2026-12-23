@@ -118,6 +118,7 @@ INSTALLED_APPS = [
     "apps.escrow",
     "apps.localadmin",
     "apps.sshkeys",
+    "apps.builder",
     "apps.backups",
     "apps.reports",
     "apps.relays",

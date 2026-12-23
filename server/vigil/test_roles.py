@@ -61,6 +61,7 @@ UNTRIED = {
     "api/v1/accounts/tokens/<uuid:token_id>/": "your own tokens only",
     "api/v1/accounts/tokens/<uuid:token_id>/regenerate/": "your own tokens only",
     "api/v1/accounts/security-keys/<int:key_id>/": "your own keys only",
+    "api/v1/builder/drafts/<uuid:draft_id>/": "admins, and your own drafts only (apps.builder tests)",
     "api/v1/hosts/<uuid:host_id>/wipe/approve/<int:approval_id>/": "admins only (apps.hosts tests)",
     "api/v1/alerts/rules/<uuid:rule_id>/overrides/<uuid:override_id>/": "admins only (apps.alerts tests)",
     "api/v1/backups/stores/<uuid:store_id>/": "full admins only (apps.stacks tests)",

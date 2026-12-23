@@ -3,7 +3,6 @@
 For admins, as the Policies page is. What a rule observes can say much about a host."""
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -26,7 +25,7 @@ from .api_schema import (
     BaselineResultsSerializer, BaselineRunSerializer, BaselineSerializer, BaselineTargetSerializer,
     BaselineWriteSerializer,
 )
-from .models import TRIES, Baseline, BaselineChange, BaselineResult, BaselineRule
+from .models import TRIES, Baseline, BaselineChange, BaselineResult
 from .targeting import FEATURE, baseline_hosts, can_fix, dispatch_baseline, send_fix
 from .validation import BaselineError, clean_cron, clean_rules
 
@@ -106,7 +105,7 @@ def _choose_playbook(baseline: Baseline, playbook_id, user) -> None:
     baseline.playbook = playbook
 
 
-def _apply(baseline: Baseline, data: dict, user) -> list[dict] | None:
+def apply_fields(baseline: Baseline, data: dict, user) -> list[dict] | None:
     """Set the fields *data* names, and return its rules when it has any."""
     if "name" in data or not baseline.name:
         baseline.name = str(data.get("name") or "").strip()
@@ -135,21 +134,6 @@ def _apply(baseline: Baseline, data: dict, user) -> list[dict] | None:
     return clean_rules(data["rules"]) if "rules" in data else None
 
 
-def _replace_rules(baseline: Baseline, rules: list[dict]) -> None:
-    """Make *rules* the baseline's rules. One that stays as it was keeps its row,
-    and with it what every host last reported about it."""
-    kept = list(baseline.rules.all())
-    for wanted in rules:
-        same = next((rule for rule in kept if (rule.kind, rule.os, rule.params)
-                     == (wanted["kind"], wanted["os"], wanted["params"])), None)
-        if same is None:
-            BaselineRule.objects.create(baseline=baseline, **wanted)
-            continue
-        kept.remove(same)
-        BaselineRule.objects.filter(pk=same.pk).update(order=wanted["order"])
-    BaselineRule.objects.filter(pk__in=[rule.pk for rule in kept]).delete()
-
-
 def _save(request, baseline: Baseline) -> Response:
     new = baseline._state.adding
     data = request.data
@@ -160,7 +144,7 @@ def _save(request, baseline: Baseline) -> Response:
         if denied:
             return denied
     try:
-        rules = _apply(baseline, data, request.user)
+        rules = apply_fields(baseline, data, request.user)
     except BaselineError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     # Whatever is saved here is what Vigil will do to those hosts as root, so it
@@ -168,17 +152,8 @@ def _save(request, baseline: Baseline) -> Response:
     risky = baseline.enabled and baseline.playbook is not None and baseline.playbook.allow_high_risk
     if (baseline.enforcing or risky) and (error := require_totp_confirmation(request.user, data)):
         return Response({"detail": error, "needs_totp": True}, status=status.HTTP_401_UNAUTHORIZED)
-    if new:
-        baseline.created_by = request.user
-    with transaction.atomic():
-        baseline.save()
-        if rules is not None:
-            _replace_rules(baseline, rules)
-        apply.start_over(baseline)
+    apply.store(baseline, rules, user=request.user)
     baseline = _visible(request).get(pk=baseline.pk)
-    hooks.emit("baseline_changed", baseline=baseline, user=request.user,
-               change="created" if new else "changed")
-    dispatch_baseline(baseline, user=request.user)
     return Response(_row(baseline, request.user),
                     status=status.HTTP_201_CREATED if new else status.HTTP_200_OK)
 

@@ -103,6 +103,11 @@ function stepField(label, control, hint) {
     ${hint ? `<p class="field-help">${escHtml(hint)}</p>` : ''}</div>`;
 }
 
+/** The options of a select. @param {any[][]} pairs [value, name] @param {any} now @returns {string} */
+function optionsHtml(pairs, now) {
+  return pairs.map(([value, name]) => `<option value="${escAttr(value)}"${String(value) === String(now) ? ' selected' : ''}>${escHtml(name)}</option>`).join('');
+}
+
 /** Large choices, one of which is picked. @param {string} name @param {string} picked
  *  @param {{value: string, title: string, text: string, off?: boolean}[]} options @returns {string} */
 function choiceTiles(name, picked, options) {

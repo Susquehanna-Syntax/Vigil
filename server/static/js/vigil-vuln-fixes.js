@@ -77,7 +77,8 @@ function drawFixes() {
   const place = document.getElementById('vuln-fixes');
   if (!place) return;
   fixState.list ||= listTable(place, { columns: fixColumns(), rowKey: (g) => g.fix_key, sortBy: 'bad', descending: true,
-    empty: t('Nothing to fix here.') });
+    empty: t('Nothing to fix here.'), canPick: (g) => g.fix.kind !== 'none', picked: (n) => tn('{n} fix selected', '{n} fixes selected', n),
+    actions: mayBuild() ? [{ key: 'fix', label: t('Fix these together'), kind: 'btn-mint', run: (rows) => openBuilderFrom('fixes', rows.map((g) => g.fix_key)) }] : [] });
   fixState.list.show(fixState.filter ? fixState.rows.filter(FIX_FILTERS[fixState.filter]) : fixState.rows);
   const more = document.getElementById('vuln-fixes-more');
   if (more) more.textContent = fixState.count > fixState.rows.length ? t('Showing the {shown} worst of {all}. Search to find another.', { shown: fixState.rows.length, all: fixState.count }) : '';
