@@ -243,8 +243,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **A task can now do what the pages do to a machine:** run or restore a backup, change a local admin password, collect or
   change recovery keys, turn an account on or off, check or fix a baseline, run a CIS scan, lock or unlock a device, ask for
   a wipe, wake a machine. They work in playbooks and automations too, with the same roles as on the page, except the wipe,
-  which always needs a second admin and can't be in a playbook. Needs agent 2027.1, and the step in the allowlist of a host
+  which an admin has to ask for by hand and a second one approves. Needs agent 2027.1, and the step in the allowlist of a host
   in managed mode.
+  - The builder lists the backups, accounts, baselines and machines you can pick for these steps.
 - **Baselines** (Deployments, Baselines tab): say which machines should have had a playbook. Vigil runs it once on each, new
   machines included. Add checks (files, services, packages, kernel and registry settings, accounts, the firewall) to notice when
   a machine drifts: Vigil then only tells you, or runs the playbook again, up to 1, 3 or 5 times before it stops and alerts. At most

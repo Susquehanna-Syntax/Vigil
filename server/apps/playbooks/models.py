@@ -244,13 +244,15 @@ def eligible(definition, *, allow_high_risk: bool = False) -> tuple[bool, str]:
     ``uses`` are fine here. Only inline ``type: playbook`` inside a task body
     still flattens, and ``expand_actions`` refuses those constructs there.
     """
+    from apps.tasks.registry import only_by_hand
+
     if definition.risk_level == definition.RiskLevel.HIGH and not allow_high_risk:
         return False, "high-risk definitions cannot be playbooks"
     actions = (definition.parsed_spec or {}).get("actions") or []
     if any(a.get("type") == "update_agent" for a in actions):
         return False, "update_agent steps cannot be playbooks"
-    if any(a.get("type") == "request_wipe" for a in actions):
-        return False, "a wipe is asked for by a person, one machine at a time; it cannot be in a playbook"
+    if why := only_by_hand(definition):
+        return False, why
     return True, ""
 
 

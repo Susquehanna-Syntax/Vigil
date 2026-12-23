@@ -12,12 +12,13 @@ from django.utils.timezone import now
 from rest_framework.test import APIClient
 
 from apps.accounts.models import Role, UserProfile
+from apps.automations.models import Automation
 from apps.baselines.models import Baseline, BaselineRule
 from apps.hosts.models import DangerousActionApproval, Host, HostAccount
 from apps.localadmin.models import LocalAdminPolicy
 from apps.playbooks.models import eligible
 from apps.stacks.models import VolumeBackupPolicy
-from apps.tasks.models import Task, TaskDefinition
+from apps.tasks.models import PatchRollout, Task, TaskDefinition, TaskRun
 from apps.tasks.registry import ACTION_REGISTRY, SERVER_ONLY_ACTIONS, STARTED_BY
 from apps.tasks.spec import SpecError, parse_and_validate
 from apps.tasks.vigil_steps import STEPS
@@ -71,10 +72,13 @@ class Base(TestCase):
         UserProfile.objects.create(user=user, role=role)
         return user
 
-    def run_step(self, action, user=None, status="ok", state="completed", **params):
-        """A task with this one step comes back from the agent."""
+    def run_step(self, action, user=None, status="ok", state="completed", run=None, **params):
+        """A task with this one step, sent by hand, comes back from the agent."""
+        if run is None:
+            definition, _made = TaskDefinition.objects.get_or_create(name="x", defaults={"owner": self.admin})
+            run = TaskRun.objects.create(definition=definition)
         task = Task.objects.create(
-            host=self.host, requested_by=user or self.admin, action="_script", nonce=secrets.token_hex(32),
+            host=self.host, run=run, requested_by=user or self.admin, action="_script", nonce=secrets.token_hex(32),
             params={"steps": [{"id": "s", "action": action, "params": params}]}, state=Task.State.EXECUTING)
         answer = APIClient().post("/api/v1/tasks/result/", {
             "task_id": str(task.pk), "state": state, "output": "agent says",
@@ -134,6 +138,25 @@ class CarryingOutTests(Base):
         self.assertIsNone(DangerousActionApproval.objects.get(host=self.host).approved_at)
         self.assertFalse(self.started("device_wipe").exists())
         self.assertIn("already waiting", self.run_step("request_wipe").result_output)
+
+    def test_a_wipe_is_never_asked_for_in_the_name_of_somebody_who_was_not_there(self):
+        """Else the admin who changed the automation could approve it alone."""
+        definition = TaskDefinition.objects.create(name="Wipe", owner=self.admin)
+        automation = Automation.objects.create(name="Nightly", created_by=self.admin, task_definition=definition)
+        rollout = PatchRollout.objects.create(definition=definition, created_by=self.admin)
+        for run in (TaskRun(definition=definition, source="automation", automation=automation),
+                    TaskRun(definition=definition, automation=automation),
+                    TaskRun(definition=definition, rollout=rollout), TaskRun(source="playbook"), TaskRun()):
+            run.save()
+            self.assertIn("runs by hand", self.run_step("request_wipe", run=run).result_output)
+        self.assertFalse(DangerousActionApproval.objects.exists())
+
+    def test_a_baseline_of_another_site_is_not_theirs_to_start(self):
+        baseline = Baseline.objects.create(name="Laptops", target="all")
+        BaselineRule.objects.create(baseline=baseline, kind="service", params={"name": "ssh", "state": "running"})
+        with mock.patch("apps.tasks.vigil_steps.scoping.write_denied", return_value=object()):
+            for step in ("check_baseline", "fix_baseline"):
+                self.assertIn("no baseline called", self.run_step(step, baseline="Laptops").result_output)
 
     def test_an_account_is_turned_off_but_never_the_last_admin(self):
         for name, admin in (("ada", True), ("kim", False)):
@@ -197,16 +220,25 @@ class WhoMayTests(Base):
 
 
 class InATaskTests(TestCase):
-    def test_a_wipe_is_never_part_of_a_playbook(self):
+    def test_a_wipe_is_never_part_of_what_runs_by_itself(self):
         owner = get_user_model().objects.create_user("ada")
+        UserProfile.objects.create(user=owner, role=Role.ADMIN)
         source = "name: x\nrisk: high\nactions:\n  - type: request_wipe\n"
         definition = TaskDefinition(name="x", owner=owner, yaml_source=source, risk_level="high",
                                     parsed_spec=parse_and_validate(source))
         self.assertFalse(eligible(definition, allow_high_risk=True)[0])
+        definition.save()
+        client = APIClient()
+        client.force_authenticate(owner)
+        for url, body in (("/api/v1/automations/", {"name": "a", "task_definition": str(definition.pk)}),
+                          ("/api/v1/rollouts/", {"definition_id": str(definition.pk)})):
+            answer = client.post(url, body, format="json")
+            self.assertEqual(answer.status_code, 400, url)
+            self.assertIn("a wipe is asked for by a person", answer.content.decode())
 
     def test_what_asks_for_a_code_on_its_page_is_high_risk_here(self):
         """High risk is what makes a task ask for a code, and a playbook for its opt-in."""
-        free = {"run_backup", "collect_recovery_keys", "scan_benchmark", "check_baseline", "wake_host"}
+        free = {"collect_recovery_keys", "check_baseline", "wake_host"}
         self.assertEqual({step for step in STEPS if ACTION_REGISTRY[step]["risk"] != "high"}, free)
 
     def test_an_earlier_step_can_not_fill_in_what_vigil_does(self):

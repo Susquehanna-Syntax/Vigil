@@ -1075,7 +1075,9 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li><strong>Start from what is there</strong>: an example, a playbook, an earlier run, the machines a hunt found or that drifted from a baseline, or several vulnerabilities picked under By fix. With an AI provider set up, describe it in a sentence and Vigil drafts the steps. You check a draft before anything runs.</li>
         <li><strong>An automation can run on several machines picked by hand</strong>, not only on one, a tag or all of them.</li>
         <li><strong><code>check_service</code> with <code>expect: active</code> now fails when the service is not running.</strong> The word in every example was ignored, and only <code>running</code> and <code>stopped</code> worked. Both spellings work now, any other is refused, and a task that always passed may start to fail because its service really is down. Needs the agent from this release.</li>
-        <li><strong>A task can now do what the pages do to a machine:</strong> run or restore a backup, change a local admin password, collect or change recovery keys, turn an account on or off, check or fix a baseline, run a CIS scan, lock or unlock a device, ask for a wipe, wake a machine. They work in playbooks and automations too, with the same roles as on the page, except the wipe, which always needs a second admin and can't be in a playbook. Needs agent 2027.1, and the step in the allowlist of a host in managed mode.</li>
+        <li><strong>A task can now do what the pages do to a machine:</strong> run or restore a backup, change a local admin password, collect or change recovery keys, turn an account on or off, check or fix a baseline, run a CIS scan, lock or unlock a device, ask for a wipe, wake a machine. They work in playbooks and automations too, with the same roles as on the page, except the wipe, which an admin has to ask for by hand and a second one approves. Needs agent 2027.1, and the step in the allowlist of a host in managed mode.<ul>
+          <li>The builder lists the backups, accounts, baselines and machines you can pick for these steps.</li>
+        </ul></li>
         <li><strong>Baselines</strong> (Deployments, Baselines tab): say which machines should have had a playbook. Vigil runs it once on each, new machines included. Add checks (files, services, packages, kernel and registry settings, accounts, the firewall) to notice when a machine drifts: Vigil then only tells you, or runs the playbook again, up to 1, 3 or 5 times before it stops and alerts. At most 25 machines are fixed at once, never one that is in maintenance. Saving a baseline that fixes drift takes a two-factor code. Checks need agent 2027.1 (<code>baselines</code>), and <code>baseline_check</code> in the allowlist of a host in managed mode.</li>
         <li><strong>A playbook with auto-enroll on becomes a baseline</strong> when you upgrade, with the same machines. Nothing starts to run because of it. <code>auto_enroll</code> in the playbook API keeps working for one more release.</li>
         <li><strong>Host page:</strong> a host now opens on a page of its own instead of the panel at the side, with tabs for its overview, security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share. Links from Jackil open this page rather than Monitor.</li>
@@ -5150,13 +5152,13 @@ vigil login --url https://vigil.example.com</pre></div>
 <div class="action-group" data-group="vigil">
 <h4 class="action-group-title">Backups, passwords and devices</h4>
 <p class="action-group-note">What the pages of these features do, as a step. The agent reports the step, and Vigil then does the work for whoever started the task, who needs the same role as on the page. The step fails, with the reason, when it could not be started. How the work itself ends shows on the feature&#x27;s page.</p>
-<details class="action" id="action-run_backup" data-group="vigil" data-risk="standard" data-keywords="run_backup backup"><summary><code class="action-name">run_backup</code><span class="risk risk-std">standard</span><span class="action-label">Run a backup</span><span class="action-required">backup</span></summary><div class="action-body">
+<details class="action" id="action-run_backup" data-group="vigil" data-risk="high" data-keywords="run_backup backup"><summary><code class="action-name">run_backup</code><span class="risk risk-high">high</span><span class="action-label">Run a backup</span><span class="action-required">backup</span></summary><div class="action-body">
 <p class="prose">Starts a backup you made on the Backups page. Vigil raises an alert if it fails.</p>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>backup</code></td><td><span class="param-req">required</span></td><td>The backup&#x27;s name, as the Backups page shows it for this machine.</td></tr></tbody></table></div>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Back up before the update</span>
 <span class="hl-key">description</span>: <span class="hl-string">Run a backup on the hosts you dispatch this to.</span>
-<span class="hl-key">risk</span>: <span class="hl-string">standard</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
 <span class="hl-key">actions</span>:
   - <span class="hl-key">id</span>: <span class="hl-string">run-backup</span>
     <span class="hl-key">type</span>: <span class="hl-string">run_backup</span>
@@ -5263,13 +5265,13 @@ vigil login --url https://vigil.example.com</pre></div>
     <span class="hl-key">params</span>:
       <span class="hl-key">baseline</span>: <span class="hl-string">Windows laptops</span></pre></div>
 </div></details>
-<details class="action" id="action-scan_benchmark" data-group="vigil" data-risk="low" data-keywords="scan_benchmark"><summary><code class="action-name">scan_benchmark</code><span class="risk risk-low">low</span><span class="action-label">Scan against the CIS benchmark</span><span class="action-required">none</span></summary><div class="action-body">
+<details class="action" id="action-scan_benchmark" data-group="vigil" data-risk="high" data-keywords="scan_benchmark"><summary><code class="action-name">scan_benchmark</code><span class="risk risk-high">high</span><span class="action-label">Scan against the CIS benchmark</span><span class="action-required">none</span></summary><div class="action-body">
 <p class="prose">The score and every rule show on the Compliance page.</p>
 <p class="action-noparams">This action takes no params.</p>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Scan against the CIS benchmark</span>
 <span class="hl-key">description</span>: <span class="hl-string">Scan against the CIS benchmark on the hosts you dispatch this to.</span>
-<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
 <span class="hl-key">actions</span>:
   - <span class="hl-key">id</span>: <span class="hl-string">scan-benchmark</span>
     <span class="hl-key">type</span>: <span class="hl-string">scan_benchmark</span></pre></div>
@@ -5299,7 +5301,7 @@ vigil login --url https://vigil.example.com</pre></div>
     <span class="hl-key">type</span>: <span class="hl-string">unlock_device</span></pre></div>
 </div></details>
 <details class="action" id="action-request_wipe" data-group="vigil" data-risk="high" data-keywords="request_wipe"><summary><code class="action-name">request_wipe</code><span class="risk risk-high">high</span><span class="action-label">Ask for a device to be wiped</span><span class="action-required">none</span></summary><div class="action-body">
-<p class="prose">Windows only. Nothing is erased until a second admin approves it on the machine&#x27;s page. It can&#x27;t be in a playbook.</p>
+<p class="prose">Windows only. Nothing is erased until a second admin approves it on the machine&#x27;s page. Only in a task you run by hand.</p>
 <p class="action-noparams">This action takes no params.</p>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Ask for a stolen laptop to be wiped</span>

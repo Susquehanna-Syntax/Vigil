@@ -12,11 +12,13 @@ from apps.automations.models import Automation
 from apps.baselines.models import Baseline
 from apps.hosts.models import Host
 from apps.playbooks.models import Playbook
+from apps.stacks.models import VolumeBackupPolicy
 from apps.tasks.models import PatchRollout, PatchWave, Task, TaskDefinition, TaskRun
 from apps.tasks.registry import ACTION_REGISTRY
 
 from . import cards, describe
 from .models import Draft
+from .names import with_names
 
 URL = "/api/v1/builder/"
 
@@ -90,6 +92,18 @@ class CardTests(BuilderCase):
         state = next(f for f in rows["app_ensure"]["form"] if f["name"] == "state")
         self.assertEqual((state["kind"], state["required"]), ("choice", True))
         self.assertIn("latest", state["choices"])
+
+    def test_names_come_from_the_sites_somebody_is_an_admin_of(self):
+        host = Host.objects.create(hostname="nas-1", agent_token="n" * 40)
+        VolumeBackupPolicy.objects.create(host=host, name="Finance", folders=["/srv/finance"])
+
+        def field(user):
+            card = next(card for card in with_names(cards.cards(), user) if card["action"] == "run_backup")
+            return card["form"][0]["kind"], card["form"][0]["choices"]
+
+        self.assertEqual(field(self.admin), ("name", ["Finance"]))
+        with mock.patch("apps.builder.names.is_admin_of", return_value=False):
+            self.assertEqual(field(self.admin), ("text", []))
 
     def test_a_form_s_text_becomes_what_the_action_takes(self):
         self.assertEqual(cards.typed("reboot", {"delay_seconds": "60"}), {"delay_seconds": 60})

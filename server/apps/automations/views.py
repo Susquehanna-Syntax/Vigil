@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from apps.accounts.permissions import IsAdmin
 from apps.playbooks.models import Playbook
 from apps.hosts.models import Host
+from apps.tasks.registry import only_by_hand
 from apps.tasks.models import TaskDefinition
 from vigil import scoping
 from vigil.hooks import KNOWN_EVENTS
@@ -315,6 +316,8 @@ def apply_fields(a: Automation, data) -> str | None:
     if err := _apply_action(a, data):
         return err
     _apply_task_definition(a, data)
+    if a.task_definition is not None and (err := only_by_hand(a.task_definition)):
+        return f"{a.task_definition.name}: {err}"
     if err := _apply_task_auto_sync(a, data):
         return err
     wanted_playbook = _apply_playbook(a, data)

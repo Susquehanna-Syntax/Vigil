@@ -17,6 +17,7 @@ from vigil import scoping
 from . import cards, describe
 from .make import make
 from .models import Draft
+from .names import with_names
 from .plan import PlanError, read
 from .serializers import (
     BuilderErrorSerializer, CardSerializer, CheckSerializer, DescribeSerializer, DraftSerializer,
@@ -61,7 +62,7 @@ def _problems(reading) -> list[dict]:
 @permission_classes([IsAuthenticated, IsAdmin])
 def action_cards(request):
     """Every action a step can be, with the fields of its form."""
-    return Response(cards.cards())
+    return Response(with_names(cards.cards(), request.user))
 
 
 @extend_schema(request=PlanSerializer, responses={200: CheckSerializer, 400: BuilderErrorSerializer,

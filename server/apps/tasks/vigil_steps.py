@@ -160,8 +160,9 @@ def _baseline(host, user, name: str):
     from apps.baselines.targeting import covered_by
 
     _need_admin(user, host)
-    found = [baseline for baseline in Baseline.objects.filter(name__iexact=name, enabled=True)
-             if covered_by(baseline, host)]
+    known = scoping.filter_by_site_field(Baseline.objects.filter(name__iexact=name, enabled=True), user)
+    found = [baseline for baseline in known
+             if covered_by(baseline, host) and not scoping.write_denied(user, baseline)]
     if not found:
         raise NotDone(f"no baseline called {name} is on for {host.hostname}")
     if len(found) > 1:
@@ -237,7 +238,9 @@ def unlock_device(host, user, params) -> str:
 
 
 def request_wipe(host, user, params) -> str:
-    """Only asks. A second admin still has to approve it, on the machine's page."""
+    """Only asks. A second admin still has to approve it, on the machine's page.
+
+    ``_do`` lets it through only from a task somebody sent by hand (BY_HAND)."""
     from apps.hosts.views import lockdown
 
     _need_admin(user, host)
@@ -275,6 +278,17 @@ STEPS = {step.__name__: step for step in (
     lock_device, unlock_device, request_wipe, wake_host)}
 
 
+#: Steps that need the person themselves. An automation runs in the name of whoever
+#: made it, also after somebody else changed it: that one could then approve alone
+#: what looks like another admin's request.
+BY_HAND = {"request_wipe"}
+
+
+def _sent_by_hand(run) -> bool:
+    return (run is not None and run.source == run.Source.MANUAL and run.definition_id is not None
+            and not (run.automation_id or run.playbook_id or run.baseline_id or run.rollout_id))
+
+
 def carry_out(task) -> None:
     """Do every step of ours that ran in *task*, whose result is set but not saved yet.
 
@@ -303,6 +317,8 @@ def _do(task, signed) -> str:
     user = task.requested_by
     if user is None or not user.is_active:
         raise NotDone("the person who started this task has no account any more")
+    if signed["action"] in BY_HAND and not _sent_by_hand(task.run):
+        raise NotDone("only a task that an admin runs by hand can ask for this")
     params = {name: str(value).strip() for name, value in (signed.get("params") or {}).items()}
     try:
         with transaction.atomic():

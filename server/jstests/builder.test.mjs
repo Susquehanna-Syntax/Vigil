@@ -27,6 +27,12 @@ function start(more = {}) {
 }
 const restart = (more = {}) => ({ kind: 'action', action: 'restart_service', params: { service_name: 'nginx' }, run: 'worked', ...more });
 
+test('a backup is picked by its name, and one that is gone stays to be seen', () => {
+  const html = page.builderFieldHtml(field('backup', { kind: 'name', choices: ['Finance_share'] }), 'Old one');
+  assert.match(html, /<option value="Finance_share"[^>]*>Finance_share</);
+  assert.match(html, /<option value="Old one" selected[^>]*>Old one</);
+});
+
 test('tasks are found by any word, and a click makes a step', () => {
   const plan = start();
   assert.equal(page.builderFound('service restart').map((c) => c.key).join(), 'action:restart_service');

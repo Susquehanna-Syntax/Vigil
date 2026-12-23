@@ -102,7 +102,7 @@ EXAMPLE_TITLES: dict[str, tuple[str, str]] = {
     "scan_benchmark": ("Scan against the CIS benchmark", "The score and every rule show on the Compliance page."),
     "lock_device": ("Lock a lost laptop", "Locks every session, shows the message and restarts. Unlock it with unlock_device."),
     "unlock_device": ("Unlock a laptop that was found", "Puts back exactly what the lock changed."),
-    "request_wipe": ("Ask for a stolen laptop to be wiped", "Windows only. Nothing is erased until a second admin approves it on the machine's page. It can't be in a playbook."),
+    "request_wipe": ("Ask for a stolen laptop to be wiped", "Windows only. Nothing is erased until a second admin approves it on the machine's page. Only in a task you run by hand."),
     "wake_host": ("Wake the office PC", "A machine on the same network sends the packet."),
     "remove_tag": ("Drop a tag once a host is patched",
                    "Tags are applied server-side from the definition it signed."),

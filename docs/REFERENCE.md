@@ -679,7 +679,7 @@ again when the tags are applied.
 
 | Action | Params | Optional | Risk |
 |---|---|---|---|
-| `run_backup` | `backup` | — | standard |
+| `run_backup` | `backup` | — | high |
 | `restore_backup` | `backup` | `target` | high |
 | `rotate_password` | `account` | — | high |
 | `collect_recovery_keys` | — | — | low |
@@ -687,7 +687,7 @@ again when the tags are applied.
 | `disable_account`, `enable_account` | `username` | — | high |
 | `check_baseline` | `baseline` | — | low |
 | `fix_baseline` | `baseline` | — | high |
-| `scan_benchmark` | — | — | low |
+| `scan_benchmark` | — | — | high |
 | `lock_device` | `message` | — | high |
 | `unlock_device`, `request_wipe` | — | — | high |
 | `wake_host` | `host` | — | low |
@@ -700,8 +700,10 @@ the step fails and the task's output says why. The step is done once the work ha
 started: a backup or a password change ends later, and its own page shows how.
 
 - `restore_backup` puts the newest copy beside what is in use, never over it.
-- `request_wipe` only asks. A second admin approves it on the machine's page, and it
-  is refused in every playbook.
+- What asks for a two-factor code on its page is high risk here, so a task asks for one
+  too, and a playbook or automation needs **Allow high-risk steps**.
+- `request_wipe` only asks. A second admin approves it on the machine's page. It works
+  only in a task an admin runs by hand, never in a playbook, automation or rollout.
 - Params can use `inputs`, but not the result of an earlier step: Vigil goes by the
   task it signed, never by what an agent reports.
 - A host in managed mode needs the step in its allowlist, next to what the agent needs

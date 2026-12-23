@@ -5,6 +5,7 @@ from ._common import *  # noqa: F401,F403
 from ._ingest import *  # noqa: F401,F403
 from ._sequence import *  # noqa: F401,F403
 from ._catalog import *  # noqa: F401,F403
+from ..registry import only_by_hand
 from ..api_schema import (
     TasksBatchHaltSerializer,
     TasksDetailSerializer,
@@ -71,6 +72,8 @@ def rollout_collection(request):
                 return Response({"detail": "Not found"}, status=404)
         else:
             playbook = get_object_or_404(Playbook, pk=playbook_id)
+        if definition is not None and (why := only_by_hand(definition)):
+            return Response({"detail": f"{definition.name}: {why}"}, status=400)
         error = _verify_confirmation(request.user, request.data)
         if error:
             return Response({"detail": error}, status=401)

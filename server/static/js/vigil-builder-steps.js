@@ -104,7 +104,9 @@ function builderFieldHtml(field, value) {
   const attrs = `class="form-control" data-field="${escAttr(field.name)}"`;
   const pick = (/** @type {any[][]} */ pairs) => `<select ${attrs}>${optionsHtml([['', field.required ? t('Choose one') : t('Leave as it is')], ...pairs], now)}</select>`;
   const example = field.example ? t('Such as {example}', { example: field.example.split('\n')[0] }) : '';
-  const control = field.kind === 'choice' ? pick(field.choices.map((/** @type {string} */ c) => [c, c.replaceAll('_', ' ')]))
+  // A name picked before may be gone since; it stays, so that the check can say so.
+  const names = field.kind === 'name' ? [...new Set([...field.choices, now])].filter(Boolean) : [];
+  const control = names.length ? pick(names.map((name) => [name, name])) : field.kind === 'choice' ? pick(field.choices.map((/** @type {string} */ c) => [c, c.replaceAll('_', ' ')]))
     : field.kind === 'yesno' ? pick([['true', t('Yes')], ['false', t('No')]])
       // The parser drops one newline right after the tag; this is the one it drops.
       : field.kind === 'long' ? `<textarea ${attrs} rows="5" spellcheck="false" placeholder="${escAttr(example)}">\n${escHtml(now)}</textarea>`

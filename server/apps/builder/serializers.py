@@ -73,7 +73,7 @@ class FieldSerializer(serializers.Serializer):
     name = serializers.CharField()
     label = serializers.CharField()
     required = serializers.BooleanField()
-    kind = serializers.CharField(help_text="text, long, number, yesno or choice")
+    kind = serializers.CharField(help_text="text, long, number, yesno, choice, or name: one of the things there are now")
     choices = serializers.ListField(child=serializers.CharField())
     hint = serializers.CharField()
     example = serializers.CharField()

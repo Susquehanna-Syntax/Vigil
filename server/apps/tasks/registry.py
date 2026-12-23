@@ -737,7 +737,7 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
     # and never holds how.
     "run_backup": {
         "label": "Run a backup",
-        "risk": "standard",
+        "risk": "high",
         "required": ["backup"],
         "optional": [],
         "outputs": {"requested": "bool"},
@@ -772,7 +772,7 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "scan_benchmark": {
         "label": "Scan against the CIS benchmark",
-        "risk": "low",
+        "risk": "high",
         "required": [],
         "optional": [],
         "outputs": {"requested": "bool"},
@@ -1011,6 +1011,15 @@ STARTED_BY: dict[str, str] = {
 
 #: SSH key sets are kept in place all the time, so there is nothing to start.
 SERVER_ONLY_ACTIONS = frozenset(STARTED_BY) | {"ssh_keys_apply"}
+
+
+def only_by_hand(definition) -> str:
+    """Why *definition* can't be in something that runs by itself or that others can
+    set off, or "". A wipe takes two people: whoever asks has to be the one there."""
+    if any(step.get("type") == "request_wipe" for step in (definition.parsed_spec or {}).get("actions") or []):
+        return ("a wipe is asked for by a person, one machine at a time; "
+                "it can't be in a playbook, an automation or a rollout")
+    return ""
 
 
 def server_only_error(action: str) -> str:
