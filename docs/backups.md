@@ -28,7 +28,7 @@ time. A host without access to a registry needs that image loaded beforehand.
 
 Give full paths, one per line. Everything inside is copied, with owners, permissions and links.
 Links are kept as links: what they point to outside the folder is not copied. Not kept: ACLs and
-extended attributes, and on Windows the permissions of files. A file that cannot be read is left
+extended attributes, and on Windows the permissions of files and junctions. A file that cannot be read is left
 out and one that changes meanwhile may be incomplete; the backup then carries a warning that names
 it, and raises an alert. The agent's own data folder and its
 `agent.yml` are always left out: whoever has the key or token in them can pass for this machine.

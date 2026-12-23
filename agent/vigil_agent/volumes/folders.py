@@ -25,6 +25,8 @@ logger = logging.getLogger("vigil.volumes")
 #: Not files on a disk: the system makes these up while they are read.
 PSEUDO = ("/proc", "/sys", "/dev", "/run")
 _NAMED = 5
+#: IO_REPARSE_TAG_MOUNT_POINT
+_JUNCTION = 0xA0000003
 _OPEN = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
          | getattr(os, "O_BINARY", 0))
 
@@ -127,12 +129,19 @@ class FolderTar:
 
     def _walk(self):
         """Each folder with an open handle on it, so that files are read from the folder
-        that was listed even if another one takes its name. Windows has no such handles."""
+        that was listed even if another one takes its name. Windows has no such handles, so
+        there each folder is looked at once more, by where it really is."""
         if hasattr(os, "fwalk"):
             yield from os.fwalk(self.top, onerror=self._unreadable)
         else:
-            for found in os.walk(self.top, onerror=self._unreadable):
-                yield *found, None
+            for folder, folders, files in os.walk(self.top, onerror=self._unreadable):
+                real = os.path.realpath(folder)
+                if (os.path.normcase(real) != os.path.normcase(folder)
+                        or _identity(os.stat(real)) in self._skip):
+                    self.missed.append(f"{folder}: it leads somewhere else")
+                    folders.clear()
+                    continue
+                yield folder, folders, files, None
 
     def _unreadable(self, exc: OSError) -> None:
         self.missed.append(f"{exc.filename}: {exc.strerror}")
@@ -144,6 +153,9 @@ class FolderTar:
             entry = path if handle is None else os.path.basename(path)
             found = os.stat(entry, dir_fd=handle, follow_symlinks=False)
             if _identity(found) in self._skip:
+                return False
+            if _is_junction(found):
+                self.missed.append(f"{path}: a junction is not kept")
                 return False
             if not stat.S_ISREG(found.st_mode):
                 info = tar.gettarinfo(path, name)
@@ -172,6 +184,11 @@ class FolderTar:
 
 def _identity(found: os.stat_result) -> tuple[int, int]:
     return found.st_dev, found.st_ino
+
+
+def _is_junction(found: os.stat_result) -> bool:
+    """A Windows folder that is really another one. Python calls it a folder, not a link."""
+    return getattr(found, "st_reparse_tag", 0) == _JUNCTION
 
 
 class _Steady:
@@ -243,8 +260,11 @@ def _unpack(config, job: dict, source, target: str) -> None:
 
 def _inside(tar):
     """The members, each of them one that stays in the folder it is unpacked to. That
-    also means none below a link: root would write to wherever the link points."""
+    also means none below a link: root would write to wherever the link points. The links
+    come last, so that while files are written there is none, whatever a name turns out to
+    mean on this system."""
     links = set()
+    last = []
     for member in tar:
         names = [member.name] + ([member.linkname] if member.islnk() else [])
         for name in names:
@@ -258,7 +278,10 @@ def _inside(tar):
                 raise RuntimeError("the backup holds a file at or below a link")
         if member.issym():
             links.add(_spelled(member.name))
-        yield member
+            last.append(member)
+        else:
+            yield member
+    yield from last
 
 
 def _spelled(name) -> str:

@@ -193,6 +193,15 @@ class JobTests(unittest.TestCase):
         self.restore()
         self.assertEqual(self.look(Path(self.target)), self.look(self.folder))
 
+    def test_a_windows_junction_is_named_and_not_followed(self):
+        self.assertTrue(folders._is_junction(volumes.SimpleNamespace(st_reparse_tag=0xA0000003)))
+        self.assertFalse(folders._is_junction(os.lstat(self.folder / "link")))
+        sub = os.lstat(self.folder / "sub")
+        with mock.patch.object(folders, "_is_junction", lambda found: found.st_ino == sub.st_ino):
+            self.assertIn("a junction is not kept", self.back_up()["warning"])
+        self.restore()
+        self.assertFalse((Path(self.target) / "sub").exists())
+
     def test_nothing_is_written_through_a_link_in_the_backup(self):
         outside = self.dir / "outside"
         outside.mkdir()
@@ -212,7 +221,8 @@ class JobTests(unittest.TestCase):
             for bad in ("./A/file", "./a./file", "./a /file", ".\\a\\file", "./x:y"):
                 with self.assertRaises(RuntimeError, msg=bad):
                     list(folders._inside([link, member(bad)]))
-        self.assertEqual(len(list(folders._inside([link, member("./ab/file")]))), 2)
+        order = [m.name for m in folders._inside([link, member("./ab/file"), member("./z")])]
+        self.assertEqual(order, ["./ab/file", "./z", "./a"], "links are made last")
 
     def test_no_such_folder_is_an_error_and_not_an_empty_backup(self):
         self.assertIn("there is no folder", self.back_up(self.dir / "nothing")["error"])
