@@ -411,6 +411,10 @@
       <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
       TOTP / 2FA
     </a>
+    <a href="#accounts" class="nav-link">
+      <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      Accounts
+    </a>
     <a href="#logs" class="nav-link">
       <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
       Logs
@@ -1062,7 +1066,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li><strong>Baselines page:</strong> say what a group of hosts should look like (lines in files, whole files, services, packages, kernel and registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (<code>baselines</code>), and <code>baseline_check</code> in the allowlist of a host in managed mode.</li>
         <li><strong>Host page:</strong> a host now opens on a page of its own instead of the panel at the side, with tabs for its overview, security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share. Links from Jackil open this page rather than Monitor.</li>
         <li><strong>Baselines that fix drift</strong> (off by default): a baseline can put back what its scheduled check finds changed. A host allows it in its own <code>agent.yml</code> (<code>allow_baseline_enforce: true</code>), and every save of such a baseline takes a two-factor code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical alert. Needs agent 2027.1 (<code>baselines_enforce</code>).</li>
-        <li><strong>Accounts page:</strong> where each local account exists across your hosts, who is an admin there, and the fingerprints of the SSH keys that open it. Agents from 2027.1 report this once an hour. Admins can disable, enable or delete an account with a two-factor code. Disabling also stops SSH key logins. Root and the admin account Vigil manages can't be changed there.</li>
+        <li><strong>Accounts page:</strong> every local account on your machines: how many machines have it, where it is an admin, when it was last used, and the SSH keys that open it. The page points out accounts worth a look, such as one that is an admin on some machines only. Each account has its own page. Admins can turn accounts off or on, or delete them, on any number of machines with one two-factor code, or let Vigil change the password by itself. Turning one off also stops SSH key logins. Root and the admin account Vigil manages can't be changed there, and a machine always keeps an admin. Agents from 2027.1 report their accounts once an hour.</li>
         <li><strong>SSH keys:</strong> a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag. Vigil keeps its keys in a marked block of <code>authorized_keys</code>, leaves the user's own lines alone unless told otherwise, puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an install admin and a two-factor code. Needs agent 2027.1 (<code>ssh_keys</code>), and <code>ssh_keys_apply</code> in the allowlist of a host in managed mode.</li>
         <li><strong>Site admins:</strong> an admin of one site who is not an admin of another can no longer use admin actions on that other site's hosts and stacks.</li>
         <li><strong>Local admin passwords:</strong> Vigil can look after the admin account of Windows and Linux machines: it sets the password, changes it on a schedule and keeps it. <strong>Add an account</strong> on the Credentials page asks which account (or creates one), on which machines (all, a site, tags or picked by hand), and whether each machine gets its own password or all share one. One machine is tried first; if that fails, no other is touched. An admin looks a password up with a two-factor code, and one that was seen is replaced within 8 hours unless you turn that off. A password the machine did not confirm is kept next to the last one that worked. Each machine allows it in its own <code>agent.yml</code> (<code>allow_local_admin: true</code>).</li>
@@ -3159,6 +3163,32 @@ docker compose exec web python manage.py import_vuln_data /data/vuln-bundle.zip<
     <div class="divider"></div>
 
     <!-- LOGS -->
+    <section class="section" id="accounts">
+      <p class="section-label">Security</p>
+      <h2 class="section-title" style="color:var(--rose-ink)">Accounts</h2>
+      <p class="section-desc">Who can sign in on your machines, and who is an admin there.</p>
+
+      <p class="prose">Every machine with agent 2027.1 or later reports its local accounts once an hour: the names, who is an admin, when each was last used if the system knows, and the fingerprints of the SSH keys that let people in. Passwords are never read.</p>
+
+      <h3 id="accounts-find">Find the ones that shouldn't be there</h3>
+      <p class="prose">Click a heading to sort. The buttons above the list narrow it down:</p>
+      <ul class="prose">
+        <li><strong>Worth a look:</strong> accounts that are an admin on some machines but not on others, or that nobody has signed in with for 180 days.</li>
+        <li><strong>Admins:</strong> accounts that are an admin somewhere.</li>
+        <li><strong>With SSH keys:</strong> accounts that a key can open.</li>
+      </ul>
+      <p class="prose">Click an account to see each machine that has it, and each SSH key with where it works and who put it there.</p>
+
+      <h3 id="accounts-act">Turn accounts off</h3>
+      <p class="prose">Tick accounts in the list, or machines on an account's own page, and choose what to do at the bottom right. One two-factor code covers all of them. You need to be an admin of each machine's site.</p>
+      <ul class="prose">
+        <li><strong>Turn off:</strong> nobody can sign in with the account, by password or SSH key. Sessions already open stay open, files stay, and <strong>Turn on</strong> undoes it.</li>
+        <li><strong>Delete here:</strong> removes the account and leaves its files. This can't be undone, and isn't possible on a Mac.</li>
+        <li><strong>Let Vigil change its password:</strong> opens the steps on the <a href="#credentials">Credentials</a> page, filled in with this account.</li>
+      </ul>
+      <p class="prose">Vigil never changes root or the admin account it looks after. It also never turns off the last admin a machine has, and tells you which accounts it left alone. The page shows a change after the machine's next hourly report.</p>
+    </section>
+
     <section class="section" id="logs">
       <p class="section-label">Security</p>
       <h2 class="section-title" style="color:var(--rose-ink)">Logs</h2>

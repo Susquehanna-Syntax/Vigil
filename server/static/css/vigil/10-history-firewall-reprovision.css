@@ -606,12 +606,8 @@ button.files-name:hover { text-decoration: underline; }
 .files-hosts label[hidden] { display: none; }
 .files-more { margin: 4px 0 18px; font-size: 13.5px; color: var(--text-2); }
 .files-more summary { cursor: pointer; margin-bottom: 12px; }
-.table-roomy .accounts-open > td:last-child { padding: 4px 14px 24px 40px; text-align: left; white-space: normal; }
 .accounts-keys { margin: 12px 0 0; padding: 0; list-style: none; }
 .accounts-keys li { padding: 8px 0; overflow-wrap: anywhere; }
-#accounts-table tr > :last-child { text-align: left; }
-.accounts-open .stack-card + .stack-card { margin-top: 16px; }
-.accounts-open .stack-card-name .state-chip { margin-left: 8px; }
 .baseline-actions { display: flex; align-items: center; gap: 10px; }
 .baseline-form { max-width: 920px; }
 .baseline-form > .section-label { margin: 32px 0 14px; }

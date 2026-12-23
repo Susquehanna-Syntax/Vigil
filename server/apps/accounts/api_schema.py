@@ -291,6 +291,7 @@ class AccountsLocalKeySerializer(serializers.Serializer):
 class AccountsLocalHostSerializer(serializers.Serializer):
     host = serializers.CharField()
     hostname = serializers.CharField()
+    system = serializers.CharField(help_text="linux, windows, darwin or other")
     name = serializers.CharField()
     uid = serializers.CharField()
     admin = serializers.BooleanField()
@@ -316,5 +317,23 @@ class AccountsLocalListSerializer(serializers.Serializer):
     results = AccountsLocalGroupSerializer(many=True)
 
 
-class AccountsLocalActionSerializer(serializers.Serializer):
-    task = serializers.CharField()
+class AccountsLocalPickSerializer(serializers.Serializer):
+    host = serializers.UUIDField()
+    name = serializers.CharField(max_length=255)
+
+
+class AccountsLocalChangeSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["disable", "enable", "delete"])
+    accounts = AccountsLocalPickSerializer(many=True, allow_empty=False, max_length=5000)
+    totp = serializers.CharField(required=False)
+
+
+class AccountsLocalSkippedSerializer(AccountsLocalPickSerializer):
+    hostname = serializers.CharField()
+    reason = serializers.CharField()
+
+
+class AccountsLocalChangedSerializer(serializers.Serializer):
+    queued = serializers.IntegerField(help_text="How many accounts are being changed.")
+    skipped = AccountsLocalSkippedSerializer(many=True)
+    error = serializers.CharField(required=False)

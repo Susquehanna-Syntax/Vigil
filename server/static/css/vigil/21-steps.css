@@ -61,6 +61,7 @@ button.choice-tile { display: flex; flex-direction: column; color: inherit; font
 }
 .name-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .back-link { margin-bottom: 12px; }
+.page-header .right { display: flex; flex-wrap: wrap; gap: 8px; }
 .back-link::before { content: '←'; margin-right: 6px; }
 
 .facts { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 10px 24px; margin: 0; font-size: 14px; }
@@ -85,3 +86,22 @@ button.choice-tile { display: flex; flex-direction: column; color: inherit; font
 .machine-choice { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: var(--r-sm); cursor: pointer; font-size: 14px; }
 .machine-choice:hover { background: var(--s2); }
 .machine-choice small { margin-left: auto; color: var(--text-3); font-size: 12px; text-align: right; }
+
+/* Sorting and ticking rows (vigil-table.js). */
+.sort-by { padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; white-space: nowrap; }
+.sort-by::after { content: '↕'; margin-left: 6px; opacity: 0.35; }
+[aria-sort] .sort-by { color: var(--text-1); }
+[aria-sort] .sort-by::after { content: '↑'; opacity: 1; }
+[aria-sort=descending] .sort-by::after { content: '↓'; }
+.table-roomy .tick-cell { width: 44px; min-width: 0; padding-right: 0; }
+.table-roomy tr > .tick-cell + * ~ :last-child { text-align: left; }
+.pick-bar {
+  position: fixed; right: 36px; bottom: 24px; z-index: 20;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 18px;
+  border: 1px solid var(--border); border-radius: var(--r-md); background: var(--s2);
+}
+.pick-bar[hidden] { display: none; }
+.pick-bar span { margin-right: 6px; font-size: 13px; color: var(--text-2); }
+/* Room to scroll the last rows clear of the bar. */
+.page:has(.pick-bar:not([hidden])) { padding-bottom: 110px; }
+@media (max-width: 860px) { .pick-bar { left: 84px; right: 16px; bottom: 16px; } }

@@ -228,9 +228,12 @@ patch release fixes things. Business-only items say so; everything else is in ev
   code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil
   never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical
   alert. Needs agent 2027.1 (`baselines_enforce`).
-- **Accounts page:** where each local account exists across your hosts, who is an admin there, and the fingerprints of the SSH
-  keys that open it. Agents from 2027.1 report this once an hour. Admins can disable, enable or delete an account with a
-  two-factor code. Disabling also stops SSH key logins. Root and the admin account Vigil manages can't be changed there.
+- **Accounts page:** every local account on your machines: how many machines have it, where it is an admin, when it was last
+  used, and the SSH keys that open it. The page points out accounts worth a look, such as one that is an admin on some
+  machines only. Each account has its own page. Admins can turn accounts off or on, or delete them, on any number of
+  machines with one two-factor code, or let Vigil change the password by itself. Turning one off also stops SSH key logins.
+  Root and the admin account Vigil manages can't be changed there, and a machine always keeps an admin. Agents from 2027.1
+  report their accounts once an hour.
 - **SSH keys:** a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag.
   Vigil keeps its keys in a marked block of `authorized_keys`, leaves the user's own lines alone unless told otherwise,
   puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an

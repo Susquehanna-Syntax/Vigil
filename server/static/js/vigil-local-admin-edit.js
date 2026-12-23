@@ -2,24 +2,25 @@
 // vigil-local-admin-edit.js
 // Owns: the dialog that adds an account whose password Vigil looks after, or changes one.
 // Depends on: vigil-steps.js (openSteps, stepField, choiceTiles), vigil-target.js,
-//   vigil-pickers.js (openPicker), vigil-local-admin.js (localAdmin, loadLocalAdminPage),
+//   vigil-pickers.js (openPicker), vigil-local-admin.js (loadLocalAdminPage),
 //   vigil-utils.js.
 //
-// API: GET /api/v1/local-admin/accounts/ , POST …/policies/ , PATCH …/policies/<id>/
+// API: GET /api/v1/local-admin/accounts/ and …/policies/ , POST …/policies/ , PATCH …/policies/<id>/
 
 /** The two systems, and the name a new account gets there unless another is typed. */
 const LOCAL_ADMIN_SYSTEMS = { windows: 'vigiladmin', linux: 'vigiladmin' };
 
-/** @param {any} [policy] undefined for a new one */
-async function editLocalAdmin(policy) {
-  let known, from;
+/** @param {any} [policy] undefined for a new one @param {any} [start] what a new one starts from */
+async function editLocalAdmin(policy, start) {
+  let known, from, answer;
   try {
-    [known, from] = await Promise.all([apiJson(`${LOCAL_ADMIN_API}/accounts/`), loadTargets()]);
+    [known, from, answer] = await Promise.all([
+      apiJson(`${LOCAL_ADMIN_API}/accounts/`), loadTargets(), apiJson(`${LOCAL_ADMIN_API}/policies/`)]);
   } catch (e) {
     showToast(t('Could not load the accounts: {message}', { message: e.message }), 'error');
     return;
   }
-  const v = localAdminValues(policy, localAdmin.defaults);
+  const v = localAdminValues(policy, answer.defaults, start);
   openSteps('local-admin-edit', {
     title: policy ? policy.name : t('Add an account'), values: v, finish: policy ? t('Save') : t('Start'),
     steps: [
@@ -35,8 +36,8 @@ async function editLocalAdmin(policy) {
 
 /** What the dialog starts from. The two yes-or-no questions are asked as tiles, so
  *  their answers are words. */
-function localAdminValues(policy, defaults) {
-  const p = policy || { ...defaults, name: '', windows_account: '', linux_account: '', target: 'all' };
+function localAdminValues(policy, defaults, start = {}) {
+  const p = policy || { ...defaults, name: '', windows_account: '', linux_account: '', target: 'all', ...start };
   return { ...p, target_tags: [...p.target_tags], target_hosts: [...p.target_hosts], new_windows: false, new_linux: false,
     word: p.same_everywhere ? 'same' : 'own', missing: p.create_if_missing ? 'create' : 'skip', look: p.change_after_reveal ? 'change' : 'keep' };
 }

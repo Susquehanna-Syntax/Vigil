@@ -64,6 +64,7 @@
     "static/js/vigil-runhistory.js",
     "static/js/vigil-agentprofiles.js",
     "static/js/vigil-apps.js",
+    "static/js/vigil-table.js",
     "static/js/vigil-accounts.js",
     "static/js/vigil-search.js",
     "static/js/vigil-waves.js",
