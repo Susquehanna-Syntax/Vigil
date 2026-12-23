@@ -40,82 +40,7 @@ def rollout_collection(request):
     fleet, wave by wave.
     """
     if request.method == "POST":
-        from apps.playbooks.models import Playbook
-
-        raw_tags = request.data.get("wave_group_tags")
-        if raw_tags is not None and not (
-            isinstance(raw_tags, list) and all(isinstance(t, str) for t in raw_tags)
-        ):
-            return Response({"detail": "wave_group_tags must be a list of strings"},
-                            status=400)
-        if raw_tags is not None and (request.data.get("wave_group_tag") or "").strip():
-            return Response(
-                {"detail": "send either wave_group_tag or wave_group_tags, not both"},
-                status=400,
-            )
-
-        definition_id = request.data.get("definition_id")
-        playbook_id = request.data.get("playbook_id")
-        if bool(definition_id) == bool(playbook_id):
-            return Response(
-                {"detail": "supply exactly one of definition_id or playbook_id"},
-                status=400,
-            )
-        from ..authz import fleet_runner_denied
-        denied = fleet_runner_denied(request.user)
-        if denied:
-            return denied
-        definition = playbook = None
-        if definition_id:
-            definition = get_object_or_404(TaskDefinition, pk=definition_id)
-            if not _user_can_see(definition, request.user):
-                return Response({"detail": "Not found"}, status=404)
-        else:
-            playbook = get_object_or_404(Playbook, pk=playbook_id)
-        if definition is not None and (why := only_by_hand(definition)):
-            return Response({"detail": f"{definition.name}: {why}"}, status=400)
-        error = _verify_confirmation(request.user, request.data)
-        if error:
-            return Response({"detail": error}, status=401)
-
-        inputs = request.data.get("inputs")
-        if inputs is not None and not isinstance(inputs, dict):
-            return Response({"detail": "inputs must be a mapping of input id to value"},
-                            status=400)
-        inputs = inputs or {}
-
-        if raw_tags is not None:
-            try:
-                rollouts = start_rollout_batch(
-                    definition,
-                    playbook=playbook,
-                    user=request.user,
-                    group_tags=raw_tags,
-                    failure_threshold_pct=int(request.data.get("failure_threshold_pct", 10)),
-                    min_results_before_halt=int(request.data.get("min_results_before_halt", 3)),
-                    inputs=inputs,
-                )
-            except (ValueError, TypeError) as exc:
-                return Response({"detail": str(exc)}, status=400)
-            return Response({
-                "batch": str(rollouts[0].batch),
-                "rollouts": [_rollout_response(r, request.user) for r in rollouts],
-            }, status=201)
-
-        try:
-            rollout = start_rollout(
-                definition,
-                playbook=playbook,
-                user=request.user,
-                wave_group_tag=(request.data.get("wave_group_tag") or "").strip(),
-                failure_threshold_pct=int(request.data.get("failure_threshold_pct", 10)),
-                min_results_before_halt=int(request.data.get("min_results_before_halt", 3)),
-                inputs=inputs,
-            )
-        except (ValueError, TypeError) as exc:
-            return Response({"detail": str(exc)}, status=400)
-        return Response(_rollout_response(rollout, request.user), status=201)
-
+        return _start(request)
     rollouts = PatchRollout.objects.select_related(
         "definition", "current_wave", "created_by", "halted_by", "resumed_by",
     ).order_by("-created_at")
@@ -129,6 +54,71 @@ def rollout_collection(request):
     from ..authz import visible_rollouts
     return Response([_RolloutDetailSerializer(r, context={"user": request.user}).data
                      for r in visible_rollouts(rollouts, request.user)])
+
+
+def _start(request) -> Response:
+    """Start a rollout, or one for each wave group that is named."""
+    data = request.data
+    group_tags = data.get("wave_group_tags")
+    if group_tags is not None and not (
+        isinstance(group_tags, list) and all(isinstance(t, str) for t in group_tags)
+    ):
+        return _bad("wave_group_tags must be a list of strings")
+    group_tag = (data.get("wave_group_tag") or "").strip()
+    if group_tags is not None and group_tag:
+        return _bad("send either wave_group_tag or wave_group_tags, not both")
+    definition, playbook, denied = _what_to_roll_out(request)
+    if denied:
+        return denied
+    if error := _verify_confirmation(request.user, data):
+        return Response({"detail": error}, status=401)
+    inputs = data.get("inputs")
+    if inputs is not None and not isinstance(inputs, dict):
+        return _bad("inputs must be a mapping of input id to value")
+
+    try:
+        options = {
+            "playbook": playbook,
+            "user": request.user,
+            "failure_threshold_pct": int(data.get("failure_threshold_pct", 10)),
+            "min_results_before_halt": int(data.get("min_results_before_halt", 3)),
+            "inputs": inputs or {},
+        }
+        if group_tags is None:
+            rollout = start_rollout(definition, wave_group_tag=group_tag, **options)
+            return Response(_rollout_response(rollout, request.user), status=201)
+        rollouts = start_rollout_batch(definition, group_tags=group_tags, **options)
+    except (ValueError, TypeError) as exc:
+        return _bad(str(exc))
+    return Response({
+        "batch": str(rollouts[0].batch),
+        "rollouts": [_rollout_response(r, request.user) for r in rollouts],
+    }, status=201)
+
+
+def _what_to_roll_out(request):
+    """(task, None, None) or (None, playbook, None), or (None, None, the refusal)."""
+    from apps.playbooks.models import Playbook
+
+    from ..authz import fleet_runner_denied
+
+    definition_id, playbook_id = request.data.get("definition_id"), request.data.get("playbook_id")
+    if bool(definition_id) == bool(playbook_id):
+        return None, None, _bad("supply exactly one of definition_id or playbook_id")
+    if denied := fleet_runner_denied(request.user):
+        return None, None, denied
+    if playbook_id:
+        return None, get_object_or_404(Playbook, pk=playbook_id), None
+    definition = get_object_or_404(TaskDefinition, pk=definition_id)
+    if not _user_can_see(definition, request.user):
+        return None, None, Response({"detail": "Not found"}, status=404)
+    if why := only_by_hand(definition):
+        return None, None, _bad(f"{definition.name}: {why}")
+    return definition, None, None
+
+
+def _bad(detail: str) -> Response:
+    return Response({"detail": detail}, status=400)
 
 
 @extend_schema(methods=["GET"], responses={404: TasksDetailSerializer,

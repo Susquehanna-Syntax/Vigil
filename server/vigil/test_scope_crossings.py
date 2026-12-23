@@ -79,7 +79,6 @@ CROSSINGS: dict[str, list[str]] = {
     'apps/builder/plan.py': ['playbook names are unique across the install'],
     'apps/playbooks/views.py': ['playbook names are unique across the install',
                                 'playbook names are unique across the install',
-                                'playbook names are unique across the install',
                                 'playbook names are unique across the install'],
     'apps/filetransfer/views.py': ['agent API: the caller is a host, authenticated by its agent token',
                                    'agent API: the caller is a host, authenticated by its agent token'],

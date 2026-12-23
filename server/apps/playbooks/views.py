@@ -275,18 +275,18 @@ def playbook_index(request):
     site_id, denied = scoping.site_for_write(request.user, request.data.get("site_id"))
     if denied:
         return denied
-    if Playbook.objects.unscoped(reason="playbook names are unique across the install").filter(name__iexact=name).exists():
+    if _name_taken(name):
         return Response({"detail": f"a playbook named {name!r} already exists"},
                         status=400)
-    tags = request.data.get("target_tags") or []
-    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
-        return Response({"detail": "target_tags must be a list of strings"}, status=400)
+    tags, err = _tags(request.data.get("target_tags"))
+    if err:
+        return err
 
     with transaction.atomic():
         playbook = Playbook.objects.create(
             name=name,
             description=(request.data.get("description") or "").strip(),
-            target_tags=[t.strip() for t in tags if t.strip()],
+            target_tags=tags,
             completion_tag=(request.data.get("completion_tag") or "").strip(),
             created_by=request.user,
         )
@@ -333,54 +333,24 @@ def playbook_detail(request, playbook_id):
         playbook.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    data = request.data
+    return _change(request, playbook, request.data)
+
+
+def _change(request, playbook, data) -> Response:
+    """What a PATCH does. Everything is checked before anything is saved."""
     if "site_id" in data:
         new_site, denied = scoping.site_for_write(request.user, data["site_id"])
         if denied:
             return denied
-    if "name" in data:
-        name = (data["name"] or "").strip()
-        if not name:
-            return Response({"detail": "name cannot be empty"}, status=400)
-        clash = Playbook.objects.unscoped(reason="playbook names are unique across the install").filter(name__iexact=name).exclude(pk=playbook.pk)
-        if clash.exists():
-            return Response({"detail": f"a playbook named {name!r} already exists"},
-                            status=400)
-        playbook.name = name
-    if "description" in data:
-        playbook.description = (data["description"] or "").strip()
-    if "tasks_auto_sync" in data:
-        want = bool(data["tasks_auto_sync"])
-        if want and not playbook.tasks_auto_sync:
-            if refused := _latest_refusal(playbook, "follow the latest version of"):
-                return refused
-        playbook.tasks_auto_sync = want
-    if "completion_tag" in data:
-        playbook.completion_tag = (data["completion_tag"] or "").strip()
-    want = None
-    if "auto_enroll" in data:
-        want = bool(data["auto_enroll"])
-        # A playbook that auto-enrols with no completion tag never finishes:
-        # nothing marks a host done, so every reconcile pass dispatches it
-        # again to the whole target set. Refuse rather than ship that.
-        if want and not (playbook.completion_tag or "").strip():
-            return Response(
-                {"detail": "auto_enroll needs a completion_tag — without one "
-                           "the playbook re-runs on every matching host "
-                           "forever."},
-                status=400)
     old_tags = list(playbook.target_tags or [])
-    if "target_tags" in data:
-        tags = data["target_tags"] or []
-        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
-            return Response({"detail": "target_tags must be a list of strings"},
-                            status=400)
-        playbook.target_tags = [t.strip() for t in tags if t.strip()]
+    if err := _take_fields(playbook, data):
+        return err
     if err := _high_risk_gate(request, playbook, data.get("allow_high_risk")):
         return err
+    enroll = bool(data["auto_enroll"]) if "auto_enroll" in data else None
     # Before the steps are validated: a step's input mapping names these ids.
     if "inputs" in data and (err_inputs := _validate_and_set_inputs(
-            playbook, data["inputs"], auto_enroll=want, save=False)):
+            playbook, data["inputs"], auto_enroll=enroll, save=False)):
         # Saved with the rest below, inside the transaction a bad step undoes.
         return err_inputs
     with transaction.atomic():
@@ -393,14 +363,66 @@ def playbook_detail(request, playbook_id):
             if err is not None:
                 transaction.set_rollback(True)
                 return err
-        if want is not None:
-            set_auto_enroll(playbook, want, user=request.user)
+        if enroll is not None:
+            set_auto_enroll(playbook, enroll, user=request.user)
         if playbook.target_tags != old_tags:
-            # A baseline that covered just the playbook's own tags goes on doing so.
-            for baseline in playbook.baselines.filter(target__in=("all", "tags"), target_tags=old_tags):
-                aim_like(baseline, playbook)
-                baseline.save()
+            _aim_baselines(playbook, old_tags)
     return Response(_row(playbook))
+
+
+def _take_fields(playbook, data) -> Response | None:
+    """Put the plain fields of *data* on *playbook*, unsaved, or say what is wrong."""
+    if "name" in data:
+        name = (data["name"] or "").strip()
+        if not name:
+            return Response({"detail": "name cannot be empty"}, status=400)
+        if _name_taken(name, but=playbook):
+            return Response({"detail": f"a playbook named {name!r} already exists"}, status=400)
+        playbook.name = name
+    if "description" in data:
+        playbook.description = (data["description"] or "").strip()
+    if "tasks_auto_sync" in data:
+        want = bool(data["tasks_auto_sync"])
+        if want and not playbook.tasks_auto_sync:
+            if refused := _latest_refusal(playbook, "follow the latest version of"):
+                return refused
+        playbook.tasks_auto_sync = want
+    if "completion_tag" in data:
+        playbook.completion_tag = (data["completion_tag"] or "").strip()
+    # A playbook that auto-enrols with no completion tag never finishes: nothing
+    # marks a host done, so every reconcile pass dispatches it again to the whole
+    # target set. Refuse rather than ship that.
+    if data.get("auto_enroll") and not (playbook.completion_tag or "").strip():
+        return Response(
+            {"detail": "auto_enroll needs a completion_tag — without one "
+                       "the playbook re-runs on every matching host "
+                       "forever."},
+            status=400)
+    if "target_tags" in data:
+        tags, err = _tags(data["target_tags"])
+        if err:
+            return err
+        playbook.target_tags = tags
+    return None
+
+
+def _tags(value) -> tuple[list[str], Response | None]:
+    tags = value or []
+    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+        return [], Response({"detail": "target_tags must be a list of strings"}, status=400)
+    return [t.strip() for t in tags if t.strip()], None
+
+
+def _name_taken(name: str, *, but=None) -> bool:
+    named = Playbook.objects.unscoped(reason="playbook names are unique across the install").filter(name__iexact=name)
+    return named.exclude(pk=but.pk if but else None).exists()
+
+
+def _aim_baselines(playbook, old_tags) -> None:
+    """A baseline that covered just the playbook's own tags goes on doing so."""
+    for baseline in playbook.baselines.filter(target__in=("all", "tags"), target_tags=old_tags):
+        aim_like(baseline, playbook)
+        baseline.save()
 
 
 def _latest_refusal(playbook, verb: str) -> Response | None:

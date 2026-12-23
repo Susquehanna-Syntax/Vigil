@@ -41,6 +41,8 @@ class CodeMapTests(SimpleTestCase):
         for name in self.files:
             if name.endswith(".py"):
                 defined |= _defined_in(ROOT / name)
+            elif name.endswith(".js"):
+                defined |= set(re.findall(r"^(?:async )?function (\w+)", (ROOT / name).read_text(encoding="utf-8"), re.M))
         named = [name[:-2] for name in self.quoted if re.fullmatch(r"[A-Za-z_.]+\(\)", name)]
         self.assertGreater(len(named), 15)
         for name in named:
