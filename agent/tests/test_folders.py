@@ -147,12 +147,12 @@ class JobTests(unittest.TestCase):
     def test_a_folder_that_was_a_link_when_it_was_read_has_nothing_below_it(self):
         real, sub, away = folders.FolderTar._add, self.folder / "sub", self.dir / "away"
 
-        def swapping(tar_, tar, path):
+        def swapping(tar_, tar, path, handle):
             if path != str(sub):
-                return real(tar_, tar, path)
+                return real(tar_, tar, path, handle)
             sub.rename(away)
             sub.symlink_to("/etc")
-            went_in = real(tar_, tar, path)
+            went_in = real(tar_, tar, path, handle)
             sub.unlink()
             away.rename(sub)
             return went_in
@@ -160,6 +160,38 @@ class JobTests(unittest.TestCase):
             self.back_up()
         self.assertEqual(self.restore(), {"volume": self.target})
         self.assertEqual(os.readlink(Path(self.target) / "sub"), "/etc")
+
+    def test_a_folder_that_changes_places_is_not_read_in_place_of_the_listed_one(self):
+        secret, sub, away = self.config.data_dir / "file", self.folder / "sub", self.dir / "away"
+        secret.write_text("the key")
+        real = folders.FolderTar._add
+
+        def swapping(tar_, tar, path, handle):
+            if path != str(sub / "file"):
+                return real(tar_, tar, path, handle)
+            sub.rename(away)
+            sub.symlink_to(self.config.data_dir)
+            try:
+                return real(tar_, tar, path, handle)
+            finally:
+                sub.unlink()
+                away.rename(sub)
+        (self.folder / "twin").unlink()
+        with mock.patch.object(folders.FolderTar, "_add", swapping):
+            self.back_up()
+        self.assertEqual(self.restore(), {"volume": self.target})
+        self.assertEqual((Path(self.target) / "sub/file").read_text(), "content")
+
+    def test_without_folder_handles_it_works_the_same(self):
+        real = folders.FolderTar._walk
+
+        def as_on_windows(tar_):
+            with mock.patch.object(folders, "hasattr", lambda *a: False, create=True):
+                yield from real(tar_)
+        with mock.patch.object(folders.FolderTar, "_walk", as_on_windows):
+            self.back_up()
+        self.restore()
+        self.assertEqual(self.look(Path(self.target)), self.look(self.folder))
 
     def test_nothing_is_written_through_a_link_in_the_backup(self):
         outside = self.dir / "outside"
@@ -172,11 +204,14 @@ class JobTests(unittest.TestCase):
         link = member("./a", folders.tarfile.SYMTYPE, str(outside))
         for bad in (member("./a/file"), member("a//b/file"),
                     member("./b", folders.tarfile.LNKTYPE, "a/file"),
-                    member("./b", folders.tarfile.LNKTYPE, "./a")):
+                    member("./b", folders.tarfile.LNKTYPE, "./a"),
+                    member("./a"), member("a", folders.tarfile.DIRTYPE)):
             with self.assertRaisesRegex(RuntimeError, "link"):
                 list(folders._inside([link, bad]))
-        with mock.patch.object(folders.sys, "platform", "win32"), self.assertRaises(RuntimeError):
-            list(folders._inside([link, member("./A/file")]))
+        with mock.patch.object(folders.sys, "platform", "win32"):
+            for bad in ("./A/file", "./a./file", "./a /file", ".\\a\\file", "./x:y"):
+                with self.assertRaises(RuntimeError, msg=bad):
+                    list(folders._inside([link, member(bad)]))
         self.assertEqual(len(list(folders._inside([link, member("./ab/file")]))), 2)
 
     def test_no_such_folder_is_an_error_and_not_an_empty_backup(self):
@@ -187,7 +222,7 @@ class JobTests(unittest.TestCase):
         real = os.open
 
         def refusing(path, *args, **kw):
-            if str(path).endswith("sub/file"):
+            if str(path) == "file":
                 raise PermissionError(13, "Permission denied", str(path))
             return real(path, *args, **kw)
         with mock.patch.object(folders.os, "open", side_effect=refusing):
@@ -203,7 +238,7 @@ class JobTests(unittest.TestCase):
         self.assertIn("shorter", steady.problem)
 
     def test_a_tar_that_fails_is_not_a_backup(self):
-        with mock.patch.object(folders.os, "walk", side_effect=RuntimeError("disk")):
+        with mock.patch.object(folders.os, "fwalk", side_effect=RuntimeError("disk")):
             self.assertIn("disk", self.back_up()["error"])
 
     def test_nothing_is_ever_restored_over(self):

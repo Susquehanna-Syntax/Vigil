@@ -112,24 +112,37 @@ class FolderTar:
             with self._in, tarfile.open(fileobj=self._in, mode="w|",
                                         format=tarfile.PAX_FORMAT) as tar:
                 tar.add(self.top, arcname=".", recursive=False)
-                for folder, folders, files in os.walk(self.top, onerror=self._unreadable):
+                for folder, folders, files, handle in self._walk():
+                    if handle is not None and _identity(os.fstat(handle)) in self._skip:
+                        folders.clear()
+                        continue
                     # Only into what went into the tar as a folder. One that was a link at
                     # that moment must not have files below it.
                     folders[:] = [name for name in sorted(folders)
-                                  if self._add(tar, os.path.join(folder, name))]
+                                  if self._add(tar, os.path.join(folder, name), handle)]
                     for name in sorted(files):
-                        self._add(tar, os.path.join(folder, name))
+                        self._add(tar, os.path.join(folder, name), handle)
         except Exception as exc:  # noqa: BLE001 — finish() raises it where it is handled
             self._error = exc
+
+    def _walk(self):
+        """Each folder with an open handle on it, so that files are read from the folder
+        that was listed even if another one takes its name. Windows has no such handles."""
+        if hasattr(os, "fwalk"):
+            yield from os.fwalk(self.top, onerror=self._unreadable)
+        else:
+            for found in os.walk(self.top, onerror=self._unreadable):
+                yield *found, None
 
     def _unreadable(self, exc: OSError) -> None:
         self.missed.append(f"{exc.filename}: {exc.strerror}")
 
-    def _add(self, tar, path: str) -> bool:
+    def _add(self, tar, path: str, handle: int | None) -> bool:
         """Put one item into the tar. True when it went in as a folder."""
         name = "./" + os.path.relpath(path, self.top).replace(os.sep, "/")
         try:
-            found = os.lstat(path)
+            entry = path if handle is None else os.path.basename(path)
+            found = os.stat(entry, dir_fd=handle, follow_symlinks=False)
             if _identity(found) in self._skip:
                 return False
             if not stat.S_ISREG(found.st_mode):
@@ -138,11 +151,13 @@ class FolderTar:
                     return False
                 tar.addfile(info)
                 return info.isdir()
-            file = os.fdopen(os.open(path, _OPEN), "rb")
+            file = os.fdopen(os.open(entry, _OPEN, dir_fd=handle), "rb")
         except OSError as exc:
-            self._unreadable(exc)
+            self.missed.append(f"{path}: {exc.strerror}")
             return False
         with file:
+            if _identity(os.fstat(file.fileno())) in self._skip:
+                return False
             # From the open file, not its name: that may be another file by now.
             info = tar.gettarinfo(arcname=name, fileobj=file)
             if info is None or not (info.isreg() or info.islnk()):
@@ -233,14 +248,14 @@ def _inside(tar):
     for member in tar:
         names = [member.name] + ([member.linkname] if member.islnk() else [])
         for name in names:
+            if sys.platform == "win32" and ("\\" in name or ":" in name):
+                raise RuntimeError("the backup holds a name that means a path on Windows")
             path = Path(name)
             if path.is_absolute() or path.drive or ".." in path.parts:
                 raise RuntimeError("the backup holds a file outside its folder")
-            above = [_spelled(part) for part in PurePosixPath(name).parents]
-            if not links.isdisjoint(above):
-                raise RuntimeError("the backup holds a file below a link")
-        if member.islnk() and _spelled(member.linkname) in links:
-            raise RuntimeError("the backup holds a second name for a link")
+            path = PurePosixPath(_spelled(name))
+            if not links.isdisjoint([str(path), *map(str, path.parents)]):
+                raise RuntimeError("the backup holds a file at or below a link")
         if member.issym():
             links.add(_spelled(member.name))
         yield member
@@ -251,6 +266,8 @@ def _spelled(name) -> str:
     name = str(PurePosixPath(name))
     if sys.platform in ("win32", "darwin"):
         name = unicodedata.normalize("NFC", name).casefold()
+    if sys.platform == "win32":
+        name = "/".join(part.rstrip(". ") or part for part in name.split("/"))
     return name
 
 
