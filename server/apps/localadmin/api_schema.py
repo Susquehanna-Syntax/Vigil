@@ -59,6 +59,7 @@ class LocalAdminPasswordSerializer(serializers.Serializer):
     rotation_due = serializers.DateTimeField(allow_null=True)
     revealed_at = serializers.DateTimeField(allow_null=True)
     revealed_by = serializers.CharField(allow_null=True)
+    shared = serializers.BooleanField(help_text="Other hosts have the same one: install admins only.")
     problem = serializers.CharField(allow_blank=True, help_text="Why the host could not set it.")
 
 

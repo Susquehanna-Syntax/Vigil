@@ -253,6 +253,7 @@ function localAdminEarlier(hostId, account) {
 }
 
 function _localAdminRevealButton(r, p) {
+  if (p.shared && !isInstallAdmin()) return `<span class="cell-sub">${escHtml(t('Opens other machines too, so only an install admin can look it up'))}</span>`;
   return `<button class="btn btn-sm btn-outline" type="button" data-la-reveal="${escAttr(String(r.host))}" data-la-id="${escAttr(String(p.id))}">${escHtml(t('Look up'))}</button>`;
 }
 

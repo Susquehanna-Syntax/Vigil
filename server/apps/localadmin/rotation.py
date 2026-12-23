@@ -150,7 +150,7 @@ def rotate(host, policy, requested_by=None) -> Task:
             raise RotationRefused("no local admin policy covers this account")
         if host.local_admin_secrets.filter(state=State.PENDING, account__iexact=account).exists():
             raise RotationRefused("a new password is already on its way to this host")
-        secret = LocalAdminSecret(host=host, account=account, policy=policy)
+        secret = LocalAdminSecret(host=host, account=account, policy=policy, shared=policy.same_everywhere)
         secret.set_password(_shared(policy) if policy.same_everywhere else new_password(policy.length))
         secret.save()
         secret.task = Task.objects.create(
@@ -253,10 +253,14 @@ def due(host, account, policy) -> bool:
     if failed:
         # Newest first. Each try leaves a password that may be the one in use, so
         # they are kept, and the schedule stops after a few until someone looks.
+        if failed[0].shared and not policy.same_everywhere:
+            return True
         return len(failed) < MAX_TRIES and failed[0].created_at <= now() - RETRY_AFTER
     current = next((s for s in passwords if s.state == State.CURRENT), None)
     if current is None or current.rotation_due is None or current.rotation_due <= now():
         return True
+    if current.shared and not policy.same_everywhere:
+        return True     # it still opens other machines
     if policy.same_everywhere:
         # The shared one is due, or this machine still has its own or an earlier one.
         return (policy.shared_until is None or policy.shared_until <= now()

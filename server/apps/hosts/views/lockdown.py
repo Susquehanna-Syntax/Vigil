@@ -107,11 +107,12 @@ def _is_admin(request, host) -> bool:
 
 
 def _lock_params(host, message) -> dict:
-    """The lock message, and the account Vigil holds the password of: locking
-    that one too would leave nobody a way in."""
+    """The lock message, and the accounts Vigil holds a password of: locking
+    those too would leave nobody a way in."""
     params = {"message": message[:MAX_MESSAGE_LEN]}
-    if managed := host.local_admin_secrets.exclude(state="previous").first():
-        params["managed_admin"] = managed.account
+    managed = host.local_admin_secrets.exclude(state="previous").values_list("account", flat=True)
+    if managed := sorted(set(managed)):
+        params["managed_admins"] = managed
     return params
 
 

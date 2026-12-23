@@ -364,11 +364,13 @@ class ApiTests(_Case):
         self.rotated()
         Host.objects.update(agent_allow_device_lock=True, agent_features=[FEATURE, "device_lock"])
         LocalAdminSecret.objects.update(account="helpdesk")
+        for account, state in (("ops", "unconfirmed"), ("gone", "previous")):
+            LocalAdminSecret.objects.create(host=self.host, account=account, state=state, sealed_password=b"x")
         with patch(TOTP, return_value=None):
             response = self.client_as().post(f"/api/v1/hosts/{self.host.pk}/lock/",
                                              {"message": "Call us", "totp": "1"}, format="json")
         self.assertLess(response.status_code, 300, response.content)
-        self.assertEqual(Task.objects.get(action="device_lock").params["managed_admin"], "helpdesk")
+        self.assertEqual(Task.objects.get(action="device_lock").params["managed_admins"], ["helpdesk", "ops"])
 
 
 class SeveralAccountsTests(_Case):
@@ -502,3 +504,27 @@ class SamePasswordTests(_Case):
         self.assertIsNone(LocalAdminPolicy.objects.get().shared_password)
         self.confirm_all()
         self.assertEqual(len(self.words()), 2)
+
+    def test_one_that_was_still_on_its_way_is_replaced_too(self):
+        for ends in (Task.State.COMPLETED, Task.State.FAILED):
+            LocalAdminSecret.objects.all().delete()
+            LocalAdminPolicy.objects.update(same_everywhere=True, proven_at=now())
+            rotate_due()
+            LocalAdminPolicy.objects.update(same_everywhere=False, shared_password=None,
+                                            shared_since=None, shared_until=None)
+            Task.objects.filter(state=Task.State.PENDING).update(
+                state=ends, completed_at=now(), dispatched_at=now())
+            rotate_due()
+            self.assertEqual(LocalAdminSecret.objects.filter(state="pending", shared=False).count(), 2, ends)
+
+    def test_only_an_install_admin_sees_a_password_that_opens_other_machines(self):
+        self.confirm_all()
+        LocalAdminPolicy.objects.all().delete()     # it still opens them
+        secret = self.host.local_admin_secrets.get()
+        client = self.client_as()
+        body = {"password_id": secret.pk, "totp": "1"}
+        with patch(TOTP, return_value=None):
+            with patch("vigil.scoping.is_instance_admin", return_value=False):
+                refused = client.post(self.url("reveal/"), body, format="json")
+            self.assertEqual((refused.status_code, "password" in refused.json()), (403, False))
+            self.assertEqual(client.post(self.url("reveal/"), body, format="json").status_code, 200)

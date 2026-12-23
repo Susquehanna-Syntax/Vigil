@@ -3174,7 +3174,7 @@ docker compose exec web python manage.py import_vuln_data /data/vuln-bundle.zip<
       <div class="code-block"><div class="code-label">agent.yml</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">allow_local_admin</span>: true</pre></div>
 
       <h3 id="credentials-look">Looking a password up</h3>
-      <p class="prose">Open the account, or the <strong>By machine</strong> tab, and choose <em>Look up</em>. It takes a two-factor code and is recorded. <em>Earlier</em> holds the last three passwords that were replaced, for a machine that was put back to an older state. If a machine did not confirm a new password, both it and the last one that worked are shown, because either may be in use.</p>
+      <p class="prose">Open the account, or the <strong>By machine</strong> tab, and choose <em>Look up</em>. It takes a two-factor code and is recorded. A password that several machines share can only be looked up by an install admin, because it opens all of them. <em>Earlier</em> holds the last three passwords that were replaced, for a machine that was put back to an older state. If a machine did not confirm a new password, both it and the last one that worked are shown, because either may be in use.</p>
       <p class="prose">If you delete an account here, its machines keep their passwords and you can still look them up. Vigil just stops changing them.</p>
 
       <h3 id="credentials-ssh">SSH keys</h3>

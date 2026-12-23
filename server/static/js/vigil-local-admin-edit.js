@@ -106,12 +106,14 @@ function _scheduleHtml(v) {
 function _localAdminCheckHtml(v, from) {
   if (!v.name) v.name = localAdminNames(v).slice(0, 120);
   const row = (/** @type {string} */ label, /** @type {string} */ value) => `<dt>${escHtml(label)}</dt><dd class="wrap-any">${escHtml(value)}</dd>`;
-  const closed = targetHosts(v, from).length;
+  const machines = targetHosts(v, from), closed = machines.length;
+  const sites = new Set(machines.map((/** @type {any} */ h) => h.site_id).filter(Boolean)).size;
   return `<dl class="facts">${row(t('Account'), localAdminNames(v))}${row(t('Machines'), targetText(v, from))}
       ${row(t('Password'), v.word === 'same' ? t('The same on every machine') : t('A different one on every machine'))}
       ${row(t('Changes'), tn('Every day', 'Every {n} days', Number(v.rotate_days)))}
       ${row(t('After a look'), v.look === 'change' ? t('Changed within 8 hours') : t('Stays until its next change'))}
       ${row(t('If it is missing'), v.missing === 'create' ? t('Created as an admin') : t('The machine is left alone'))}</dl>
+    ${v.word === 'same' && sites > 1 ? `<p class="page-note">${escHtml(t('These machines belong to {n} sites. An admin of one of them could take the shared password from a machine and open the machines of the others. Add the account once for each site, or give every machine its own password.', { n: sites }))}</p>` : ''}
     ${stepField(t('Name'), `<input class="form-control" name="name" value="${escAttr(v.name)}" maxlength="120" autocomplete="off">`, t('What you will see in the list.'))}
     ${v.id ? `<label class="form-check"><input type="checkbox" name="enabled" ${v.enabled ? 'checked' : ''}> ${escHtml(t('Change these passwords on schedule'))}</label>`
     : `<p class="page-note">${escHtml(t('One machine is tried first. The others follow within the hour once it has confirmed. Only machines whose agent.yml says allow_local_admin: true are changed.'))}</p>`}

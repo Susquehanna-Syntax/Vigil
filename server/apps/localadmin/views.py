@@ -198,7 +198,7 @@ def _host_rows(host, covered) -> list[dict]:
             "id": s.pk, "account": s.account, "state": s.state, "created_at": s.created_at,
             "set_at": s.set_at, "rotation_due": s.rotation_due, "revealed_at": s.revealed_at,
             "revealed_by": s.revealed_by.get_username() if s.revealed_by else None,
-            "problem": _problem(s),
+            "shared": s.shared, "problem": _problem(s),
         } for s in passwords.get(key, ())],
     } for key, (account, policy) in sorted(accounts.items())]
 
@@ -233,6 +233,9 @@ def reveal(request, host_id):
     secret = host.local_admin_secrets.filter(pk=wanted).first() if wanted.isdecimal() else None
     if secret is None:
         return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+    # It opens other machines too, so an admin of this one's site is not enough.
+    if secret.shared and (denied := _instance_admins_only(request)):
+        return denied
     if denied := _needs_code(request, "Showing a local admin password"):
         return denied
     settle(host)

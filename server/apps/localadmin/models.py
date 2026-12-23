@@ -79,6 +79,9 @@ class LocalAdminSecret(models.Model):
     policy = models.ForeignKey(LocalAdminPolicy, null=True, blank=True, on_delete=models.SET_NULL,
                                related_name="secrets")
     sealed_password = models.BinaryField()
+    #: Other machines were given this same password, maybe on other sites. Kept here,
+    #: as the policy may change or go while the password still opens them.
+    shared = models.BooleanField(default=False)
     state = models.CharField(max_length=12, choices=State.choices, default=State.PENDING)
     task = models.OneToOneField("tasks.Task", null=True, blank=True, on_delete=models.SET_NULL,
                                 related_name="local_admin_secret")

@@ -88,3 +88,16 @@ test('a dialog lies on top of the host drawer', () => {
   m.open();
   assert.ok(Number(m.overlay.style.zIndex) > drawer);
 });
+
+test('the check warns about one password for the machines of several sites', () => {
+  const from = { sites: [], tags: [], hosts: [{ id: '1', site_id: 'a' }, { id: '2', site_id: 'b' }] };
+  const check = (word) => page._localAdminCheckHtml({ ...page.localAdminValues(undefined, { target_tags: [], target_hosts: [], length: 24, rotate_days: 30 }), linux_account: 'ops', word }, from);
+  assert.match(check('same'), /belong to 2 sites/);
+  assert.doesNotMatch(check('own'), /belong to/);
+});
+
+test('a password that opens other machines has no look-up button for a site admin', () => {
+  const button = page._localAdminRevealButton({ host: 'h' }, { id: 1, shared: true });
+  assert.match(button, /install admin/);
+  assert.doesNotMatch(button, /data-la-reveal/);
+});
