@@ -2,9 +2,12 @@
 
 For admins, as the Policies page is. What a rule observes can say much about a host."""
 
+import uuid
+
 from django.core.exceptions import ValidationError
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
@@ -22,7 +25,7 @@ from . import apply
 from .alerts import resolve_departed
 from .api_schema import (
     BaselineChangesSerializer, BaselineErrorSerializer, BaselineFixSerializer, BaselineListSerializer,
-    BaselineResultsSerializer, BaselineRunSerializer, BaselineSerializer, BaselineTargetSerializer,
+    BaselineResultsSerializer, BaselineRuleStandingsSerializer, BaselineRunSerializer, BaselineSerializer, BaselineTargetSerializer,
     BaselineWriteSerializer,
 )
 from .models import TRIES, Baseline, BaselineChange, BaselineResult
@@ -169,6 +172,54 @@ def baseline_index(request):
     baselines = list(_visible(request))
     outcomes = outcomes_for([b.playbook for b in baselines if b.playbook])
     return Response({"results": [_row(baseline, request.user, outcomes) for baseline in baselines]})
+
+
+@extend_schema(parameters=[OpenApiParameter("host", OpenApiTypes.UUID, description="Only the checks of this host, "
+                                            "with what was found there")],
+               responses={200: BaselineRuleStandingsSerializer, **_ERRORS})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def rule_index(request):
+    """Every check of every baseline, and on how many hosts it holds."""
+    host = None
+    if wanted := request.query_params.get("host"):
+        try:
+            uuid.UUID(wanted)
+        except ValueError:
+            return Response({"detail": "host must be a host id"}, status=status.HTTP_400_BAD_REQUEST)
+        host, denied = scoping.host_or_404(request, wanted)
+        if denied:
+            return denied
+        if not is_admin_of(request.user, host):
+            return Response({"detail": "You are not an admin of this host"}, status=status.HTTP_403_FORBIDDEN)
+    rows = []
+    for baseline in _visible(request):
+        hosts = _admin_hosts(request.user, baseline_hosts(baseline, capable_only=False))
+        if host is not None:
+            hosts = [covered for covered in hosts if covered.pk == host.pk]
+            if not hosts:
+                continue
+        rows += _rule_rows(baseline, hosts, host)
+    return Response({"results": rows})
+
+
+def _rule_rows(baseline: Baseline, hosts, host=None) -> list[dict]:
+    by_rule: dict = {}
+    for result in BaselineResult.objects.filter(rule__baseline=baseline, host__in=hosts):
+        by_rule.setdefault(result.rule_id, []).append(result)
+    rows = []
+    for rule in baseline.rules.all():
+        results = by_rule.get(rule.id, [])
+        states = [result.state for result in results]
+        row = {"id": str(rule.id), "kind": rule.kind, "params": rule.params or {}, "os": rule.os,
+               "baseline": str(baseline.id), "baseline_name": baseline.name, "enabled": baseline.enabled,
+               "hosts": len(hosts), "passed": states.count(BaselineResult.State.COMPLIANT),
+               "failed": states.count(BaselineResult.State.DRIFT)}
+        if host is not None:
+            row["state"] = states[0] if states else None
+            row["observed"] = results[0].observed if results else {}
+        rows.append(row)
+    return rows
 
 
 @extend_schema(methods=["GET"], responses={200: BaselineSerializer, **_ERRORS})

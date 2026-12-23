@@ -85,6 +85,9 @@ class ComplianceRuleRowSerializer(serializers.Serializer):
     severity = serializers.CharField()
     failed = serializers.IntegerField(help_text="On how many hosts it fails and is not excused")
     excepted = serializers.IntegerField(help_text="On how many it fails and is excused")
+    passed = serializers.IntegerField(required=False, help_text="On how many it passes. Only with `all`")
+    unchecked = serializers.IntegerField(
+        required=False, help_text="On how many it was not checked, or does not apply. Only with `all`")
 
 
 class ComplianceRuleListSerializer(serializers.Serializer):
@@ -96,6 +99,7 @@ class ComplianceRuleHostSerializer(serializers.Serializer):
     host_id = serializers.UUIDField()
     hostname = serializers.CharField()
     os = serializers.CharField(allow_blank=True)
+    result = serializers.CharField(help_text="pass, fail, notchecked, notapplicable or error")
     excepted = serializers.BooleanField()
 
 

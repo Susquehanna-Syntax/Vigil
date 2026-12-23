@@ -428,6 +428,12 @@ let _modalDepth = 0;
 /** Options the confirm / prompt / totp prompts read. */
 /** @typedef {{title?: string, html?: boolean, confirmText?: string, confirmLabel?: string, danger?: boolean, value?: string, placeholder?: string}} ModalOpts */
 
+/** *run* once typing has stopped for *ms*. @param {() => void} run @param {number} ms @returns {() => void} */
+function debounce(run, ms) {
+  let timer = 0;
+  return () => { clearTimeout(timer); timer = window.setTimeout(run, ms); };
+}
+
 /** @param {ModalId} id @param {{wide?: boolean, xwide?: boolean, variant?: string}} [opts] @returns {MountedModal} */
 function mountModal(id, opts) {
   opts = opts || {};

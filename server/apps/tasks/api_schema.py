@@ -382,6 +382,8 @@ class TasksTaskSerializer(serializers.Serializer):
     requested_by = serializers.CharField(allow_null=True)
     requested_by_username = serializers.CharField(allow_null=True)
     run = serializers.CharField(allow_null=True)
+    definition = serializers.UUIDField(
+        allow_null=True, help_text="The task it was deployed from; null in a playbook's run")
     step_order = serializers.IntegerField()
     step_label = serializers.CharField(allow_blank=True)
     action = serializers.CharField()

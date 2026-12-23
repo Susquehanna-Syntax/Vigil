@@ -208,13 +208,22 @@ def _fleet_row(host, scan, refusal) -> dict:
     }
 
 
-@extend_schema(responses={200: ComplianceRuleListSerializer})
+def _wants_all(request) -> bool:
+    return request.query_params.get("all") in ("1", "true")
+
+
+_ALL = OpenApiParameter("all", bool, description="Also what passed or was not checked. "
+                                                 "Default: only what fails.")
+
+
+@extend_schema(parameters=[_ALL], responses={200: ComplianceRuleListSerializer})
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 @scoping.module_view("compliance")
 def failed_rules(request):
     """Every rule that fails somewhere now, and on how many hosts. A host whose
-    failure is excused does not count."""
+    failure is excused does not count. With ``all``, every rule that was applied,
+    with how many hosts pass it and on how many it was not checked."""
     hosts, failing = _failing_now(request.user)
     found: dict[str, dict] = {}
     for result in failing:
@@ -222,51 +231,75 @@ def failed_rules(request):
             "rule_id": result["rule_id"], "title": result["title"], "severity": result["severity"],
             "failed": 0, "excepted": 0})
         row["excepted" if result["excepted"] else "failed"] += 1
+    if _wants_all(request):
+        for rule in _applied_rules(request.user):
+            row = found.setdefault(rule["rule_id"], {**rule, "failed": 0, "excepted": 0})
+            row.update(passed=rule["passed"], unchecked=rule["unchecked"])
     return Response({"rules": sorted(found.values(), key=lambda row: (-row["failed"], row["rule_id"])),
                      "scanned_hosts": len(hosts)})
 
 
-@extend_schema(parameters=[OpenApiParameter("rule", OpenApiTypes.STR, required=True,
-                                            description="The rule id")],
+def _applied_rules(user) -> list[dict]:
+    """Each rule of the hosts' newest scans, and on how many hosts it passed or was
+    not checked."""
+    scans = _latest_by_host(_listed_hosts(user)).values()
+    return list(ComplianceResult.objects.filter(scan__in=[scan.pk for scan in scans]).order_by()
+                .values("rule_id")
+                .annotate(title=models.Max("title"), severity=models.Max("severity"),
+                          passed=models.Count("pk", filter=models.Q(result="pass")),
+                          unchecked=models.Count("pk", filter=~models.Q(result__in=("pass", "fail")))))
+
+
+@extend_schema(parameters=[_ALL, OpenApiParameter("rule", OpenApiTypes.STR, required=True,
+                                                  description="The rule id")],
                responses={200: ComplianceRuleHostsSerializer, 400: ComplianceErrorResponse})
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 @scoping.module_view("compliance")
 def failed_rule_hosts(request):
-    """The hosts one rule fails on now."""
+    """The hosts one rule fails on now, or with ``all`` every host it was applied to."""
     rule_id = (request.query_params.get("rule") or "").strip()
     if not rule_id:
         return Response({"error": "rule is required"}, status=400)
-    hosts, failing = _failing_now(request.user, rule_id=rule_id)
+    only = {} if _wants_all(request) else {"result": "fail"}
+    hosts, found = _results_now(request.user, rule_id=rule_id, **only)
     rows = [{"host_id": str(result["scan__host_id"]), "hostname": hosts[result["scan__host_id"]].hostname,
-             "os": host_os(hosts[result["scan__host_id"]]), "excepted": result["excepted"]}
-            for result in failing]
-    return Response({"rule_id": rule_id, "title": failing[0]["title"] if failing else "",
-                     "severity": failing[0]["severity"] if failing else "",
+             "os": host_os(hosts[result["scan__host_id"]]), "result": result["result"],
+             "excepted": result["excepted"]}
+            for result in found]
+    return Response({"rule_id": rule_id, "title": found[0]["title"] if found else "",
+                     "severity": found[0]["severity"] if found else "",
                      "hosts": sorted(rows, key=lambda row: row["hostname"])})
 
 
-def _failing_now(user, **only) -> tuple[dict, list[dict]]:
+def _failing_now(user) -> tuple[dict, list[dict]]:
     """The scanned hosts by id, and each failed result of their newest scans."""
+    return _results_now(user, result="fail")
+
+
+def _results_now(user, **only) -> tuple[dict, list[dict]]:
+    """The scanned hosts by id, and the results of their newest scans that match
+    *only*. ``excepted`` says whether a failure is excused."""
     listed = {host.pk: host for host in fleet_hosts(user).exclude(
         status=Host.Status.REJECTED).prefetch_related("tag_rows")}
     scans = _latest_by_host(list(listed.values()))
     hosts = {scan.host_id: listed[scan.host_id] for scan in scans.values()}
-    failing = list(ComplianceResult.objects.filter(scan__in=[scan.pk for scan in scans.values()],
-                                                   result="fail", **only)
-                   .values("rule_id", "title", "severity", "scan__host_id"))
-    excepted = excepted_pairs(hosts.values(), {result["rule_id"] for result in failing})
-    for result in failing:
-        result["excepted"] = (result["rule_id"], str(result["scan__host_id"])) in excepted
-    return hosts, failing
+    found = list(ComplianceResult.objects.filter(scan__in=[scan.pk for scan in scans.values()], **only)
+                 .values("rule_id", "title", "severity", "result", "scan__host_id"))
+    excepted = excepted_pairs(hosts.values(), {result["rule_id"] for result in found if result["result"] == "fail"})
+    for result in found:
+        result["excepted"] = (result["result"] == "fail"
+                              and (result["rule_id"], str(result["scan__host_id"])) in excepted)
+    return hosts, found
 
 
-@extend_schema(responses={200: ComplianceDetailSerializer})
+@extend_schema(parameters=[_ALL], responses={200: ComplianceDetailSerializer})
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 @scoping.module_view("compliance")
 def host_compliance(request, host_id):
-    """One host's latest scan, its failed rules by severity, and its exceptions."""
+    """One host's latest scan, its failed rules by severity (with ``all``, every
+    rule that was applied to it), and its exceptions."""
     host, denied = scoping.host_or_404(request, host_id)
     if denied:
         return denied
@@ -274,8 +307,8 @@ def host_compliance(request, host_id):
     rules: list[dict] = []
     if scan is not None:
         covering = active_exceptions(host, at=now())
-        for result in _failed_rules(scan):
-            exc = covering.get(result.rule_id)
+        for result in _ranked_rules(scan) if _wants_all(request) else _failed_rules(scan):
+            exc = covering.get(result.rule_id) if result.result == "fail" else None
             rules.append({
                 "rule_id": result.rule_id,
                 "title": result.title,
@@ -298,7 +331,11 @@ def host_compliance(request, host_id):
 
 
 def _failed_rules(scan: ComplianceScan):
-    """This scan's failing rules, worst severity first.
+    return _ranked_rules(scan).filter(result="fail")[:MAX_RULES_SHOWN]
+
+
+def _ranked_rules(scan: ComplianceScan):
+    """This scan's rules, worst severity first. A scan stores a bounded number of them.
 
     Ordered in SQL on a rank rather than alphabetically: ``high`` must not sort
     below ``low``, and the same mistake (a string column asked to rank itself) is
@@ -306,14 +343,14 @@ def _failed_rules(scan: ComplianceScan):
     """
     from django.db.models import Case, IntegerField, Value, When
 
-    return (scan.results.filter(result="fail")
+    return (scan.results
             .annotate(_rank=Case(
                 When(severity="high", then=Value(0)),
                 When(severity="medium", then=Value(1)),
                 When(severity="low", then=Value(2)),
                 When(severity="info", then=Value(3)),
                 default=Value(4), output_field=IntegerField()))
-            .order_by("_rank", "rule_id")[:MAX_RULES_SHOWN])
+            .order_by("_rank", "rule_id"))
 
 
 def _host_exceptions(host):

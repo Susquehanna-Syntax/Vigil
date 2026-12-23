@@ -167,6 +167,26 @@ class BaselineApiTests(_Case):
         after = self.client.patch(f"{URL}{made['id']}/", {"target_tags": ["lab"]}, format="json").json()
         self.assertEqual(after["hosts"], 0)
 
+    def test_each_check_says_where_it_holds(self):
+        _host("web-2", tags=["office"])
+        _host("lab-1", tags=["lab"])
+        made = self.make()
+        self.report("compliant", "drift", observed={"present": True})
+        rows = self.client.get(f"{URL}rules/").json()["results"]
+        self.assertEqual([(r["kind"], r["passed"], r["failed"], r["hosts"]) for r in rows],
+                         [("firewall_enabled", 1, 0, 2), ("file_absent", 0, 1, 2)])
+        self.assertEqual({r["baseline"] for r in rows}, {made["id"]})
+        [firewall, old_file] = self.client.get(f"{URL}rules/?host={self.host.pk}").json()["results"]
+        self.assertEqual((firewall["state"], old_file["state"], old_file["observed"]),
+                         ("compliant", "drift", {"present": True}))
+        for name, rules in (("web-2", [None, None]), ("lab-1", [])):
+            other = Host.objects.get(hostname=name)
+            answer = self.client.get(f"{URL}rules/?host={other.pk}").json()["results"]
+            self.assertEqual([r["state"] for r in answer], rules)
+        viewer, _ = _client("viewer", Role.VIEWER)
+        self.assertEqual(viewer.get(f"{URL}rules/").status_code, 403)
+        self.assertEqual(self.client.get(f"{URL}rules/?host=nonsense").status_code, 400)
+
     def test_check_now_does_not_queue_twice(self):
         made = self.make()
         self.assertEqual(self.client.post(f"{URL}{made['id']}/run/").json()["dispatched"], 0)

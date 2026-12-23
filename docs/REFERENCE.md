@@ -1289,7 +1289,7 @@ about on a multi-GPU host.
 | `GET` `PUT` `DELETE` | `/api/v1/tasks/definitions/{id}/` | Read / update / delete a definition |
 | `POST` | `/api/v1/tasks/definitions/{id}/fork/` | Fork a community template |
 | `POST` | `/api/v1/tasks/definitions/{id}/deploy/` | Deploy across hosts (requires TOTP) |
-| `GET` | `/api/v1/tasks/history/?page=N` | Paginated task history feed (50/page, polled by the History tab) |
+| `GET` | `/api/v1/tasks/history/?page=N&q=words` | Paginated task history feed (50/page, polled by the History tab), searched with `q` |
 | `GET` | `/api/v1/tasks/runs/{id}/` | Run detail with per-host step status |
 
 > The legacy single-action dispatch endpoint (`POST /api/v1/tasks/`) was removed in 2026.1.9 — it bypassed the TOTP gate. Use the definition-deploy endpoint instead. Community publish/unpublish endpoints were also removed; the community catalog now lives on GitHub (see [Community catalog](#community-catalog)).

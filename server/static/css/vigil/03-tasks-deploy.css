@@ -60,12 +60,11 @@
   display: flex;
   align-items: center;
   gap: 22px;
-  cursor: pointer;
   border: 1.5px solid transparent;
   transition: transform 0.4s var(--ease-out-expo), background 0.3s, border-color 0.3s;
 }
+.def-card[data-comm-kind] { cursor: pointer; }
 .def-card:hover { transform: translateX(2px); background: var(--s2); border-color: var(--s4); }
-.def-card:active { transform: translateX(0) scale(0.995); transition-duration: 0.12s; }
 .def-card-body {
   flex: 1;
   display: flex;

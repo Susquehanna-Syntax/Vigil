@@ -67,6 +67,22 @@ class BaselineListSerializer(serializers.Serializer):
     results = BaselineSerializer(many=True)
 
 
+class BaselineRuleStandingSerializer(BaselineRuleSerializer):
+    baseline = serializers.UUIDField()
+    baseline_name = serializers.CharField()
+    enabled = serializers.BooleanField()
+    hosts = serializers.IntegerField(help_text="Machines it covers")
+    passed = serializers.IntegerField()
+    failed = serializers.IntegerField()
+    state = serializers.CharField(required=False, allow_null=True,
+                                  help_text="Only with `host`: compliant, drift, error, n/a, or null before the first check")
+    observed = serializers.DictField(required=False, help_text="Only with `host`: what was found there")
+
+
+class BaselineRuleStandingsSerializer(serializers.Serializer):
+    results = BaselineRuleStandingSerializer(many=True)
+
+
 class BaselineCellSerializer(serializers.Serializer):
     rule_id = serializers.UUIDField()
     state = serializers.CharField(help_text="compliant, drift, error or n/a")

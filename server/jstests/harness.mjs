@@ -276,7 +276,8 @@ export function load(...files) {
     console,
     // vigil-modal.js watches the page for dialogs opening; nothing here opens one.
     MutationObserver: class { observe() {} disconnect() {} },
-    setTimeout, clearTimeout, setInterval, clearInterval,
+    // A page that polls must not keep the test process alive.
+    setTimeout, clearTimeout, setInterval: (...args) => setInterval(...args).unref(), clearInterval,
     URL, URLSearchParams, TextEncoder, TextDecoder, Intl,
     KeyboardEvent: StubKeyboardEvent,
     MouseEvent: StubMouseEvent,

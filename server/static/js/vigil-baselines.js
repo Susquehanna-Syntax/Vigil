@@ -404,9 +404,9 @@ function baselineRulesMissing(v) {
   return v.playbook || v.rules.length ? '' : t('Choose a playbook in the step before, or add a check here.');
 }
 
-/** @param {any} v @returns {string} */
-function baselineChecksHtml(v) {
-  return `<p class="field-help">${escHtml(t('A check notices when a machine is no longer as it should be. Without one, the playbook runs once on each machine and that is it.'))}</p>
+/** @param {any} v @param {string} [about] what checks are for, here @returns {string} */
+function baselineChecksHtml(v, about = t('A check notices when a machine is no longer as it should be. Without one, the playbook runs once on each machine and that is it.')) {
+  return `<p class="field-help">${escHtml(about)}</p>
     <div class="tag-choices">${Object.entries(BASELINE_KINDS).map(([kind, k]) => `<button class="tag-choice" type="button" data-rule-add="${kind}">+ ${escHtml(k.name)}</button>`).join('')}</div>
     <div class="card-stack">${v.rules.map(baselineRuleHtml).join('')}</div>`;
 }
@@ -463,6 +463,21 @@ function baselineSentence(v) {
   return v.rules.length ? `${first} ${_baselineDriftText(v)}` : first;
 }
 
+/** The steps of a baseline without a playbook: what to check comes first.
+ *  @param {any} from @param {{old: any, playbooks: any[]}} more @returns {any[]} */
+function _ruleSteps(from, more) {
+  const [machines, , checks, finish] = _baselineSteps(from, more);
+  return [
+    { ...checks, name: t('What to check'), html: (v) => baselineChecksHtml(v, t('Choose what must be true. Vigil looks at it on each machine and tells you where it is not.')),
+      check: (v) => (v.rules.length ? baselineRulesMissing(v) : t('Choose what to check.')) },
+    machines,
+    { ...finish, html: (v) => {
+      v.name ||= baselineRuleText(v.rules[0]).slice(0, 120);
+      return finish.html(v);
+    } },
+  ];
+}
+
 /** @param {any} from @param {{old: any, playbooks: any[]}} more @returns {any[]} */
 function _baselineSteps(from, { old, playbooks }) {
   return [
@@ -511,19 +526,23 @@ function baselineBody(v) {
   return body;
 }
 
-/** @param {string} [id] none for a new one @param {any} [start] what a new one begins with */
-async function editBaseline(id, start) {
+/** @param {string} [id] none for a new one @param {any} [start] what a new one begins with
+ *  @param {(saved: any) => void} [ruleSaved] given when it is edited as a rule of your own (vigil-compliance.js) */
+async function editBaseline(id, start, ruleSaved) {
   let from, playbooks, old;
   try {
     [from, playbooks, old] = await Promise.all([loadTargets(), apiJson('/api/v1/playbooks/'), id ? apiJson(`${BASELINES_API}${id}/`) : null]);
   } catch (e) { showToast(e.message, 'error'); return; }
-  openSteps('baseline-steps', { title: old ? t('Edit {name}', { name: old.name }) : t('New baseline'), steps: _baselineSteps(from, { old, playbooks }),
-    values: baselineValues(old, start), finish: old ? t('Save') : t('Switch it on'),
+  // One with a playbook keeps the step that shows it.
+  const asRule = ruleSaved && !old?.playbook;
+  openSteps('baseline-steps', { title: old ? t('Edit {name}', { name: old.name }) : asRule ? t('New rule') : t('New baseline'),
+    steps: (asRule ? _ruleSteps : _baselineSteps)(from, { old, playbooks }),
+    values: baselineValues(old, start), finish: old ? t('Save') : asRule ? t('Make the rule') : t('Switch it on'),
     save: async (v) => {
       const saved = await _sendBaseline(old ? old.id : '', baselineBody(v), v);
       if (!saved) return false;
-      showToast(t('Baseline saved'), 'success');
-      showBaseline(saved.id);
+      showToast(asRule ? t('Rule saved') : t('Baseline saved'), 'success');
+      (ruleSaved || (() => showBaseline(saved.id)))(saved);
       return true;
     } });
 }
@@ -531,6 +550,7 @@ async function editBaseline(id, start) {
 /* ── Wiring ──────────────────────────────────────────────────────────── */
 
 delegateClick('[data-baseline-open]', (el) => showBaseline(String(el.dataset.baselineOpen)));
+delegateClick('[data-baseline-go]', (el) => { openBaselines(); showBaseline(String(el.dataset.baselineGo)); });
 delegateClick('[data-baseline-back]', closeBaseline);
 delegateClick('[data-baseline-edit]', (el) => editBaseline(String(el.dataset.baselineEdit)));
 delegateClick('[data-baseline-check]', (el) => _baselineCheckNow(String(el.dataset.baselineCheck)));

@@ -102,7 +102,6 @@ declare function renderJackilRelated(
 
 /** Defined in server/static/js/vigil-tasks.js (the empty-state block a list
  *  page shows when it has nothing: a title, a sentence, and an optional action). */
-declare function _buildEmptyState(title: string, desc: string): HTMLElement;
 
 
 /** Defined in server/static/js/vigil-tasks.js (the run-detail modal). */

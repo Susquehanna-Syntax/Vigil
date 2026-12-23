@@ -1,7 +1,7 @@
 // @ts-check
 // vigil-table.js
 // Owns: tables you can sort by any heading and tick rows of, with the bar at the
-//   bottom right that says what can be done with the ticked ones.
+//   bottom right that says what can be done with the ticked ones. Also CSV downloads.
 // CSS: static/css/vigil/21-steps.css (.sort-by, .pick-bar)
 // Depends on: vigil-utils.js (escHtml, escAttr, t, tn).
 
@@ -51,9 +51,7 @@ function listTable(place, { columns, rowKey, empty, sortBy, descending = false, 
     if (!bar) return;
     const count = state.ticked.size;
     bar.hidden = !count;
-    bar.innerHTML = !count ? '' : `<span>${escHtml(picked ? picked(count) : tn('{n} selected', '{n} selected', count))}</span>
-      ${actions.map((a) => `<button class="btn btn-sm ${a.kind}" type="button" data-table-act="${escAttr(a.key)}">${escHtml(a.label)}</button>`).join('')}
-      <button class="btn btn-sm btn-ghost" type="button" data-tick-none>${escHtml(t('Clear'))}</button>`;
+    bar.innerHTML = pickBarHtml(picked ? picked(count) : tn('{n} selected', '{n} selected', count), actions);
   }
 
   place.addEventListener('change', (event) => {
@@ -99,6 +97,34 @@ function listTable(place, { columns, rowKey, empty, sortBy, descending = false, 
       draw();
     },
   };
+}
+
+/** What the bar for ticked things holds. @param {string} text @param {TableAction[]} actions @returns {string} */
+function pickBarHtml(text, actions) {
+  return `<span>${escHtml(text)}</span>
+    ${actions.map((a) => `<button class="btn btn-sm ${a.kind}" type="button" data-table-act="${escAttr(a.key)}">${escHtml(a.label)}</button>`).join('')}
+    <button class="btn btn-sm btn-ghost" type="button" data-tick-none>${escHtml(t('Clear'))}</button>`;
+}
+
+/** Rows as CSV. A value that a spreadsheet would run as a formula gets a ' in front:
+ *  some of them come from machines. @param {any[][]} rows @returns {string} */
+function csvText(rows) {
+  const cell = (/** @type {any} */ value) => {
+    const text = String(value ?? '');
+    return `"${(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
+  };
+  return rows.map((row) => row.map(cell).join(',')).join('\r\n');
+}
+
+/** @param {string} name of the file, without .csv @param {any[][]} rows the first one names the columns */
+function downloadCsv(name, rows) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([csvText(rows)], { type: 'text/csv' }));
+  link.download = `${name}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(link.href);
 }
 
 /** A small coloured label. @param {string} text @param {string} [kind] ok, warn, bad or none @returns {string} */

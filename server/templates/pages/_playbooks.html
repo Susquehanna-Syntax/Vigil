@@ -24,8 +24,7 @@
     <div class="bl-toolbar">
       <input type="text" class="form-control bl-search" id="bl-search" placeholder="{% translate "Search playbooks by name, step, or tag…" %}">
       <button class="btn btn-outline btn-sm" id="bl-library-btn">{% translate "Templates" %}</button>
-      <button class="btn btn-outline btn-sm" id="bl-new-btn" title="{% translate "For branches, jumps and questions to answer at each run" %}">{% translate "Flow editor" %}</button>
-      {% if is_admin %}<button class="btn btn-accent" type="button" data-builder-new="later">{% translate "New playbook" %}</button>{% endif %}
+      <button class="btn btn-accent" type="button" id="bl-new-btn">{% translate "New playbook" %}</button>
     </div>
     <div id="playbooks-list" class="bl-list"></div>
   </div>
@@ -78,7 +77,7 @@
       <input type="text" class="form-control bl-search" id="auto-search"
              placeholder="{% translate "Search automations by name, trigger, task, or tag…" %}">
       {% if wizards_can_run %}<button class="btn btn-outline" type="button" data-act="wizardsFor" data-a1="automation">{% translate "From a wizard" %}</button>{% endif %}
-      <button class="btn btn-accent" type="button" {% if is_admin %}data-builder-new="event"{% else %}id="auto-new-btn"{% endif %}>{% translate "New automation" %}</button>
+      <button class="btn btn-accent" type="button" id="auto-new-btn">{% translate "New automation" %}</button>
     </div>
     <div id="automations-list" class="bl-list"></div>
   </div>
@@ -87,7 +86,7 @@
   <div class="sub-panel" id="hist-panel">
     <div class="bl-toolbar">
       <input type="text" class="form-control bl-search" id="hist-search"
-             placeholder="{% translate "Search history by name, host, or outcome…" %}">
+             placeholder="{% translate "Search by name, person or state" %}">
       <div class="sa-chips" id="hist-filters">
         <button type="button" class="sa-chip on" data-src="automation,playbook,baseline">{% translate "All" %}</button>
         <button type="button" class="sa-chip" data-src="playbook">{% translate "Playbooks" %}</button>
@@ -95,7 +94,7 @@
         <button type="button" class="sa-chip" data-src="automation">{% translate "Automations" %}</button>
       </div>
     </div>
-    <div id="run-history-list" class="bl-list"></div>
+    <div id="run-history-list"></div>
     <div id="run-history-pager" class="hist-pager"></div>
   </div>
 
@@ -114,9 +113,9 @@
       <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
   </div>
-  <section data-form-step="{% translate "Steps" %}" class="is-roomy">
+  <section data-form-step="{% translate "Flow chart" %}" class="is-roomy">
     <div class="bl-field">
-      <label>{% translate "Steps" %}</label><span class="field-hint" tabindex="0" aria-label="{% translate "About this field" %}" data-hint="{% translate "Each step is a task, run left to right on the target machine. Press + on a line to add a task or an If / else there to choose between tasks from an earlier step's result — its status (ok, failed, not applicable, skipped) or any output its task reports.&#10;&#10;Not applicable: stop here, or go on to the next step.&#10;If it fails: stop here, or carry on so a later branch can recover.&#10;&#10;Colours are yours: use them to group steps that belong together." %}">?</span>
+      <div class="flow-lead"><span>{% translate "Press + on a line to add a task or an If / else there." %}</span><span class="field-hint" tabindex="0" aria-label="{% translate "About this field" %}" data-hint="{% translate "Each step is a task, run left to right on the target machine. Press + on a line to add a task or an If / else there to choose between tasks from an earlier step's result — its status (ok, failed, not applicable, skipped) or any output its task reports.&#10;&#10;Not applicable: stop here, or go on to the next step.&#10;If it fails: stop here, or carry on so a later branch can recover.&#10;&#10;Colours are yours: use them to group steps that belong together." %}">?</span></div>
       <div class="bl-flow">
         <div class="bl-editor-steps" id="bl-editor-steps"></div>
         <aside class="bl-inspector" id="bl-inspector" aria-label="{% translate "Selected step" %}"></aside>

@@ -1,5 +1,6 @@
 """apps.tasks.views: runs views (split from the old single module, unchanged)."""
 
+from django.db.models import Q
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 
 from ._common import *  # noqa: F401,F403
@@ -17,9 +18,21 @@ from ..api_schema import (
 )
 
 
+def _with_words(qs, text, *fields):
+    """The rows of *qs* that have each word of *text* in one of *fields*."""
+    for word in (text or "").split()[:10]:
+        match = Q()
+        for field in fields:
+            match |= Q(**{f"{field}__icontains": word})
+        qs = qs.filter(match)
+    return qs
+
+
 @extend_schema(parameters=[
     OpenApiParameter("page", int,
                      description="Which page of 50 tasks to return, newest first. Default 1."),
+    OpenApiParameter("q", str, description="Only tasks with every one of these words in their action, "
+                                           "step, host, state or who asked for them."),
 ], responses=TasksTaskHistorySerializer)
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
@@ -39,10 +52,12 @@ def task_history(request):
 
     qs = visible_tasks(
         Task.objects.filter(hidden=False)
-        .select_related("host", "requested_by")
+        .select_related("host", "requested_by", "run")
         .order_by("-created_at"),
         request.user,
     )
+    qs = _with_words(qs, request.query_params.get("q"), "action", "step_label", "host__hostname", "state",
+                     "requested_by__username", "run__name_snapshot")
     total = qs.count()
     pages = max(1, (total + page_size - 1) // page_size)
     if page > pages:
@@ -66,6 +81,8 @@ def task_history(request):
                                  "the default is every run."),
     OpenApiParameter("page", int,
                      description="Which page of 25 runs to return, newest first. Default 1."),
+    OpenApiParameter("q", str, description="Only runs with every one of these words in their name, state "
+                                           "or who asked for them."),
 ], responses={200: TasksRunHistorySerializer, 400: TasksDetailSerializer})
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
@@ -98,6 +115,8 @@ def run_history(request):
         if not valid:
             return Response({"detail": f"unknown source {raw!r}"}, status=400)
         qs = qs.filter(source__in=valid)
+    qs = _with_words(qs, request.query_params.get("q"), "name_snapshot", "automation__name", "playbook__name",
+                     "state", "requested_by__username")
 
     total = qs.count()
     pages = max(1, (total + page_size - 1) // page_size)

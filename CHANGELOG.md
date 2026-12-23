@@ -182,12 +182,16 @@ patch release fixes things. Business-only items say so; everything else is in ev
 **Easier to use**
 - **Big windows are gone.** Anything with many fields now asks one thing at a time and ends with a check: automations, waves,
   rollouts, deploys, policies, devices, alert rules, channels, install and agent profiles, reports and more.
-- **Playbooks, stacks, tasks and the builders fill the page**, and all of them can be minimised while you look something up.
+- **Playbooks (with the flow chart first), stacks, tasks and the builders fill the page**, and all of them can be minimised while you look something up.
 - **Click a name to open it.** Playbooks, baselines, automations, waves, rollouts and sites are cards; everything else you can do
   is under three dots.
 - **Search wherever you pick** machines, tags, sites, rules or channels, and tick as many as you need.
-- **Compliance is rebuilt:** by machine, by rule and exceptions, each a list you can search and sort. Pick machines to scan them
-  now, and make one exception for several rules, machines or tags.
+- **Tick tasks** to archive them together or make a playbook of them, and tick rows of the task history to run a task again or
+  download them as CSV. Both histories can be searched.
+- **Compliance is rebuilt:** by machine, by rule and exceptions, each a list you can search and sort, with what passes as well as
+  what fails. Pick machines to scan them now, and make one exception for several rules, machines or tags.
+- **Your own compliance rules**, such as a service that must be off or a line in a file. Each is a check of a baseline, so
+  Vigil can also fix it.
 - **Client reports say what they send** (Business): choose the parts, and add charts from your own reports.
 
 **Containers**

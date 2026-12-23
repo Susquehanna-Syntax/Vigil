@@ -1040,10 +1040,12 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <p class="prose"><strong>Easier to use</strong></p>
       <ul class="prose">
         <li><strong>Big windows are gone.</strong> Anything with many fields now asks one thing at a time and ends with a check: automations, waves, rollouts, deploys, policies, devices, alert rules, channels, install and agent profiles, reports and more.</li>
-        <li><strong>Playbooks, stacks, tasks and the builders fill the page</strong>, and all of them can be minimised while you look something up.</li>
+        <li><strong>Playbooks (with the flow chart first), stacks, tasks and the builders fill the page</strong>, and all of them can be minimised while you look something up.</li>
         <li><strong>Click a name to open it.</strong> Playbooks, baselines, automations, waves, rollouts and sites are cards; everything else you can do is under three dots.</li>
         <li><strong>Search wherever you pick</strong> machines, tags, sites, rules or channels, and tick as many as you need.</li>
-        <li><strong>Compliance is rebuilt:</strong> by machine, by rule and exceptions, each a list you can search and sort. Pick machines to scan them now, and make one exception for several rules, machines or tags.</li>
+        <li><strong>Tick tasks</strong> to archive them together or make a playbook of them, and tick rows of the task history to run a task again or download them as CSV. Both histories can be searched.</li>
+        <li><strong>Compliance is rebuilt:</strong> by machine, by rule and exceptions, each a list you can search and sort, with what passes as well as what fails. Pick machines to scan them now, and make one exception for several rules, machines or tags.</li>
+        <li><strong>Your own compliance rules</strong>, such as a service that must be off or a line in a file. Each is a check of a baseline, so Vigil can also fix it.</li>
         <li><strong>Client reports say what they send</strong> (Business): choose the parts, and add charts from your own reports.</li>
       </ul>
       <p class="prose"><strong>Containers</strong></p>
@@ -1941,7 +1943,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
         </tbody></table></div>
       <p class="prose"><strong>Save as a draft</strong> keeps what you have at any step. Only you can see your drafts, and nothing in them runs. A two-factor code is asked for when something is sent out right away or in waves, when a step is high risk, and when a baseline puts machines back by itself.</p>
       <p class="prose">Other pages open the builder with the steps or the machines filled in: <strong>Make a playbook from this</strong> on a run in History, <strong>Do something about these</strong> on hunt results, <strong>Draft a new fix</strong> on drifted machines of a baseline, and <strong>Fix these together</strong> for several fixes under Vulnerabilities, By fix.</p>
-      <p class="prose">A playbook that branches further, jumps between steps or asks questions at each run is made in the <strong>Flow editor</strong>, next to New playbook.</p>
+      <p class="prose">To draw a playbook as a flow chart, press <strong>New playbook</strong> on the Playbooks tab. There it can branch, jump between steps and ask questions at each run. <strong>New automation</strong> on the Automations tab only asks when, which task or playbook, and on which machines.</p>
 
       <h3 id="wizards">Wizards: a few questions instead of a form</h3>
       <p class="prose">Open <strong>Wizards</strong> and choose one. It asks one thing at a time. The last step says what will be made, how many machines it reaches now, and what is still wrong. Nothing is made before you choose <strong>Create</strong>.</p>
@@ -2000,6 +2002,9 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <div class="callout-icon">i</div>
         <div>Only the newest run counts. Fixing the underlying problem and retrying is enough; there is no quarantine list to clear separately, and a host that failed last month but has run successfully since is not held back.</div>
       </div>
+
+      <h3>Doing something with several tasks</h3>
+      <p class="prose">On the Tasks page, tick tasks to archive them together or to <strong>make a playbook</strong> of them, in the order they are listed. On its <strong>History</strong> tab, tick rows of one task to run it again on those machines, or download any rows as CSV. The history itself cannot be changed.</p>
 
       <h3>Retiring a playbook or a task</h3>
       <p class="prose">Neither can be deleted, and that is deliberate. Deleting a task definition is refused because a playbook or automation pointing at it would silently lose a step; deleting a playbook would take its run history with it. So both are <strong>archived</strong> instead. An archived item leaves the lists and the pickers, and keeps working for the automations and tasks that use it. Baselines that run an archived playbook are switched off, and restoring it does not switch them back on.</p>
@@ -2290,7 +2295,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <p class="prose">There are two routes through it. If <code>detect</code> finds a web server, <code>ensure</code> checks that nginx is running; if that fails, the failure is handled and <code>recover</code> goes looking for stray nginx processes, so the host ends as <em>Needed recovery</em>. If no web server is found, <code>nothing</code> confirms it and the host ends as <em>No web server</em>. Either way, <code>baseline</code> runs last.</p>
 
       <h3>The flow editor</h3>
-      <p class="prose"><strong>Playbooks → Edit</strong> draws the flow on a canvas. Steps run left to right, and an if node's <strong>true</strong> and <strong>otherwise</strong> outputs fork into two lanes that meet again at a dot. Drag to pan, Ctrl + scroll (or pinch) to zoom, and press <strong>Fit</strong> to see all of it. The <strong>+</strong> on any line adds a task or an if / else at that point. Click a node to open its settings beside the canvas: its id, what happens when it is not applicable or fails, its outcome and colour. For an if, you get the condition and a builder that picks an earlier step and one of the outputs its task really produces.</p>
+      <p class="prose"><strong>New playbook</strong>, or a click on a playbook's name, opens the flow chart on a page of its own. The steps after it ask for questions, machines and a name. Steps run left to right, and an if node's <strong>true</strong> and <strong>otherwise</strong> outputs fork into two lanes that meet again at a dot. Drag to pan, Ctrl + scroll (or pinch) to zoom, and press <strong>Fit</strong> to see all of it. The <strong>+</strong> on any line adds a task or an if / else at that point. Click a node to open its settings beside the canvas: its id, what happens when it is not applicable or fails, its outcome and colour. For an if, you get the condition and a builder that picks an earlier step and one of the outputs its task really produces.</p>
       <p class="prose">Under the canvas, the analysis counts the paths a host can take and flags branches that can never be true. For example, testing for <code>failed</code> on a step whose failure stops the playbook. Hover over a path to light it up on the canvas. A playbook run's detail draws the same canvas, with how many hosts reached each step and went each way.</p>
       <p class="prose">The editor dialogs (playbooks, automations, policies, deploys and run details among them) have a grip in the bottom-right corner. Drag it to make the dialog bigger or smaller, or focus it and use the arrow keys (Shift for bigger steps). Each dialog remembers its size in this browser; double-click the grip to go back to the default.</p>
 
@@ -2558,8 +2563,9 @@ actions:
       <h3 id="cis">CIS security rules (the Compliance page)</h3>
       <p class="prose">The Center for Internet Security (CIS) publishes security rules for each operating system. Vigil checks your machines against them once a week and shows the result under <strong>Security → Compliance</strong>. A score is the share of rules a machine passes.</p>
       <ol class="prose">
-        <li><strong>By machine</strong> lists every machine, the lowest score first. One that cannot be scanned says why. Click a name to see which rules fail there.</li>
-        <li><strong>By rule</strong> lists what fails, the rule that fails on the most machines first. Click a rule to see those machines.</li>
+        <li><strong>By machine</strong> lists every machine, the lowest score first. One that cannot be scanned says why. Click a name to see which rules fail there, or choose <em>Every rule that applied</em> to see the ones it passes too.</li>
+        <li><strong>By rule</strong> lists what fails, the rule that fails on the most machines first. Click a rule to see those machines. <em>Every rule that applied</em> adds the rules every machine passes.</li>
+        <li><strong>Your own rules</strong> holds what CIS does not ask for, such as a service that must be off, a line in a file, a program, a registry value or an account. Press <em>New rule</em>, choose what must be true and on which machines, and whether Vigil only tells you or fixes it. For admins. Your rules do not change the CIS score. Each one is a check of a <a href="#baselines">baseline</a>, so it also shows under Deployments, Baselines.</li>
         <li><em>Scan machines</em> scans the ones you pick now, with your two-factor code. A scan can take some minutes, and it changes nothing on the machine.</li>
         <li>If a rule does not suit a machine, tick it and press <em>Make an exception</em>, or press <em>New exception</em> on the <strong>Exceptions</strong> tab. An exception covers machines or tags, needs a reason and an end date, and counts again after that date. The rule still shows, marked as excused.</li>
       </ol>
@@ -3719,7 +3725,7 @@ vigil login --url https://vigil.example.com</pre></div>
           <tbody>
             <tr><td><span class="api-method m-post">POST</span></td><td><code>/api/v1/tasks/definitions/{id}/deploy/</code></td><td>Deploy a signed task definition to one or more hosts (requires TOTP)</td></tr>
             <tr><td><span class="api-method m-post">POST</span></td><td><code>/api/v1/tasks/result/</code></td><td>Agent reports task execution result (agent-only)</td></tr>
-            <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/history/?page=N</code></td><td>Paginated task history (50/page, polled by the History tab)</td></tr>
+            <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/history/?page=N&amp;q=words</code></td><td>Paginated task history (50/page, polled by the History tab), searched with <code>q</code></td></tr>
             <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/community/</code></td><td>Community tasks from the GitHub catalog (server-cached 10 min; <code>?refresh=1</code> busts the cache)</td></tr>
             <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/community/{kind}/</code></td><td>As above for <code>tasks</code>, <code>playbooks</code> or <code>automations</code>; cached per kind</td></tr>
             <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/community/{kind}/{file}/plan/</code></td><td>What forking this item would create, and what you already have. Creates nothing</td></tr>

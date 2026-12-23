@@ -238,6 +238,7 @@
           <div class="sb-subs" id="sb-subs-compliance" data-sb-subs="compliance" hidden>
             <button type="button" class="sb-sub" data-sb-goto="compliance" data-sb-kind="tab" data-sb-key="compl-by-host">{% translate "By machine" %}</button>
             <button type="button" class="sb-sub" data-sb-goto="compliance" data-sb-kind="tab" data-sb-key="compl-by-rule">{% translate "By rule" %}</button>
+            {% if is_admin %}<button type="button" class="sb-sub" data-sb-goto="compliance" data-sb-kind="tab" data-sb-key="compl-yours">{% translate "Your own rules" %}</button>{% endif %}
             <button type="button" class="sb-sub" data-sb-goto="compliance" data-sb-kind="tab" data-sb-key="compl-excused">{% translate "Exceptions" %}</button>
           </div>
         </div>

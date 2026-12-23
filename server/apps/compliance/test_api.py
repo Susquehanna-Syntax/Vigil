@@ -193,6 +193,23 @@ class ReadEndpointTests(TestCase):
         self.assertEqual([r["rule_id"] for r in body["rules"]], ["zzz_high", "aaa_low"])
         self.assertNotIn("notchecked", [r["result"] for r in body["rules"]])
 
+    def test_every_rule_that_was_applied_can_be_read(self):
+        host = f"/api/v1/compliance/hosts/{self.host.id}/"
+        applied = self.client.get(host + "?all=1").json()["rules"]
+        self.assertEqual({r["rule_id"] for r in applied}, {r["rule_id"] for r in json.loads(SCAN_BODY)["rules"]})
+        self.assertGreater(len(applied), len(self.client.get(host).json()["rules"]))
+        rows = {r["rule_id"]: r for r in self.client.get("/api/v1/compliance/rules/?all=1").json()["rules"]}
+        self.assertEqual(set(rows), {r["rule_id"] for r in applied})
+        for rule in applied:
+            row = rows[rule["rule_id"]]
+            place = {"pass": "passed", "fail": "failed"}.get(rule["result"], "unchecked")
+            self.assertEqual({name: row[name] for name in ("passed", "failed", "unchecked", "excepted")},
+                             {"passed": 0, "failed": 0, "unchecked": 0, "excepted": 0, place: 1})
+            url = f"/api/v1/compliance/rules/hosts/?rule={rule['rule_id']}"
+            [found] = self.client.get(url + "&all=1").json()["hosts"]
+            self.assertEqual((found["hostname"], found["result"]), ("read-01", rule["result"]))
+            self.assertEqual(len(self.client.get(url).json()["hosts"]), int(rule["result"] == "fail"))
+
     def test_the_host_detail_carries_the_refusal_and_the_features(self):
         old = _host("stale-01", features=[])
         body = self.client.get(f"/api/v1/compliance/hosts/{old.id}/").json()

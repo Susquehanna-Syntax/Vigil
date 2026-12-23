@@ -427,11 +427,8 @@ function exportInventoryCsv() {
     'ram_total_bytes','mac_address','bios_version','bios_date','system_timezone',
     'uptime_seconds','last_logged_user','tags',...customCols,'last_checkin'
   ];
-  const escape = (v) => {
-    const s = (v == null) ? '' : String(v);
-    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-  };
-  const lines = [headers.join(',')];
+  /** @type {any[][]} */
+  const lines = [headers];
   for (const r of inventoryState.rows) {
     const row = [
       r.hostname, r.status, r.os, r.os_name || '', r.os_version || '',
@@ -445,17 +442,9 @@ function exportInventoryCsv() {
     ];
     for (const col of customCols) row.push((r.custom_columns || {})[col] || '');
     row.push(r.last_checkin || '');
-    lines.push(row.map(escape).join(','));
+    lines.push(row);
   }
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'vigil-inventory-' + new Date().toISOString().slice(0,10) + '.csv';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  downloadCsv('vigil-inventory-' + new Date().toISOString().slice(0, 10), lines);
 }
 
 /** @param {any} row @returns {void} */
