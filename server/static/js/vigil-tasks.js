@@ -768,18 +768,14 @@ const TASK_STATE_LABELS = {
 /** @type {{page: number, pages: number, interval: any, table: any, rows: any[], drawn: string}} */
 const taskHistoryState = { page: 1, pages: 1, interval: null, table: null, rows: [], drawn: '' };
 
-/** @returns {TableColumn[]} */
-function taskHistoryColumns() {
-  return [
-    { key: 'name', label: t('Task'), sort: (r) => r.step_label || r.action, html: (r) => {
-      const name = escHtml(r.step_label || r.action);
-      return `<button class="name-link" type="button" data-task-row="${escAttr(r.id)}">${name}</button>
-        ${r.step_label && r.step_label !== r.action ? `<div class="cell-sub mono">${escHtml(r.action)}</div>` : ''}`; } },
-    { key: 'host', label: t('Machine'), sort: (r) => r.host_hostname || '', html: (r) => escHtml(r.host_hostname || '') },
-    { key: 'who', label: t('By'), sort: (r) => r.requested_by_username || '', html: (r) => escHtml(r.requested_by_username || t('Vigil')) },
-    { key: 'when', label: t('When'), sort: (r) => r.created_at, html: (r) => `<span title="${escAttr(new Date(r.created_at).toLocaleString())}">${escHtml(timeAgo(r.created_at))}</span>` },
-    { key: 'state', label: t('State'), sort: (r) => TASK_STATE_LABELS[r.state] || r.state, html: (r) => stateChip(TASK_STATE_LABELS[r.state] || r.state, taskStateKind(r.state)) },
-  ];
+/** What the card of a history row holds: the task, its machine, who asked for it, when and how it went.
+ *  @param {any} row @returns {string} */
+function taskHistoryCardHtml(row) {
+  const about = [row.step_label && row.step_label !== row.action ? row.action : '', row.host_hostname,
+    row.requested_by_username ? t('by {name}', { name: row.requested_by_username }) : '', timeAgo(row.created_at)].filter(Boolean).join(' · ');
+  return `<div class="task-content"><button class="name-link" type="button" data-task-row="${escAttr(row.id)}">${escHtml(row.step_label || row.action)}</button>
+      <div class="task-detail" title="${escAttr(new Date(row.created_at).toLocaleString())}">${escHtml(about)}</div></div>
+    ${stateChip(TASK_STATE_LABELS[row.state] || row.state, taskStateKind(row.state))}`;
 }
 
 /** @param {string} state @returns {string} the colour of its chip */
@@ -854,7 +850,8 @@ async function refreshTaskHistory(page) {
     return;
   }
   Object.assign(taskHistoryState, { page: body.page, pages: body.pages, rows: body.results });
-  taskHistoryState.table ||= listTable(list, { columns: taskHistoryColumns(), rowKey: (r) => r.id, sortBy: 'when', descending: true,
+  taskHistoryState.table ||= listTable(list, { card: taskHistoryCardHtml, rowKey: (r) => r.id, sortBy: 'when', descending: true,
+    columns: [{ key: 'when', label: t('When'), sort: (r) => r.created_at, html: () => '' }],
     empty: t('No task matches, or none has run yet.'), picked: (n) => tn('{n} row selected', '{n} rows selected', n),
     actions: [{ key: 'again', label: t('Run again'), kind: 'btn-mint', run: rerunTasks },
       { key: 'csv', label: t('Download as CSV'), kind: 'btn-outline', run: exportTaskHistory }] });

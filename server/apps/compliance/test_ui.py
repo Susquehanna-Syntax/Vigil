@@ -27,6 +27,7 @@ from apps.compliance.export import COLUMNS
 from apps.compliance.ingest import ingest_report
 from apps.compliance.models import BenchmarkProfile, ComplianceException, host_os
 from apps.hosts.models import Host
+from apps.instance import config
 
 USER = get_user_model()
 
@@ -116,13 +117,18 @@ class FleetEndpointTests(TestCase):
         self.assertEqual((new["score"], new["scanned_at"], new["refusal"]), (None, None, None))
 
     def test_many_hosts_take_no_more_queries_than_one(self):
-        with CaptureQueriesContext(connection) as few:
-            self.client.get("/api/v1/compliance/fleet/")
+        def queries():
+            # The settings are read again every few seconds. Start each count with
+            # that read, so a slow machine does not add it to only one of them.
+            config.invalidate()
+            with CaptureQueriesContext(connection) as seen:
+                self.client.get("/api/v1/compliance/fleet/")
+            return len(seen)
+
+        few = queries()
         for n in range(8):
             _host(f"more-{n}")
-        with CaptureQueriesContext(connection) as many:
-            self.client.get("/api/v1/compliance/fleet/")
-        self.assertEqual(len(many), len(few))
+        self.assertEqual(queries(), few)
 
     def test_a_rule_counts_the_hosts_it_fails_on_now(self):
         ingest_report(self.good, _rules(("w_fail", "fail", "high"), ("r_fail", "pass")))   # a newer scan

@@ -167,7 +167,7 @@ function builderHtml() {
   const counts = builderCounts();
   const body = [builderWhatHtml, builderOrderHtml, () => builderWhoHtml(p), () => builderWhenHtml(p), () => builderCheckHtml(p)][at]();
   return `<button class="btn btn-ghost btn-sm back-link" type="button" data-builder-close>${escHtml(t('Deployments'))}</button>
-    <div class="page-header"><div><div class="page-title">${escHtml(p.name || t('Build something'))}</div>
+    <div class="page-header"><div><div class="page-title">${escHtml(p.name || t('Builder'))}</div>
         <div class="page-sub">${escHtml(builder.note || t('From a single task to something that runs by itself. Stop whenever you have enough.'))}</div></div>
       <div class="right"><button class="btn btn-ghost btn-sm" type="button" data-builder-park>${escHtml(t('Minimise'))}</button>
         <button class="btn btn-outline btn-sm" type="button" data-builder-undo ${builder.past.length ? '' : 'disabled'}>${escHtml(t('Undo'))}</button>
@@ -443,7 +443,6 @@ async function _builderToss(id) {
 
 /* ── Wiring ──────────────────────────────────────────────────────────── */
 
-delegateClick('[data-builder-new]', (el) => openBuilder(el.dataset.builderNew ? { plan: { when: el.dataset.builderNew } } : {}));
 delegateClick('[data-hunt-build]', () => openBuilderFrom('hunt', [String(huntResults.runId)]));
 delegateClick('[data-builder-close]', _builderClose);
 delegateClick('[data-builder-save]', _builderSave);

@@ -23,8 +23,8 @@ test('a task card has a box to tick and a name that opens it', () => {
 });
 
 test('the name of a history row opens it', () => {
-  assert.match(cells(page.taskHistoryColumns(), row()), /name-link[^>]*data-task-row="t1">Restart nginx<[^]*_script[^]*web-1\|dana[^]*ok">Completed/);
-  assert.doesNotMatch(cells(page.taskHistoryColumns(), row({ id: evil, step_label: evil, action: evil, host_hostname: evil, requested_by_username: evil, state: evil })), /<img|"><b>/);
+  assert.match(page.taskHistoryCardHtml(row()), /name-link[^>]*data-task-row="t1">Restart nginx<[^]*_script · web-1 · by dana · [^]*ok">Completed/);
+  assert.doesNotMatch(page.taskHistoryCardHtml(row({ id: evil, step_label: evil, action: evil, host_hostname: evil, requested_by_username: evil, state: evil })), /<img|"><b>/);
   assert.match(cells(page.runHistoryColumns(), { id: 'r1', name_snapshot: 'Patch night', source: 'playbook', state: 'partial', host_count: 3, step_count: 2, created_at: new Date().toISOString() }),
     /data-run-open="r1">Patch night<[^]*Playbook[^]*bad">Failed on some/);
 });

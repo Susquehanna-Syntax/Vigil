@@ -243,13 +243,13 @@ patch release fixes things. Business-only items say so; everything else is in ev
   shown once and stored as a hash; a new token ends the old one.
 - **Windows Server Backup and restic report themselves:** list them under `backup_watch` in a host's `agent.yml`, with the
   job's id and token, and the agent sends each job the time and result of its last run.
-- **Build something** (Deployments): one path from a few tasks to something that runs by itself. Pick what should happen,
+- **The builder:** one path from a few tasks to something that runs by itself. It opens from a hunt, an earlier run, a
+  drifted baseline, vulnerabilities picked under By fix, or a new wizard. Pick what should happen,
   put it in order, choose the machines and choose when: now, in waves (all of them, or the wave groups you pick), always
   (makes a baseline), on a schedule or an event (makes an automation), or later (keeps a playbook). Every action has a form
   with hints, so nothing needs YAML. It says in words what will happen and what is still missing. Save it as a draft at any
   point; only you see your drafts, and nothing runs. For admins, with a two-factor code where the same thing takes one now.
-- **Start from what is there**: an example, a playbook, an earlier run, the machines a hunt found or that drifted from a
-  baseline, or several vulnerabilities picked under By fix. With an AI provider set up, describe it in a sentence and Vigil
+- **It starts from what is there:** the steps or the machines are filled in already, or take an example or a playbook. With an AI provider set up, describe it in a sentence and Vigil
   drafts the steps. You check a draft before anything runs.
 - **An automation can run on several machines picked by hand**, not only on one, a tag or all of them.
 - **`check_service` with `expect: active` now fails when the service is not running.** The word in every example was ignored,

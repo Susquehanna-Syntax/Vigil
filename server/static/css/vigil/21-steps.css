@@ -163,7 +163,7 @@ button.choice-tile { display: flex; flex-direction: column; color: inherit; font
 /* A last, rarely used action under a page, kept clear of what is above it. */
 .page-end { margin-top: 28px; }
 
-/* The builder: Deployments, Build something. */
+/* The builder. */
 #builder-one { max-width: 1180px; margin-inline: auto; }
 .builder-body { display: grid; gap: 16px; min-width: 0; margin-bottom: 24px; }
 .builder-body > * { min-width: 0; }

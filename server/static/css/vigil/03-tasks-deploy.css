@@ -16,7 +16,8 @@
   font-family: 'IBM Plex Mono', monospace;
 }
 .task-detail { font-size: 12px; color: var(--text-3); margin-top: 2px; }
-.task-content { flex: 1; }
+.task-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.task-item > input, .task-item > .state-chip { flex-shrink: 0; }
 
 .state-badge {
   font-size: 10px; font-weight: 700;

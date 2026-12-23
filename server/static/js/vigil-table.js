@@ -20,9 +20,10 @@ const TABLE_STEP = 200;
  * @param {HTMLElement} place
  * @param {{columns: TableColumn[], rowKey: (row: any) => string, empty: string, sortBy: string,
  *   descending?: boolean, canPick?: (row: any) => boolean, actions?: TableAction[],
- *   picked?: (count: number) => string}} options
+ *   picked?: (count: number) => string, card?: (row: any) => string}} options
+ *   `card` is the HTML inside a row's card. With it the rows are cards, and only `sortBy` orders them.
  */
-function listTable(place, { columns, rowKey, empty, sortBy, descending = false, canPick = () => true, actions = [], picked }) {
+function listTable(place, { columns, rowKey, empty, sortBy, descending = false, canPick = () => true, actions = [], picked, card }) {
   const state = { rows: /** @type {any[]} */ ([]), ticked: /** @type {Set<string>} */ (new Set()), sortBy, descending, shown: TABLE_STEP };
   const pickable = () => state.rows.filter(canPick);
 
@@ -30,20 +31,36 @@ function listTable(place, { columns, rowKey, empty, sortBy, descending = false, 
     const rows = sortRows(state.rows, columns.find((c) => c.key === state.sortBy), state.descending);
     const ticks = actions.length > 0;
     const all = ticks && pickable().length > 0 && pickable().every((row) => state.ticked.has(rowKey(row)));
-    const head = columns.map((c) => tableHeadHtml(c, state.sortBy, state.descending)).join('');
-    const body = rows.slice(0, state.shown).map((row) => {
-      const key = rowKey(row);
-      const tick = !ticks ? '' : `<td class="tick-cell">${canPick(row)
-        ? `<input type="checkbox" data-tick="${escAttr(key)}" aria-label="${escAttr(t('Select'))}"${state.ticked.has(key) ? ' checked' : ''}>` : ''}</td>`;
-      return `<tr>${tick}${columns.map((c) => `<td>${c.html(row)}</td>`).join('')}</tr>`;
-    }).join('') || `<tr><td class="muted" colspan="${columns.length + 1}">${escHtml(empty)}</td></tr>`;
+    const drawn = rows.slice(0, state.shown);
     const left = rows.length - state.shown;
-    place.innerHTML = `<div class="table-wrap"><table class="hunt-table table-roomy">
-        <thead><tr>${ticks ? `<th class="tick-cell"><input type="checkbox" data-tick-all aria-label="${escAttr(t('Select all'))}"${all ? ' checked' : ''}></th>` : ''}${head}</tr></thead>
-        <tbody>${body}</tbody></table></div>
+    place.innerHTML = `${card ? cardsHtml(drawn, ticks, all) : tableHtml(drawn, ticks, all)}
       ${left > 0 ? `<button class="btn btn-outline btn-sm" type="button" data-table-more>${escHtml(t('Show more ({left} left)', { left }))}</button>` : ''}
       <div class="pick-bar" role="status"></div>`;
     drawBar();
+  }
+
+  /** The box that ticks a row, or nothing when it cannot be picked. @param {any} row @returns {string} */
+  function tickHtml(row) {
+    if (!canPick(row)) return '';
+    const key = rowKey(row);
+    return `<input type="checkbox" data-tick="${escAttr(key)}" aria-label="${escAttr(t('Select'))}"${state.ticked.has(key) ? ' checked' : ''}>`;
+  }
+
+  /** @param {any[]} rows @param {boolean} ticks @param {boolean} all every row is ticked @returns {string} */
+  function tableHtml(rows, ticks, all) {
+    const head = columns.map((c) => tableHeadHtml(c, state.sortBy, state.descending)).join('');
+    const body = rows.map((row) => `<tr>${ticks ? `<td class="tick-cell">${tickHtml(row)}</td>` : ''}${columns.map((c) => `<td>${c.html(row)}</td>`).join('')}</tr>`).join('')
+      || `<tr><td class="muted" colspan="${columns.length + 1}">${escHtml(empty)}</td></tr>`;
+    return `<div class="table-wrap"><table class="hunt-table table-roomy">
+        <thead><tr>${ticks ? `<th class="tick-cell"><input type="checkbox" data-tick-all aria-label="${escAttr(t('Select all'))}"${all ? ' checked' : ''}></th>` : ''}${head}</tr></thead>
+        <tbody>${body}</tbody></table></div>`;
+  }
+
+  /** The same rows as cards. @param {any[]} rows @param {boolean} ticks @param {boolean} all @returns {string} */
+  function cardsHtml(rows, ticks, all) {
+    if (!rows.length) return `<div class="empty-state"><div class="empty-state-title">${escHtml(empty)}</div></div>`;
+    return `${ticks ? `<div class="tick-line"><label class="setting-check"><input type="checkbox" data-tick-all${all ? ' checked' : ''}> ${escHtml(t('Select all'))}</label></div>` : ''}
+      <div class="task-list">${rows.map((row) => `<div class="task-item">${ticks ? tickHtml(row) : ''}${/** @type {(row: any) => string} */ (card)(row)}</div>`).join('')}</div>`;
   }
 
   function drawBar() {
