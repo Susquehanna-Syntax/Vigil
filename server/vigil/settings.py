@@ -119,6 +119,8 @@ INSTALLED_APPS = [
     "apps.agentprofiles",
     "apps.compliance",
     "apps.filetransfer",
+    "apps.logs",
+    "apps.wizards",
 ]
 
 # Business features: the vigil-business package (commercial license, its own
@@ -254,6 +256,10 @@ if _use_sqlite:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",
+            # Take the write lock when a transaction starts. SQLite refuses at
+            # once, without waiting, when one that began with a read goes on to
+            # write after another has written: a 500 that Postgres never gives.
+            "OPTIONS": {"transaction_mode": "IMMEDIATE"},
         }
     }
 else:
@@ -728,6 +734,14 @@ CELERY_BEAT_SCHEDULE = {
     "prune-old-uptime-samples": {
         "task": "statuspage.prune_old_uptime_samples",
         "schedule": 86400.0,  # once daily
+    },
+    "prune-old-log-entries": {
+        "task": "logs.prune_old_log_entries",
+        "schedule": 86400.0,  # once daily, after the log store's retention
+    },
+    "run-due-log-reviews": {
+        "task": "logs.run_due_log_reviews",
+        "schedule": 60.0,  # each review keeps its own crontab; this asks which are due
     },
     "sync-vulns": {
         "task": "vulns.sync_vulns",

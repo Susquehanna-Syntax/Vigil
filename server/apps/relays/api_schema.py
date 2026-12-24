@@ -65,6 +65,9 @@ class RelayCreatedSerializer(RelaySerializer):
 class RelayListSerializer(serializers.Serializer):
     allowed = serializers.IntegerField(help_text="What the license permits.")
     used = serializers.IntegerField(help_text="How many are in service now.")
+    enroll_relay = serializers.CharField(
+        allow_null=True,
+        help_text="The relay new hosts use unless another is picked; null for the dashboard.")
     relays = RelaySerializer(many=True)
 
 

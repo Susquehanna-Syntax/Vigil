@@ -159,6 +159,26 @@ poller: false
 remote_desktop_port: 3389
 
 
+# ── Log shipping (2027.1 logs.2) ──────────────────────────────────────────────
+#
+# The agent reads this host's logs and ships the lines the dashboard's log rules
+# select (journald, files under /var/log, the Windows Event Log, `docker logs`)
+# so they can be searched and analysed in Vigil. Which lines, and how many a
+# minute, are decided by those server rules; this section only arms the reading
+# here. It is read-only — the agent never edits or deletes a log.
+#
+# log_ship is the local kill switch, on by default. Set it false and the agent
+# stops advertising the feature and reads nothing at all. It also decides whether
+# an administrator or operator may follow a log live in the dashboard.
+log_ship: true
+
+# Reading the Windows Security event log is held to a higher bar than the
+# application and system channels, so it stays closed until you arm it here and
+# is never inferred from anything the server asks for. Only a real `true` opens
+# it; a quoted "true" or any other value is treated as off.
+allow_security_log: false
+
+
 # ── Allowlist (managed mode only) ────────────────────────────────────────────
 #
 # Actions this agent will execute when mode is "managed".

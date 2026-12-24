@@ -56,6 +56,7 @@
     <div class="bl-toolbar">
       <input type="text" class="form-control bl-search" id="auto-search"
              placeholder="{% translate "Search automations by name, trigger, task, or tag…" %}">
+      {% if wizards_can_run %}<button class="btn btn-outline" type="button" data-act="wizardsFor" data-a1="automation">{% translate "From a wizard" %}</button>{% endif %}
       <button class="btn btn-accent" id="auto-new-btn">{% translate "New automation" %}</button>
     </div>
     <div id="automations-list" class="bl-list"></div>

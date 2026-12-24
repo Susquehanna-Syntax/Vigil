@@ -59,6 +59,8 @@ class HostsHostSerializer(serializers.Serializer):
                   "window this server release declares, or never reported a "
                   "version at all (issue #67). Below-window agents keep working; "
                   "the UI flags them.")
+    live_logs = serializers.BooleanField(
+        help_text="True when this host's agent can follow a log live.")
     agent_key_id = serializers.CharField(
         help_text='This host\'s Ed25519 key id — first 16 hex of its public key. '
                   '"" until a new enough agent enrols one (issue #66).')
@@ -482,6 +484,18 @@ class HostsCheckinSerializer(serializers.Serializer):
                   "only for a poller.")
     software_digest = serializers.CharField(allow_blank=True)
     agent_support = HostsAgentSupportSerializer(required=False)
+    # apps.logs (logs.1): present only when the agent advertised "log_ship".
+    # One entry per rule for this host (a line ships when any one admits it),
+    # and its own last cursors.
+    log_ship = serializers.DictField(
+        required=False,
+        help_text="{"
+                  '"rules": [{"sources": [...], "streams": [...], '
+                  '"min_severity": 0-7, "exclude_patterns": [...]}], '
+                  '"max_lines_per_minute": n}')
+    log_cursors = serializers.DictField(
+        child=serializers.CharField(), required=False,
+        help_text="Per-source resume cursors the server last stored.")
 
 
 class HostsCheckinBodySerializer(serializers.Serializer):

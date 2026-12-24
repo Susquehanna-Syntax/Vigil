@@ -672,11 +672,11 @@
           <div>
             <div class="agent-plat-label">{% translate "Linux" %}</div>
             <div class="agent-dl-row">
-              <a href="/agent/download/linux-amd64/" class="btn btn-outline btn-sm">
+              <a href="{{ vigil_enroll_relay_url }}/agent/download/linux-amd64/" class="btn btn-outline btn-sm">
                 <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 {% translate "x86-64" %}
               </a>
-              <a href="/agent/download/linux-arm64/" class="btn btn-outline btn-sm">
+              <a href="{{ vigil_enroll_relay_url }}/agent/download/linux-arm64/" class="btn btn-outline btn-sm">
                 <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 {% translate "ARM64" %}
               </a>
@@ -685,7 +685,7 @@
           <div>
             <div class="agent-plat-label">{% translate "macOS" %}</div>
             <div class="agent-dl-row">
-              <a href="/agent/download/darwin-arm64/" class="btn btn-outline btn-sm">
+              <a href="{{ vigil_enroll_relay_url }}/agent/download/darwin-arm64/" class="btn btn-outline btn-sm">
                 <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 {% translate "Apple Silicon" %}
               </a>
@@ -694,7 +694,7 @@
           <div>
             <div class="agent-plat-label">{% translate "Windows" %}</div>
             <div class="agent-dl-row">
-              <a href="/agent/download/windows-amd64/" class="btn btn-outline btn-sm">
+              <a href="{{ vigil_enroll_relay_url }}/agent/download/windows-amd64/" class="btn btn-outline btn-sm">
                 <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 {% translate "x86-64 (.exe)" %}
               </a>
@@ -743,9 +743,9 @@
         </div>
       </div>
 
-      {{ vigil_public_url|default:""|json_script:"vigil-public-url" }}
+      {{ vigil_enroll_url|default:""|json_script:"vigil-public-url" }}
       <script nonce="{{ request.csp_nonce }}">
-        // Prefer VIGIL_PUBLIC_URL over the address this admin happens to be
+        // Prefer the relay new hosts use, then VIGIL_PUBLIC_URL, over the address this admin happens to be
         // browsing from. Enrolling from a LAN IP would bake that IP into the
         // agent, which then stops checking in the moment the host leaves the
         // LAN. See docs/REMOTE-ACCESS.md.

@@ -256,6 +256,12 @@ class AgentConfig:
     # actions its mode/allowlist already permits can be *done* through it.
     # Anything but an explicit ``false`` in this file leaves it on.
     allow_live_docker: bool = True
+    # Log shipping (logs.2). On by default, like the live Docker view: the
+    # server's rules decide which lines and how many; this is only the local
+    # kill switch. Reading the Windows Security event log is a separate, higher
+    # risk and read strictly — only a real `true` here arms it (see load_config).
+    log_ship: bool = True
+    allow_security_log: bool = False
     remote_shell_user: str = "root"
     # Only 127.0.0.1 is ever dialled; this says which port to knock on there.
     remote_desktop_port: int = 3389
@@ -602,6 +608,15 @@ def load_config(path: Path | None = None) -> AgentConfig:
     # this file turns it off — false, "no", 0 and None included. Anything else
     # stays on; refusing a read-only view is never the safe direction.
     allow_live_docker = _live_docker_on(raw.get("allow_live_docker", True))
+    # Log shipping is a kill switch, so it is inverted like the live view.
+    log_ship = _live_docker_on(raw.get("log_ship", True))
+    # The Windows Security event log read is strict: only a real ``true`` arms
+    # it, and a typo is reported rather than read as yes.
+    allow_security_log = raw.get("allow_security_log") is True
+    if "allow_security_log" in raw and not isinstance(
+            raw["allow_security_log"], bool):
+        logger.warning("Ignoring allow_security_log=%r: this must be the "
+                       "boolean true or false", raw["allow_security_log"])
     poller = raw.get("poller") is True
     remote_shell_user = str(raw.get("remote_shell_user") or "root")
     # RDP listens on 3389 (Windows, and xrdp on Linux); a Mac's Screen Sharing
@@ -660,6 +675,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allow_remote_shell=allow_remote_shell,
         allow_remote_desktop=allow_remote_desktop,
         allow_live_docker=allow_live_docker,
+        log_ship=log_ship,
+        allow_security_log=allow_security_log,
         poller=poller,
         remote_shell_user=remote_shell_user,
         remote_desktop_port=remote_desktop_port,

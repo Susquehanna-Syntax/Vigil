@@ -113,6 +113,24 @@ def in_service_remotes() -> list["Relay"]:
     return [r for r in in_service() if r.kind == Relay.Kind.REMOTE]
 
 
+def enroll_relay() -> "Relay | None":
+    """The relay a new host is pointed at when nobody picks one, or None for
+    the dashboard itself.
+
+    An admin who set a relay up did it because hosts should not depend on
+    reaching the dashboard, so an install command defaults to the relay. One
+    that never linked is skipped while the dashboard still takes agents: a
+    command naming it could not even download the installer. With direct
+    connections off there is no other address to give, so it is used anyway.
+    """
+    remotes = [relay for relay in in_service_remotes() if relay.url]
+    linked = [relay for relay in remotes if relay.connected] or \
+             [relay for relay in remotes if relay.last_seen_at]
+    if linked:
+        return linked[0]
+    return remotes[0] if remotes and not direct_allowed() else None
+
+
 def relay_urls() -> list[str]:
     """Fallback base URLs the agent tries, in order, when its server_url is
     unreachable. Enabled remote relays only; the built-in one is the server_url."""

@@ -64,6 +64,25 @@ patch release fixes things. Business-only items say so; everything else is in ev
   `"true"` in quotes must drop the quotes to keep rebuilds working.
 - An agent refuses a task dated more than ten minutes ahead of its own clock, so keep hosts on time sync.
 
+**Logs**
+- A Logs page under Security searches the log lines of every host in one place: the systemd journal, files in
+  `/var/log`, the Windows event log and container output. Rules decide what each host ships, and a retention setting
+  how long it is kept. Passwords and keys are blanked out before a line is stored.
+- The **Live** tab follows one host's log as it is written. Nothing it shows is stored. Operators and administrators can
+  use it; viewers see shipped lines only.
+- A connected AI model can explain selected lines or a whole search, and draft a task or an alert rule. Nothing runs or
+  is saved until you do it.
+- **Reviews** have an AI model read the new lines on a schedule and raise an alert when it finds a problem. Automations
+  can react to one. For administrators of the whole install.
+- Shipping and live logs need agent 2027.1. `log_ship: false` in a host's `agent.yml` switches both off.
+
+**Wizards**
+- A Wizards page under Endpoint Management asks a few questions and fills in a task, an automation or a policy for you
+  to check before it is created. Administrators can build their own in the dashboard; ready-made ones are included.
+
+**Containers**
+- Container pages update live from Docker on hosts with agent 2027.1 (`allow_live_docker`, on by default).
+
 **Schedules and alerts**
 - Automations, playbooks and policies keep a task's schedule window and retries (#112).
 - An overnight window belongs to the day it opens: Friday 23:00 to 03:00 covers early Saturday, not early Friday. An end
@@ -131,6 +150,9 @@ patch release fixes things. Business-only items say so; everything else is in ev
   back to whoever called the relay.
 - An agent's live-session socket path is checked with the same rules as every other agent path.
 - The Add Host wizard lists a relay as soon as it is added in Settings, without reloading the page.
+- Install commands point at your relay. Add Host never listed any relay, so every command, Windows and Linux, used the
+  dashboard's address. It now lists them and starts on the first connected one; you can still pick the dashboard. The
+  one-liners, copy buttons and downloads under Settings → Agent Binary use the relay too.
 
 **Also**
 - The paid edition is called **SQSY Business** everywhere Vigil shows it.

@@ -46,7 +46,7 @@ if os.name == "posix":
 #: A session never outlives this, however long both peers stay quiet. Matches
 #: the server's own hard limit (apps/remote/ws.py).
 MAX_SECONDS = 8 * 3600
-KINDS = ("shell", "container", "rdp", "docker")
+KINDS = ("shell", "container", "rdp", "docker", "logtail")
 _CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 _WAKE_PATH = "/api/v1/agent/wake"
@@ -68,6 +68,9 @@ _MAX_AHEAD_SECONDS = 120
 #: What a refusal looks like to the server: the session never opens. There is
 #: deliberately no channel for a refusal to travel back on.
 MAX_SESSIONS = 3
+#: Log tails are counted on their own: five people reading a log must not keep
+#: the sixth from opening a shell.
+MAX_TAILS = 5
 _READ_BYTES = 16 * 1024
 _PIPE_READ = 4096
 _POLL_SECONDS = 0.2
@@ -188,6 +191,9 @@ def allowed(config, kind: str) -> bool:
         return bool(config.remote_desktop_allowed)
     if kind == "docker":
         return bool(config.live_docker_allowed)
+    if kind == "logtail":
+        # Reading a log and shipping it are one permission on this host.
+        return bool(config.log_ship)
     return bool(config.remote_shell_allowed)
 
 
@@ -234,6 +240,7 @@ class WakeThread(threading.Thread):
         while not self.is_shutdown():
             if not (self.config.remote_shell_allowed
                     or self.config.remote_desktop_allowed
+                    or self.config.log_ship
                     or self._docker_live_here()):
                 # Not opted in: no request at all, so no evidence this agent
                 # exists for anyone watching the server.
@@ -295,7 +302,9 @@ class WakeThread(threading.Thread):
         # Drop finished sessions: this list is how the agent holds a shell open,
         # and it must not hold one open after the shell has gone.
         self._running = [t for t in self._running if t.is_alive()]
-        if len(self._running) >= MAX_SESSIONS:
+        tail = kind == "logtail"
+        held = sum((getattr(t, "kind", None) == "logtail") == tail for t in self._running)
+        if held >= (MAX_TAILS if tail else MAX_SESSIONS):
             _refuse(kind, "too many sessions")
             return
         thread = SessionThread(self.config, body, get_verify_key=self.get_verify_key)
@@ -439,6 +448,9 @@ class SessionThread(threading.Thread):
         if self.kind == "docker":
             self._run_docker()
             return
+        if self.kind == "logtail":
+            self._run_logtail()
+            return
         try:
             if os.name != "posix" and self.kind == "container":
                 # No docker on Windows, and no pty to run it in if there were.
@@ -499,6 +511,30 @@ class SessionThread(threading.Thread):
         finally:
             if live is not None:
                 live.close()
+            self._cleanup()
+            logger.info("remote session %s closed (%s)", self.sid, self.reason or "closed")
+            self._done.set()
+
+    def _run_logtail(self) -> None:
+        """A live log tail (logs.3): no local process and nothing typed, only
+        the new lines of one log until the page leaves or its time is up."""
+        from .logtail import LogTail
+
+        try:
+            ws = self.ws_factory(session_url(self.config.server_url, self.sid),
+                                 self.config.agent_token)
+            self._ws = ws
+            tail = LogTail(self.config, ws)
+            logger.info("remote session %s logtail opened", self.sid)
+            while not self._stopping.is_set():
+                raw = ws.recv()
+                if not (raw is None or tail.handle(raw)) or not tail.tick():
+                    self._end(tail.reason or "closed")
+                    break
+        except Exception as exc:  # noqa: BLE001 - a closed socket raises websocket's own types
+            logger.debug("session %s ended: %s", self.sid, exc)
+            self._end(f"error ({type(exc).__name__})")
+        finally:
             self._cleanup()
             logger.info("remote session %s closed (%s)", self.sid, self.reason or "closed")
             self._done.set()

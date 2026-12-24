@@ -138,6 +138,9 @@ FILLERS = {
 }
 
 #: Routes deliberately not probed, each with a one-line reason.
+WIZARDS = ("one library for the whole install; a wizard holds no site's data, and the "
+           "target editor decides where its runner may create")
+
 ALLOWLIST = {
     "api/v1/health/": "unauthenticated liveness probe; carries no rows",
     "api/v1/playbooks/library/<str:template_id>/use/": "a bundled template, identical for every site",
@@ -146,6 +149,12 @@ ALLOWLIST = {
     # site. Who may change them is the settings split (S1 04h).
     "api/v1/jackil/integration-keys/<int:pk>/devices/": "instance-wide; an integration key belongs to no site",
     "api/v1/jackil/integration-keys/<int:pk>/revoke/": "instance-wide; an integration key belongs to no site",
+    # Every id an answer names is looked up in the runner's own sites
+    # (apps.wizards.render), which its own tests cover.
+    "api/v1/wizards/<int:pk>/": WIZARDS,
+    "api/v1/wizards/<int:pk>/export/": WIZARDS,
+    "api/v1/wizards/<int:pk>/preview/": WIZARDS,
+    "api/v1/wizards/<int:pk>/create/": WIZARDS,
     "api/v1/about/": "build and edition metadata, identical for every site",
     "setup/": "first-run bootstrap, before any site exists",
     "login/": "public sign-in page",
@@ -165,6 +174,7 @@ ALLOWLIST = {
     "api/v1/agent/file-ticket/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-adopt/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/registry-auth/": "agent-token auth",
+    "api/v1/agent/logs/": "agent-token auth",
     "api/v1/agent/wake": "agent-token auth",
     "api/v1/reprovision/enroll": "installer by one-time token",
     "reprovision/^answer/(?P<token>[\\w\\-]+)/?(?P<filename>[\\w\\-.]*)$": "installer by one-time token",
@@ -303,6 +313,12 @@ ROUTE_FILLERS = {
         "domain_id": lambda o: o["edge_domain"].id},
     "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/auth/<str:username>/": {
         "domain_id": lambda o: o["edge_domain"].id, "username": "ops"},
+    # Ship rules are not in the fixture; a definite-absent id keeps the walk
+    # honest (404 vs 404 for a site-scoped detail that never existed here).
+    "api/v1/logs/rules/<uuid:rule_id>/": {"rule_id": uuid.UUID(int=0)},
+    "api/v1/logs/<uuid:entry_id>/context/": {"entry_id": uuid.UUID(int=0)},
+    "api/v1/logs/reviews/<uuid:review_id>/": {"review_id": uuid.UUID(int=0)},
+    "api/v1/logs/reviews/<uuid:review_id>/run/": {"review_id": uuid.UUID(int=0)},
     "api/v1/jackil/integration/<str:kind>/<str:id>/": {"kind": "host", "id": lambda o: o["host"].id},
     "api/v1/jackil/integration/devices/<str:id>/": {"id": lambda o: o["device"].id},
     "api/v1/jackil/integration/devices/<uuid:id>/": {"id": lambda o: o["device"].id},

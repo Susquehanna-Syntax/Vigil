@@ -106,6 +106,42 @@ through the `docker` group, which is root by another name.
 Every container action is a signed task like any other; no UI path hands
 anyone the socket.
 
+## Log shipping (2027.1 logs.2)
+
+The agent can read this host's logs and ship the lines the dashboard's rules
+select, so they land in Vigil's unified log screen. It is a read path only: the
+agent opens logs, never edits or removes them, and a background thread does the
+shipping, so a slow or unreachable server never delays a check-in. While it is
+away nothing is read: the lines wait in the logs themselves.
+
+What it may read:
+
+- **journald** through `journalctl`, as root in managed/full_control. Monitor
+  mode runs unprivileged and sees only what its own journal access already
+  allows.
+- **files under `/var/log`** that a rule names, or the system's own (`syslog`,
+  `messages`, `auth.log` and the like) when a rule asks for all of this source.
+  A symlink anywhere below `/var/log` is refused, and the file is checked again
+  once it is open, so a link planted there cannot turn log shipping into a read
+  of `/etc/shadow`. Rotated and compressed copies are not read.
+- **the Windows Event Log**: the Application and System channels. The **Security**
+  channel is held to a higher bar and is read only when this host's `agent.yml`
+  says `allow_security_log: true` — never inferred, and never widened by
+  anything the server sends.
+- **container logs** through `docker logs` — a single non-streaming read, never
+  `--follow` — so through the same engine-socket rules as Containers above.
+
+Which lines ship, at what severity, and how many a minute are the server's rules
+to decide; the agent applies those filters and the per-minute cap before a single
+line leaves the host. The whole path sits behind the `log_ship` kill switch in
+`agent.yml` (on by default): set it `false` and the agent stops advertising the
+feature and reads nothing at all.
+
+**Live logs.** An administrator, or an operator with `logs:tail`, can also follow one of these logs in the
+dashboard as it is written. It reads the same files and channels under the same
+rules and the same `log_ship` switch, but is not limited to what a ship rule
+selects. Nothing is stored, and it ends after 30 minutes.
+
 ## Switching modes
 
 Edit `mode:` in `agent.yml`, then **re-run the installer**:

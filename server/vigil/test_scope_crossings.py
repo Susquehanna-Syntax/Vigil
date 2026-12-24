@@ -57,6 +57,11 @@ CROSSINGS: dict[str, list[str]] = {
     'apps/hosts/views/agent.py': ['agent API: the caller is a host, authenticated by its agent token',
                                   'agent enrolment: a new host registers with no user'],
     'apps/licensing/tasks.py': ['background job: the licence is install-wide'],
+    'apps/logs/rules.py': ["agent API: the ship decision spans every site's rules"],
+    'apps/logs/tasks.py': ["background job: a log review reads every site's lines",
+                           "background job: retention prunes every site's log entries",
+                           'background job: scheduled log reviews span every site'],
+    'apps/logs/views.py': ['agent API: the caller is a host, authenticated by its agent token'],
     'apps/metrics/tasks.py': ['background job: database size is install-wide'],
     'apps/playbooks/expansion.py': ['playbook include: resolved by name on every site, then bounded by including_from'],
     'apps/playbooks/tasks.py': ['background job: auto-enrolment reconciles every playbook, each bounded by its own site'],
@@ -198,6 +203,21 @@ class AnonymousViewsAreDeclaredTests(SimpleTestCase):
     NO_SITE_DATA = {
         "api/v1/health/": "liveness probe; reads nothing",
         "agent/download/<str:platform>/": "serves the agent binary; no host rows",
+        # AllowAny only so the view can answer 401 itself (DRF's anonymous
+        # answer is 403); _gate denies every unauthenticated or capability-
+        # less caller before the first query, and every read after that runs
+        # in the caller's own request scope.
+        "api/v1/logs/": "_gate denies anonymous; caller-scoped queries only",
+        "api/v1/logs/rules/": "_gate denies anonymous; caller-scoped queries only",
+        "api/v1/logs/rules/<uuid:rule_id>/": "_gate denies anonymous; caller-scoped queries only",
+        "api/v1/logs/retention/": "_gate denies anonymous; caller-scoped queries only",
+        "api/v1/logs/export/": "_gate denies anonymous; the search's visibility filter, streamed",
+        "api/v1/logs/<uuid:entry_id>/context/": "_gate denies anonymous; the anchor is looked up through the search's visibility",
+        "api/v1/logs/analyse/": "_gate denies anonymous; caller-scoped lines only, per-user rows written",
+        "api/v1/logs/analyses/": "_gate denies anonymous; the caller sees only their own runs",
+        "api/v1/logs/reviews/": "_reviews_gate: administrators of the whole install only",
+        "api/v1/logs/reviews/<uuid:review_id>/": "_reviews_gate: administrators of the whole install only",
+        "api/v1/logs/reviews/<uuid:review_id>/run/": "_reviews_gate: administrators of the whole install only",
     }
 
     def test_every_allow_any_view_is_declared(self):

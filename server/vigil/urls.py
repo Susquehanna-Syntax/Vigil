@@ -29,6 +29,7 @@ from apps.instance.config import setting
 from apps.playbooks.urls import legacy_urlpatterns as _legacy_playbook_urls
 from apps.remote.views import agent_wake
 from apps.reprovision.installer_views import enroll as reprovision_enroll
+from apps.logs.views import agent_logs
 from apps.stacks.git_views import agent_stack_source
 from apps.stacks.registries import agent_registry_auth
 from apps.stacks.views import agent_stack_adopt, agent_stack_env
@@ -112,9 +113,13 @@ def dashboard(request, open_pane=""):
     for _h in pending_hosts:
         _h.replaces = replacement_candidate(_h)
 
+    from apps.accounts.permissions import can
+    from apps.relays.models import enroll_relay
+    from apps.wizards.views import can_manage_wizards
     from vigil.editions import active_edition, business_routes, enabled_features
 
     first_run_context = first_run.card_context(request)
+    enroll_via = enroll_relay()
 
     return render(request, "dashboard.html", {
         "hosts": list(hosts),
@@ -129,7 +134,8 @@ def dashboard(request, open_pane=""):
         "vigil_timezone": setting("VIGIL_TIMEZONE"),
         "vigil_time_format": setting("VIGIL_TIME_FORMAT"),
         "vigil_username": request.user.username,
-        "vigil_public_url": django_settings.VIGIL_PUBLIC_URL,
+        "vigil_enroll_relay_url": enroll_via.url if enroll_via else "",
+        "vigil_enroll_url": enroll_via.url if enroll_via else django_settings.VIGIL_PUBLIC_URL,
         # Issue #79: the same list the license endpoint reports, so scripts gate
         # their Business-only calls (branding, sites, api-keys) at render time
         # instead of discovering a 404 on every page load.
@@ -141,6 +147,16 @@ def dashboard(request, open_pane=""):
         # so reads gate on the route and only writes on the feature.
         "vigil_business_routes": business_routes(),
         "open_pane": open_pane,
+        # The Logs page's Rules tab and its sidebar entry show only to whoever
+        # may change what ships; the rules API refuses everyone else anyway.
+        "logs_can_tail": can(request.user, None, "logs", "tail"),
+        "logs_can_manage": can(request.user, None, "logs", "manage"),
+        "logs_can_set_retention": scoping.is_instance_admin(request.user),
+        # The Wizards page shows its list to whoever may view wizards, and its
+        # builder only to whoever may change them; the API refuses the rest.
+        "wizards_can_view": can(request.user, None, "wizards", "view"),
+        "wizards_can_manage": can_manage_wizards(request.user),
+        "wizards_can_run": can(request.user, None, "wizards", "run"),
     })
 
 
@@ -205,6 +221,7 @@ urlpatterns = [
     path("api/v1/agent/stack-adopt/<uuid:ticket_id>/", agent_stack_adopt, name="agent-stack-adopt"),
     path("api/v1/agent/registry-auth/", agent_registry_auth, name="agent-registry-auth"),
     path("api/v1/agent/file-ticket/<uuid:ticket_id>/", agent_file_ticket, name="agent-file-ticket"),
+    path("api/v1/agent/logs/", agent_logs, name="agent-logs"),
     path("api/v1/agent/wake", agent_wake, name="agent-wake"),
     path("api/v1/hosts/", include("apps.hosts.urls")),
     path("api/v1/metrics/", include("apps.metrics.urls")),
@@ -222,6 +239,7 @@ urlpatterns = [
     path("api/v1/license/", include("apps.licensing.urls")),
     path("api/v1/playbooks/", include("apps.playbooks.urls")),
     path("api/v1/software/", include("apps.software.urls")),
+    path("api/v1/logs/", include("apps.logs.urls")),
     path("api/v1/policies/", include("apps.policies.urls")),
     path("api/v1/compliance/", include("apps.compliance.urls")),
     path("api/v1/services/", include("apps.services.urls")),
@@ -249,6 +267,7 @@ urlpatterns = [
     # bytes to many hosts through per-host tickets.
     path("api/v1/files/staged/", stage_file, name="stage-file"),
     path("api/v1/files/push/", push_files, name="push-files"),
+    path("api/v1/wizards/", include("apps.wizards.urls")),
     # Unauthenticated by necessity — the installer and the freshly-installed
     # agent hold no credentials. Security is the unguessable one-time token;
     # see docs/reprovisioning.md §4.2 and §4.3.

@@ -14,8 +14,13 @@ around an already-imported module proves nothing on its own.
 
 import importlib
 import os
+import tempfile
+import threading
+import time
 from unittest.mock import patch
 
+from django.db import OperationalError, connections
+from django.db.backends.sqlite3.base import DatabaseWrapper
 from django.test import SimpleTestCase, override_settings
 
 from vigil import settings as vigil_settings
@@ -73,6 +78,48 @@ class PostgresConnectionSettingsTests(SimpleTestCase):
         self.assertEqual(db["ENGINE"], "django.db.backends.sqlite3")
         self.assertNotIn("CONN_MAX_AGE", db)
         self.assertNotIn("CONN_HEALTH_CHECKS", db)
+
+
+class SqliteTransactionTests(SimpleTestCase):
+    def test_a_transaction_that_reads_first_waits_its_turn_to_write(self):
+        """Two requests at once: the second waits instead of failing with
+        "database is locked"."""
+        options = _reload_database(USE_SQLITE="1").get("OPTIONS", {})
+        with tempfile.TemporaryDirectory() as folder:
+            def connect():
+                return DatabaseWrapper({**connections["default"].settings_dict,
+                                        "NAME": f"{folder}/t.sqlite3", "OPTIONS": options}, "race")
+
+            first, second = connect(), connect()
+            with first.cursor() as cursor:
+                cursor.execute("CREATE TABLE t (n integer)")
+            read, errors = threading.Event(), []
+
+            def slow():
+                try:
+                    with first.cursor() as cursor:
+                        cursor.execute("BEGIN " + (first.transaction_mode or ""))
+                        cursor.execute("SELECT * FROM t")
+                        read.set()
+                        time.sleep(0.3)
+                        cursor.execute("INSERT INTO t VALUES (1)")
+                        cursor.execute("COMMIT")
+                except OperationalError as exc:
+                    errors.append(exc)
+
+            first.inc_thread_sharing()
+            worker = threading.Thread(target=slow)
+            worker.start()
+            self.assertTrue(read.wait(5))
+            with second.cursor() as cursor:
+                cursor.execute("INSERT INTO t VALUES (2)")
+                worker.join()
+                cursor.execute("SELECT count(*) FROM t")
+                count = cursor.fetchone()[0]
+            first.dec_thread_sharing()
+            first.close()
+            second.close()
+        self.assertEqual((errors, count), ([], 2))
 
 
 class ConnectionLifetimeWarningTests(SimpleTestCase):

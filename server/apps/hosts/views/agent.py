@@ -326,6 +326,22 @@ def register(request):
     )
 
 
+def _ship_response_keys(host):
+    """The check-in keys apps.logs adds for agents that understand them.
+
+    Absent unless the agent advertised the feature — an old agent must not
+    meet a key it would choke on. The rules and the scope-crossing live in
+    apps.logs.rules.
+    """
+    from apps.logs.rules import SHIP_FEATURE, cursor_payload, ship_payload
+    if SHIP_FEATURE not in set(host.agent_features or []):
+        return {}
+    keys = {"log_ship": ship_payload(host)}
+    if cursors := cursor_payload(host):
+        keys["log_cursors"] = cursors
+    return keys
+
+
 #: What a check-in decides on but does not own: people, approval and key
 #: enrolment change these, so they are read again under the lock before saving.
 _DECIDED_ELSEWHERE = ("status", "tags", "agent_token", "agent_pubkey", "agent_key_id",
@@ -859,6 +875,9 @@ def checkin(request):
             "software_digest": snapshot.digest if snapshot else "",
             "agent_support": _agent_support(host.agent_version),
             **({"service_watch": service_watch} if service_watch is not None else {}),
+            # apps.logs (logs.1): the ship rules + last cursors, only for
+            # agents that advertised "log_ship".
+            **_ship_response_keys(host),
         }
     )
 

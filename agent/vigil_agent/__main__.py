@@ -33,6 +33,8 @@ from . import (
 )
 from .config import load_config
 from .executor import execute_action
+from .logship import Shipper
+from .logship.state import CursorStore
 from .nonce_store import MAX_FUTURE_SECONDS, NonceStore
 from .poller import Poller
 from .runtime import TaskRuntime
@@ -940,6 +942,14 @@ def run_agent() -> None:
     # ignores every scan this agent is not configured or unable to verify.
     scanner = discovery.Scanner(config)
 
+    # Log shipping (logs.2). The read-side thread only moves once the server's
+    # check-in hands it rules, so the thread is harmless while config.log_ship
+    # is on and nothing ships; the kill switch off means no thread at all.
+    shipper = Shipper(config, store=CursorStore(
+        Path(config.data_dir) / "logship" / "cursors.json"))
+    if config.log_ship:
+        shipper.start(lambda: _shutdown)
+
     # ── Main checkin loop ────────────────────────────────────────────────
     # Hardware inventory shifts at human timescales — refresh once per hour
     # rather than on every checkin to avoid wasting cycles on dmidecode.
@@ -1150,6 +1160,7 @@ def run_agent() -> None:
             endpoints.learn(response, verify_key, pq_key)
             poller.learn(response, verify_key, pq_key)
             scanner.learn(response, verify_key, pq_key)
+            shipper.learn(response, verify_key, pq_key)
 
             # Results that could not be delivered earlier go first: the server
             # answered this check-in, so it is likely to take them now.

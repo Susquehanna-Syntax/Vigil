@@ -152,8 +152,10 @@ def _start(request):
         return _refused(request, host, 401, f"TOTP: {totp_error}",
                         {"error": totp_error}, kind, container)
 
+    # Live Docker and log tails are sockets a page holds, not sessions a person
+    # sits in: they have limits of their own and take none of these places.
     active = RemoteSession.objects.filter(
-        user=request.user,
+        user=request.user, kind__in=TERMINAL_KINDS,
         state__in=[RemoteSession.State.PENDING, RemoteSession.State.OPEN],
     ).count()
     if active >= MAX_ACTIVE_PER_USER:
@@ -168,7 +170,7 @@ def _start(request):
                     if s.host_id in visible else {"host": "a host you cannot see", "container": ""}),
                  "created_at": s.created_at.isoformat() if s.created_at else None}
                 for s in RemoteSession.objects.filter(
-                    user=request.user,
+                    user=request.user, kind__in=TERMINAL_KINDS,
                     state__in=[RemoteSession.State.PENDING, RemoteSession.State.OPEN],
                 ).select_related("host").order_by("created_at")]
         return _refused(request, host, 429,

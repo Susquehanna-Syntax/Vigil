@@ -67,6 +67,14 @@
   {# Logic: static/js/vigil-firewall.js | Data: /api/v1/hosts/<id>/firewall/ #}
   {% include "pages/_firewall.html" %}
 
+  {# Logs page — shipped log lines, search, rules and retention #}
+  {# Logic: static/js/vigil-logs.js | Data: client-side fetch /api/v1/logs/ #}
+  {% include "pages/_logs.html" %}
+
+  {# Wizards page — the library of questions that make tasks, automations and rules #}
+  {# Logic: static/js/vigil-wizard-builder.js | Data: client-side fetch /api/v1/wizards/ #}
+  {% include "pages/_wizards.html" %}
+
   {# Reprovision page — OS image library, pull controls, install profiles, rebuild jobs #}
   {# Logic: static/js/vigil-reprovision.js | Data: /api/v1/reprovision/{images,catalog,profiles,jobs}/ #}
   {% include "pages/_reprovision.html" %}

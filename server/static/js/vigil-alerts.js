@@ -336,6 +336,9 @@ const _RULE_SEVERITY_OPTIONS = _RULE_SEVERITIES
 /** @param {AlertRule|null=} rule @returns {Promise<void>} */
 async function openRuleForm(rule) {
   const editing = Boolean(rule && rule.id);
+  // A draft rule from a log analysis (logs.5) has no id but still seeds the
+  // fields; saving it stays a new-rule POST, exactly like any blank form.
+  const seeded = Boolean(rule);
   const m = mountModal('alert-rule-form', { wide: true });
   m.setBody(`
     <div class="modal-title"><span id="arf-title"></span>
@@ -345,27 +348,27 @@ async function openRuleForm(rule) {
     </div>
     <div class="form-group"><label class="form-label" for="arf-name">${escHtml(t('Name'))}</label>
       <input type="text" class="form-control" id="arf-name" maxlength="255" autocomplete="off"
-             value="${editing ? escAttr(rule.name) : ''}"></div>
+             value="${seeded ? escAttr(rule.name) : ''}"></div>
     <div class="form-group"><label class="form-label" for="arf-metric">${escHtml(t('Metric'))}</label>
       <input type="text" class="form-control" id="arf-metric" maxlength="100" autocomplete="off"
-             value="${editing ? escAttr(rule.metric) : ''}"></div>
+             value="${seeded ? escAttr(rule.metric) : ''}"></div>
     <div class="form-group"><label class="form-label" for="arf-category">${escHtml(t('Category'))}</label>
       <input type="text" class="form-control" id="arf-category" maxlength="50" autocomplete="off"
-             value="${editing ? escAttr(rule.category) : ''}"></div>
+             value="${seeded ? escAttr(rule.category) : ''}"></div>
     <div class="form-group"><label class="form-label" for="arf-threshold">${escHtml(t('Threshold'))}</label>
       <div class="auto-cond-row">
         <select class="form-control" id="arf-operator">${_RULE_OPERATOR_OPTIONS}</select>
         <input type="number" class="form-control auto-cond-value" id="arf-threshold" step="any"
-               value="${editing ? escAttr(rule.threshold) : ''}">
+               value="${seeded ? escAttr(rule.threshold) : ''}">
       </div></div>
     <div class="form-group"><label class="form-label" for="arf-severity">${escHtml(t('Severity'))}</label>
       <select class="form-control" id="arf-severity">${_RULE_SEVERITY_OPTIONS}</select></div>
     <div class="form-group"><label class="form-label" for="arf-duration">${escHtml(t('Sustained for (seconds)'))}</label>
       <input type="number" class="form-control" id="arf-duration" min="0" step="1"
-             value="${editing ? escAttr(rule.duration_seconds || 0) : 0}"></div>
+             value="${seeded ? escAttr(rule.duration_seconds || 0) : 0}"></div>
     <div class="form-group"><span class="form-label">${escHtml(t('Applies to'))}</span>
       <div class="mwf-tag-row"><input type="text" class="form-control" id="arf-tags" autocomplete="off"
-             placeholder="${escAttr(t('db, edge'))}" value="${editing ? escAttr((rule.target_tags || []).join(', ')) : ''}"></div>
+             placeholder="${escAttr(t('db, edge'))}" value="${seeded ? escAttr((rule.target_tags || []).join(', ')) : ''}"></div>
       <div class="arf-site-field" hidden><label class="form-label" for="arf-site">${escHtml(t('Site'))}</label>
         <select class="form-control" id="arf-site"></select></div>
       <div class="totp-sub">${escHtml(t('Leave both empty to apply to every host.'))}</div></div>
@@ -376,9 +379,9 @@ async function openRuleForm(rule) {
     </div>`);
   const $ = (/** @type {string} */ sel) => /** @type {any} */ (m.modal.querySelector(sel));
   $('#arf-title').textContent = editing ? t('Edit {name}', { name: rule.name }) : t('New alert rule');
-  if (editing) {
-    $('#arf-operator').value = rule.operator;
-    $('#arf-severity').value = rule.severity;
+  if (seeded) {
+    if (rule.operator) $('#arf-operator').value = rule.operator;
+    if (rule.severity) $('#arf-severity').value = rule.severity;
     $('#arf-enabled').checked = rule.enabled !== false;
   }
   sitePickFill($('#arf-site'), m.modal.querySelector('.arf-site-field'),
