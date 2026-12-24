@@ -3,7 +3,8 @@
 // Owns: Settings → Sites pane — list/create/rename/delete sites and assign
 //   hosts. Reads are open; writes are Business-gated (402 upgrade body).
 // HTML: templates/pages/_settings.html (data-pane="sites")
-// Depends on: vigil-utils.js (apiJson, showToast, confirmModal, escHtml, mountModal)
+// Depends on: vigil-utils.js (apiJson, showToast, confirmModal, escHtml, mountModal),
+//   vigil-branding.js (vigilHasFeature, vigilHasRoute — issue #79 gating)
 
 /** One row of /api/v1/sites/. */
 /** @typedef {{id: string, name: string, slug?: string, description?: string|null, is_global?: boolean, host_count?: number}} Site */
@@ -18,19 +19,10 @@ function _slugify(s) {
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
-/** @returns {Promise<boolean>} */
-async function _sitesFeatureActive() {
-  try {
-    const lic = await apiJson('/api/v1/license/');
-    const f = (lic.features || []).find((/** @type {{name: string}} */ x) => x.name === 'sites');
-    return !!(f && f.active);
-  } catch (e) { return false; }
-}
-
 async function loadSites() {
   const list = /** @type {HTMLElement} */ (document.getElementById('sites-list'));
   if (!list) return;
-  _sitesLicensed = await _sitesFeatureActive();
+  _sitesLicensed = vigilHasFeature('sites');
   const note = document.getElementById('ns-note');
   const createBtn = /** @type {HTMLButtonElement|null} */ (document.getElementById('ns-create'));
   if (createBtn) createBtn.disabled = !_sitesLicensed;
@@ -40,6 +32,19 @@ async function loadSites() {
   });
   if (note) note.textContent = _sitesLicensed
     ? '' : t('Sites is a Business feature — Free installs use the single default site.');
+
+  if (!vigilHasRoute('sites')) {
+    // Issue #79: the endpoint only exists with Business. Community shows the
+    // local default site as the one row it is, and asks the server nothing.
+    list.innerHTML =
+      `<div class="site-row">` +
+        `<div class="site-row-main">` +
+          `<span class="site-row-name">${escHtml(t('Global'))} <span class="site-badge">${escHtml(t('global'))}</span></span>` +
+          `<span class="site-row-desc muted">${escHtml(t('Every host belongs to the one default site.'))}</span>` +
+        `</div>` +
+      `</div>`;
+    return;
+  }
 
   try {
     const sites = await apiJson('/api/v1/sites/');
@@ -76,6 +81,7 @@ async function loadSites() {
 }
 
 async function createSite() {
+  if (!vigilHasRoute('sites')) return;   // issue #79: the endpoint is Business-only
   const name = /** @type {HTMLInputElement} */ (document.getElementById('ns-name')).value.trim();
   let slug = /** @type {HTMLInputElement} */ (document.getElementById('ns-slug')).value.trim();
   const description = /** @type {HTMLInputElement} */ (document.getElementById('ns-description')).value.trim();
@@ -100,6 +106,7 @@ async function createSite() {
 /** @param {Site|undefined} site @returns {void} */
 function editSite(site) {
   if (!site) return;
+  if (!vigilHasRoute('sites')) return;   // issue #79: the endpoint is Business-only
   const m = mountModal('site-edit');
   m.setBody(`
     <div class="modal-title"><span>${escHtml(t('Edit site'))}</span>
@@ -133,6 +140,7 @@ function editSite(site) {
 
 /** @param {Site|undefined} site @returns {Promise<void>} */
 async function deleteSite(site) {
+  if (!vigilHasRoute('sites')) return;   // issue #79: the endpoint is Business-only
   if (!site || site.is_global) return;
   const ok = await confirmModal(t('Delete site "{name}"? Its hosts return to Global.', { name: site.name }), { danger: true });
   if (!ok) return;
@@ -147,6 +155,7 @@ async function deleteSite(site) {
 
 /** @param {Site|undefined} site @returns {Promise<void>} */
 async function assignHosts(site) {
+  if (!vigilHasRoute('sites')) return;   // issue #79: the endpoint is Business-only
   if (!site) return;
 
   // Mount and open first, then fetch. Awaiting the network before showing

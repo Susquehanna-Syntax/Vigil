@@ -10,6 +10,7 @@ from ..api_schema import (HostsCheckinBodySerializer, HostsCheckinSerializer,
                           HostsTransportAckBodySerializer, HostsTransportAckSerializer)
 from ..device_checks import signed_check_list, store_check_results
 from ..discovery import signed_scan, store_scan_result
+from ..hostnames import is_valid_hostname
 from ._common import *  # noqa: F401,F403
 
 
@@ -124,6 +125,13 @@ def register(request):
             {"error": "Field value too long"},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    if not is_valid_hostname(hostname):
+        # The name is written into installer answer files and .rdp files, so
+        # a newline here is a new instruction in the next rebuild's kickstart.
+        return Response(
+            {"error": "hostname is not a valid host name"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     from ..models import TOKEN_RE
     if not TOKEN_RE.match(token):
         # Tokens are stored hashed; one shaped like anything else (a stored
@@ -223,8 +231,16 @@ def checkin(request):
     if remote_addr := request.META.get("REMOTE_ADDR"):
         host.ip_address = remote_addr
     for field in ("hostname", "os", "kernel"):
-        if val := data.get(field):
-            setattr(host, field, val)
+        if not (val := data.get(field)):
+            continue
+        # Rejected outright at registration; a check-in carrying a bad one
+        # (an agent predating the check) keeps the name already stored rather
+        # than adopting it.
+        if field == "hostname" and not is_valid_hostname(val):
+            logger.warning("Ignoring invalid hostname %r from host %s",
+                           val, host.pk)
+            continue
+        setattr(host, field, val)
     if val := str(data.get("machine_id") or "").strip()[:200]:
         host.machine_id = val
 

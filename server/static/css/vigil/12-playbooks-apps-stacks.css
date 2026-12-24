@@ -44,10 +44,10 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 }
 .fcn-step.fc-none { background: var(--s2); border-color: var(--border); }
 /* On a light canvas the pastels need more of themselves to read as colour. */
-:root[data-theme="light"] .fcn-step { background: color-mix(in srgb, var(--fc) 34%, var(--s1)); border-color: color-mix(in srgb, var(--fc) 90%, var(--mix-ink) 10%); }
-:root[data-theme="light"] .fcn-step.fc-none { background: var(--s1); border-color: var(--border); }
-:root[data-theme="light"] .fce.t-then { stroke: color-mix(in srgb, var(--mint) 70%, var(--mix-ink) 30%); }
-:root[data-theme="light"] .fce.t-else { stroke: color-mix(in srgb, var(--lavender) 75%, var(--mix-ink) 25%); }
+:root[data-theme="light"] .fcn-step, :root[data-theme="classic"] .fcn-step { background: color-mix(in srgb, var(--fc) 34%, var(--s1)); border-color: color-mix(in srgb, var(--fc) 90%, var(--mix-ink) 10%); }
+:root[data-theme="light"] .fcn-step.fc-none, :root[data-theme="classic"] .fcn-step.fc-none { background: var(--s1); border-color: var(--border); }
+:root[data-theme="light"] .fce.t-then, :root[data-theme="classic"] .fce.t-then { stroke: color-mix(in srgb, var(--mint) 70%, var(--mix-ink) 30%); }
+:root[data-theme="light"] .fce.t-else, :root[data-theme="classic"] .fce.t-else { stroke: color-mix(in srgb, var(--lavender) 75%, var(--mix-ink) 25%); }
 .fcn-step.fcn-bad { border-color: var(--rose); border-style: dashed; }
 .fcn-unreached, .fcn-dim { opacity: .38; }
 .fcn-row { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }

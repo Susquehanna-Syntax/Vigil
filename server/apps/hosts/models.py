@@ -888,6 +888,24 @@ class ContainerRollback(models.Model):
                                                name="uniq_container_rollback")]
 
 
+class HostPin(models.Model):
+    """One host one user pinned (GitHub #81). A pin is personal — it says what
+    *this* operator watches, nothing about the host — so it needs no site, no
+    role, and removing it is not a destructive host change. Deleting the user
+    or the host takes the pin with it."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="host_pins")
+    host = models.ForeignKey(Host, on_delete=models.CASCADE, related_name="pins")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [("user", "host")]
+
+    def __str__(self):
+        return f"{self.user} pinned {self.host_id}"
+
+
 class SigningKeyEpoch(models.Model):
     """One switch of the task-signing key (sprint M3 phase 3), kept forever.
 

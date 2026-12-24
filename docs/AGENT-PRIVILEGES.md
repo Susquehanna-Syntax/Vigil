@@ -168,20 +168,28 @@ depends on the host's mode, in the same way everything else does:
   up; a refusal names the hash it wanted.
 - `monitor` never runs scripts, same as never running anything else.
 
-**Any edit changes the hash, and the new hash must be approved on each
-managed host before the edited script runs there.** This is deliberate, not a
-friction: the approval is per-contents, so approving a script is a decision
-about *that* script, and editing it is a new decision. Approving once does not
-buy you "allow this task's script forever."
+The hash covers the `shell:` as well as the body: the same text run by two
+shells can take two different paths, so an approval binds both. A body-only
+hash (the form approved before 2027.1, and the only form 2026.x agents check)
+still runs on a 2027.1 agent under any shell, but the agent logs a deprecation
+warning naming the shell-bound hash to approve instead. A future release will
+refuse body-only hashes. The task editor shows both hashes while mixed agent
+versions are in service.
+
+**Any edit to the script or its `shell:` changes the hash**, and the new hash
+must be approved on each managed host before the edited script runs there. This
+is deliberate, not a friction: the approval is per-contents, so approving a
+script is a decision about *that* script, and editing it is a new decision.
+Approving once does not buy you "allow this task's script forever."
 
 To approve one:
 
 ```bash
-# copy the hash shown in the task editor
+# copy the "Agents 2027.1+" hash shown in the task editor (it is shell-bound)
 sudo vigil-agent allow-script --hash sha256:<hex>
 
-# or let it hash the file for you
-sudo vigil-agent allow-script path/to/script.sh
+# or let it hash the file for you, naming the shell the task runs it with
+sudo vigil-agent allow-script --shell bash path/to/script.sh
 ```
 
 either of which writes to `agent.yml`:
@@ -191,13 +199,15 @@ allowed_script_hashes:
   - sha256:<64 hex>
 ```
 
-To compute the hash by hand, `sha256sum script.sh` (Linux/macOS) or
-`(Get-FileHash -Algorithm SHA256 .\script.ps1).Hash.ToLower()` (Windows), then
-prefix with `sha256:`. The file must use LF line endings and end with exactly
-one newline — that is how Vigil normalises the body before hashing, and it is
-the most common cause of "the hash I computed is not the one the agent
-wanted". `vigil-agent allow-script` does this for you; that is why it is the
-recommended path.
+To compute the hash by hand, prefix the normalised body with `shell:<shell>`
+and a newline, then hash that: `printf 'shell:bash\n' | cat - script.sh |
+sha256sum` (Linux/macOS), or `(Get-FileHash -Algorithm SHA256 .\script.ps1).Hash.ToLower()`
+(Windows) for the body alone. Prefix the result with `sha256:`. The file must
+use LF line endings and end with exactly one newline — that is how Vigil
+normalises the body before hashing, and it is the most common cause of "the
+hash I computed is not the one the agent wanted". `vigil-agent allow-script`
+does this for you; that is why it is the recommended path. Without `--shell` it
+approves the deprecated body-only hash.
 
 There is no setting that says "allow inline scripts". An inline script *is*
 `run_command` with the command text coming from the server instead of a file;

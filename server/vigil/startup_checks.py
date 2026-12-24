@@ -21,6 +21,7 @@ the first item of it.
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 
@@ -28,6 +29,8 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
 from vigil import bootsecrets
+
+logger = logging.getLogger(__name__)
 
 #: The value ``settings.py`` falls back to, and the one the shipped compose
 #: file substitutes. Either means nobody set a key.
@@ -127,6 +130,55 @@ def collect_problems() -> list[str]:
     return problems
 
 
+#: Above this ``CONN_MAX_AGE`` (seconds) a pooled connection outlives a normal
+#: Postgres failover window, so warn. Kept as a named constant so the message
+#: and the threshold can never drift apart.
+_WARN_CONN_MAX_AGE = 600
+
+
+def _configured_conn_max_age() -> int | None:
+    """The requested connection lifetime from the environment, or ``None``.
+
+    Read from the environment rather than ``settings.DATABASES`` so a
+    ``USE_SQLITE`` install (which has no ``CONN_MAX_AGE`` key) reports the same
+    "nothing set" as a Postgres install that left it at the default. A
+    non-integer is already fatal when ``settings`` imports, so here it simply
+    means "no warning to offer" rather than a second error path.
+    """
+    raw = os.environ.get("VIGIL_DB_CONN_MAX_AGE", "").strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def collect_warnings() -> list[str]:
+    """Configuration concerns worth the operator's attention, never a reason
+    to stop.
+
+    Deliberately a separate list from :func:`collect_problems`: those stop the
+    instance, these only log. An over-long connection lifetime is a sizing
+    judgement, not a broken deploy, so refusing to boot would be wrong — the
+    instance is perfectly usable, it just hides a failover for longer than the
+    default.
+    """
+    warnings: list[str] = []
+    if settings.DEBUG:
+        return warnings
+
+    max_age = _configured_conn_max_age()
+    if max_age is not None and max_age > _WARN_CONN_MAX_AGE:
+        warnings.append(
+            f"VIGIL_DB_CONN_MAX_AGE is {max_age}s. A pooled connection that "
+            "old is only validated with a lightweight ping, so after a "
+            "Postgres failover a connection to the previous primary can keep "
+            "being reused for up to that long — the failover is effectively "
+            f"hidden for {max_age}s. Keep it under {_WARN_CONN_MAX_AGE}s "
+            "unless you have sized the failover window deliberately.")
+
+    return warnings
+
+
 def validate_or_die() -> None:
     """Raise once, listing everything wrong, or return quietly.
 
@@ -136,6 +188,11 @@ def validate_or_die() -> None:
     if (os.environ.get("VIGIL_SKIP_STARTUP_CHECKS") == "1"
             or _is_non_serving_command()):
         return
+
+    # Warnings first: they are logged, not raised, so an operator who *also*
+    # has a fatal problem still sees the sizing advice in the same log stream.
+    for warning in collect_warnings():
+        logger.warning(warning)
 
     problems = collect_problems()
     if not problems:
