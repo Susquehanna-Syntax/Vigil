@@ -53,8 +53,12 @@ OPT_IN_REASON = {
     RemoteSession.Kind.RDP: "Turn on allow_remote_desktop in this host's agent.yml.",
     "container": "Turn on allow_remote_shell in this host's agent.yml.",
     "shell": "Turn on allow_remote_shell in this host's agent.yml.",
+    "files": "Turn on allow_remote_shell in this host's agent.yml.",
 }
 CONTAINER_NOT_LINUX = "Container shells need a Linux host."
+# 98.3: the browser rides the shell's permission, but an old agent must be told
+# so plainly instead of being opened and refused frame by frame.
+FILE_BROWSE_UNAVAILABLE = "This host's agent does not support file browsing."
 #: Windows serves its own desktop. A Linux one needs xrdp, and a Mac's is
 #: Screen Sharing (VNC); the agent reaches either on 127.0.0.1 as it does RDP.
 DESKTOP_OPT_IN = {
@@ -68,6 +72,11 @@ RDP_NO_GUACD = "Start the guacd service to use Web RDP (see the wiki)."
 CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 
 MAX_ACTIVE_PER_USER = 3
+
+#: What the session-create endpoint opens. A ``docker`` session (dx.2) is made
+#: only by the docker socket, which checks permissions per operation instead.
+TERMINAL_KINDS = frozenset({RemoteSession.Kind.SHELL, RemoteSession.Kind.CONTAINER,
+                            RemoteSession.Kind.RDP, RemoteSession.Kind.FILES})
 
 
 def _audit(user, action: str, target: str, **detail) -> None:
@@ -121,7 +130,7 @@ def _start(request):
     if not can(request.user, scoping.scope_of(host), "hosts", "shell"):
         return _refused(request, host, 403, "no hosts:shell capability",
                         {"error": "Not permitted"}, kind, container)
-    if kind not in RemoteSession.Kind.values:
+    if kind not in TERMINAL_KINDS:
         return _refused(request, host, 400, f"unknown kind {kind!r}",
                         {"error": "Unknown session kind"}, kind, container)
     if kind == RemoteSession.Kind.CONTAINER and not CONTAINER_NAME.match(container):
@@ -130,6 +139,10 @@ def _start(request):
     if host.mode == host.Mode.MONITOR:
         return _refused(request, host, 400, "host is in monitor mode",
                         {"error": "This host is in monitor mode."}, kind, container)
+    if (kind == RemoteSession.Kind.FILES
+            and "file_browse" not in set(host.agent_features or [])):
+        return _refused(request, host, 409, "agent has not advertised file_browse",
+                        {"error": FILE_BROWSE_UNAVAILABLE}, kind, container)
 
     opt_in = _opt_in_name(kind)
     if not getattr(host, _opt_in_field(kind), False):
@@ -147,8 +160,10 @@ def _start(request):
         return _refused(request, host, 401, f"TOTP: {totp_error}",
                         {"error": totp_error}, kind, container)
 
+    # Live Docker and log tails are sockets a page holds, not sessions a person
+    # sits in: they have limits of their own and take none of these places.
     active = RemoteSession.objects.filter(
-        user=request.user,
+        user=request.user, kind__in=TERMINAL_KINDS,
         state__in=[RemoteSession.State.PENDING, RemoteSession.State.OPEN],
     ).count()
     if active >= MAX_ACTIVE_PER_USER:
@@ -163,7 +178,7 @@ def _start(request):
                     if s.host_id in visible else {"host": "a host you cannot see", "container": ""}),
                  "created_at": s.created_at.isoformat() if s.created_at else None}
                 for s in RemoteSession.objects.filter(
-                    user=request.user,
+                    user=request.user, kind__in=TERMINAL_KINDS,
                     state__in=[RemoteSession.State.PENDING, RemoteSession.State.OPEN],
                 ).select_related("host").order_by("created_at")]
         return _refused(request, host, 429,
@@ -200,8 +215,8 @@ def _list(request):
         hosts = hosts.filter(pk=host_id)
     sessions = RemoteSession.objects.filter(host__in=hosts)[:50]
     # The recording itself is admin-and-Business only; so is admitting it exists.
-    may_see = role_of(request.user) in (Role.ADMIN, OWNER) and has_feature("audit_log")
-    return Response({"sessions": [_row(s, may_see) for s in sessions]})
+    licensed = has_feature("audit_log")
+    return Response({"sessions": [_row(s, licensed and _admin_for(request.user, s)) for s in sessions]})
 
 
 def _row(s: RemoteSession, may_see_recording: bool) -> dict:
@@ -253,6 +268,9 @@ def _blocker(user, site, host, kind, family) -> str:
         return MONITORED
     if kind == RemoteSession.Kind.CONTAINER and family == "windows":
         return CONTAINER_NOT_LINUX
+    if (kind == RemoteSession.Kind.FILES
+            and "file_browse" not in set(host.agent_features or [])):
+        return FILE_BROWSE_UNAVAILABLE
     if not getattr(host, _opt_in_field(kind), False):
         if kind == RemoteSession.Kind.RDP and family in DESKTOP_OPT_IN:
             return DESKTOP_OPT_IN[family]
@@ -286,7 +304,14 @@ def session_options(request):
         return denied
     site = scoping.scope_of(host)
     family = os_family(host.os)
+    from . import rustdesk
+
+    offers = {}
+    if rustdesk.setting("RUSTDESK_ENABLED"):
+        reason = PERM_DENIED if not can(request.user, site, "hosts", "shell") else ""
+        offers["rustdesk"] = {"available": False, "reason": reason} if reason else rustdesk.option(host)
     return Response({
+        **offers,
         "host": host.hostname,
         "is_windows": family == "windows",
         "os_family": family,

@@ -11,7 +11,7 @@ import uuid
 
 import yaml
 
-from apps.relays.models import Relay
+from apps.relays.models import Relay, direct_allowed, enroll_relay
 from apps.tasks.refusals import AGENT_ACTIONS
 
 from .models import AgentProfile
@@ -29,6 +29,14 @@ FIELDS = (
 NEVER_ALLOWLISTABLE = frozenset({
     "run_command", "reprovision_stage", "reprovision_commit",
     "reprovision_cleanup",
+    # Host-operator consent only (agent.yml allow_recovery_escrow) — a
+    # profile that could allowlist this would read BitLocker keys off a
+    # fleet the host owner never agreed to hand them to.
+    "recovery_keys_collect",
+    # Likewise: agent.yml allow_local_admin alone.
+    "local_admin_rotate",
+    # And agent.yml allow_baseline_enforce alone.
+    "baseline_apply",
 })
 
 _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
@@ -262,6 +270,9 @@ def agent_settings(clean: dict, dashboard_url: str) -> dict:
     primary = None
     if clean.get("primary_relay"):
         primary = Relay.objects.filter(pk=clean["primary_relay"]).first()
+    if primary is None and not direct_allowed():
+        # The dashboard refuses agents, so its address would enroll nothing.
+        primary = enroll_relay()
 
     settings_out: dict = {}
     settings_out["server_url"] = primary.url if primary else dashboard

@@ -23,6 +23,7 @@ AGENT_ACTIONS = frozenset({
     "volume_prune",
     "network_remove",
     "network_prune",
+    "build_cache_prune",
     "image_remove",
     "image_prune",
     "docker_disk_usage",
@@ -37,11 +38,17 @@ AGENT_ACTIONS = frozenset({
     "app_uninstall",
     "app_upgrade",
     "check_docker_updates",
+    # CIS benchmarking (2027.1): read-only, so an ordinary allowlisted action —
+    # a managed host that has `cis_scan` in its allowlist runs it, one that has
+    # not refuses, which is what makes this refusal path worth having.
+    "cis_scan",
+    "baseline_check",
     "check_service",
     "clear_docker_logs",
     "clear_temp_files",
     "container_logs",
     "container_rollback",
+    "container_update",
     "copy_file",
     "create_cron_job",
     "create_directory",
@@ -49,13 +56,16 @@ AGENT_ACTIONS = frozenset({
     "delete_cron_job",
     "delete_path",
     "delete_user",
+    "set_user_disabled",
     "disable_firewall",
     "disable_service",
     "docker_compose_down",
     "docker_compose_up",
+    "edge_apply",
     "enable_firewall",
     "enable_service",
     "execute_script",
+    "fetch_file",
     "hunt_content",
     "hunt_file",
     "hunt_package",
@@ -68,6 +78,8 @@ AGENT_ACTIONS = frozenset({
     "jackil_resolve",
     "jackil_ticket",
     "list_firewall_rules",
+    "macos_update_scan",
+    "macos_update_install",
     "move_file",
     "pull_image",
     "reboot",
@@ -77,6 +89,7 @@ AGENT_ACTIONS = frozenset({
     "remove_firewall_rule",
     "remove_package",
     "remove_tag",
+    "recovery_keys_collect",
     "reprovision_preflight",
     "request_nessus_scan",
     "request_network_scan",
@@ -107,18 +120,54 @@ AGENT_ACTIONS = frozenset({
     "stop_container",
     "stop_service",
     "trivy_db_update",
+    "ssh_keys_apply",
     "update_agent",
     "update_container",
     "update_package",
+    "upload_file",
     "windows_update_install",
     "windows_update_scan",
+    # wake_on_lan (2027.1 wol.1a): the server's refuse-before-deploy warning is
+    # meaningless without it — the Wake task names this action, and an absent
+    # entry here would silently never warn for a managed host that refuses it.
+    "wake_on_lan",
     "write_file",
     "run_command",
     "reprovision_stage",
     "reprovision_commit",
     "reprovision_cleanup",
+    # lock.1b: the agent's lockdown actions. Real actions in the agent
+    # (actions/lockdown.py) but not in its config._ALL_ACTIONS, which
+    # test_refusals subtracts them against.
+    "device_lock",
+    "device_unlock",
+    "device_wipe",
+    "local_admin_rotate",
+    "baseline_apply",
+    # The agent only reports these; Vigil carries them out (vigil_steps.py).
+    "run_backup",
+    "restore_backup",
+    "rotate_password",
+    "collect_recovery_keys",
+    "rotate_recovery_keys",
+    "scan_benchmark",
+    "check_baseline",
+    "fix_baseline",
+    "disable_account",
+    "enable_account",
+    "lock_device",
+    "unlock_device",
+    "request_wipe",
+    "wake_host",
 })
 _REPROVISION = frozenset({"reprovision_stage", "reprovision_commit", "reprovision_cleanup"})
+#: lock.1b: gated on their own agent.yml opt-ins, not the allowlist, exactly
+#: like the reprovision trio above.
+_DEVICE_LOCK = frozenset({"device_lock", "device_unlock"})
+_DEVICE_WIPE = frozenset({"device_wipe"})
+_RECOVERY = frozenset({"recovery_keys_collect"})
+_LOCAL_ADMIN = frozenset({"local_admin_rotate"})
+_BASELINE = frozenset({"baseline_apply"})
 
 
 def refused_actions(host, action_types: set[str]) -> list[str]:
@@ -138,6 +187,16 @@ def refused_actions(host, action_types: set[str]) -> list[str]:
     for action in sorted(set(action_types) & AGENT_ACTIONS):
         if action in _REPROVISION:
             ok = host.agent_allow_reprovision and mode != "monitor"
+        elif action in _DEVICE_LOCK:
+            ok = host.agent_allow_device_lock and mode != "monitor"
+        elif action in _DEVICE_WIPE:
+            ok = host.agent_allow_device_wipe and mode != "monitor"
+        elif action in _RECOVERY:
+            ok = host.agent_allow_recovery_escrow and mode != "monitor"
+        elif action in _LOCAL_ADMIN:
+            ok = host.agent_allow_local_admin and mode != "monitor"
+        elif action in _BASELINE:
+            ok = host.agent_allow_baseline_enforce and mode != "monitor"
         elif mode == "monitor":
             ok = False
         elif mode == "full_control":

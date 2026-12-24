@@ -20,10 +20,11 @@ for, and what not to do, when you add a page, dialog or widget.
 
 ## Themes
 
-There are four themes, set on `<html data-theme>`: `dark` (the default),
-`light` (Paper, a warm #ede8bb ground), `river` (navy) and `ink` (a warm
+There are five themes, set on `<html data-theme>`: `dark` (the default),
+`classic` (Light, a traditional #f4f5f7 ground with white cards), `light`
+(Paper, a warm #ede8bb ground), `river` (navy) and `ink` (a warm
 near-black, still experimental). There is also a System option that switches
-between Dark and Paper with the OS. The choice lives in `localStorage`
+between Dark and Light with the OS. The choice lives in `localStorage`
 (`vigil-theme`). It is applied before first paint by the inline script in
 `base.html`, and changed through `setTheme()` in `vigil-utils.js`. The wiki
 reads the same key.
@@ -58,6 +59,15 @@ the token on every draw, and every chart redraws on the `vigil:theme` event.
 A pastel dataset colour can stay a literal, because pastels are the same in
 every theme.
 
+## Fields and lists
+
+- A plain `<select>`, date or time field is enough. `static/js/shared/` opens our own list or calendar from it, with a
+  search from 8 choices on. A field for several machines is `machinesField()` in `vigil-target.js`.
+- What can be done with ticked rows goes in a `.pick-bar`, at the bottom right. `listTable()` makes one by itself.
+- A name opens its page (`.name-link`). There is no Open button beside it.
+- The files in `static/*/shared/` are copies, the same in every SQSY app. Change them in the design-language repo and
+  run its `shared/copy.py`; a test fails when a copy was changed.
+
 ## Dialogs and drawers
 
 Write a dialog as `.modal-overlay` plus `.modal`, both toggled with `.open`
@@ -80,7 +90,8 @@ Pick the variant by use:
 | Confirm, prompt, small quick decisions | Pop — `.m-pop` |
 | A picker; a long list on a phone | `.m-pop .m-sheet-sm` (pops on a desktop, becomes a bottom sheet under 600px) |
 | Destructive type-to-confirm | `shakeEl(input)` when the typed text does not match |
-| Host detail kept beside the list | `.detail-panel` (drawer) |
+| One host | Its own page (`#page-host`), never a drawer |
+| A log line kept beside the list | `.detail-panel` (drawer) |
 
 Motion timing comes from `--m-dur` (300ms), `--m-ease` and `--m-blur`.
 Leaving is 0.7× as long as arriving.
@@ -115,10 +126,10 @@ Leaving is 0.7× as long as arriving.
 ## Checking a change
 
 Admins can open `/ui-kit/` to see every shared component in the current theme,
-with a switch for the other three. Check a change to a shared component there in
-all four themes before checking it on a page that happens to use it.
+with a switch for the other four. Check a change to a shared component there in
+all five themes before checking it on a page that happens to use it.
 
-Look at the page in all four themes at 1440 and 420 pixels wide: Settings →
+Look at the page in all five themes at 1440 and 420 pixels wide: Settings →
 Display, or the theme icon in the sidebar. There should be no horizontal
 scroll, and every word should be readable on Paper. For a dialog, also check:
 focus moves in, Tab wraps, Esc closes only the top one, a scrim click closes

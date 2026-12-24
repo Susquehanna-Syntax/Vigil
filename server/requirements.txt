@@ -45,3 +45,6 @@ uvicorn-worker>=0.3,<1
 websockets>=15,<16
 # 2026.15.0: security keys and passkeys (WebAuthn) as a second factor.
 webauthn>=3.0,<4
+# 2027.1 dom.2: bcrypt hashes for edge-route basic auth — the one format
+# Caddy's http_basic provider verifies natively, so the hash is all we store.
+bcrypt>=5.1,<6.0

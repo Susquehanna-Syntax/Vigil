@@ -1,0 +1,17 @@
+name: Pull container image
+description: |
+  Fetch an image reference from its registry. The agent validates the reference
+  and reports the resulting image id.
+risk: low
+author: Vigil
+created: 2026-12-22
+inputs:
+  - id: image
+    type: text
+    label: Image reference
+    required: true
+actions:
+  - id: pull
+    type: pull_image
+    params:
+      image: "${{ inputs.image }}"

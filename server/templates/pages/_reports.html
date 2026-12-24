@@ -2,12 +2,21 @@
 <section class="page" id="page-reports">
   <div class="page-header">
     <div>
-      <div class="page-title">{% translate "Saved" %} <span>{% translate "Reports" %}</span></div>
-      <div class="page-sub">{% translate "Charts over your playbook and automation runs: success rate, runs per day, failures by step and more." %}</div>
+      <div class="page-title">{% translate "Reports" %}<span>.</span></div>
+      <div class="page-sub">{% translate "How your playbooks and automations are doing, and what your clients hear about their machines." %}</div>
     </div>
   </div>
 
-  <div id="rpt-panel">
+  {% if is_admin and "client_reports" in vigil_business_routes %}
+  <div class="tab-bar" data-tab-group="reports">
+    <div class="tab active" data-tab="rpt-panel">{% translate "Run charts" %}</div>
+    <div class="tab" data-tab="reports-clients">{% translate "Client reports" %}</div>
+  </div>
+  {% include "pages/_client_reports.html" %}
+  {% endif %}
+
+  <div class="tab-content active" id="rpt-panel">
+    <p class="page-note">{% translate "Charts over your playbook and automation runs: success rate, runs per day, failures by step and more." %}</p>
     <div class="bl-toolbar" id="rpt-toolbar">
       <input type="text" class="form-control bl-search" id="rpt-search" placeholder="{% translate "Search reports…" %}">
       <button class="btn btn-accent" id="rpt-new-btn">{% translate "New report" %}</button>
@@ -26,9 +35,10 @@
       <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
   </div>
+  <section data-form-step="{% translate "What it covers" %}">
   <div class="bl-field">
     <label for="rpt-name">{% translate "Name" %}</label>
-    <input type="text" class="form-control" id="rpt-name" maxlength="120">
+    <input type="text" class="form-control" id="rpt-name" maxlength="120" data-needed="{% translate "Name" %}">
   </div>
   <div class="bl-field">
     <label for="rpt-description">{% translate "Description" %}</label>
@@ -48,12 +58,15 @@
     <input type="text" class="form-control" id="rpt-auto-filter" placeholder="{% translate "Filter automations…" %}">
     <div class="rpt-picks" id="rpt-auto-picks"></div>
   </div>
+  </section>
+  <section data-form-step="{% translate "Charts" %}">
   <div class="bl-field">
     <label for="rpt-widget-add">{% translate "Charts" %}</label>
     <div class="rpt-hint muted">{% translate "Each chart picks its own data and how to draw it. The preview uses your real run history." %}</div>
     <div class="rpt-widgets" id="rpt-widgets"></div>
     <select class="form-control" id="rpt-widget-add"></select>
   </div>
+  </section>
   <div class="modal-actions">
     <button class="btn btn-outline" id="rpt-cancel-btn-2" type="button">{% translate "Cancel" %}</button>
     <button class="btn btn-mint" id="rpt-save-btn">{% translate "Save report" %}</button>

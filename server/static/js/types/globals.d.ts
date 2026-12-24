@@ -65,6 +65,7 @@ declare function addDetailTag(name: string): Promise<void>;
 /** Defined in server/static/js/vigil-host-cards.js (the host detail drawer).
  *  Callers pass a rendered `.host-card`, or a detached element carrying the
  *  same dataset; only `dataset` is read. */
+declare function openHostPage(hostId: string): Promise<void>;
 declare function openHostDetail(card: {dataset: {[k: string]: string | undefined}}): void;
 
 /** Defined in server/static/js/vigil-pickers.js. `type: 'tag'` is a caller-side
@@ -101,7 +102,6 @@ declare function renderJackilRelated(
 
 /** Defined in server/static/js/vigil-tasks.js (the empty-state block a list
  *  page shows when it has nothing: a title, a sentence, and an optional action). */
-declare function _buildEmptyState(title: string, desc: string): HTMLElement;
 
 
 /** Defined in server/static/js/vigil-tasks.js (the run-detail modal). */
@@ -197,11 +197,21 @@ declare function loadJackilKeys(): Promise<void>;
  *  keys and webhooks; called behind a typeof guard). */
 declare function loadApiPane(): Promise<void>;
 
+/** Defined in server/static/js/vigil-branding.js: the shared feature gate —
+ *  true when VIGIL_CONFIG.features (the server's enabled_features()) names
+ *  the feature; false when the config is missing (issue #79). */
+declare function vigilHasFeature(name: string): boolean;
+
+/** Defined in server/static/js/vigil-branding.js: true when this install
+ *  mounts the Business route group (VIGIL_CONFIG.businessRoutes). Reads gate
+ *  on this, writes on vigilHasFeature (issue #79). */
+declare function vigilHasRoute(name: string): boolean;
+
 /** Set by the inline config script in templates/base.html. `__pendingCommunityYaml`
  *  is the YAML vigil-tasks.js hands to the community-submit dialog, so its Copy
  *  button can copy what the GitHub link opened. */
 interface Window {
-  VIGIL_CONFIG: { timezone: string, timeFormat: string, username: string };
+  VIGIL_CONFIG: { timezone: string, timeFormat: string, username: string, edition: string, features: string[], businessRoutes: string[] };
   __pendingCommunityYaml?: string;
   /** The host to preselect when the deploy modal opens. vigil-deploy.js
    *  publishes it from openDeployForHost and clears it in renderDpHostList;
@@ -294,3 +304,7 @@ declare var ngettext: ((singular: string, plural: string, count: number) => stri
 declare function loadChannels(): unknown;
 /** vigil-maintenance.js (M7): the Notifications pane's maintenance windows. */
 declare function loadMaintenance(): unknown;
+/** vigil-security-requirements.js (103.2): the Notifications pane's security requirements. */
+declare function loadSecurityRequirements(): unknown;
+/** vigil-escalations.js (#95): the Notifications pane's escalation policies. */
+declare function loadEscalations(): unknown;

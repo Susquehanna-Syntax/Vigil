@@ -75,6 +75,9 @@ body {
 
 .sidebar-icon {
   width: 42px; height: 42px;
+  /* The entries are <button>s (keyboard and screen-reader reachable, #126):
+     clear the browser's button border, fill, padding and font. */
+  border: 0; background: none; padding: 0; font: inherit;
   border-radius: var(--r-sm);
   display: grid; place-items: center;
   cursor: pointer;
@@ -147,6 +150,11 @@ body {
 .main {
   --main-pad-top: 36px;
   grid-column: 2;
+  /* The content column is a grid item, whose width is auto — its widest
+     content. A table wider than the viewport stretched the whole page and it
+     all scrolled sideways (issue #82); with zero here the wide tables stay
+     inside their own .table-wrap. */
+  min-width: 0;
   padding: var(--main-pad-top) 44px 60px;
   overflow-y: auto;
   max-height: 100vh;
@@ -311,6 +319,10 @@ input.form-control[type="file"] { padding: 6px 8px; }
     filter 0.3s var(--ease-out-expo),
     visibility 0s linear calc(var(--m-dur) * 0.7);
 }
+/* Keep the scrollbar inside the rounded corners. */
+.modal::-webkit-scrollbar { width: 10px; }
+.modal::-webkit-scrollbar-track { margin-block: var(--r-xl); }
+.modal::-webkit-scrollbar-thumb { background: var(--s4); border: 3px solid var(--s1); border-radius: 6px; }
 .modal.open {
   opacity: 1; pointer-events: all; visibility: visible;
   transform: translate(-50%, -50%);
@@ -370,6 +382,7 @@ input.form-control[type="file"] { padding: 6px 8px; }
 .modal-close svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 .form-group { margin-bottom: 18px; }
+label.form-group { display: block; }
 .form-label {
   display: block;
   font-size: 12px; font-weight: 600; color: var(--text-2);
@@ -386,6 +399,9 @@ input.form-control[type="file"] { padding: 6px 8px; }
   transition: border-color 0.3s var(--ease-out-expo); outline: none;
 }
 .form-control:focus { border-color: var(--sky-ink); }
+/* No browser arrows on number fields: they ignore the theme and are too small to hit. */
+.form-control[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+.form-control[type="number"]::-webkit-inner-spin-button { appearance: none; margin: 0; }
 .form-control option { background: var(--s2); }
 textarea.form-control { min-height: 110px; resize: vertical; font-family: 'IBM Plex Mono', monospace; font-size: 13px; }
 
@@ -499,3 +515,7 @@ textarea.form-control { min-height: 110px; resize: vertical; font-family: 'IBM P
 .about-footer { text-align: center; font-size: 11px; color: var(--text-3); margin-top: 24px; }
 .about-footer-link { color: var(--text-3); }
 
+/* `.table-wrap` (a UI-STANDARDS component): a wide table scrolls inside it
+   instead of pushing the page sideways (issue #82). min-width and max-width
+   keep that true when a wrapper sits directly in a flex or grid row. */
+.table-wrap { position: relative; min-width: 0; max-width: 100%; overflow-x: auto; }

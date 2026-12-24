@@ -2,7 +2,8 @@
 
 ``apps/tasks/management/commands/render_wiki_actions.py`` reads these to write
 that page: ``PARAM_EXAMPLES`` is the example value of each param,
-``PARAM_NOTES`` what each param means, ``ACTION_PARAM_NOTES`` the per-action
+``ACTION_PARAM_EXAMPLES`` the ones that
+need another, ``PARAM_NOTES`` what each param means, ``ACTION_PARAM_NOTES`` the per-action
 overrides of that meaning, and ``EXAMPLE_INPUTS`` the ``inputs:`` block an
 example definition needs when a param references an input.
 """
@@ -14,12 +15,18 @@ from __future__ import annotations
 #: who copies one and forgets to edit it gets a clear failure rather than a
 #: surprising success.
 PARAM_EXAMPLES: dict[str, str] = {
+    "backup": "Finance share",
+    "account": "vigil-admin",
+    "baseline": "Windows laptops",
+    "host": "desk-02",
+    "target": "/srv/restored",
     "action": "allow",
     "build": "true",
     "classifications": '"Critical Updates, Security Updates"',
     "cmdline": '"auto=true priority=critical"',
     "command": '"systemctl is-active nginx"',
     "compose_file": "/opt/stacks/media/docker-compose.yml",
+    "config": '"{\\"admin\\": {\\"listen\\": \\"unix//var/lib/vigil-edge/admin.sock\\"}, \\"apps\\": {\\"http\\": {\\"servers\\": {\\"vigil-https\\": {\\"listen\\": [\\":443\\"], \\"routes\\": [{\\"match\\": [{\\"host\\": [\\"api.example.com\\"]}], \\"handle\\": [{\\"handler\\": \\"reverse_proxy\\", \\"upstreams\\": [{\\"dial\\": \\"media-jellyfin:8096\\"}]}]}}]}}}}"',
     "project": "media",
     "tail": "200",
     "container_name": "nextcloud",
@@ -52,6 +59,7 @@ PARAM_EXAMPLES: dict[str, str] = {
     "job_id": '"${{ inputs.job_id }}"',
     "kernel_sha256": '"2a4c6e8d0b1f3a5c7e9d1b3f5a7c9e1d3b5f7a9c1e3d5b7f9a1c3e5d7b9f1a3c"',
     "kernel_url": "https://vigil.example.com/images/debian-13/vmlinuz",
+    "labels": '"macOS 14.5 Update 1,Security Update 2024-004"',
     "log_lines": "200",
     "max_results": "50",
     "mode": '"0644"',
@@ -72,6 +80,7 @@ PARAM_EXAMPLES: dict[str, str] = {
     "protocol": "tcp",
     "recursive": "false",
     "remove_home": "false",
+    "restart": "false",
     "rule_id": '"ufw-user-8443-tcp"',
     "schedule": '"0 3 * * *"',
     "scope": "os",
@@ -100,6 +109,11 @@ PARAM_EXAMPLES: dict[str, str] = {
 }
 
 
+#: Where the example above does not fit an action, by (action, param).
+ACTION_PARAM_EXAMPLES: dict[tuple[str, str], str] = {
+    ("lock_device", "message"): '"This laptop is lost. Please call 555 0134."',
+}
+
 #: What each param means, one line, shown in the param table.
 PARAM_NOTES: dict[str, str] = {
     "action": "allow or deny. Defaults to allow.",
@@ -109,6 +123,7 @@ PARAM_NOTES: dict[str, str] = {
     "compose_file": "Absolute path to the compose file on the host.",
     "build": "true adds --build: images with a build: section are rebuilt from their source. "
              "Without it, compose builds only an image that does not exist yet.",
+    "chunk_bytes": "Bytes per download request (default and maximum 8 MiB; a smaller value only splits the transfer further).",
     "container_name": "Container name as Docker reports it, not the image.",
     "volume": "The volume's name as the engine lists it. A volume a container uses (even a stopped one) is refused.",
     "network": "The network's name or id. The engine's own bridge, host and none networks are refused.",
@@ -121,7 +136,7 @@ PARAM_NOTES: dict[str, str] = {
     "disk_target": "Device the rebuild will write to.",
     "engine": "Which scanner to ask. Defaults to the configured one.",
     "exclude_kb": "Comma-separated KB numbers to skip.",
-    "expect": "State to check for. The step fails if the service is not in it.",
+    "expect": "active (or running), or inactive (or stopped). The step fails if the service is not in that state; without it, the step only reports.",
     "group": "Existing group name.",
     "groups": "Comma-separated supplementary groups.",
     "hostname": "New hostname. Applied to the host and to its Vigil record.",
@@ -185,11 +200,22 @@ PARAM_NOTES: dict[str, str] = {
     "process": "Glob on the owning process name (hunt_port).",
     "state": "running or stopped (hunt_service).",
     "start_mode": "enabled or disabled (hunt_service).",
+    "size": "Exact byte size of the staged file — above 0 and at most 2 GiB.",
+    "ticket_id": "The one-time ticket a push left for this host. Only that host's agent can redeem it, and only before it expires.",
 }
 
 #: Notes for a param whose meaning differs by action (the same name means
 #: something else elsewhere: "name" is a playbook's name, "scope" a Trivy scope).
 ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
+    ("container_update", "health_wait_seconds"): "How long the new container gets to become healthy before Vigil puts the old image back (10 to 3600, default 120).",
+    ("app_install", "app"): "The package id, as the Apps page or the host's package manager shows it.",
+    ("app_install", "version"): "Install exactly this version. Leave it out for the newest one.",
+    ("app_upgrade", "app"): "The package id to upgrade. Leave it out to upgrade every outdated app.",
+    ("app_uninstall", "app"): "The package id, as the Apps page shows it.",
+    ("hunt_registry", "data"): "Only values whose data matches this text or glob (* ?).",
+    ("hunt_registry", "view"): "64 (default) or 32: which half of the registry to look in on 64-bit Windows.",
+    ("hunt_content", "max_file_size"): "Skip files larger than this many bytes (default 10 MiB, at most 100 MiB).",
+    ("hunt_content", "return"): "lines (default): the line numbers. match: only that the file matches. text: the matching text too, which makes the task high risk.",
     ("hunt_file", "name"): "Exact file name, or a glob (* ?) matched against the base name.",
     ("hunt_file", "scope"): "targeted (default: install and home directories) or full (every filesystem root).",
     ("hunt_file", "older_than_days"): "Only files last modified more than this many days ago.",
@@ -232,6 +258,10 @@ ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
     ("hunt_content", "stays_open"): "How long the hunt waits for hosts that never check in, before they show as did not report (default 7 days; '<n>m', '<n>h', '<n>d' or seconds; 1 hour to 30 days).",
     ("app_install_custom", "url"): "An https URL of the installer. Its extension (.msi, .exe, .deb, .rpm) sets `kind` unless you give one.",
     ("app_install_custom", "sha256"): "The installer's SHA-256 (64 hex). The agent refuses to run a download that does not match.",
+    ("fetch_file", "sha256"): "The staged file's SHA-256 (64 hex). Nothing is written to the destination unless the downloaded bytes hash to it.",
+    ("upload_file", "ticket_id"): "The one-time ticket a pull request left for this host. Only that host's agent may send bytes to it, and only before it expires.",
+    ("upload_file", "chunk_bytes"): "Bytes per upload request (default and maximum 8 MiB; a smaller value only splits the transfer further).",
+    ("upload_file", "size_limit"): "Largest file the agent will read and send, in bytes (default 10 MiB, maximum 25 MiB). A bigger file fails before the first chunk.",
     ("app_install_custom", "kind"): "msi, exe, deb or rpm — needed when the URL has no extension; must agree with it when it has one.",
     ("app_install_custom", "args"): "Silent-install switches for an exe (e.g. `/S` or `/quiet /norestart`). Only with kind exe.",
     ("app_install_custom", "app"): "The inventory id the app will have, used to report `installed_version`.",
@@ -241,6 +271,7 @@ ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
     ("windows_update_install", "classifications"): "Comma-separated Windows Update classifications, e.g. `Critical Updates, Security Updates`. Blank = all.",
     ("windows_update_install", "include_kb"): "Comma-separated KBs; when given, only these install. `KB5034441` and `5034441` both work.",
     ("windows_update_install", "exclude_kb"): "Comma-separated KBs that never install. Wins over include_kb.",
+    ("macos_update_install", "labels"): "Comma-separated Apple update labels from the scan. Each label is installed separately. A label this Mac's last scan did not list is skipped and reported as not offered.",
     ("stack_deploy", "project"): "The compose project name.",
     ("stack_deploy", "compose"): "The compose file itself, as Vigil stores it. Checked like the stack editor checks it.",
     ("stack_deploy", "working_dir"): "Where the stack lives on the host — /opt/vigil/stacks/<name> for a new one.",
@@ -259,6 +290,14 @@ ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
     ("stack_remove", "project"): "The compose project name.",
     ("stack_remove", "working_dir"): "The stack's folder on the host.",
     ("stack_remove", "delete_files"): "true also deletes the folder — only ever under /opt/vigil/stacks.",
+    ("edge_apply", "config"): "The whole route set as a JSON string — the Caddy config the server renders from the host's domains. Vigil sets it; it replaces whatever the edge was serving.",
+    ("edge_apply", "services"): "JSON string listing the stack services the routes point at, each with its compose project and working_dir. The agent attaches them to the vigil-edge network before loading.",
+    ("edge_apply", "network"): "The Docker network the edge and its backends share. vigil-edge unless you know why to change it.",
+    ("edge_apply", "socket"): "The Caddy admin socket, a unix:// path on the host. /var/lib/vigil-edge/admin.sock; the agent refuses anything but a unix socket.",
+    ("edge_apply", "dns_ticket"): "One-time ticket the agent redeems over its own connection for the DNS-01 provider tokens, then writes them to a 0600 env file the edge container reads. The tokens never sit in the task. Only agents advertising edge_dns accept it.",
+    ("edge_apply", "edge"): "JSON string naming the edge stack's working_dir and compose_file, so the agent can re-create the container after the env file changes. vigil-edge's own values; leave empty on agents without edge_dns.",
+    ("remove_container", "volumes"): "true also deletes the unnamed volumes only this container used. A named volume is never deleted.",
+    ("remove_container", "forget"): "true also drops Vigil's update history, rollback point and past images for this container, once it is gone.",
     ("image_remove", "image"): "A tag (nginx:1.25) or an image id. The engine refuses an image a container still uses.",
     ("image_prune", "all"): "false (the default) removes dangling images only; true removes every image no container uses.",
     ("volume_prune", "all"): "true also removes named volumes no container uses; without it newer engines remove anonymous ones only.",
@@ -290,6 +329,17 @@ ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
     ("jackil_resolve", "key"): "The key whose open ticket to resolve. Does nothing when none is open.",
     ("jackil_resolve", "note"): "A closing note added before the status change — what fixed it. Cut at 4,000 characters.",
     ("jackil_resolve", "status"): "resolved (default) or closed. Taken from the task the server signed, not from the agent's report.",
+
+    ("run_backup", "backup"): "The backup's name, as the Backups page shows it for this machine.",
+    ("restore_backup", "backup"): "The backup's name, as the Backups page shows it. Its newest copy is restored beside what is in use now, never over it.",
+    ("restore_backup", "target"): "The new folder to restore to, for a backup of one folder. Leave it out for a folder beside the old one.",
+    ("rotate_password", "account"): "The account, one that Vigil looks after on this machine (Credentials page).",
+    ("check_baseline", "baseline"): "The baseline's name, as the Baselines tab shows it. It has to cover this machine.",
+    ("fix_baseline", "baseline"): "The baseline's name, as the Baselines tab shows it. It has to cover this machine.",
+    ("disable_account", "username"): "The local account. Vigil never turns off the last admin account of a machine.",
+    ("enable_account", "username"): "The local account to turn back on.",
+    ("lock_device", "message"): "What the locked screen says, such as whom to call. The machine restarts.",
+    ("wake_host", "host"): "The name of the machine to wake. This step can run on any machine that is on.",
 
     ("set_sleep_timeout", "ac_minutes"): "Minutes on AC power before the machine sleeps. 0 means never.",
     ("set_sleep_timeout", "dc_minutes"): "Minutes on battery. Defaults to the AC value.",

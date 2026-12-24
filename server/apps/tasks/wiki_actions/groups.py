@@ -23,12 +23,14 @@ GROUPS: list[tuple[str, str, list[str]]] = [
         "docker_compose_up", "docker_compose_down", "clear_docker_logs",
         "check_docker_updates", "stack_restart", "stack_update", "container_logs",
         "stack_deploy", "stack_remove", "stack_read", "container_rollback",
+        "edge_apply",
+        "container_update",
         "docker_disk_usage", "image_remove", "image_prune", "volume_remove", "volume_prune",
-        "network_remove", "network_prune",
+        "network_remove", "network_prune", "build_cache_prune",
     ]),
     ("files", "Files and directories", [
         "write_file", "create_directory", "delete_path", "copy_file",
-        "move_file", "set_permissions",
+        "move_file", "set_permissions", "fetch_file", "upload_file",
     ]),
     ("packages", "Package management", [
         "install_package", "remove_package", "update_package",
@@ -40,6 +42,9 @@ GROUPS: list[tuple[str, str, list[str]]] = [
     ]),
     ("winupdate", "Windows Update", [
         "windows_update_scan", "windows_update_install",
+    ]),
+    ("macupdate", "Apple software update", [
+        "macos_update_scan", "macos_update_install",
     ]),
     ("system", "System", [
         "clear_temp_files", "execute_script", "reboot", "run_command",
@@ -73,6 +78,12 @@ GROUPS: list[tuple[str, str, list[str]]] = [
     # the agent's report. With Jackil turned off the steps do nothing.
     ("jackil", "Jackil helpdesk", ["jackil_ticket", "jackil_note",
                                    "jackil_resolve"]),
+    ("vigil", "Backups, passwords and devices", [
+        "run_backup", "restore_backup", "rotate_password", "collect_recovery_keys",
+        "rotate_recovery_keys", "disable_account", "enable_account", "check_baseline",
+        "fix_baseline", "scan_benchmark", "lock_device", "unlock_device", "request_wipe",
+        "wake_host",
+    ]),
     ("hunts", "Hunts", ["hunt_file", "hunt_package", "hunt_process", "hunt_port",
                         "hunt_service", "hunt_registry", "hunt_content"]),
     ("vuln", "Vulnerability scanning", [
@@ -102,6 +113,9 @@ GROUP_NOTES: dict[str, str] = {
             "check-in reports the change.",
     "winupdate": "Windows only. These drive the Windows Update COM API "
                  "directly rather than shelling out to a module.",
+    "macupdate": "macOS only. The scan reads the Apple updates macOS is "
+                 "offering and files them on the Software page; the install "
+                 "action then applies the approved labels one at a time.",
     "system": "The broadest actions, and most of the high-risk ones.",
     "power": "powercfg on Windows, logind on Linux, pmset on macOS. Where a "
              "platform has no equivalent the step fails with 'not supported' "
@@ -114,6 +128,11 @@ GROUP_NOTES: dict[str, str] = {
     "agent": "The agent replaces its own binary and restarts its service.",
     "reprovision": "A staged OS rebuild. Read docs/reprovisioning.md before "
                    "using any of these.",
+    "vigil": "What the pages of these features do, as a step. The agent reports "
+             "the step, and Vigil then does the work for whoever started the "
+             "task, who needs the same role as on the page. The step fails, with "
+             "the reason, when it could not be started. How the work itself ends "
+             "shows on the feature's page.",
     "tags": "Tags are server-side metadata about a host. The agent reports "
             "the step and the server applies the change from the definition "
             "it signed.",

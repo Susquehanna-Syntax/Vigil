@@ -66,14 +66,14 @@
 
 /* Full-width submit button under a form's last field. */
 .auth-submit,
-.auth-submit-center { width: 100%; margin-top: 8px; }
-.auth-submit-center { justify-content: center; }
+.auth-submit-center { width: 100%; margin-top: 8px; justify-content: center; }
 
 /* A secondary action below the form — Civil sign-in, Start over. */
 .auth-alt {
   width: 100%; margin-top: 10px;
   justify-content: center; box-sizing: border-box;
 }
+.auth-key-error { margin-top: 10px; margin-bottom: 0; }
 
 /* Breathing room above a code field that follows something else. */
 .auth-group-gap { margin-top: 20px; }
@@ -88,7 +88,6 @@
 :focus-visible {
   outline: 2px solid rgba(var(--rgb-sky), 0.75);
   outline-offset: 2px;
-  border-radius: 4px;
 }
 .form-control:focus-visible,
 .totp-code-input:focus-visible,

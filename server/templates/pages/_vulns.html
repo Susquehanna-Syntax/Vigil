@@ -1,11 +1,13 @@
 {% load i18n %}{# Vulnerabilities page section #}
-{# Logic: static/js/vigil-vulns.js | Styles: css/vigil/*.css .vuln-*, .stat-* | Data: client-side fetch /api/v1/vulns/ (returns empty until a scanner has reported) #}
+{# Logic: static/js/vigil-vulns.js, vigil-vuln-fixes.js | Styles: css/vigil/*.css .vuln-*, .stat-* | Data: client-side fetch /api/v1/vulns/ (returns empty until a scanner has reported) #}
     <section id="page-vulns" class="page">
+    <div id="vulns-one" hidden></div>
+    <div id="vulns-all">
 
       <div class="page-header">
         <div>
           <div class="page-title">{% translate "Vulnerabilities" %}<span>.</span></div>
-          <div class="page-sub">{% translate "Scan findings per host, across every configured scanner" %}</div>
+          <div class="page-sub">{% translate "Known security problems on your machines, and how to fix them" %}</div>
         </div>
         <div class="vulns-actions">
           <button class="btn btn-outline btn-sm" data-act="pickAnvilRecord" id="vulns-anvil-btn"
@@ -34,42 +36,47 @@
 
       <div class="stats-row vuln-stats">
         <div class="stat-card">
-          <div class="stat-label">{% translate "Hosts with Criticals" %}</div>
+          <div class="stat-label">{% translate "Machines with a critical problem" %}</div>
           <div class="stat-value vuln-stat-c-rose" id="vuln-stat-critical-hosts">—</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">{% translate "Total Critical Findings" %}</div>
+          <div class="stat-label">{% translate "Critical problems" %}</div>
           <div class="stat-value vuln-stat-c-coral" id="vuln-stat-total-critical">—</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">{% translate "Total High Findings" %}</div>
+          <div class="stat-label">{% translate "High problems" %}</div>
           <div class="stat-value vuln-stat-c-lemon" id="vuln-stat-total-high">—</div>
         </div>
       </div>
 
       <div class="tab-bar vuln-tabs" data-tab-group="vulns">
-        <div class="tab t-mint active" data-tab="vulns-by-fix">{% translate "By fix" %}</div>
-        <div class="tab t-sky" data-tab="vulns-by-host">{% translate "By host" %}</div>
+        <div class="tab active" data-tab="vulns-by-fix">{% translate "By fix" %}</div>
+        <div class="tab" data-tab="vulns-by-host">{% translate "By machine" %}</div>
       </div>
 
-      {# By fix (M9) — findings grouped by the action that resolves them. #}
+      {# By fix: findings grouped by the one action that resolves them. #}
       <div class="tab-content active" id="vulns-by-fix">
-        <div id="vuln-fixes-section" class="vfix-section">
-          <div class="vfix-head">
-            <p class="apps-intro">{% translate "One row per fix: deploying it resolves every finding listed under it, on every host." %}</p>
-            <input type="search" class="form-control vfix-search" id="vuln-fix-q" placeholder="{% translate "Search package or CVE…" %}" autocomplete="off">
+        <div class="view-head">
+          <div class="tag-choices">
+            <button type="button" class="tag-choice" data-fix-filter="" aria-pressed="true">{% translate "All" %}</button>
+            <button type="button" class="tag-choice" data-fix-filter="critical" aria-pressed="false">{% translate "Critical" %}</button>
+            <button type="button" class="tag-choice" data-fix-filter="high" aria-pressed="false">{% translate "High and up" %}</button>
+            <button type="button" class="tag-choice" data-fix-filter="used" aria-pressed="false">{% translate "Attackers use it" %}</button>
+            <button type="button" class="tag-choice" data-fix-filter="none" aria-pressed="false">{% translate "No fix yet" %}</button>
           </div>
-          <div id="vuln-fixes"></div>
+          <input type="search" class="form-control" id="vuln-fix-q" placeholder="{% translate "Search a name, app or CVE" %}" aria-label="{% translate "Search a name, app or CVE" %}" autocomplete="off">
         </div>
+        <div id="vuln-fixes"></div>
+        <p class="field-help" id="vuln-fixes-more"></p>
       </div>
 
-      {# By host — each host's score and open findings. #}
+      {# By machine: each machine's score and how much is open on it. #}
       <div class="tab-content" id="vulns-by-host">
-        <div id="vulns-content">
-          <div class="vulns-loading" id="vulns-loading">
-            {% translate "Loading vulnerability data…" %}
-          </div>
+        <div class="view-head">
+          <p>{% translate "A machine starts at 100 and loses points for each open problem, most of all for one that is overdue." %}</p>
+          <input type="search" class="form-control" id="vuln-machine-q" placeholder="{% translate "Search machines" %}" aria-label="{% translate "Search machines" %}" autocomplete="off">
         </div>
+        <div id="vulns-machines"></div>
       </div>
 
       {# Recent scans (server-launched + task-requested). Hidden when none. #}
@@ -97,5 +104,5 @@
           </div>
         </div>
       </div>
-
+    </div>
     </section>

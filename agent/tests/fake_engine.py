@@ -1,7 +1,8 @@
 """A fake container engine on a real Unix socket, for engine client tests.
 
 Routes are ``{(method, path_without_query): (status, body)}``; ``body`` may
-be a callable taking (path, json_body) and returning (status, body). Every
+be a callable taking (path, json_body) and returning (status, body), and an
+iterator is sent in chunks as it gives them, like the engine's streams. Every
 request is recorded as (method, full path, json body).
 """
 import json
@@ -59,12 +60,27 @@ class FakeEngine:
                         status, out = route(self.path, body)
                     else:
                         status, out = route
+                if hasattr(out, "__next__"):
+                    self._send_chunks(status, out)
+                    return
                 data = out if isinstance(out, bytes) else (
                     out.encode() if isinstance(out, str) else json.dumps(out).encode())
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+
+            def _send_chunks(self, status, chunks):
+                self.protocol_version = "HTTP/1.1"
+                self.send_response(status)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                try:
+                    for chunk in chunks:
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    self.wfile.write(b"0\r\n\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass    # the reader left, which is how a stream ends
 
             def do_GET(self):
                 self._handle("GET")

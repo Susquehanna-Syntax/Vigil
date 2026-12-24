@@ -1,0 +1,153 @@
+#!/bin/sh
+# PKG postinstall for the Vigil agent (issue #99 phase 3).
+#
+# Runs as root once pkgbuild has put the binary and the launchd plist down.
+# Writes /etc/vigil/agent.yml from /Library/Application Support/Vigil/
+# install.env, an MDM or the operator writes that file before the install.
+# An upgrade keeps the existing agent.yml, and needs no install.env. A fresh
+# install deletes install.env once it has used it, and never logs the key. A
+# failed install removes the launchd job, which would only crash at each boot.
+
+set -eu
+
+CONF_DIR=/etc/vigil
+CONFIG="$CONF_DIR/agent.yml"
+SUPPORT_DIR="/Library/Application Support/Vigil"
+ENV_FILE="$SUPPORT_DIR/install.env"
+LOG="$SUPPORT_DIR/install.log"
+PLIST="/Library/LaunchDaemons/com.susquehannasyntax.vigil-agent.plist"
+LABEL=com.susquehannasyntax.vigil-agent
+
+log() {
+    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" >> "$LOG"
+}
+
+# fail <log line> <message for the installer>...
+fail() {
+    log "$1"
+    shift
+    for line in "$@"; do
+        echo "Vigil: $line" >&2
+    done
+    rm -f "$PLIST"
+    exit 1
+}
+
+mkdir -p "$CONF_DIR"
+chmod 0755 "$CONF_DIR"
+mkdir -p "$SUPPORT_DIR"
+# install.env holds the enrollment key: root only, like agent.yml.
+chmod 0700 "$SUPPORT_DIR"
+touch "$LOG"
+chmod 0600 "$LOG"
+
+if [ -f "$CONFIG" ]; then
+    # Upgrade: keep the identity, the mode and everything an admin edited.
+    log "existing agent.yml kept (upgrade)"
+else
+    # install.env is read as data, not as code: KEY=VALUE lines, no eval. MDM
+    # config profiles author it in text fields, so tolerate quoting and CRLF.
+    # One line per setting, no indentation.
+    VIGIL_SERVER=""
+    VIGIL_ENROLL_KEY=""
+    VIGIL_SITE=""
+    VIGIL_SERVER_PUBLIC_KEY=""
+    if [ ! -f "$ENV_FILE" ]; then
+        fail "missing $ENV_FILE: write it from the MDM before installing (docs/mass-deployment.md)" \
+            "$ENV_FILE not found." \
+            "Have the MDM write VIGIL_SERVER (and a VIGIL_ENROLL_KEY) into it, then install again."
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=$(printf '%s' "$line" | tr -d '\r')
+        case "$line" in
+            ''|'#'*) continue ;;
+        esac
+        key=${line%%=*}
+        if [ "$key" != "$line" ]; then
+            value=${line#*=}
+            value=$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+                -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")
+            case "$key" in
+                VIGIL_SERVER) VIGIL_SERVER=$value ;;
+                VIGIL_ENROLL_KEY) VIGIL_ENROLL_KEY=$value ;;
+                VIGIL_SITE) VIGIL_SITE=$value ;;
+                VIGIL_SERVER_PUBLIC_KEY) VIGIL_SERVER_PUBLIC_KEY=$value ;;
+            esac
+        fi
+    done < "$ENV_FILE"
+
+    # The same plain shape the MSI accepts: the value lands inside a
+    # double-quoted YAML line, where a space, quote or backslash would break it.
+    if ! printf '%s' "$VIGIL_SERVER" | grep -Eq '^https?://[]A-Za-z0-9._~:/?#[!$&()*+,;=%[-]+$'; then
+        fail "install.env has no usable VIGIL_SERVER" \
+            "install.env must set VIGIL_SERVER to a plain http(s):// URL, e.g. https://vigil.example.com"
+    fi
+    if [ -n "$VIGIL_ENROLL_KEY" ] && ! printf '%s' "$VIGIL_ENROLL_KEY" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'; then
+        fail "install.env has a malformed VIGIL_ENROLL_KEY" \
+            "VIGIL_ENROLL_KEY must be 16-128 letters, digits, '-' or '_'."
+    fi
+    if [ -n "$VIGIL_SITE" ] && ! printf '%s' "$VIGIL_SITE" | grep -Eq '^[A-Za-z0-9 ._-]{1,60}$'; then
+        fail "install.env has a malformed VIGIL_SITE" \
+            "VIGIL_SITE must be 1-60 letters, digits, spaces, '.', '_' or '-'."
+    fi
+    if [ -n "$VIGIL_SERVER_PUBLIC_KEY" ] && ! printf '%s' "$VIGIL_SERVER_PUBLIC_KEY" | grep -Eq '^[A-Za-z0-9+/]{40,128}={0,2}$'; then
+        fail "install.env has a malformed VIGIL_SERVER_PUBLIC_KEY" \
+            "VIGIL_SERVER_PUBLIC_KEY must be the server's base64 public key."
+    fi
+
+    # A real token, never a placeholder: the server stores verbatim whatever
+    # the agent presents first, so a fixed placeholder is a working credential
+    # published in this package.
+    AGENT_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    (
+        umask 077
+        {
+            printf 'server_url: "%s"\n' "$VIGIL_SERVER"
+            printf 'agent_token: "%s"\n' "$AGENT_TOKEN"
+            printf 'mode: monitor\n'
+            printf 'checkin_interval: 30\n'
+            if [ -n "$VIGIL_SERVER_PUBLIC_KEY" ]; then
+                printf 'server_public_key: "%s"\n' "$VIGIL_SERVER_PUBLIC_KEY"
+            fi
+            if [ -n "$VIGIL_ENROLL_KEY" ]; then
+                printf 'enroll_key: "%s"\n' "$VIGIL_ENROLL_KEY"
+            fi
+            if [ -n "$VIGIL_SITE" ]; then
+                printf 'tags:\n'
+                printf "  - 'site:%s'\n" "$VIGIL_SITE"
+            fi
+            # Read-only defaults, as in the installers, so a machine switched
+            # to managed mode can inventory and hunt at once.
+            printf 'allowlist:\n'
+            for action in app_inventory check_service container_logs hunt_content \
+                          hunt_file hunt_package hunt_port hunt_process \
+                          hunt_registry hunt_service; do
+                printf '  - %s\n' "$action"
+            done
+        } > "$CONFIG"
+    )
+    chown root:wheel "$CONFIG"
+    chmod 600 "$CONFIG"
+    if [ -n "$VIGIL_ENROLL_KEY" ]; then
+        log "wrote agent.yml from install.env with an enroll_key"
+    else
+        log "wrote agent.yml from install.env with a generated agent token"
+    fi
+    # The key is in agent.yml now; the MDM writes install.env again if needed.
+    rm -f "$ENV_FILE"
+fi
+
+chown root:wheel "$PLIST"
+chmod 0644 "$PLIST"
+# An upgrade re-reads the plist; bootstrap is the modern call, load the one
+# that still works where it is not. A failure here is not an install failure:
+# RunAtLoad starts the agent at next boot either way.
+launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
+if launchctl bootstrap system "$PLIST" >/dev/null 2>&1 || launchctl load "$PLIST" >/dev/null 2>&1; then
+    log "agent started via launchd"
+else
+    log "launchd did not start the agent during the install; it starts at next boot"
+fi
+
+echo "Vigil agent installed. Approve the host under Settings > Enrollment Queue."
+exit 0

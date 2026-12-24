@@ -3,6 +3,8 @@ narrows every query it starts to the active scope, and ``SiteScopeMiddleware``
 opens a scope for the whole request. ``vigil.scoping`` re-exports everything
 here as before.
 """
+from asgiref.sync import sync_to_async
+from django.core.handlers.asgi import ASGIRequest
 from django.db import models as _dj_models
 
 from vigil import scoping as _pkg
@@ -97,8 +99,19 @@ class SiteScopeMiddleware:
         with request_scope(request):
             response = self.get_response(request)
         if getattr(response, "streaming", False):
-            response.streaming_content = _rescoped(request, response.streaming_content)
+            chunks = _rescoped(request, response.streaming_content)
+            # Given a plain iterator, Django's ASGI side would first put the whole
+            # body together in memory.
+            response.streaming_content = (
+                _in_turns(chunks) if isinstance(request, ASGIRequest) else chunks)
         return response
+
+
+async def _in_turns(chunks):
+    """*chunks* one at a time, each read in the request's own thread."""
+    end = object()
+    while (chunk := await sync_to_async(next)(chunks, end)) is not end:
+        yield chunk
 
 
 def _rescoped(request, chunks):

@@ -11,6 +11,7 @@ import json
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
+from apps.baselines.apply import set_auto_enroll
 from apps.accounts.models import Role, UserProfile
 from apps.automations.engine import _build_for
 from apps.automations.models import Automation
@@ -82,7 +83,9 @@ class PlaybookInputsTests(TestCase):
 
     def playbook(self, *, name="PB", inputs=None, steps=(), auto_enroll=False):
         pb = Playbook.objects.create(name=name, created_by=self.user,
-                                     inputs=inputs or [], auto_enroll=auto_enroll)
+                                     inputs=inputs or [])
+        if auto_enroll:
+            set_auto_enroll(pb, True)
         for i, (d, step_inputs) in enumerate(steps):
             PlaybookStep.objects.create(playbook=pb, definition=d, order=i,
                                         inputs=step_inputs or {})

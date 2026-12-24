@@ -8,6 +8,7 @@
         </div>
         <div class="right">
           <button class="btn btn-outline btn-sm" type="button" data-act="openComplianceReport">{% translate "Compliance report" %}</button>
+          {% if wizards_can_run %}<button class="btn btn-outline btn-sm" type="button" data-act="wizardsFor" data-a1="update_policy">{% translate "From a wizard" %}</button>{% endif %}
           <button class="btn btn-accent btn-sm" type="button" data-act="openPolicyEditor">{% translate "New policy" %}</button>
         </div>
       </div>
@@ -44,9 +45,10 @@
       <div class="pol-changes">
         <div class="pol-changes-head">
           <div class="section-label">{% translate "Waiting for approval" %}</div>
-          <div class="pol-changes-actions" id="pol-changes-actions" hidden>
-            <button class="btn btn-mint btn-xs" type="button" data-pol-decide="approve">{% translate "Approve and send" %}</button>
-            <button class="btn btn-outline btn-xs" type="button" data-pol-decide="reject">{% translate "Reject" %}</button>
+          <div class="pick-bar" id="pol-changes-actions" hidden>
+            <span id="pol-changes-count" role="status"></span>
+            <button class="btn btn-mint btn-sm" type="button" data-pol-decide="approve">{% translate "Approve and send" %}</button>
+            <button class="btn btn-outline btn-sm" type="button" data-pol-decide="reject">{% translate "Reject" %}</button>
           </div>
         </div>
         <div id="pol-changes-list"></div>
@@ -63,10 +65,11 @@
     </button>
   </div>
   <div class="modal-body">
+    <section data-form-step="{% translate "Machines" %}">
     <div class="pol-grid">
       <div class="bl-field">
         <label for="pol-name">{% translate "Name" %}</label>
-        <input type="text" class="form-control" id="pol-name" maxlength="120" placeholder="{% translate "e.g. Office desktops" %}">
+        <input type="text" class="form-control" id="pol-name" maxlength="120" placeholder="{% translate "e.g. Office desktops" %}" data-needed="{% translate "Name" %}">
       </div>
       <div class="bl-field" id="pol-site-field" hidden>
         <label for="pol-site">{% translate "Site" %}</label>
@@ -79,7 +82,9 @@
         <div class="pol-hint">{% translate "Comma-separated. Blank = every managed host." %}</div>
       </div>
     </div>
-    <div class="pol-grid pol-grid-4">
+    </section>
+    <section data-form-step="{% translate "When" %}">
+    <div class="pol-grid">
       <div class="bl-field">
         <label for="pol-hour">{% translate "Window opens at" %}</label>
         <div class="pol-time"><input type="text" class="form-control" id="pol-hour" value="2" aria-label="{% translate "Hour (cron)" %}"> : <input type="text" class="form-control" id="pol-minute" value="0" aria-label="{% translate "Minute (cron)" %}"></div>
@@ -106,20 +111,16 @@
       <label class="setting-check"><input type="checkbox" id="pol-approve"> {% translate "Approve each change before it is made" %}</label>
     </div>
 
-    <div class="sub-tabs pol-tabs" role="tablist">
-      <button class="sub-tab t-mint active" type="button" data-pol-tab="apps">{% translate "Apps" %}</button>
-      <button class="sub-tab t-lav" type="button" data-pol-tab="patching">{% translate "Patching" %}</button>
-      <button class="sub-tab t-sky" type="button" data-pol-tab="preview">{% translate "Preview" %}</button>
-    </div>
+    </section>
 
-    <div class="pol-panel active" id="pol-panel-apps">
+    <section data-form-step="{% translate "Apps" %}" id="pol-step-apps">
       <div class="pol-rules" id="pol-rules"></div>
       <datalist id="pol-app-list"></datalist>
       <button class="btn btn-outline btn-xs" type="button" data-act="addPolicyRule">{% translate "Add app" %}</button>
       <p class="muted-note pol-help">{% translate "Present installs an app where it is missing. Latest also upgrades it. Pinned installs, upgrades or downgrades to one version and holds it there. Absent uninstalls it. Hosts already in line are left alone." %}</p>
-    </div>
+    </section>
 
-    <div class="pol-panel" id="pol-panel-patching">
+    <section data-form-step="{% translate "Patching" %}" id="pol-step-patching">
       <label class="setting-check"><input type="checkbox" id="pol-patch"> {% translate "Install OS updates in this window" %}</label>
       <div class="bl-field pol-gap">
         <label>{% translate "Windows: classifications to install" %}</label>
@@ -150,9 +151,9 @@
       </div>
       <label class="setting-check"><input type="checkbox" id="pol-high-risk"> {% translate "Allow the restart to run unattended (asks for your TOTP code)" %}</label>
       <p class="muted-note pol-help">{% translate "Updates you approve on Apps → By update skip the wait; ones you decline never install." %}</p>
-    </div>
+    </section>
 
-    <div class="pol-panel" id="pol-panel-preview">
+    <section data-form-step="{% translate "Preview" %}" id="pol-step-preview">
       <div id="pol-preview"><div class="apps-empty-state">{% translate "Save the policy to see what it would change." %}</div></div>
       <div class="pol-run" id="pol-run" hidden>
         <a href="#" class="apps-host-link" id="pol-view-task">{% translate "View the generated task" %}</a>
@@ -160,7 +161,7 @@
           <button class="btn btn-lav btn-xs" type="button" data-act="runPolicyNow">{% translate "Run now" %}</button>
         </span>
       </div>
-    </div>
+    </section>
     <div class="editor-error" id="pol-error"></div>
   </div>
   <div class="modal-actions">

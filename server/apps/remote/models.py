@@ -34,6 +34,13 @@ class RemoteSession(models.Model):
         SHELL = "shell", "Shell"
         CONTAINER = "container", "Container shell"
         RDP = "rdp", "Remote desktop"
+        # dx.2: a live Docker channel. No terminal and no recording; opened
+        # only by the docker socket, never by the session-create endpoint.
+        DOCKER = "docker", "Live Docker"
+        # logs.3: a live log tail, opened only by its own socket.
+        LOGTAIL = "logtail", "Live log"
+        # 98.3: a live read-only file browser over the shell's channel.
+        FILES = "files", "File browser"
 
     class State(models.TextChoices):
         PENDING = "pending", "Pending"
@@ -75,3 +82,55 @@ class RemoteSession(models.Model):
 
     def __str__(self) -> str:
         return f"{self.kind} {self.host_id} {self.state}"
+
+
+class RustdeskSession(models.Model):
+    """One attended RustDesk session: a one-time id and password, and the end
+    user's say-so in between.
+
+    The row is the authority on state just as ``RemoteSession`` is — the agent
+    reports what happened, it does not decide it. Only the SHA-256 of the
+    password is kept: the plaintext goes out once, to the technician's create
+    response and to the agent inside the signed ticket, and exists nowhere else
+    on the server.
+    """
+
+    objects = SiteScopedManager(path="host__")
+
+    class State(models.TextChoices):
+        REQUESTED = "requested", "Requested"
+        CONSENT_PENDING = "consent_pending", "Waiting for consent"
+        CONSENTED = "consented", "Consented"
+        CONNECTED = "connected", "Connected"
+        ENDED = "ended", "Ended"
+        REFUSED = "refused", "Refused"
+        EXPIRED = "expired", "Expired"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE,
+                             related_name="rustdesk_sessions")
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                     on_delete=models.SET_NULL,
+                                     related_name="rustdesk_sessions")
+    state = models.CharField(max_length=15, choices=State.choices,
+                             default=State.REQUESTED)
+    #: The one-time RustDesk id the client is told to answer on: nine digits,
+    #: the shape a RustDesk peer id always has.
+    session_id = models.CharField(max_length=9)
+    password_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    #: When its agent last reported on it. Empty until the first report.
+    seen_at = models.DateTimeField(null=True, blank=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+    end_reason = models.CharField(max_length=120, blank=True, default="")
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        return f"rustdesk {self.host_id} {self.state}"
+
+    #: The wake ticket's kind, so ``make_ticket`` reads the same either way.
+    kind = "rustdesk"

@@ -104,21 +104,6 @@ function _maintLocalInput(iso) {
     + `T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/* The host picker. The host list is paginated, so every page is read: a
-   window naming a host past the first page would otherwise lose it on save.
-   A selected host the list did not return (another site's, or deleted) stays
-   selected under its id. A failure is not fatal: a window may name no hosts,
-   so the select is simply short and the save still works. */
-async function _maintHostOptions(selected) {
-  const wanted = new Set((selected || []).map(String));
-  const rows = await fetchAllHosts();
-  const seen = new Set(rows.map((h) => String(h.id)));
-  const missing = [...wanted].filter((id) => !seen.has(id));
-  return rows.map((h) => `<option value="${escAttr(h.id)}"${wanted.has(String(h.id)) ? ' selected' : ''}>`
-    + `${escHtml(h.hostname)}</option>`).join('')
-    + missing.map((id) => `<option value="${escAttr(id)}" selected>${escHtml(id)}</option>`).join('');
-}
-
 function _maintDayChecks(weekdays) {
   const on = new Set(weekdays || []);
   return '<div class="maint-days">' + _maintDays().map((label, day) => '<label class="setting-check">'
@@ -135,7 +120,7 @@ function _maintShowScheduleGroups(m) {
 
 async function openMaintenanceForm(w) {
   const editing = Boolean(w && w.id);
-  const hosts = await _maintHostOptions(editing ? w.host_ids : null);
+  const hosts = await fetchAllHosts();
   const tzDefault = (Intl.DateTimeFormat().resolvedOptions().timeZone) || 'UTC';
   const m = mountModal('maintenance-form', { wide: true });
   m.setBody(`
@@ -144,8 +129,9 @@ async function openMaintenanceForm(w) {
         <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
+    <section data-form-step="${escAttr(t('When'))}">
     <div class="form-group"><label class="form-label" for="mwf-name">${escHtml(t('Name'))}</label>
-      <input type="text" class="form-control" id="mwf-name" maxlength="200" autocomplete="off"></div>
+      <input type="text" class="form-control" id="mwf-name" data-needed="${escAttr(t('Name'))}" maxlength="200" autocomplete="off"></div>
     <div class="form-group"><label class="form-label" for="mwf-kind">${escHtml(t('Repeats'))}</label>
       <select class="form-control" id="mwf-kind">
         <option value="once">${escHtml(t('Once'))}</option>
@@ -153,11 +139,11 @@ async function openMaintenanceForm(w) {
       </select></div>
     <div class="form-group" id="mwf-once-group">
       <label class="form-label" for="mwf-start">${escHtml(t('Starts'))}</label>
-      <input type="datetime-local" class="form-control" id="mwf-start">
+      <input type="datetime-local" class="form-control" id="mwf-start" data-needed="${escAttr(t('Starts'))}">
     </div>
     <div class="form-group" id="mwf-once-end-group">
       <label class="form-label" for="mwf-end">${escHtml(t('Ends'))}</label>
-      <input type="datetime-local" class="form-control" id="mwf-end">
+      <input type="datetime-local" class="form-control" id="mwf-end" data-needed="${escAttr(t('Ends'))}">
     </div>
     <div id="mwf-weekly-group">
       <div class="form-group"><span class="form-label">${escHtml(t('Days'))}</span>${_maintDayChecks(editing ? w.weekdays : null)}</div>
@@ -171,8 +157,9 @@ async function openMaintenanceForm(w) {
         <input type="text" class="form-control" id="mwf-tz" autocomplete="off"
                value="${editing ? escAttr(w.timezone) : escAttr(tzDefault)}"></div>
     </div>
-    <div class="form-group"><label class="form-label" for="mwf-hosts">${escHtml(t('Hosts'))}</label>
-      <select class="form-control" id="mwf-hosts" multiple size="6">${hosts}</select>
+    </section><section data-form-step="${escAttr(t('Which machines'))}">
+    <div class="form-group"><span class="form-label" id="mwf-hosts-label">${escHtml(t('Machines'))}</span>
+      <button class="form-control pick-control" type="button" id="mwf-hosts" aria-labelledby="mwf-hosts-label mwf-hosts"></button>
       <div class="totp-sub">${escHtml(t('Leave empty, with no tags, to cover every host in the site.'))}</div></div>
     <div class="form-group"><label class="form-label" for="mwf-tags">${escHtml(t('Tags'))}</label>
       <div class="mwf-tag-row"><input type="text" class="form-control" id="mwf-tags" autocomplete="off"
@@ -180,6 +167,7 @@ async function openMaintenanceForm(w) {
     <div class="form-group" id="mwf-site-field" hidden><label class="form-label" for="mwf-site">${escHtml(t('Site'))}</label>
       <select class="form-control" id="mwf-site"></select>
       <div class="totp-sub">${escHtml(t("A site's window covers only that site's hosts."))}</div></div>
+    </section>
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" id="mwf-cancel">${escHtml(t('Cancel'))}</button>
       <button class="btn btn-mint btn-sm" id="mwf-save">${escHtml(t('Save'))}</button>
@@ -190,6 +178,7 @@ async function openMaintenanceForm(w) {
   $('#mwf-kind').value = editing && w.kind === 'weekly' ? 'weekly' : 'once';
   $('#mwf-start').value = _maintLocalInput(editing ? w.starts_at : null);
   $('#mwf-end').value = _maintLocalInput(editing ? w.ends_at : null);
+  const machines = machinesField($('#mwf-hosts'), hosts, editing ? (w.host_ids || []).map(String) : []);
   const kindSel = $('#mwf-kind');
   kindSel.onchange = () => _maintShowScheduleGroups(m);
   _maintShowScheduleGroups(m);
@@ -209,7 +198,7 @@ async function openMaintenanceForm(w) {
     const body = {
       name,
       kind: kindSel.value,
-      host_ids: Array.from($('#mwf-hosts').selectedOptions).map((o) => o.value),
+      host_ids: machines(),
       tags: $('#mwf-tags').value.split(',').map((t) => t.trim()).filter(Boolean),
     };
     if (weekly) {
@@ -242,6 +231,7 @@ async function openMaintenanceForm(w) {
       showToast(e.body && e.body.error ? e.body.error : e.message, 'error');
     }
   };
+  pageDialog(m.modal, { finish: '#mwf-save', anytime: editing });
   requestAnimationFrame(() => { m.open(); $('#mwf-name').focus(); });
 }
 

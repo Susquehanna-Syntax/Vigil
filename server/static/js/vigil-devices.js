@@ -95,6 +95,9 @@ function openDeviceModal(id) {
   document.getElementById('device-overlay').classList.add('open');
   document.getElementById('device-modal').classList.add('open');
   openDeviceChecks(d);
+  // A new device has nothing to check yet.
+  document.getElementById('device-step-checks').toggleAttribute('data-step-off', !d);
+  pageDialog(document.getElementById('device-modal'), { finish: '[data-act="saveDevice"]', anytime: !!d });
 }
 
 function closeDeviceModal() {
@@ -738,7 +741,7 @@ function _backupHeading(text) {
   return head;
 }
 
-/** One kept configuration: its tick, when, how big, and the two ways out. */
+/** One kept configuration: its tick, when (which opens it), how big, and the download. */
 function _backupRow(backup) {
   const tr = document.createElement('tr');
 
@@ -751,7 +754,12 @@ function _backupRow(backup) {
   tr.appendChild(pick);
 
   const when = document.createElement('td');
-  when.textContent = new Date(backup.taken_at).toLocaleString();
+  const viewBtn = document.createElement('button');
+  viewBtn.type = 'button';
+  viewBtn.className = 'name-link';
+  viewBtn.dataset.backupView = String(backup.id);
+  viewBtn.textContent = new Date(backup.taken_at).toLocaleString();
+  when.appendChild(viewBtn);
   // The answer as the server wrote it, beside what the locale turned local.
   when.title = String(backup.taken_at);
   tr.appendChild(when);
@@ -760,15 +768,6 @@ function _backupRow(backup) {
   size.className = 'device-check-backup-size';
   size.textContent = t('{kb} KB', { kb: (Number(backup.size || 0) / 1024).toFixed(1) });
   tr.appendChild(size);
-
-  const view = document.createElement('td');
-  const viewBtn = document.createElement('button');
-  viewBtn.type = 'button';
-  viewBtn.className = 'btn btn-sky btn-sm device-check-backup-view';
-  viewBtn.dataset.backupView = String(backup.id);
-  viewBtn.textContent = t('View');
-  view.appendChild(viewBtn);
-  tr.appendChild(view);
 
   // A link rather than a button that fetches and saves: the browser can keep
   // the name the server gives it, and the file never has to be a JS string.
@@ -788,7 +787,7 @@ function _backupsTable(rows) {
   table.className = 'device-check-backups';
   const head = document.createElement('thead');
   const headRow = document.createElement('tr');
-  for (const title of [t('Compare'), t('Taken'), t('Size'), '', '']) {
+  for (const title of [t('Compare'), t('Taken'), t('Size'), '']) {
     const cell = document.createElement('th');
     cell.textContent = title;
     headRow.appendChild(cell);

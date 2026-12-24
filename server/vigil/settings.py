@@ -2,7 +2,9 @@ import logging
 import os
 from pathlib import Path
 
-from vigil import bootsecrets
+from django.core.exceptions import ImproperlyConfigured
+
+from vigil import bootsecrets, tls
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -58,19 +60,19 @@ if _public_url:
         if _origin not in CSRF_TRUSTED_ORIGINS:
             CSRF_TRUSTED_ORIGINS.append(_origin)
 
-# When Vigil sits behind a proxy that terminates TLS (Cloudflare Tunnel, a
-# Tailscale HTTPS front, nginx/Caddy), the proxy forwards plain HTTP to Django
-# and sets X-Forwarded-Proto/Host. Set VIGIL_TRUST_PROXY=true so Django honors
-# those headers — request.is_secure() then returns True, secure cookies work,
-# and get_host() reflects the public hostname (needed for the login redirect
-# allow-list and absolute URLs).
+#: VIGIL_TLS_MODE and the six variables it gives a default (vigil/tls.py). Unset,
+#: the mode follows the scheme of VIGIL_PUBLIC_URL.
+VIGIL_HTTPS = tls.read(os.environ, _public_url)
+VIGIL_TLS_MODE = VIGIL_HTTPS.mode
+
+# A proxy that ends TLS (Cloudflare Tunnel, Tailscale, nginx, Caddy) forwards plain
+# HTTP with X-Forwarded-Proto/Host. Trusting them makes request.is_secure() and
+# get_host() describe what the browser used.
 #
-# SECURITY: only enable this when the proxy is the ONLY route to Vigil and always
-# rewrites these headers. If the container's port is also reachable directly, a
-# client could spoof X-Forwarded-Proto. In the shipped compose the web port is
-# published for LAN use, so this stays opt-in, not automatic.
-_trust_proxy = os.environ.get("VIGIL_TRUST_PROXY", "false").lower() in ("true", "1", "yes")
-if _trust_proxy:
+# SECURITY: a client that can reach the published port directly can write these
+# headers itself. It then only misdescribes its own request (get_host() still has to
+# be in ALLOWED_HOSTS), but the proxy should be the only route in.
+if VIGIL_HTTPS.trust_proxy:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     USE_X_FORWARDED_HOST = True
 
@@ -99,6 +101,7 @@ INSTALLED_APPS = [
     "apps.agent_dist",
     "apps.licensing",
     "apps.playbooks",
+    "apps.baselines",
     "apps.dashboards",
     "apps.aisuggest",
     "apps.statuspage",
@@ -110,11 +113,21 @@ INSTALLED_APPS = [
     "apps.software",
     "apps.catalog",
     "apps.policies",
+    "apps.services",
     "apps.stacks",
+    "apps.escrow",
+    "apps.localadmin",
+    "apps.sshkeys",
+    "apps.builder",
+    "apps.backups",
     "apps.reports",
     "apps.relays",
     "apps.remote",
     "apps.agentprofiles",
+    "apps.compliance",
+    "apps.filetransfer",
+    "apps.logs",
+    "apps.wizards",
 ]
 
 # Business features: the vigil-business package (commercial license, its own
@@ -133,6 +146,10 @@ if BUSINESS_API_KEYS:
     INSTALLED_APPS += ["apps_business.apikeys"]
 if BUSINESS_WEBHOOKS:
     INSTALLED_APPS += ["apps_business.webhooks"]
+#: Added in 2027.1.0: scheduled client-facing health reports (issue #105).
+BUSINESS_CLIENT_REPORTS = BUSINESS_INSTALLED and _find_spec("apps_business.clientreports") is not None
+if BUSINESS_CLIENT_REPORTS:
+    INSTALLED_APPS += ["apps_business.clientreports"]
 #: Added in 2026.17.0 (S9 08): SSH config backup keeps what device_config_fetched hands it.
 BUSINESS_CONFIG_BACKUP = BUSINESS_INSTALLED and _find_spec("apps_business.configbackup") is not None
 if BUSINESS_CONFIG_BACKUP:
@@ -160,6 +177,15 @@ VIGIL_LICENSE_REFRESH = os.environ.get("VIGIL_LICENSE_REFRESH", "true").strip().
 # ---------------------------------------------------------------------------
 CIVIL_URL = os.environ.get("CIVIL_URL", "")
 CIVIL_APP_SLUG = os.environ.get("CIVIL_APP_SLUG", "vigil")
+#: Turn on once Civil carries a state claim in its handoff tokens; then a token
+#: without one is refused.
+CIVIL_REQUIRE_TOKEN_STATE = os.environ.get(
+    "CIVIL_REQUIRE_TOKEN_STATE", "false").lower() in ("1", "true", "yes")
+#: Turn on once Civil publishes its post-quantum key (Civil pq.1); then a token
+#: is refused while no ML-DSA key is cached. The signature itself is required as
+#: soon as a PQ key IS cached, with or without this setting.
+CIVIL_REQUIRE_PQ = os.environ.get("CIVIL_REQUIRE_PQ", "false").lower() in (
+    "1", "true", "yes")
 
 # AI suggestion call timeout — local BYO endpoints can be slow (cold loads).
 VIGIL_AI_TIMEOUT_SECONDS = int(os.environ.get("VIGIL_AI_TIMEOUT_SECONDS", "300"))
@@ -184,7 +210,7 @@ INSTALLED_APPS += VIGIL_EXTRA_APPS
 
 MIDDLEWARE = [
     "vigil.requestid.RequestIdMiddleware",
-    "django.middleware.security.SecurityMiddleware",
+    "vigil.https_redirect.HttpsRedirectMiddleware",   # is SecurityMiddleware
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "apps.relays.middleware.RelayGateMiddleware",
@@ -214,6 +240,7 @@ TEMPLATES = [
                 "django.contrib.messages.context_processors.messages",
                 "apps.licensing.context_processors.license_banners",
                 "vigil.context_processors.scope_banners",
+                "vigil.context_processors.upgrade_banner",
                 "apps.civilsso.context_processors.civil",
             ],
         },
@@ -236,9 +263,26 @@ if _use_sqlite:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",
+            # Take the write lock when a transaction starts. SQLite refuses at
+            # once, without waiting, when one that began with a read goes on to
+            # write after another has written: a 500 that Postgres never gives.
+            "OPTIONS": {"transaction_mode": "IMMEDIATE"},
         }
     }
 else:
+    # Reuse each connection for CONN_MAX_AGE seconds instead of opening and
+    # closing one per Celery task (issue #73). The web server does not: vigil/asgi.py
+    # sets it to 0 there and says why. 60 s is short enough that a
+    # connection left open between requests is not tying up a Postgres backend
+    # for long. CONN_HEALTH_CHECKS pings a connection before reuse, so one that
+    # Postgres closed across a restart is silently replaced instead of
+    # surfacing as a 500; there is deliberately no switch for it.
+    #
+    # VIGIL_DB_CONN_MAX_AGE overrides the lifetime. A non-integer value raises
+    # here (plain int()) — a typo surfaces as a startup crash, not a silent
+    # fall back to the default, which is the safer failure mode. Sizing against
+    # gunicorn workers, Celery concurrency and Postgres max_connections is
+    # documented in docs/REFERENCE.md ("Database connections").
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
@@ -247,6 +291,8 @@ else:
             "PASSWORD": bootsecrets.value("postgres_password", "vigil"),
             "HOST": os.environ.get("POSTGRES_HOST", "localhost"),
             "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+            "CONN_MAX_AGE": int(os.environ.get("VIGIL_DB_CONN_MAX_AGE", "60")),
+            "CONN_HEALTH_CHECKS": True,
         }
     }
 
@@ -296,6 +342,21 @@ MEDIA_ROOT = BASE_DIR / "media"
 # rather than browsers, and should sit on a volume an operator can size
 # independently of the rest of the app's uploads.
 VIGIL_IMAGE_ROOT = os.environ.get("VIGIL_IMAGE_ROOT", "/var/lib/vigil/images")
+#: The image the managed edge proxy (dom.1) runs on each host. Set it to a
+#: registry mirror or a different pin; keep it a real pull spec — the edge
+#: stack's compose embeds it verbatim.
+VIGIL_EDGE_CADDY_IMAGE = os.environ.get("VIGIL_EDGE_CADDY_IMAGE", "caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7")
+#: DNS provider modules the configured edge image was built with. The stock
+#: caddy:2 image has none, so this is empty unless VIGIL_EDGE_CADDY_IMAGE
+#: points at a build from edge/Dockerfile (then list what it was built with,
+#: e.g. "cloudflare,route53,digitalocean,hetzner"). A DNS-01 route on a
+#: provider missing here shows "needs edge image with <provider>".
+VIGIL_EDGE_CADDY_DNS_PROVIDERS = [p.strip() for p in
+                                  os.environ.get("VIGIL_EDGE_CADDY_DNS_PROVIDERS", "").split(",")
+                                  if p.strip()]
+#: Address registered with the ACME CA for automatic certificates. Blank lets
+#: Caddy ask for one on first issuance (and the mail stays on the host).
+VIGIL_EDGE_ACME_EMAIL = os.environ.get("VIGIL_EDGE_ACME_EMAIL", "").strip()
 #: Where the nightly backup writes its archives (apps/instance/backup.py): a
 #: volume of its own, mounted only into the worker.
 VIGIL_BACKUP_DIR = os.environ.get("VIGIL_BACKUP_DIR", "/var/lib/vigil/backups")
@@ -305,6 +366,12 @@ VIGIL_BACKUP_DIR = os.environ.get("VIGIL_BACKUP_DIR", "/var/lib/vigil/backups")
 #: is to catch a mistake, not to police legitimate images.
 VIGIL_MAX_IMAGE_BYTES = int(os.environ.get(
     "VIGIL_MAX_IMAGE_BYTES", str(16 * 1024 ** 3)))
+
+#: Largest file an operator may stage for a push (issue #98). The staged
+#: blob lives in MEDIA_ROOT, so this is a MEDIA_ROOT sizing question. 0
+#: lifts the ceiling; the agent caps a single file at 2 GiB regardless.
+VIGIL_FILE_TRANSFER_MAX_BYTES = int(os.environ.get(
+    "VIGIL_FILE_TRANSFER_MAX_BYTES", str(2 * 1024 ** 3)))
 
 # Where Django spools a multipart upload above FILE_UPLOAD_MAX_MEMORY_SIZE
 # (ISO uploads for apps.reprovision.views.image_upload always are — the
@@ -364,33 +431,20 @@ LOGIN_URL = "/login/"
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SAMESITE = "Lax"
-# Self-hosted Vigil frequently runs plain HTTP on a trusted LAN, so Secure
-# flags are opt-in. Set VIGIL_SECURE_COOKIES=true when serving over HTTPS
-# (directly or behind a TLS-terminating proxy).
-_secure_cookies = os.environ.get("VIGIL_SECURE_COOKIES", "false").lower() in ("true", "1", "yes")
-SESSION_COOKIE_SECURE = _secure_cookies
-CSRF_COOKIE_SECURE = _secure_cookies
+# Plain HTTP on a trusted LAN is an ordinary Vigil install, and Secure cookies or an
+# HTTPS redirect make that one unreachable: all of these come from VIGIL_TLS_MODE,
+# or their own variable.
+SESSION_COOKIE_SECURE = VIGIL_HTTPS.secure_cookies
+CSRF_COOKIE_SECURE = VIGIL_HTTPS.secure_cookies
 
-# `manage.py check --deploy` flagged SECURE_HSTS_SECONDS and SECURE_SSL_REDIRECT
-# and neither appeared anywhere in this file, so an operator who wanted to fix
-# the warning had nothing to set. They are knobs now, and both stay off by
-# default because Vigil's ordinary deployment is a LAN address with no
-# certificate — turning on an HTTPS redirect there makes the product
-# unreachable, and HSTS makes that state sticky in every browser that saw it.
-#
-# VIGIL_SECURE_COOKIES=true is the signal that this instance is served over
-# HTTPS, so it is the sensible thing to turn these on beside.
-SECURE_SSL_REDIRECT = os.environ.get(
-    "VIGIL_SSL_REDIRECT", "false").lower() in ("true", "1", "yes")
+#: Which requests are redirected: vigil/https_redirect.py.
+SECURE_SSL_REDIRECT = VIGIL_HTTPS.redirect
 
-#: Seconds. 0 disables HSTS. Start small (a day) and raise it once you are sure
-#: the certificate renews — a browser that has seen a long max-age will refuse
-#: plain HTTP to this host for that long, whatever you do to the server.
-SECURE_HSTS_SECONDS = int(os.environ.get("VIGIL_HSTS_SECONDS", "0"))
-SECURE_HSTS_INCLUDE_SUBDOMAINS = os.environ.get(
-    "VIGIL_HSTS_INCLUDE_SUBDOMAINS", "false").lower() in ("true", "1", "yes")
-SECURE_HSTS_PRELOAD = os.environ.get(
-    "VIGIL_HSTS_PRELOAD", "false").lower() in ("true", "1", "yes")
+#: Seconds; 0 turns HSTS off. Raise it only once the certificate is known to renew: a
+#: browser that saw a long one refuses plain HTTP to this host for that long.
+SECURE_HSTS_SECONDS = VIGIL_HTTPS.hsts_seconds
+SECURE_HSTS_INCLUDE_SUBDOMAINS = VIGIL_HTTPS.hsts_include_subdomains
+SECURE_HSTS_PRELOAD = VIGIL_HTTPS.hsts_preload
 
 # ---------------------------------------------------------------------------
 # Task signing — Ed25519
@@ -435,6 +489,16 @@ REST_FRAMEWORK = {
     # agents use their own Bearer scheme (apps.hosts.authentication), not
     # DRF tokens.
     "DEFAULT_AUTHENTICATION_CLASSES": [
+        # A personal read-only token ("Bearer vpt_…", #109), and it must be
+        # the FIRST class: DRF stops at the first authenticator that answers,
+        # and a presented-but-invalid vpt_ must be refused outright rather
+        # than fall through to the session riding along on the same request
+        # (the house doctrine, see jackil.integration_auth). It answers only
+        # for its own prefix, so sessions and every existing request fall
+        # straight through to the classes below, unchanged — including the
+        # 403-anonymous behaviour, kept by a context-sensitive
+        # authenticate_header.
+        "apps.accounts.api_tokens.PersonalTokenAuthentication",
         "rest_framework.authentication.SessionAuthentication",
         # A Business scoped API key ("Bearer vsk_…") on the general API. It
         # answers only for its own prefix, so agent tokens and the Jackil
@@ -444,7 +508,24 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
+        # The token's read-only contract (see vigil.urls' note beside the
+        # denylist in apps/accounts/api_tokens.py). The authentication class
+        # applies the same check to views that override this list.
+        "apps.accounts.api_tokens.ReadOnlyTokenPermission",
     ],
+    "DEFAULT_THROTTLE_CLASSES": [
+        "apps.accounts.api_tokens.PersonalTokenThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        # Per token, decided on #109: comfortably above any dashboard's poll
+        # rate, far below what a person's session traffic needs.
+        "personal_token": "600/min",
+        # Per account, on the endpoints that mint (create and regenerate).
+        # Ten tokens is the ceiling on what may exist, so this is nowhere near
+        # a person naming their dashboards — it is the loop that fills the
+        # account with tokens nobody can identify, or spends a stolen session.
+        "personal_token_create": "5/min",
+    },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
     "DEFAULT_SCHEMA_CLASS": "vigil.schema.VigilAutoSchema",
@@ -462,6 +543,9 @@ SPECTACULAR_SETTINGS = {
     "COMPONENT_SPLIT_REQUEST": True,
     "REDOC_DIST": "SIDECAR",
     "PREPROCESSING_HOOKS": ["vigil.schema.drop_legacy_routes"],
+    # Both log-watch serializers expose the same two-kind choice set.
+    "ENUM_NAME_OVERRIDES": {"LogWatchKind": ["eventlog", "logwatch"],
+                            "MachineTarget": "apps.hosts.targets.Targeted.Target"},
 }
 
 # ---------------------------------------------------------------------------
@@ -500,6 +584,14 @@ VIGIL_GUACD_ADDR = os.environ.get("VIGIL_GUACD_ADDR", "")
 VIGIL_RDP_BRIDGE_HOST = os.environ.get("VIGIL_RDP_BRIDGE_HOST", "web")
 # Where guacd writes recordings, as seen inside the guacd container.
 VIGIL_RDP_RECORDING_PATH = os.environ.get("VIGIL_RDP_RECORDING_PATH", "/recordings")
+# RustDesk remote control (issue #97). Optional and off by default: the relay
+# container only runs under --profile rustdesk (docs/rustdesk.md), and while
+# RUSTDESK_ENABLED is false no RustDesk endpoint or agent instruction is
+# offered. Read at call time through apps.instance.config, so the settings
+# page changes them without a restart.
+RUSTDESK_ENABLED = os.environ.get("RUSTDESK_ENABLED", "false").lower() in ("1", "true", "yes")
+RUSTDESK_RELAY_HOST = os.environ.get("RUSTDESK_RELAY_HOST", "")
+RUSTDESK_RELAY_KEY = os.environ.get("RUSTDESK_RELAY_KEY", "")
 CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", "redis://localhost:6379/0")
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
@@ -508,6 +600,54 @@ CELERY_TIMEZONE = "UTC"
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 # Vigil's beat tasks are fire-and-forget — don't accumulate results in Redis.
 CELERY_TASK_IGNORE_RESULT = True
+
+# ---------------------------------------------------------------------------
+# Image job durability (issue #68)
+# ---------------------------------------------------------------------------
+def _image_limit(name: str, default: int) -> int:
+    """An image-job duration in seconds: 0 means no limit."""
+    return max(int(os.environ.get(name, str(default))), 0)
+
+
+#: Hard/soft kill for the ISO fetch. The soft limit raises SoftTimeLimitExceeded
+#: inside the task, which the fetcher's blanket handler turns into a FAILED row;
+#: the hard limit is one hour behind it because a SIGKILL lands wherever it
+#: lands and skips that reporting entirely.
+VIGIL_IMAGE_FETCH_SOFT_TIME_LIMIT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_FETCH_SOFT_TIME_LIMIT_SECONDS", 4 * 3600)
+VIGIL_IMAGE_FETCH_TIME_LIMIT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_FETCH_TIME_LIMIT_SECONDS",
+    VIGIL_IMAGE_FETCH_SOFT_TIME_LIMIT_SECONDS + 3600)
+
+#: Same pair for the import, which is disk- and CPU-bound rather than network-
+#: bound: a full ISO extraction is slower than most downloads.
+VIGIL_IMAGE_IMPORT_SOFT_TIME_LIMIT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_IMPORT_SOFT_TIME_LIMIT_SECONDS", 6 * 3600)
+VIGIL_IMAGE_IMPORT_TIME_LIMIT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_IMPORT_TIME_LIMIT_SECONDS",
+    VIGIL_IMAGE_IMPORT_SOFT_TIME_LIMIT_SECONDS + 3600)
+
+#: How long an image may sit in DOWNLOADING/IMPORTING before the stall sweep
+#: calls it dead. The worker that owned the job is gone and never reports, so
+#: this deadline is the only thing that lands such a row on a terminal state —
+#: which makes too small a value the one way to fail an honest slow fetch under
+#: the worker still doing it. Clears both time limits above twice over.
+VIGIL_IMAGE_STALL_TIMEOUT_SECONDS = _image_limit(
+    "VIGIL_IMAGE_STALL_TIMEOUT_SECONDS", 24 * 3600)
+
+#: Redis re-delivers a task that has not been acked once this elapses. The
+#: image tasks now ack only when they finish (`acks_late`), so this must clear
+#: their hard time limits, or a long ISO fetch would be handed to a second
+#: worker while the first is still running it. An explicit
+#: VIGIL_CELERY_VISIBILITY_TIMEOUT_SECONDS wins. Side effect: tasks a crashed
+#: worker had prefetched wait this long before another worker gets them.
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "visibility_timeout": _image_limit(
+        "VIGIL_CELERY_VISIBILITY_TIMEOUT_SECONDS",
+        max(VIGIL_IMAGE_FETCH_TIME_LIMIT_SECONDS,
+            VIGIL_IMAGE_IMPORT_TIME_LIMIT_SECONDS) + 3600),
+}
+
 CELERY_BEAT_SCHEDULE = {
     "nightly-backup": {
         "task": "instance.backup_tick",
@@ -516,11 +656,24 @@ CELERY_BEAT_SCHEDULE = {
         # restart.
         "schedule": 3600.0,
     },
+    "upgrade-waves": {
+        "task": "instance.upgrade_waves_tick",
+        # Every minute. The runner reads what the agents reported and moves
+        # each live wave's batch along; with no wave running it does nothing.
+        "schedule": 60.0,
+    },
     "refresh-license": {
         "task": "licensing.refresh",
         # Every six hours. It only calls out when a license is new, not yet
         # held by this install, or within three weeks of expiry.
         "schedule": 6 * 3600.0,
+    },
+    "refresh-warranties": {
+        "task": "hosts.refresh_all_warranties",
+        # Weekly. Each host's own task re-checks the licence, the vendor
+        # keys and the seven-day freshness window, so an install with
+        # nothing set sends nothing.
+        "schedule": 7 * 24 * 3600.0,
     },
     "reconcile-playbooks": {
         "task": "playbooks.reconcile",
@@ -529,9 +682,18 @@ CELERY_BEAT_SCHEDULE = {
         # against the whole fleet.
         "schedule": 300.0,
     },
+    "run-configuration-baselines": {
+        "task": "baselines.run_due_baselines",
+        # Every 5 minutes; each baseline's own cron decides whether it is due.
+        "schedule": 300.0,
+    },
     "evaluate-alert-rules": {
         "task": "alerts.evaluate_alert_rules",
         "schedule": 60.0,  # every 60 seconds
+    },
+    "evaluate-service-requirements": {
+        "task": "alerts.evaluate_service_requirements",
+        "schedule": 60.0,  # every 60 seconds — #101 service-not-running checks
     },
     "sweep-remote-sessions": {
         "task": "remote.sweep_stale",
@@ -542,9 +704,28 @@ CELERY_BEAT_SCHEDULE = {
         "task": "reprovision.sweep_deadlines",
         "schedule": 60.0,  # every 60s — a stuck rebuild should surface fast
     },
+    "reprovision-image-stall-sweep": {
+        "task": "reprovision.sweep_image_stalls",
+        # Every 5 minutes. An image stuck at DOWNLOADING/IMPORTING is only
+        # ever reached by this sweep — the worker that owned it is gone and
+        # nothing else touches those two states.
+        "schedule": 300.0,
+    },
     "expire-alert-acknowledgements": {
         "task": "alerts.expire_acknowledgements",
         "schedule": 60.0,  # every 60 seconds — re-fire lapsed timed acks promptly
+    },
+    "renotify-unacknowledged": {
+        "task": "alerts.renotify_unacknowledged",
+        # Every 60 seconds so a channel's minutes are met close enough; the
+        # task is a single query and returns when no channel sets an interval.
+        "schedule": 60.0,
+    },
+    "run-escalations": {
+        "task": "alerts.run_escalations",
+        # Every 60 seconds: an alert still FIRING after a policy step's delay
+        # moves to that step's channels. A no-op when no policy is configured.
+        "schedule": 60.0,
     },
     "mark-stale-hosts-offline": {
         "task": "alerts.mark_stale_hosts_offline",
@@ -570,6 +751,18 @@ CELERY_BEAT_SCHEDULE = {
         "task": "statuspage.prune_old_uptime_samples",
         "schedule": 86400.0,  # once daily
     },
+    "prune-old-log-entries": {
+        "task": "logs.prune_old_log_entries",
+        "schedule": 86400.0,  # once daily, after the log store's retention
+    },
+    "run-due-log-reviews": {
+        "task": "logs.run_due_log_reviews",
+        "schedule": 60.0,  # each review keeps its own crontab; this asks which are due
+    },
+    "prune-expired-transfers": {
+        "task": "filetransfer.prune_expired_transfers",
+        "schedule": 3600.0,  # hourly: staged files expire daily, tickets hourly
+    },
     "sync-vulns": {
         "task": "vulns.sync_vulns",
         "schedule": 3600.0,  # every hour — iterates every configured scanner
@@ -590,9 +783,39 @@ CELERY_BEAT_SCHEDULE = {
         "task": "alerts.check_docker_image_updates",
         "schedule": 600.0,  # every 10 minutes
     },
+    "container-auto-update-sweep": {
+        "task": "stacks.container_auto_update_sweep",
+        "schedule": 300.0,  # every 5 minutes — windowed auto-updates (upd.1)
+    },
+    "volume-backup-sweep": {
+        "task": "stacks.volume_backup_sweep",
+        "schedule": 600.0,  # every 10 minutes: backups no agent will report any more
+    },
     "check-outdated-agents": {
         "task": "alerts.check_outdated_agents",
         "schedule": 3600.0,  # every hour
+    },
+    "check-agent-window": {
+        "task": "alerts.check_agent_window",
+        "schedule": 3600.0,  # every hour — the supported-agent window (issue #67)
+    },
+    "evaluate-security-requirements": {
+        "task": "alerts.evaluate_security_requirements",
+        # Every 15 minutes: posture itself refreshes hourly, so a violation
+        # pages within a quarter-hour of appearing and a fix clears soon after.
+        "schedule": 900.0,
+    },
+    "evaluate-storage-health": {
+        "task": "alerts.evaluate_storage_health",
+        "schedule": 300.0,
+    },
+    "evaluate-backup-jobs": {
+        "task": "alerts.evaluate_backup_jobs",
+        "schedule": 300.0,
+    },
+    "evaluate-warranty-expiry": {
+        "task": "alerts.evaluate_warranty_expiry",
+        "schedule": 6 * 3600.0,
     },
     "expire-stale-tasks": {
         "task": "tasks.expire_stale_tasks",
@@ -604,9 +827,35 @@ CELERY_BEAT_SCHEDULE = {
     },
     "check-db-disk-usage": {
         "task": "metrics.check_db_disk_usage",
-        "schedule": 3600.0,  # every hour — storage safety valve (self-monitoring)
+        # every hour — storage safety valve (self-monitoring)
+        "schedule": 3600.0,
+    },
+    "weekly-compliance-scans": {
+        "task": "compliance.weekly_scans",
+        # Hourly, like the nightly backup: each pass decides for itself whether
+        # a tag's window is open now and which hosts missed it, so editing
+        # VIGIL_COMPLIANCE_SCHEDULES needs no restart and a host that was
+        # offline through Sunday 02:00 is scanned later that day.
+        "schedule": 3600.0,
+    },
+    "collect-recovery-keys": {
+        "task": "escrow.weekly_collect",
+        # Weekly (esc.1b). Hosts whose agent never advertised recovery_escrow
+        # or never set allow_recovery_escrow are skipped inside the task.
+        "schedule": 7 * 86400.0,
+    },
+    "place-ssh-keys": {
+        "task": "sshkeys.reconcile",
+        "schedule": 900.0,
+    },
+    "rotate-local-admin-passwords": {
+        "task": "localadmin.rotate_due",
+        "schedule": 3600.0,
     },
 }
+if BUSINESS_CLIENT_REPORTS:
+    # Hourly: the task sends what is due and has not been sent.
+    CELERY_BEAT_SCHEDULE["client-reports"] = {"task": "clientreports.send_due", "schedule": 3600.0}
 
 # How long past its own TTL a dispatched task may stay silent before the
 # expiry sweep marks it EXPIRED. Generous on purpose: TTL bounds when an
@@ -633,6 +882,9 @@ VIGIL_METRIC_RETENTION_DAYS = int(os.environ.get("VIGIL_METRIC_RETENTION_DAYS", 
 #: wants the whole history and has the disk for it.
 VIGIL_ALERT_RETENTION_DAYS = int(os.environ.get("VIGIL_ALERT_RETENTION_DAYS", "90"))
 
+#: How many days before a host's warranty ends to raise an alert. 0 turns it off.
+VIGIL_WARRANTY_ALERT_DAYS = int(os.environ.get("VIGIL_WARRANTY_ALERT_DAYS", "60"))
+
 #: Nightly backup schedule. The phase 04b task reads these; Settings →
 #: Retention & Limits writes them. Off until an operator turns it on.
 VIGIL_BACKUP_ENABLED = os.environ.get("VIGIL_BACKUP_ENABLED", "false").lower() in ("1", "true", "yes")
@@ -646,6 +898,10 @@ VIGIL_BACKUP_S3_REGION = os.environ.get("VIGIL_BACKUP_S3_REGION", "us-east-1")
 VIGIL_BACKUP_S3_ACCESS_KEY = os.environ.get("VIGIL_BACKUP_S3_ACCESS_KEY", "")
 VIGIL_BACKUP_S3_SECRET_KEY = os.environ.get("VIGIL_BACKUP_S3_SECRET_KEY", "")
 VIGIL_BACKUP_PASSPHRASE = os.environ.get("VIGIL_BACKUP_PASSPHRASE", "")
+#: Reads and writes stack volumes on the hosts. Only ever used by digest.
+VIGIL_VOLUME_BACKUP_HELPER_IMAGE = os.environ.get(
+    "VIGIL_VOLUME_BACKUP_HELPER_IMAGE",
+    "alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2")
 
 # Sign-in sessions (QA-14). Read at request time through apps.instance.config,
 # so Settings → Account & Security can change them without a restart.
@@ -658,6 +914,39 @@ VIGIL_SESSION_MAX_HOURS = int(os.environ.get("VIGIL_SESSION_MAX_HOURS", "12"))
 VIGIL_SCORE_HISTORY_RETENTION_DAYS = int(os.environ.get(
     "VIGIL_SCORE_HISTORY_RETENTION_DAYS", "730"))
 
+# ---------------------------------------------------------------------------
+# Compliance: the weekly CIS benchmark scan (2027.1)
+# ---------------------------------------------------------------------------
+#: Off means a fleet nobody benchmarks, which is what an operator who has not
+#: opted in expects; "Scan now" still works either way.
+VIGIL_COMPLIANCE_SCHEDULE_ENABLED = os.environ.get(
+    "VIGIL_COMPLIANCE_SCHEDULE_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+
+#: Per-tag scan windows, defaulting to weekly (Sunday 02:00–05:59 local). Days
+#: are the task language's own — names (`"sun"`) or indices 0..6, Monday first.
+#: A JSON object of per-tag windows, read from the environment variable:
+#:   VIGIL_COMPLIANCE_SCHEDULES='{"build": {"days": ["sat"], "start_hour": 22}}'
+#: A tag absent here keeps the weekly default; a malformed entry is logged and
+#: ignored by apps.compliance.schedule rather than stopping the fleet's scans.
+#: Bad JSON in this one variable must not take the whole dashboard down, so an
+#: unparseable value falls back to "no per-tag settings" with a log line.
+def _compliance_schedules() -> dict:
+    import json
+
+    raw = os.environ.get("VIGIL_COMPLIANCE_SCHEDULES", "")
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        logging.getLogger("vigil.settings").warning(
+            "ignoring VIGIL_COMPLIANCE_SCHEDULES: not a JSON object")
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+VIGIL_COMPLIANCE_SCHEDULES = _compliance_schedules()
+
 # Storage safety valve — metrics.check_db_disk_usage logs WARNING/ERROR when the
 # database trends toward the disk limit. Set to 0 to disable a threshold.
 VIGIL_DB_SIZE_WARN_GB = float(os.environ.get("VIGIL_DB_SIZE_WARN_GB", "20"))
@@ -666,7 +955,7 @@ VIGIL_DB_SIZE_CRIT_GB = float(os.environ.get("VIGIL_DB_SIZE_CRIT_GB", "40"))
 # Server build version — surfaced on the About page and the /api/v1/about/
 # endpoint. Bump this on every release; the Git tag (v2026.2.3, etc.) and
 # this constant should stay in lockstep.
-VIGIL_VERSION = "2026.17.0"
+VIGIL_VERSION = "2027.1.0"
 #: The release number alone, whatever the build. VIGIL_VERSION below becomes
 #: the full build version when a tag build stamped one: CI writes the tag
 #: (2026.17.0-rc1, 2026.17.0-ex2) to vigil/BUILD_VERSION, so About, the
@@ -743,11 +1032,48 @@ def _detect_agent_version() -> str:
 
 VIGIL_AGENT_VERSION = _detect_agent_version()
 
+
+def _env_agent_min_supported(default: str) -> str:
+    """The support-window minimum (issue #67), honouring an env override.
+
+    Unlike VIGIL_AGENT_VERSION — where reading the environment is what let a
+    stale compose default pin a whole fleet to a months-old agent — this one
+    is honoured on purpose. There is no build-time source to detect a window
+    from; it is whatever the release declares, and an override exists for
+    tests and self-hosters who deliberately keep an old agent.
+
+    An empty override falls back so VIGIL_AGENT_MIN_SUPPORTED= in compose
+    does not erase the declared window.
+    """
+    return os.environ.get("VIGIL_AGENT_MIN_SUPPORTED", "").strip() or default
+
+
+#: The lowest agent version this server release supports: the agent two minor
+#: releases back, so the window covers the current release and the two before
+#: it. Below the window an agent is flagged and alerted but keeps working —
+#: the window refuses no task; the specific safety gates
+#: (`_REBOOT_GATE_MIN_AGENT_VERSION`, the feature gate) stay deliberately
+#: independent of this number. Bump one line per release alongside the agent;
+#: check-in reports it to every agent as `agent_support`.
+VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.16.0")
+
 #: True when an operator still has VIGIL_AGENT_VERSION set. It is deliberately
 #: ignored now — honouring it is what let a stale compose default pin the whole
 #: fleet to a version that shipped months ago — but silently ignoring a
 #: variable someone set on purpose is its own trap, so startup says so once.
 VIGIL_AGENT_VERSION_ENV_IGNORED = bool(os.environ.get("VIGIL_AGENT_VERSION"))
+
+#: What an agent's bearer token may do without a signature (issue #66):
+#: "all", "unkeyed", "checkin" or "off"; apps/hosts/authentication.py says what
+#: each means. "all" keeps every older agent working. A later release tightens
+#: the default, so an install can move ahead of it here.
+VIGIL_AGENT_LEGACY_BEARER = (os.environ.get("VIGIL_AGENT_LEGACY_BEARER", "").strip().lower()
+                             or "all")
+if VIGIL_AGENT_LEGACY_BEARER not in ("all", "unkeyed", "checkin", "off"):
+    # A typo must not quietly leave tokens accepted.
+    raise ImproperlyConfigured(
+        "VIGIL_AGENT_LEGACY_BEARER must be all, unkeyed, checkin or off, "
+        f"not {VIGIL_AGENT_LEGACY_BEARER!r}.")
 
 # ---------------------------------------------------------------------------
 # Display / locale

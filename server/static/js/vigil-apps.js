@@ -391,7 +391,8 @@ const updState = { rows: [], seq: 0, selected: new Set(), details: {}, expanded:
 function _updKey(row) { return `${row.kind}|${row.key}`; }
 
 function _severityChip(row) {
-  const sev = row.severity || (row.kind === 'linux' ? '' : 'unrated');
+  // Apple updates and Linux packages carry no severity; only Windows does.
+  const sev = row.severity || (row.kind === 'linux' || row.kind === 'macos' ? '' : 'unrated');
   if (!sev) return '<span class="apps-zero">—</span>';
   const cls = sev === 'critical' ? 'chip-rose' : sev === 'important' ? 'apps-chip-warn' : 'chip-muted';
   return `<span class="chip ${cls}">${escHtml(sev)}</span>`;

@@ -1,0 +1,32 @@
+name: Run group policy update (Windows)
+description: |
+  Force a computer-policy refresh with gpupdate /target:computer /force —
+  the way to pick up a pushed policy without waiting for the next refresh
+  cycle or a reboot. Wait for the refresh to finish (the default), or
+  start it and move on. The step is guarded by a when: so it runs only on
+  Windows hosts. The command is an inline script: the agent runs these
+  exact bytes only after the host owner has approved this body's hash.
+risk: standard
+author: Vigil
+created: 2026-12-15
+inputs:
+  - id: wait
+    type: boolean
+    label: Wait for the policy refresh to finish
+    default: true
+actions:
+  - id: gpupdate
+    type: execute_script
+    when: agent.os == "windows"
+    params:
+      shell: powershell
+      script: |
+        $ErrorActionPreference = 'Stop'
+        if ($env:VIGIL_INPUT_WAIT -eq 'false') {
+          Start-Process -FilePath gpupdate.exe -ArgumentList '/target:computer', '/force' -WindowStyle Hidden
+          'gpupdate /target:computer /force started; not waiting for it to finish.'
+        } else {
+          # The N answers "restart now?", which some policies ask.
+          'N' | gpupdate /target:computer /force
+          exit $LASTEXITCODE
+        }

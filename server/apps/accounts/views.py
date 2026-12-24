@@ -2,11 +2,16 @@ from datetime import timedelta
 
 from django.contrib import auth
 from django.contrib.auth import authenticate, get_user_model
-from django.db import DatabaseError
+from django.db import DatabaseError, transaction
+from django.db.models import Q
 from django.shortcuts import redirect, render
 from django.utils.timezone import now
 from drf_spectacular.utils import extend_schema
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import (
+    api_view,
+    permission_classes,
+    throttle_classes,
+)
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from webauthn.helpers.exceptions import (
@@ -23,6 +28,9 @@ from .api_schema import (
     AccountsKeyCreatedSerializer,
     AccountsKeyRowSerializer,
     AccountsKeyTokenSerializer,
+    AccountsPersonalTokenCreateRequestSerializer,
+    AccountsPersonalTokenCreatedSerializer,
+    AccountsPersonalTokenRowSerializer,
     AccountsRegisterOptionsRequestSerializer,
     AccountsRegisterOptionsSerializer,
     AccountsRegisterRequestSerializer,
@@ -40,7 +48,14 @@ from .api_schema import (
     AccountsUserRowSerializer,
     AccountsUsersIndexSerializer,
 )
-from .models import LoginAttempt, UserProfile
+from .api_tokens import PersonalTokenMintThrottle
+from .models import (
+    MAX_PERSONAL_TOKENS,
+    PERSONAL_TOKEN_EXPIRY_DAYS,
+    LoginAttempt,
+    PersonalToken,
+    UserProfile,
+)
 from .totp import (
     _clear_totp_attempts,
     _totp_attempt_allowed,
@@ -262,10 +277,268 @@ def security_key_assert(request):
     return Response({"token": token})
 
 
-@extend_schema(methods=["POST"], request=None, responses={
-    200: AccountsTotpEnrollStartSerializer,
-    400: AccountsErrorSerializer,
+# ---------------------------------------------------------------------------
+# Personal read-only tokens: the account page's half (issue #109, phase 109.2)
+# ---------------------------------------------------------------------------
+# 109.1 made ``vpt_`` tokens authenticate read-only; this is where they are
+# born and retired. Session auth only — the denylist refuses these endpoints to
+# a token, because a standing grant that can mint or revoke grants is a grant
+# that can widen itself. Every response here is built from a row, and the raw
+# value exists in exactly two of them: create and regenerate.
+
+#: The model column is 80; a name over it is a paste accident, not a label.
+PERSONAL_TOKEN_NAME_MAX = PersonalToken._meta.get_field("name").max_length
+
+#: DEL and the two characters that end a line without being a newline. C0 is
+#: compared by code point, so only these three are spelled out.
+_NAME_UNPRINTABLE = "\x7f\u2028\u2029"
+
+_EXPIRY_HINT = (
+    f"expires_in_days must be null or one of "
+    f"{', '.join(str(d) for d in PERSONAL_TOKEN_EXPIRY_DAYS)}"
+)
+
+#: The choices as the ASCII decimal text a JSON string can spell them with. A
+#: map rather than ``int(text)`` after ``text.isdigit()``: ``isdigit()`` is also
+#: true for ``"¹⁰"`` and ``"⑨₀"``, which ``int()`` refuses, and ``int()`` reads
+#: ``"٣٠"`` as thirty, which is a choice the caller never wrote down.
+_EXPIRY_TEXT = {str(days): days for days in PERSONAL_TOKEN_EXPIRY_DAYS}
+
+
+def _body(request) -> dict:
+    """The submitted body as a mapping, or an empty one.
+
+    A JSON array, string or number parses without complaint and has no fields,
+    and ``request.data`` hands back whatever it parsed. Reading it as the empty
+    body it effectively is keeps the missing-name answer a 400 on every path.
+    """
+    data = request.data
+    return data if isinstance(data, dict) else {}
+
+
+def _clean_token_name(raw):
+    """Stripped, non-empty, within the column — or raise with the bound."""
+    name = raw.strip() if isinstance(raw, str) else ""
+    if not 1 <= len(name) <= PERSONAL_TOKEN_NAME_MAX:
+        raise ValueError(
+            f"Give the token a name of 1 to {PERSONAL_TOKEN_NAME_MAX} characters.")
+    if any(ch < " " or ch in _NAME_UNPRINTABLE for ch in name):
+        # A label is one line of printable text. A control byte is a paste
+        # artifact, and the text column cannot keep a NUL at all: it fails in
+        # the database, which is a worse answer than this one.
+        raise ValueError("Give the token a name without any control characters.")
+    return name
+
+
+def _clean_expiry(value):
+    """``(expires_at, error)`` for a submitted ``expires_in_days``.
+
+    Only the offered choices, so the page and the server agree on what a token's
+    lifetime is. An unrecognised value is a 400 rather than a silent "no
+    expiry": a dashboard wired for thirty days that quietly gets an unlimited
+    credential is the one outcome nobody would notice.
+    """
+    if value is None or value == "":
+        return None, None
+    if isinstance(value, bool):
+        # ``True`` is an int in Python and a mistake here.
+        return None, _EXPIRY_HINT
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lower() in ("null", "none"):
+            return None, None
+        value = _EXPIRY_TEXT.get(text)
+        if value is None:
+            return None, _EXPIRY_HINT
+    if not isinstance(value, int) or value not in PERSONAL_TOKEN_EXPIRY_DAYS:
+        return None, _EXPIRY_HINT
+    return now() + timedelta(days=value), None
+
+
+def _token_row(token) -> dict:
+    """A list row: enough to recognise and retire a grant, nothing that could
+    be used as one — no hash, no raw value, ever."""
+    return {
+        "id": str(token.id),
+        "name": token.name,
+        "prefix": token.prefix,
+        "created_at": token.created_at.isoformat() if token.created_at else None,
+        "last_used_at": token.last_used_at.isoformat() if token.last_used_at else None,
+        "expires_at": token.expires_at.isoformat() if token.expires_at else None,
+        "revoked_at": token.revoked_at.isoformat() if token.revoked_at else None,
+    }
+
+
+def _token_audit(request, action: str, token) -> None:
+    """Audit one token change, naming it by its display handle.
+
+    The prefix is the whole of the token that may be written down twice: the
+    audit log is readable by more people, and kept far longer, than any list
+    endpoint.
+    """
+    _key_audit(request, action, f"{token.name} (vpt_{token.prefix}…)")
+
+
+def _live_token_pks(user) -> list:
+    """The tokens that spend a slot in the cap, locked for the count.
+
+    Retired and already-expired rows do not count: the cap is a limit on live
+    grants, so revoking has to make room or an account that once held ten can
+    never hold one again. Reading the ids rather than ``count()`` is what makes
+    the ``SELECT … FOR UPDATE`` valid — an aggregate cannot take row locks.
+    """
+    return list(
+        PersonalToken.objects.select_for_update()
+        .filter(user=user, revoked_at__isnull=True)
+        .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now()))
+        .values_list("id", flat=True)
+    )
+
+
+def _mint_within_cap(request, *, name, expires_at, retire=None):
+    """Mint, or ``None`` if that would put the account over the cap.
+
+    One transaction, because regenerate retires and mints: revoking first is
+    what lets an account at the cap rotate a token, and if the mint fails the
+    retirement rolls back with it rather than leaving the owner with nothing.
+    Locking the live rows during the count is what stops two tabs that both see
+    nine tokens from each minting a tenth.
+    """
+    with transaction.atomic():
+        if retire is not None:
+            retire.revoked_at = now()
+            retire.save(update_fields=["revoked_at"])
+        if len(_live_token_pks(request.user)) >= MAX_PERSONAL_TOKENS:
+            # Returning normally would commit the block, and a rotation refused
+            # here would have retired the token it was replacing for nothing.
+            transaction.set_rollback(True)
+            return None
+        return PersonalToken.mint(name=name, user=request.user, expires_at=expires_at)
+
+
+@extend_schema(methods=["GET"], responses={
+    200: AccountsPersonalTokenRowSerializer(many=True),
+    401: AccountsErrorSerializer,
+    403: AccountsErrorSerializer,
 })
+@extend_schema(methods=["POST"], request=AccountsPersonalTokenCreateRequestSerializer,
+               responses={
+    201: AccountsPersonalTokenCreatedSerializer,
+    400: AccountsErrorSerializer,
+    401: AccountsErrorSerializer,
+    403: AccountsErrorSerializer,
+    409: AccountsErrorSerializer,
+    429: AccountsErrorSerializer,
+})
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([PersonalTokenMintThrottle])
+def personal_token_index(request):
+    """The account's tokens, or a new one.
+
+    The raw value is in the 201 and nowhere else, ever: a list that carried it
+    would be a list anyone who can open the page could copy, and the whole
+    point of a token is that showing it is an event.
+    """
+    if request.method == "GET":
+        return Response([_token_row(token)
+                         for token in request.user.personal_tokens.all()])
+
+    try:
+        body = _body(request)
+        name = _clean_token_name(body.get("name"))
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=400)
+    expires_at, error = _clean_expiry(body.get("expires_in_days"))
+    if error is not None:
+        return Response({"error": error}, status=400)
+
+    minted = _mint_within_cap(request, name=name, expires_at=expires_at)
+    if minted is None:
+        return Response(
+            {"error": f"This account already holds {MAX_PERSONAL_TOKENS} active tokens. "
+                      "Revoke one first."}, status=409)
+    token, raw = minted
+    _token_audit(request, "account.personal_token_created", token)
+    return Response({**_token_row(token), "token": raw}, status=201)
+
+
+@extend_schema(methods=["DELETE"], responses={
+    (204, "application/json"): None,
+    401: AccountsErrorSerializer,
+    403: AccountsErrorSerializer,
+    404: AccountsErrorSerializer,
+})
+@api_view(["DELETE"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([])
+def personal_token_detail(request, token_id):
+    """Revoke one of the account's own tokens; anybody else's is a 404.
+
+    The row stays: ``revoked_at`` is what tells the owner this token is gone
+    rather than having never existed, and a token deleted outright would take
+    its name and its last-used date out of the account's history.
+    """
+    token = request.user.personal_tokens.filter(pk=token_id).first()
+    if token is None:
+        return Response({"error": "No such token"}, status=404)
+
+    if token.revoked_at is None:
+        token.revoked_at = now()
+        token.save(update_fields=["revoked_at"])
+        _token_audit(request, "account.personal_token_revoked", token)
+    return Response(status=204)
+
+
+@extend_schema(methods=["POST"], request=None, responses={
+    201: AccountsPersonalTokenCreatedSerializer,
+    401: AccountsErrorSerializer,
+    403: AccountsErrorSerializer,
+    404: AccountsErrorSerializer,
+    409: AccountsErrorSerializer,
+    429: AccountsErrorSerializer,
+})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([PersonalTokenMintThrottle])
+def personal_token_regenerate(request, token_id):
+    """Retire this token and hand back a replacement with the same name and the
+    same expiry.
+
+    The point is rotation without re-deciding anything: the dashboard keeps its
+    label and its deadline, and only the secret changes. Anything already
+    retired or expired is a 409 — re-issuing it would either undo a revoke the
+    owner meant, or mint a token that is dead on arrival.
+    """
+    token = request.user.personal_tokens.filter(pk=token_id).first()
+    if token is None:
+        return Response({"error": "No such token"}, status=404)
+    if not token.is_active:
+        return Response(
+            {"error": "That token is revoked or expired. Create a new one instead."},
+            status=409)
+
+    minted = _mint_within_cap(request, name=token.name, expires_at=token.expires_at,
+                              retire=token)
+    if minted is None:
+        return Response(
+            {"error": f"This account already holds {MAX_PERSONAL_TOKENS} active tokens."},
+            status=409)
+    fresh, raw = minted
+    _token_audit(request, "account.personal_token_regenerated", fresh)
+    return Response({**_token_row(fresh), "token": raw}, status=201)
+
+
+#: Session key holding the id of the user whose ``totp_enroll_start`` was
+#: gated by their existing second factor. Confirming a secret requires it, so
+#: an unconfirmed secret cannot be confirmed from another session.
+_TOTP_ENROLL_GATE = "accounts:totp_enroll_gate"
+
+
+@extend_schema(methods=["POST"], request=AccountsRegisterOptionsRequestSerializer,
+               responses={200: AccountsTotpEnrollStartSerializer,
+                          400: AccountsErrorSerializer,
+                          401: AccountsErrorSerializer})
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def totp_enroll_start(request):
@@ -278,6 +551,14 @@ def totp_enroll_start(request):
     profile = _get_or_create_profile(request.user)
     if profile.totp_confirmed_at and profile.totp_secret:
         return Response({"error": "TOTP is already enrolled. Disable it first."}, status=400)
+
+    # Adding a factor costs the one already held, as for security keys: a
+    # stolen session must not be able to enrol the attacker's authenticator.
+    if has_second_factor(request.user):
+        error = require_totp_confirmation(request.user, request.data)
+        if error is not None:
+            return Response({"error": error}, status=401)
+    request.session[_TOTP_ENROLL_GATE] = request.user.pk
 
     secret = generate_secret()
     profile.totp_secret = secret
@@ -296,14 +577,24 @@ def totp_enroll_start(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def totp_enroll_confirm(request):
+    """Confirm a pending secret with the code from the app.
+
+    Only the session that started enrollment can confirm it: ``start`` is what
+    spends the existing factor (or, for a user with none, what means there was
+    nothing to spend), and a secret set without one — in another browser, or
+    left over from before this rule existed — is not yet paid for.
+    """
     code = (request.data.get("code") or "").strip()
     profile = _get_or_create_profile(request.user)
+    if request.session.get(_TOTP_ENROLL_GATE) != request.user.pk:
+        return Response({"error": "Start enrollment again"}, status=400)
     if not profile.totp_secret:
         return Response({"error": "No enrollment in progress"}, status=400)
     if not verify_totp(profile.totp_secret, code):
         return Response({"error": "Invalid code — check your authenticator clock"}, status=400)
     profile.totp_confirmed_at = now()
     profile.save(update_fields=["totp_confirmed_at"])
+    request.session.pop(_TOTP_ENROLL_GATE, None)
     return Response({"enrolled": True})
 
 
@@ -498,7 +789,9 @@ def login_view(request):
         _record_login_failure(username, ip)
         error = "Invalid username or password"
 
-    return render(request, "login.html", {"error": error, "branding": _branding()})
+    from .login_mfa import passkeys_offered
+    return render(request, "login.html", {"error": error, "branding": _branding(),
+                                          "passkeys": passkeys_offered(request)})
 
 
 def logout_view(request):
@@ -602,8 +895,8 @@ def settings_access_index(request):
     """Each settings page and how this user may use it (S1 04h): the
     settings UI hides and greys panes from this, and the server enforces the
     same map (permissions.SETTINGS_ACCESS)."""
-    from .permissions import SETTINGS_ACCESS, settings_access
-    return Response({page: settings_access(request.user, page) for page in SETTINGS_ACCESS})
+    from .permissions import SETTINGS_ACCESS, settings_visibility
+    return Response({page: settings_visibility(request.user, page) for page in SETTINGS_ACCESS})
 
 
 @extend_schema(methods=["GET"], responses={
@@ -690,11 +983,12 @@ def user_role(request, user_id):
 })
 @api_view(["DELETE"])
 def user_detail(request, user_id):
-    """Delete a user. Admin-only, with two guards: you cannot delete your own
-    account (that is what makes you an admin), and you cannot delete the last
-    administrator (it would lock the install out of settings and enrollment)."""
+    """Delete a user. Admin-only, with four guards: you cannot delete your own
+    account (that is what makes you an admin), only a superuser may delete a
+    superuser, and neither the last superuser nor the last administrator can be
+    deleted (either would lock the install out of settings and enrollment)."""
     from .models import Role
-    from .permissions import IsAdmin, role_of, settings_allows
+    from .permissions import OWNER, IsAdmin, role_of, settings_allows
 
     if not IsAdmin().has_permission(request, None):
         return Response({"detail": IsAdmin.message}, status=403)
@@ -708,12 +1002,30 @@ def user_detail(request, user_id):
         return Response(status=404)
     if target.pk == request.user.pk:
         return Response({"detail": "You cannot delete your own account."}, status=400)
-    if role_of(target) == Role.ADMIN:
-        admins = sum(1 for u in User.objects.all() if role_of(u) == Role.ADMIN)
-        if admins <= 1:
-            return Response(
-                {"detail": "Cannot delete the last administrator."}, status=400
-            )
+
+    # Every role that can reach settings and decide enrollments. OWNER is the
+    # effective role of a superuser (docs/rbac.md §1.2), never a stored one, so
+    # both guards below count it alongside ADMIN.
+    admin_roles = (OWNER, Role.ADMIN)
+    # Who would still be here if the target went: an inactive account is already
+    # unable to sign in, so it never counts as someone left to log in as.
+    keepable = list(User.objects.filter(is_active=True).exclude(pk=target.pk))
+
+    if target.is_superuser and not request.user.is_superuser:
+        return Response(
+            {"detail": "Only a superuser can delete a superuser."}, status=403
+        )
+    if target.is_superuser and not any(u.is_superuser for u in keepable):
+        return Response(
+            {"detail": "Cannot delete the last superuser."}, status=400
+        )
+    # `keepable` is everyone but the target, so no administrator left in it
+    # means the target was the last one.
+    if (role_of(target) in admin_roles
+            and not any(role_of(u) in admin_roles for u in keepable)):
+        return Response(
+            {"detail": "Cannot delete the last administrator."}, status=400
+        )
     target.delete()
     return Response(status=204)
 

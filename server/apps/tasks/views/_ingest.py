@@ -269,14 +269,16 @@ def _maybe_apply_playbook_completion_tag(task: Task) -> None:
         return
 
     try:
-        host = task.host
-        tags = list(host.tags or [])
-        if any(str(t).strip().lower() == tag.lower() for t in tags):
-            return
-        host.tags = tags + [tag]
-        # Not update_fields=["tags"]: Host.save() syncs the tag rows the
-        # matcher actually reads, and it only runs on a full save.
-        host.save()
+        with transaction.atomic():
+            # Read and written under a lock, and only the tags: a whole-row save
+            # from an older copy would undo whatever else changed meanwhile.
+            # Host.save() keeps the tag rows in step either way.
+            host = Host.objects.select_for_update(of=("self",)).get(pk=task.host_id)
+            tags = list(host.tags or [])
+            if any(str(t).strip().lower() == tag.lower() for t in tags):
+                return
+            host.tags = tags + [tag]
+            host.save(update_fields=["tags"])
     except Exception:
         logger.exception("completion tag %r failed for host %s", tag, task.host_id)
 
@@ -458,6 +460,71 @@ def _maybe_ingest_trivy_report(task: Task, output: str) -> None:
         logger.exception("Could not attach ingest status to task %s", task.id)
 
 
+def _maybe_ingest_cis_scan(task: Task, output: str) -> None:
+    """If the completed task ran a ``cis_scan`` step, store it as a benchmark scan.
+
+    Detected the way every other agent-local report is: via ``task.action`` for
+    a single-step task, or ``task.params.steps`` for one run through the
+    ``_script`` wrapper. The agent ships the whole report in the task's output —
+    there is no server-side engine to poll, so this hook *is* the ingest path.
+
+    Failures never propagate: this runs inside ``task_result``'s transaction and
+    an exception escaping here would roll back a completed task and 500 the
+    endpoint every agent uses. They are appended to the task's output instead, so
+    a scan that stored nothing does not look like a scan that found nothing — the
+    failure mode that made Trivy reports uningestible (#18).
+    """
+    import logging
+
+    logger = logging.getLogger(__name__)
+
+    steps = (task.params or {}).get("steps") or []
+    has_scan = (
+        task.action == "cis_scan"
+        or any(isinstance(s, dict) and s.get("action") == "cis_scan" for s in steps)
+    )
+    if not has_scan or not output:
+        return
+
+    from apps.compliance.ingest import ScanReportError, ingest_report
+
+    try:
+        scan = ingest_report(task.host, output, started_at=task.dispatched_at,
+                             requested_by=task.requested_by)
+        note = f"[COMPLIANCE] stored {scan.results.count()} rules, score {_score_text(scan.score)}"
+        if scan.excepted_count:
+            note += f", {scan.excepted_count} excepted"
+        if scan.omitted_rules:
+            note += f", {scan.omitted_rules} rules omitted from the report"
+    except ScanReportError as exc:
+        logger.warning("CIS scan ingest refused for %s: %s", task.host.hostname, exc)
+        note = f"[COMPLIANCE INGEST FAILED] {exc}"
+    except Exception as exc:
+        logger.exception("CIS scan ingest failed for task %s", task.id)
+        note = f"[COMPLIANCE INGEST FAILED] Unexpected error: {exc}"
+
+    try:
+        body = (task.result_output or "").strip()
+        if len(body) > _CIS_OUTPUT_KEEP * 2:
+            # The rules are stored as ComplianceResult rows now, so the report
+            # itself is redundant; head and tail stay because in a multi-step run
+            # they are other steps' output. On failure nothing is elided — that is
+            # exactly when the raw report is needed.
+            body = (f"{body[:_CIS_OUTPUT_KEEP]}\n"
+                    f"[… {len(body) - _CIS_OUTPUT_KEEP * 2:,} characters of scan "
+                    f"report elided after successful ingest …]\n"
+                    f"{body[-_CIS_OUTPUT_KEEP:]}")
+        task.result_output = f"{body}\n{note}".strip()
+        task.save(update_fields=["result_output"])
+    except Exception:
+        logger.exception("Could not attach compliance status to task %s", task.id)
+
+
+def _score_text(score) -> str:
+    """A score as an operator reads it; None means nothing was assessable."""
+    return "no assessable rules" if score is None else f"{round(score * 100, 1)}%"
+
+
 def _maybe_ingest_firewall_rules(task: Task, output: str) -> None:
     """Store a firewall snapshot if this task read one.
 
@@ -577,6 +644,23 @@ def _maybe_ingest_firewall_rules(task: Task, output: str) -> None:
             "Could not attach firewall ingest status to task %s", task.id)
 
 
+def _maybe_ingest_recovery_keys(task: Task, output: str, steps):
+    """Seal any recovery keys in this result and return the stripped pair.
+
+    Different from the other ingest hooks in one essential way: it must run
+    *before* ``result_output``/``result_data`` are assigned, not after the
+    task row saves — a stored key is exactly what it exists to prevent. It
+    answers with the sanitized output and step list; the escrow app owns
+    what a key looks like and how it is sealed.
+    """
+    from apps.escrow.ingest import maybe_ingest
+    from apps.localadmin import rotation
+
+    if task.action == rotation.ACTION:
+        return rotation.scrub(task, output, steps)
+    return maybe_ingest(task, output, steps)
+
+
 def _maybe_ingest_docker_usage(task: Task, output: str) -> None:
     """Store a ``docker_disk_usage`` reading (14.3) as the host's HostDockerUsage.
 
@@ -625,7 +709,7 @@ def _maybe_ingest_docker_usage(task: Task, output: str) -> None:
             "read_at": _now(), "images_size": n("images_size"), "images_reclaimable": n("images_reclaimable"),
             "containers_size": n("containers_size"), "volumes_size": n("volumes_size"),
             "volumes_reclaimable": n("volumes_reclaimable"), "build_cache_size": n("build_cache_size"),
-            "build_cache_reclaimable": n("build_cache_reclaimable"),
+            "build_cache_reclaimable": n("build_cache_reclaimable"), "build_cache_count": n("build_cache_count"),
             "volume_sizes": volume_sizes, "image_containers": image_containers,
         })
     except Exception:  # noqa: BLE001
@@ -675,4 +759,46 @@ def _maybe_capture_inventory_column(task: Task, output: str) -> None:
     inv.save(update_fields=["custom_columns", "updated_at"])
 
 
-__all__ = ["_clean_hunt_match", "_clean_step_results", "_ingest_hunt_matches", "_maybe_apply_playbook_completion_tag", "_maybe_apply_tags", "_maybe_capture_inventory_column", "_maybe_ingest_docker_usage", "_maybe_ingest_firewall_rules", "_maybe_ingest_trivy_report", "_maybe_request_nessus_scan", "_maybe_run_alert_actions", "_named_tags", "_tag_steps"]
+def _maybe_ingest_macos_updates(task: Task, output: str) -> None:
+    """Store a ``macos_update_scan`` result as the host's Apple pending rows.
+
+    Same shape as the Docker usage hook: agent-reported JSON found by its
+    ``"kind": "macos_update_scan"`` marker in a possibly multi-step
+    transcript, and never allowed to raise — a scan that cannot be read must
+    not fail the task that reported it.
+    """
+    import json as _json
+    import logging
+
+    from apps.software.updates import update_macos_pending
+
+    steps = (task.params or {}).get("steps") or []
+    if not (task.action == "macos_update_scan"
+            or any(isinstance(st, dict) and st.get("action") == "macos_update_scan"
+                   for st in steps)):
+        return
+    if not output:
+        return
+    decoder = _json.JSONDecoder()
+    start, data = output.find("{"), None
+    while start != -1:
+        try:
+            candidate, _end = decoder.raw_decode(output, start)
+        except RecursionError:
+            return
+        except ValueError:
+            start = output.find("{", start + 1)
+            continue
+        if isinstance(candidate, dict) and candidate.get("kind") == "macos_update_scan":
+            data = candidate
+            break
+        start = output.find("{", start + 1)
+    if data is None:
+        return
+    try:
+        update_macos_pending(task.host, data.get("updates"))
+    except Exception:
+        logging.getLogger(__name__).exception("macOS update ingest failed for task %s", task.id)
+
+
+__all__ = ["_clean_hunt_match", "_clean_step_results", "_ingest_hunt_matches", "_maybe_apply_playbook_completion_tag", "_maybe_apply_tags", "_maybe_capture_inventory_column", "_maybe_ingest_cis_scan", "_maybe_ingest_docker_usage", "_maybe_ingest_firewall_rules", "_maybe_ingest_macos_updates", "_maybe_ingest_recovery_keys", "_maybe_ingest_trivy_report", "_maybe_request_nessus_scan", "_maybe_run_alert_actions", "_named_tags", "_tag_steps"]

@@ -28,13 +28,11 @@ class DeployModalQaTests(SimpleTestCase):
         deploy = _read(JS / "vigil-deploy.js")
         self.assertTrue("_firstInvalidDeployInput()" in deploy, "submitDeploy must name the bad input")
 
-    def test_inputs_tab_is_labelled_and_opened_first(self):
+    def test_what_a_task_asks_is_a_step_of_its_own(self):
         base = _read(TEMPLATES / "base.html")
-        # The label is wrapped for translation (S6 09h); the English it renders is unchanged.
-        self.assertTrue('id="deploy-tab-options" style="display:none;">' in base
-                        and 'translate "Inputs"' in base, "tab should read Inputs")
-        self.assertTrue("setDeployTab('options')" in _read(JS / "vigil-deploy.js"),
-                        "a task with inputs should open on them")
+        self.assertIn('data-form-step="{% translate "Questions" %}" id="deploy-step-inputs"', base)
+        self.assertIn("getElementById('deploy-step-inputs').toggleAttribute('data-step-off'", _read(JS / "vigil-deploy.js"),
+                      "a task that asks for nothing has no such step")
 
     def test_number_inputs_accept_decimals(self):
         self.assertTrue("control.step = 'any'" in _read(JS / "vigil-deploy.js"), "number step must be any")

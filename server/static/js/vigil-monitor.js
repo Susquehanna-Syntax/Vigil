@@ -1,12 +1,12 @@
 // @ts-check
 // vigil-monitor.js
 // Owns: Monitor page — gauges, time-series charts, top processes, network I/O,
-//   disk bars, auto-refresh, and the navigateTo wrapper that auto-selects
-//   the first pinned host on entry.
+//   disk bars, auto-refresh, the empty-state host list, and the navigateTo
+//   wrapper that opens a single host / the first pinned host on entry.
 // HTML: templates/pages/_monitor.html
 // Depends on: vigil-utils.js (escHtml, formatBytes, groupByLabel, computeRates),
 //   vigil-host-cards.js (selectMonitorHost reads from the host dropdown DOM,
-//   getPins for auto-select), vigil-vulns.js (refreshVulns called on nav),
+//   getPins for auto-select), vigil-vulns.js (openVulnsPage called on nav),
 //   vigil-settings.js (refreshTotpStatus called on nav).
 // API: GET /api/v1/metrics/{host}/{category}/{metric}/
 
@@ -14,7 +14,7 @@
  *  timestamp — epoch ms — but it reaches a Date constructor below, so it is the
  *  same TimeLike vigil-utils.js types its metric helpers with. */
 /** @typedef {{labels?: Record<string, string>, time: number|string, value: number, min?: number, max?: number}} MonitorMetricPoint */
-/** A pinned host (vigil-host-cards.js, localStorage). */
+/** A pinned host (the server-side pin store in vigil-host-cards.js). */
 /** @typedef {{id: string, hostname: string, status: string}} Pin */
 
 /* ── Chart.js global config ──────────────────────────────────────────── */
@@ -98,6 +98,56 @@ function selectMonitorHost(hostId) {
     renderJackilRelated(document.getElementById('mon-jackil-section'), document.getElementById('mon-jackil-body'),
       'host', hostId, () => monitorHostId === hostId);
   }
+}
+
+/* ── Empty-state host list (GitHub #81): a delegated click on a listed host
+    opens it. Delegation because the list is server-rendered per view and this
+    file may load before or after the markup exists elsewhere. */
+const monitorEmptyEl = document.getElementById('monitor-empty');
+if (monitorEmptyEl) {
+  monitorEmptyEl.addEventListener('click', (ev) => {
+    const target = /** @type {HTMLElement} */ (ev.target);
+    const btn = /** @type {HTMLElement|null} */ (target.closest('.monitor-empty-host'));
+    if (!btn) return;
+    ensureHostDropdownItem(btn);
+    selectMonitorHost(btn.dataset.hostId);
+  });
+}
+
+// selectMonitorHost reads the host's details from the dropdown DOM, and the
+// empty-state list carries the same visibility rules as the dropdown, so the
+// item is normally already there. If it is not, build it from the button's
+// mirrored data-* — a click must not fail silently. textContent throughout:
+// a hostname is agent-reported.
+function ensureHostDropdownItem(btn) {
+  const id = btn.dataset.hostId;
+  if (document.querySelector(`.host-dropdown-item[data-host-id="${id}"]`)) return;
+  const dd = document.getElementById('host-dropdown');
+  if (!dd) return;
+  const item = /** @type {HTMLElement} */ (document.createElement('div'));
+  item.className = 'host-dropdown-item';
+  for (const key of ['hostId', 'hostname', 'status', 'os', 'ip', 'mode']) {
+    item.dataset[key] = btn.dataset[key] || '';
+  }
+  if (!item.dataset.ip) item.dataset.ip = '—';
+  const dot = document.createElement('div');
+  dot.className = 'status-dot status-dot-xs ' + (item.dataset.status || '');
+  item.appendChild(dot);
+  const name = document.createElement('div');
+  name.className = 'hdi-name';
+  name.textContent = item.dataset.hostname;
+  item.appendChild(name);
+  const meta = document.createElement('div');
+  meta.className = 'hdi-meta hdi-meta-row';
+  meta.textContent = item.dataset.os;
+  item.appendChild(meta);
+  // Bound like the load-time handlers in vigil-host-cards.js, which a node
+  // appended after page load never gets.
+  item.addEventListener('click', () => {
+    selectMonitorHost(item.dataset.hostId);
+    document.getElementById('host-dropdown').classList.remove('open');
+  });
+  dd.appendChild(item);
 }
 
 // ── RDP launch ──
@@ -508,7 +558,7 @@ function renderProcTable(tableId, points, metricName) {
     const barW = Math.min(p.value, 100);
     return `<tr>
       <td class="proc-name">${escHtml(name)}</td>
-      <td class="proc-pid">${pid}</td>
+      <td class="proc-pid">${escHtml(pid)}</td>
       <td class="proc-val" data-css="color:${accentColor};">
         <div class="proc-val-row">
           <div class="proc-bar-track">
@@ -550,7 +600,7 @@ function renderDiskBars(diskData) {
   container.innerHTML = sorted.map(([mount, pct]) => {
     const color = pct > 90 ? 'var(--rose)' : pct > 75 ? 'var(--lemon)' : 'var(--mint)';
     return `<div class="disk-row">
-      <div class="disk-mount" title="${mount}">${mount}</div>
+      <div class="disk-mount" title="${escAttr(mount)}">${escHtml(mount)}</div>
       <div class="disk-bar-track"><div class="disk-bar-fill" data-css="width:${pct}%;background:${color};"></div></div>
       <div class="disk-pct" data-css="color:${color};">${Math.round(pct)}%</div>
     </div>`;
@@ -574,16 +624,22 @@ function stopAutoRefresh() {
 // Kick off the auto-refresh interval on script load.
 startAutoRefresh();
 
-/* ── navigateTo wrapper: monitor → auto-select pinned, vulns → refresh,
-    settings → refresh TOTP. Each feature file stacks its own wrapper. ── */
+/* ── navigateTo wrapper: monitor → autoselect the only host else auto-select
+    pinned, vulns → refresh, settings → refresh TOTP.
+    Each feature file stacks its own wrapper. ── */
 const origNavigate = navigateTo;
 window.navigateTo = function(pageName) {
   origNavigate(pageName);
   if (pageName === 'monitor' && !monitorHostId) {
-    const pins = getPins();
-    if (pins.length) selectMonitorHost(pins[0].id);
+    const pageEl = document.getElementById('page-monitor');
+    const autoselect = pageEl && pageEl.dataset.autoselectHost;
+    if (autoselect) selectMonitorHost(autoselect);
+    else {
+      const pins = getPins();
+      if (pins.length) selectMonitorHost(pins[0].id);
+    }
   }
-  if (pageName === 'vulns') refreshVulns();
+  if (pageName === 'vulns') openVulnsPage();
   if (pageName === 'settings') {
     refreshTotpStatus();
     // The Account pane opens first and holds the Sign-in sessions group,

@@ -23,8 +23,8 @@ risk: standard
 #   window:
 #     start_hour: 8      # 0-23
 #     start_minute: 0    # 0-59 (default 0)
-#     end_hour: 17       # inclusive through end_hour:59
-#     end_minute: 0      # 0-59 (default 0)
+#     end_hour: 17       # inclusive; end_minute 0 runs through :59
+#     end_minute: 0      # 0-59 (default 0); non-zero ends exactly then
 #     days: [mon, tue, wed, thu, fri]
 
 # Optional: retry on failure
@@ -103,11 +103,11 @@ function loadEditorTemplate(id) {
 /** @typedef {{op: string, items: RelevantNode[]} | {probe: {type?: string|null, params: Record<string, unknown>}}} RelevantNode */
 /** A step as the editor renders it — an `actions` entry or a `flow` one; a flow
  *  step carries its condition (`when`) and what it declares (`outputs`). */
-/** @typedef {{type?: string, label?: string|null, id?: string, when?: string|null, outputs?: string[]|null, script_sha256?: string|null}} EditorAction */
+/** @typedef {{type?: string, label?: string|null, id?: string, when?: string|null, outputs?: string[]|null, script_sha256?: string|null, script_sha256_legacy?: string|null}} EditorAction */
 /** A `flow` entry the editor's preview draws: a branch (`if`/`then`/`else`), a
  *  task pulled in by name (`use`), or a plain step. One shape per kind, and
  *  _flowNodeHtml tests for them in that order. */
-/** @typedef {{type?: string, label?: string|null, id?: string, when?: string|null, outputs?: string[]|null, script_sha256?: string|null, use?: string, if?: string, then?: object[], else?: object[]}} FlowNode */
+/** @typedef {{type?: string, label?: string|null, id?: string, when?: string|null, outputs?: string[]|null, script_sha256?: string|null, script_sha256_legacy?: string|null, use?: string, if?: string, then?: object[], else?: object[]}} FlowNode */
 /** The editor's preview of one parsed document. `inputs` are the questions the
  *  deploy form asks, and a container step carries `params`, whose values are
  *  whatever YAML put there — this page escapes them all before drawing them. */
@@ -146,15 +146,18 @@ function defCardHtml(def, opts) {
     : '';
   // Community cards live in vigil-community.js now — this renders the
   // operator's own library only.
-  const buttons = def.archived_at
-    ? `<button class="btn btn-mint btn-sm" data-def-restore="${escAttr(def.id)}">${escHtml(t('Restore'))}</button>`
-    : `<button class="btn btn-sky btn-sm" data-def-edit="${escAttr(def.id)}">${escHtml(t('Edit'))}</button>
-     <button class="btn btn-peach btn-sm" data-def-deploy="${escAttr(def.id)}">${escHtml(t('Deploy'))}</button>
-     <button class="btn btn-lemon btn-sm" data-def-archive="${escAttr(def.id)}">${escHtml(t('Archive'))}</button>`;
+  const id = escAttr(def.id);
+  const name = def.name || t('Untitled');
+  const actions_ = def.archived_at
+    ? [{ attrs: `data-def-restore="${id}"`, label: t('Restore'), kind: 'btn-mint' }]
+    : [{ attrs: `data-def-deploy="${id}"`, label: t('Deploy'), kind: 'btn-mint' },
+      { attrs: `data-def-edit="${id}"`, label: t('Edit'), menu: true },
+      { attrs: `data-def-archive="${id}"`, label: t('Archive'), menu: true }];
   return `
-    <div class="def-card" data-def-open="${escAttr(def.id)}">
+    <div class="def-card">
+      <input type="checkbox" data-def-tick="${id}" aria-label="${escAttr(t('Select {name}', { name }))}"${opts.ticked ? ' checked' : ''}>
       <div class="def-card-body">
-        <div class="def-card-title">${escHtml(def.name || t('Untitled'))}</div>
+        <button class="name-link def-card-title" type="button" data-def-edit="${id}">${escHtml(name)}</button>
         <div class="def-card-desc">${escHtml(def.description || t('No description provided.'))}</div>
         <div class="def-card-meta">
           ${riskBadgeHtml(def.risk_level || 'standard')}
@@ -168,7 +171,7 @@ function defCardHtml(def, opts) {
         </div>
         ${_defLastRunHtml(def.last_run)}
       </div>
-      <div class="def-card-footer">${buttons}</div>
+      ${moreActions(name, actions_)}
     </div>`;
 }
 
@@ -196,6 +199,8 @@ const LIBRARY_EMPTY_HTML = `
 // Cached unfiltered list so search is purely client-side and instant.
 /** @type {{library: TaskGridRow[]}} */
 const taskGridCache = { library: [] };
+/** The ticked tasks of the library, and the ones on screen. */
+const taskPicks = { ticked: /** @type {Set<string>} */ (new Set()), shown: /** @type {any[]} */ ([]) };
 
 function _renderTaskGrid(scope) {
   const cfg = { gridId: 'task-library-grid', searchId: 'task-library-search', empty: LIBRARY_EMPTY_HTML,
@@ -217,13 +222,48 @@ function _renderTaskGrid(scope) {
       return haystack.includes(q);
     });
   }
+  // One that is no longer shown is let go, so an action never reaches a hidden task.
+  taskPicks.shown = visible;
+  taskPicks.ticked = new Set(visible.map((d) => String(d.id)).filter((id) => taskPicks.ticked.has(id)));
+  _drawTaskPicks();
   if (!all.length) { grid.innerHTML = cfg.empty; return; }
   if (!visible.length) {
     const safeQ = escHtml(q);
     grid.innerHTML = `<div class="empty-state"><div class="empty-state-title">${escHtml(t('No matches'))}</div><div class="empty-state-desc">${t('No tasks match “{q}”.', { q: safeQ })}</div></div>`;
     return;
   }
-  grid.innerHTML = visible.map(d => defCardHtml(d, { mode: cfg.mode, showOwner: cfg.showOwner })).join('');
+  grid.innerHTML = visible.map(d => defCardHtml(d, { mode: cfg.mode, showOwner: cfg.showOwner, ticked: taskPicks.ticked.has(String(d.id)) })).join('');
+}
+
+/* ── Ticked tasks ────────────────────────────────────────────────────── */
+
+/** What can be done with the ticked tasks. @returns {TableAction[]} */
+function taskPickActions() {
+  const archived = taskPicks.shown.some((d) => d.archived_at);
+  return [
+    ...(taskPicks.ticked.size === 1 && !archived ? [{ key: 'deploy', label: t('Deploy'), kind: 'btn-mint', run: (/** @type {any[]} */ rows) => openDeployModal(rows[0].id) }] : []),
+    ...(archived ? [] : [{ key: 'playbook', label: t('Make a playbook'), kind: 'btn-accent', run: playbookOfTasks }]),
+    archived ? { key: 'restore', label: t('Restore'), kind: 'btn-mint', run: (/** @type {any[]} */ rows) => setDefinitionsArchived(rows.map((d) => d.id), false) }
+      : { key: 'archive', label: t('Archive'), kind: 'btn-outline', run: (/** @type {any[]} */ rows) => setDefinitionsArchived(rows.map((d) => d.id), true) },
+  ];
+}
+
+/** The bar at the bottom right, and the box that ticks them all. */
+function _drawTaskPicks() {
+  const bar = document.getElementById('task-library-bar');
+  const all = /** @type {HTMLInputElement|null} */ (document.getElementById('task-library-all'));
+  if (!bar || !all) return;
+  const count = taskPicks.ticked.size;
+  bar.hidden = !count;
+  bar.innerHTML = count ? pickBarHtml(tn('{n} task selected', '{n} tasks selected', count), taskPickActions()) : '';
+  all.checked = count > 0 && count === taskPicks.shown.length;
+}
+
+/** The ticked tasks as the steps of a new playbook, in the order they are listed. @param {any[]} rows */
+async function playbookOfTasks(rows) {
+  navigateTo('playbooks');
+  await loadPlaybooks();
+  _openEditor({ steps: rows.map((d) => ({ definition_id: d.id, definition_name: d.name, risk: d.risk_level })) }, null);
 }
 
 function filterTaskGrid(scope) { _renderTaskGrid(scope); }
@@ -250,7 +290,14 @@ async function forkDefinition(id) {
   }
 }
 
+/** Put the task editor aside as it is; the dock brings it back. */
+function parkTaskEditor() {
+  const name = /^name:\s*["']?(.+?)["']?\s*$/m.exec(/** @type {HTMLTextAreaElement} */ (document.getElementById('editor-yaml')).value);
+  pagePark('task-editor', name ? name[1] : t('New Task'), { leave: () => navigateTo('tasks'), back: () => navigateTo('task-editor') });
+}
+
 async function openDefinitionEditor(definitionId, initialYaml = null) {
+  if (!await pageFree('task-editor')) return;
   editorState.definitionId = definitionId || null;
   document.getElementById('editor-error').classList.remove('show');
   document.getElementById('editor-page-title').innerHTML = (definitionId ? escHtml(t('Edit Task')) : escHtml(t('New Task'))) + '<span>.</span>';
@@ -347,7 +394,7 @@ function renderEditorPreview(spec) {
     : '';
   const hasInlineScript = spec.actions.some(a => a.script_sha256);
   const scriptNote = hasInlineScript
-    ? `<div class="preview-script-note">${escHtml(t('Managed hosts run an inline script only if its hash is approved on the host (vigil-agent allow-script). Editing the script changes the hash.'))}</div>`
+    ? `<div class="preview-script-note">${escHtml(t('Managed hosts run an inline script only if its hash is approved on the host (vigil-agent allow-script). The hash covers the shell as well as the body, so changing either one needs a fresh approval.'))}</div>`
     : '';
   el.innerHTML = `
     <div class="preview-heading">${escHtml(spec.name)}</div>
@@ -396,8 +443,10 @@ function _previewStepHtml(a, i, taskRisk) {
         <div class="preview-step-action">${escHtml(a.type)}${Object.keys(a.params || {}).length ? ' · ' + Object.entries(a.params).map(([k, v]) => k === 'script' ? escHtml(t('script={n} lines', { n: String(v).replace(/\n+$/, '').split('\n').length })) : `${escHtml(String(k))}=${escHtml(String(v))}`).join(' ') : ''}</div>
         ${a.when ? `<div class="preview-step-outputs">${escHtml(t('runs only when:'))} ${escHtml(a.when)}</div>` : ''}
         ${(a.outputs || []).length ? `<div class="preview-step-outputs">${escHtml(t('outputs:'))} ${a.outputs.map(o => escHtml(o)).join(', ')}</div>` : ''}
-        ${a.script_sha256 ? `<div class="preview-step-hash"><span class="mono">${escHtml(a.script_sha256)}</span>
+        ${a.script_sha256 ? `<div class="preview-step-hash">${a.script_sha256_legacy ? `${escHtml(t('Agents 2027.1+:'))} ` : ''}<span class="mono">${escHtml(a.script_sha256)}</span>
           <button type="button" class="btn btn-xs" data-copy-hash="${escAttr(a.script_sha256)}">${escHtml(t('Copy'))}</button></div>` : ''}
+        ${a.script_sha256_legacy ? `<div class="preview-step-hash">${escHtml(t('Older agents:'))} <span class="mono">${escHtml(a.script_sha256_legacy)}</span>
+          <button type="button" class="btn btn-xs" data-copy-hash="${escAttr(a.script_sha256_legacy)}">${escHtml(t('Copy'))}</button></div>` : ''}
       </div>
     </div>`;
 }
@@ -564,8 +613,9 @@ function _tdEl(tag, style, text) {
   return el;
 }
 
-async function openTaskDetail(runId) {
-  if (!runId || runId === 'None') return;
+/** The dialog of a run. @param {string} runId @param {any} [alone] a history row that belongs to no run */
+async function openTaskDetail(runId, alone) {
+  if (!alone && (!runId || runId === 'None')) return;
   const overlay = document.getElementById('task-detail-overlay');
   const modal = document.getElementById('task-detail-modal');
   const titleEl = document.getElementById('task-detail-title');
@@ -578,12 +628,13 @@ async function openTaskDetail(runId) {
   metaEl.replaceChildren();
   document.getElementById('task-detail-jackil').style.display = 'none';
   actionsEl.hidden = true;
-  modal.dataset.popout = `#open/run/${runId}`;
+  modal.dataset.popout = alone ? '' : `#open/run/${runId}`;
   overlay.classList.add('open');
   modal.classList.add('open');
 
   try {
-    const run = await apiJson('/api/v1/tasks/runs/' + runId + '/');
+    const run = alone ? { ...alone, definition_name: alone.step_label || alone.action, finished_at: alone.completed_at, host_count: 1, step_count: 1, tasks: [alone] }
+      : await apiJson('/api/v1/tasks/runs/' + runId + '/');
 
     titleEl.textContent = run.definition_name || run.name_snapshot || t('Task Run');
 
@@ -605,7 +656,7 @@ async function openTaskDetail(runId) {
 
     const modal = document.getElementById('task-detail-modal');
     modal.dataset.runId = String(runId);
-    if (typeof renderJackilRelated === 'function') {
+    if (!alone && typeof renderJackilRelated === 'function') {
       renderJackilRelated(document.getElementById('task-detail-jackil'), document.getElementById('task-detail-jackil-body'),
         'run', runId, () => modal.dataset.runId === String(runId));
     }
@@ -714,87 +765,43 @@ const TASK_STATE_LABELS = {
   not_applicable: t('Not applicable'),
 };
 
-const taskHistoryState = { page: 1, pages: 1, interval: null };
+/** @type {{page: number, pages: number, interval: any, table: any, rows: any[], drawn: string}} */
+const taskHistoryState = { page: 1, pages: 1, interval: null, table: null, rows: [], drawn: '' };
 
-function _taskDotClass(state) {
-  if (state === 'completed') return 'online';
-  if (state === 'failed' || state === 'rejected' || state === 'expired') return 'offline';
-  if (state === 'pending' || state === 'dispatched' || state === 'executing' || state === 'blocked') return 'pending';
-  if (state === 'skipped') return 'skipped';
-  return '';
+/** What the card of a history row holds: the task, its machine, who asked for it, when and how it went.
+ *  @param {any} row @returns {string} */
+function taskHistoryCardHtml(row) {
+  const about = [row.step_label && row.step_label !== row.action ? row.action : '', row.host_hostname,
+    row.requested_by_username ? t('by {name}', { name: row.requested_by_username }) : '', timeAgo(row.created_at)].filter(Boolean).join(' · ');
+  return `<div class="task-content"><button class="name-link" type="button" data-task-row="${escAttr(row.id)}">${escHtml(row.step_label || row.action)}</button>
+      <div class="task-detail" title="${escAttr(new Date(row.created_at).toLocaleString())}">${escHtml(about)}</div></div>
+    ${stateChip(TASK_STATE_LABELS[row.state] || row.state, taskStateKind(row.state))}`;
 }
 
-function _taskTimeSince(iso) {
-  if (!iso) return '';
-  const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (sec < 60)   return sec + 's ago';
-  const m = Math.floor(sec / 60);
-  if (m < 60)     return m + 'm ago';
-  const h = Math.floor(m / 60);
-  if (h < 24)     return h + 'h ago';
-  return Math.floor(h / 24) + 'd ago';
+/** @param {string} state @returns {string} the colour of its chip */
+function taskStateKind(state) {
+  if (state === 'completed') return 'ok';
+  if (['failed', 'rejected', 'expired'].includes(state)) return 'bad';
+  return ['pending', 'dispatched', 'executing', 'blocked'].includes(state) ? 'warn' : '';
 }
 
-function _buildTaskHistoryRow(task) {
-  const row = document.createElement('div');
-  row.className = 'task-item';
-  if (task.run) {
-    row.style.cursor = 'pointer';
-    row.title = t('Click to view full run details');
-    row.addEventListener('click', () => openTaskDetail(task.run));
-  }
+/** Deploy the task of the ticked rows once more, to their machines. @param {any[]} rows */
+function rerunTasks(rows) {
+  const tasks = new Set(rows.map((r) => r.definition));
+  if (tasks.has(null)) showToast(t('Some of these ran as part of a playbook or by themselves. Run that again instead.'), 'info');
+  else if (tasks.size > 1) showToast(t('Select rows of one task to run it again.'), 'info');
+  else openDeployModal(rows[0].definition, { hostIds: [...new Set(rows.map((r) => r.host))] });
+}
 
-  const dot = document.createElement('div');
-  dot.className = 'status-dot ' + _taskDotClass(task.state);
-  dot.style.width = '8px';
-  dot.style.height = '8px';
-  row.appendChild(dot);
-
-  const content = document.createElement('div');
-  content.className = 'task-content';
-
-  const name = document.createElement('div');
-  name.className = 'task-action-name';
-  name.textContent = task.action + ((task.step_label && task.step_label !== task.action) ? ' · ' + task.step_label : '');
-  content.appendChild(name);
-
-  const detail = document.createElement('div');
-  detail.className = 'task-detail';
-  const parts = [task.host_hostname || ''];
-  if (task.requested_by_username) parts.push(t('by {name}', { name: task.requested_by_username }));
-  parts.push(_taskTimeSince(task.created_at));
-  detail.textContent = parts.filter(Boolean).join(' · ');
-  content.appendChild(detail);
-
-  row.appendChild(content);
-
-  const badge = document.createElement('span');
-  badge.className = 'state-badge state-' + task.state;
-  badge.textContent = TASK_STATE_LABELS[task.state] || task.state;
-  row.appendChild(badge);
-
-  return row;
+/** @param {any[]} rows */
+function exportTaskHistory(rows) {
+  downloadCsv('vigil-task-history', [['task', 'action', 'machine', 'by', 'started', 'finished', 'state', 'output'],
+    ...rows.map((r) => [r.step_label, r.action, r.host_hostname, r.requested_by_username, r.created_at, r.completed_at, r.state, r.result_output])]);
 }
 
 function _csrfToken() {
   const m = document.cookie.match(/csrftoken=([^;]+)/);
   return m ? decodeURIComponent(m[1]) : '';
-}
-
-function _buildEmptyState(title, desc) {
-  const wrap = document.createElement('div');
-  wrap.className = 'empty-state';
-  const heading = document.createElement('div');
-  heading.className = 'empty-state-title';
-  heading.textContent = title;
-  wrap.appendChild(heading);
-  if (desc) {
-    const d = document.createElement('div');
-    d.className = 'empty-state-desc';
-    d.textContent = desc;
-    wrap.appendChild(d);
-  }
-  return wrap;
 }
 
 function _renderTaskHistoryPager() {
@@ -826,29 +833,33 @@ function _renderTaskHistoryPager() {
   pager.appendChild(next);
 }
 
+/** @param {number} [page] */
 async function refreshTaskHistory(page) {
   const list = document.getElementById('task-history-list');
   if (!list) return;
   const p = page || taskHistoryState.page || 1;
-  // The template's placeholder is the first paint, so a load over it keeps it
-  // rather than flashing Loading; only an empty list needs to say Loading.
-  const fromScratch = !list.querySelector('.task-item');
+  const q = /** @type {HTMLInputElement|null} */ (document.getElementById('task-history-q'))?.value.trim() || '';
+  const fromScratch = !taskHistoryState.table;
   if (fromScratch) showLoading(list);
+  let body;
   try {
-    const body = await apiJson(`/api/v1/tasks/history/?page=${p}`);
-    taskHistoryState.page = body.page;
-    taskHistoryState.pages = body.pages;
-    list.replaceChildren();
-    if (!body.results.length) {
-      list.appendChild(_buildEmptyState(t('No task history yet'), t('Dispatched task steps will appear here.')));
-    } else {
-      for (const row of body.results) list.appendChild(_buildTaskHistoryRow(row));
-    }
-    _renderTaskHistoryPager();
+    body = await apiJson(`/api/v1/tasks/history/?page=${p}&q=${encodeURIComponent(q)}`);
   } catch (e) {
-    if (!fromScratch) return;   // a poll failure keeps the last good list on screen
-    showLoadFailure(list, t('the task history'), e, () => refreshTaskHistory(p));
+    // A poll that fails keeps the last good list on screen.
+    if (fromScratch) showLoadFailure(list, t('the task history'), e, () => refreshTaskHistory(p));
+    return;
   }
+  Object.assign(taskHistoryState, { page: body.page, pages: body.pages, rows: body.results });
+  taskHistoryState.table ||= listTable(list, { card: taskHistoryCardHtml, rowKey: (r) => r.id, sortBy: 'when', descending: true,
+    columns: [{ key: 'when', label: t('When'), sort: (r) => r.created_at, html: () => '' }],
+    empty: t('No task matches, or none has run yet.'), picked: (n) => tn('{n} row selected', '{n} rows selected', n),
+    actions: [{ key: 'again', label: t('Run again'), kind: 'btn-mint', run: rerunTasks },
+      { key: 'csv', label: t('Download as CSV'), kind: 'btn-outline', run: exportTaskHistory }] });
+  // Drawn again only when something changed, so a poll does not take the focus away.
+  const now = JSON.stringify(body.results.map((/** @type {any} */ r) => [r.id, r.state]));
+  if (fromScratch || now !== taskHistoryState.drawn) taskHistoryState.table.show(body.results);
+  taskHistoryState.drawn = now;
+  _renderTaskHistoryPager();
 }
 
 function taskHistoryGoto(page) {
@@ -882,44 +893,48 @@ document.querySelectorAll('.tab-bar[data-tab-group="tasks"] .tab').forEach((/** 
 
 /* A definition is never deleted — a playbook or automation still pointing at
    it would lose a step without saying so — so archiving is how one is retired. */
-async function setDefinitionArchived(id, archived) {
+/** @param {string[]} ids @param {boolean} archived */
+async function setDefinitionsArchived(ids, archived) {
   if (archived && !(await confirmModal(
-    t('Archive this task? It leaves the list and the pickers. Playbooks and automations already using it keep working.'),
+    tn('Archive this task? It leaves the list and the pickers. Playbooks and automations already using it keep working.',
+      'Archive these {n} tasks? They leave the list and the pickers. Playbooks and automations already using them keep working.', ids.length),
     { confirmText: t('Archive') }))) return;
-  try {
-    await apiJson(`/api/v1/tasks/definitions/${id}/archive/`, {
-      method: 'POST', body: JSON.stringify({ restore: !archived }) });
-  } catch (e) {
-    showToast(e.message || t('Could not archive'), 'error');
-    return;
+  let done = 0;
+  for (const id of ids) {
+    try {
+      await apiJson(`/api/v1/tasks/definitions/${id}/archive/`, { method: 'POST', body: JSON.stringify({ restore: !archived }) });
+      done += 1;
+    } catch (e) { showToast(e.message || t('Could not archive'), 'error'); }
   }
-  showToast(archived ? t('Task archived') : t('Task restored'), 'success');
+  if (done) showToast(archived ? tn('Task archived', '{n} tasks archived', done) : tn('Task restored', '{n} tasks restored', done), 'success');
   refreshTaskLibrary();
 }
 
 
-/* Definition-card buttons. Each used to be an inline onclick carrying the
-   definition id and an event.stopPropagation() to keep the card underneath
-   from also opening. The stopPropagation is explicit here instead, and the
-   attributes are gone — which is what lets the CSP drop 'unsafe-inline'. */
-delegateClick('[data-def-restore]', (el, ev) => {
-  ev.stopPropagation();
-  setDefinitionArchived(el.dataset.defRestore, false);
+delegateClick('[data-def-restore]', (el) => setDefinitionsArchived([String(el.dataset.defRestore)], false));
+delegateClick('[data-def-archive]', (el) => setDefinitionsArchived([String(el.dataset.defArchive)], true));
+delegateClick('[data-def-edit]', (el) => openDefinitionEditor(el.dataset.defEdit));
+delegateClick('[data-def-deploy]', (el) => openDeployModal(el.dataset.defDeploy));
+delegateClick('[data-task-row]', (el) => {
+  const row = taskHistoryState.rows.find((r) => r.id === el.dataset.taskRow);
+  if (row) openTaskDetail(row.run, row.run ? undefined : row);
 });
-delegateClick('[data-def-edit]', (el, ev) => {
-  ev.stopPropagation();
-  openDefinitionEditor(el.dataset.defEdit);
+
+document.getElementById('tasks-library')?.addEventListener('change', (ev) => {
+  const box = /** @type {HTMLInputElement} */ (ev.target);
+  if (box.id === 'task-library-all') {
+    taskPicks.ticked = new Set(box.checked ? taskPicks.shown.map((d) => String(d.id)) : []);
+    _renderTaskGrid('library');
+  } else if (box.dataset.defTick) {
+    if (box.checked) taskPicks.ticked.add(box.dataset.defTick); else taskPicks.ticked.delete(box.dataset.defTick);
+    _drawTaskPicks();
+  }
 });
-delegateClick('[data-def-deploy]', (el, ev) => {
-  ev.stopPropagation();
-  openDeployModal(el.dataset.defDeploy);
+document.getElementById('task-library-bar')?.addEventListener('click', (ev) => {
+  const button = /** @type {HTMLElement|null} */ (/** @type {HTMLElement} */ (ev.target).closest('button'));
+  if (!button) return;
+  const rows = taskPicks.shown.filter((d) => taskPicks.ticked.has(String(d.id)));
+  if (button.dataset.tickNone !== undefined) { taskPicks.ticked.clear(); _renderTaskGrid('library'); }
+  else taskPickActions().find((a) => a.key === button.dataset.tableAct)?.run(rows);
 });
-delegateClick('[data-def-archive]', (el, ev) => {
-  ev.stopPropagation();
-  setDefinitionArchived(el.dataset.defArchive, true);
-});
-delegateClick('[data-def-open]', (el, ev) => {
-  // A button inside the card handled it already.
-  if (ev.target.closest('button')) return;
-  openDefinitionEditor(el.dataset.defOpen);
-});
+document.getElementById('task-history-q')?.addEventListener('input', debounce(() => refreshTaskHistory(1), 250));

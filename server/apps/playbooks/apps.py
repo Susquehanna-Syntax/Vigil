@@ -10,21 +10,3 @@ class PlaybooksConfig(AppConfig):
     # re-create tables that already hold a live deployment's data. The label is
     # invisible to users, so it keeps the old name and everything else moves.
     label = "baselines"
-
-    def ready(self):
-        wire()
-
-
-def wire():
-    """Idempotent hook subscription (named handler, so re-wiring after a
-    test's hooks.clear() adds nothing twice)."""
-    from vigil import hooks
-
-    hooks.subscribe("host_approved", _on_host_approved)
-
-
-def _on_host_approved(host=None, **_):
-    from .models import dispatch_to_host
-
-    if host is not None and getattr(host, "mode", None) != "monitor":
-        dispatch_to_host(host)

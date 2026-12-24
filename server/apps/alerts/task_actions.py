@@ -19,6 +19,7 @@ a step skipped by ``when:`` does not.
 from __future__ import annotations
 
 import logging
+import re
 
 from django.utils.timezone import now
 
@@ -33,6 +34,13 @@ MESSAGE_CAP = 2000
 
 #: How long a task-authored key is. Matches ``Alert.source_key``.
 KEY_CAP = 80
+
+#: Keys Vigil writes for its own alerts. A task that used one could close such
+#: an alert or stop it from opening. ``service:nginx`` is still a task's to use.
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_OWN_KEYS = re.compile(
+    rf"(?:service|storage):{_UUID}:|security:(?:av|encryption|admins):{_UUID}$|logreview(?:-fail)?:[0-9a-f-]+$|(?:volume-backup|warranty):{_UUID}$",
+    re.IGNORECASE)
 
 ACTIONS = ("raise_alert", "resolve_alert", "send_notification")
 
@@ -112,6 +120,9 @@ def _raise(task, signed: dict, result: dict) -> None:
                        task.pk, severity)
         return
     key = str(signed_params.get("key", "")).strip()[:KEY_CAP]
+    if _OWN_KEYS.match(key):
+        logger.warning("raise_alert on task %s: key %r is Vigil's own — step skipped", task.pk, key)
+        return
     message = reported_text(signed_params, result, "message", MESSAGE_CAP)
     if not message:
         logger.warning("raise_alert on task %s: empty message — step skipped", task.pk)
@@ -136,6 +147,9 @@ def _resolve(task, signed: dict, _result: dict) -> None:
     key = str((signed.get("params") or {}).get("key", "")).strip()[:KEY_CAP]
     if not key:
         logger.warning("resolve_alert on task %s: no key — step skipped", task.pk)
+        return
+    if _OWN_KEYS.match(key):
+        logger.warning("resolve_alert on task %s: key %r is Vigil's own — step skipped", task.pk, key)
         return
     for alert in Alert.objects.filter(host=task.host, rule__isnull=True,
                                       source_key=key, state__in=_OPEN_STATES):

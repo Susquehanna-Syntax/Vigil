@@ -165,29 +165,28 @@ class StepMappingTests(SimpleTestCase):
 
 class RolloutStartTests(SimpleTestCase):
 
-    def test_the_dialog_has_a_place_for_the_form(self):
-        self.assertIn('id="rollout-start-inputs"', _rendered(BASE))
-
     def test_the_form_is_filled_from_the_target_and_sent(self):
         code = _source(ROLLOUT)
-        self.assertIn("rollout-start-inputs", code)
-        self.assertIn("inputsFormMount(", code)
-        self.assertIn("inputsFormRead(", code)
-        self.assertIn("{ inputs: values }", code)
+        self.assertIn("data-rollout-inputs", code)
+        self.assertIn("declaredInputs(", code)
+        self.assertIn("inputsInStep(", code)
+        self.assertIn("{ inputs: v.inputs }", code)
 
 
 class AutomationTests(SimpleTestCase):
 
     def test_the_stored_values_are_sent(self):
-        self.assertIn("inputs: _autoInputs", _source(AUTOMATIONS))
+        self.assertIn("inputs: v.inputs", _source(AUTOMATIONS))
 
     def test_the_old_override_editor_stays_reachable_for_tasks(self):
         code = _source(AUTOMATIONS)
         self.assertIn("openInputsModal(", code)
-        self.assertIn("Advanced: override action params", code)
+        self.assertIn("data-auto-params", code)
 
-    def test_a_playbook_without_inputs_says_so(self):
-        self.assertIn("This playbook has no inputs", _source(AUTOMATIONS))
+    def test_missing_answers_stop_the_step(self):
+        code = _source(AUTOMATIONS)
+        self.assertIn("inputsInStep(", code)
+        self.assertIn("v.inputsWrong", code)
 
 
 class AutomationSaveTests(TestCase):

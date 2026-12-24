@@ -1,8 +1,11 @@
 from django.urls import path
 
+from . import local as local_views
 from . import views
 
 urlpatterns = [
+    path("local/", local_views.local_accounts, name="accounts-local"),
+    path("local/change/", local_views.change_local_accounts, name="accounts-local-change"),
     path("capabilities/", views.capabilities_index, name="capabilities-index"),
     path("settings-access/", views.settings_access_index, name="settings-access"),
     path("users/", views.users_index, name="users-index"),
@@ -25,4 +28,11 @@ urlpatterns = [
     path("session/activity/", views.session_activity, name="session-activity"),
     path("session/", views.session_status, name="session-status"),
     path("me/avatar/", views.my_avatar, name="my-avatar"),
+    # Personal read-only tokens (issue #109). Session-only: these names are in
+    # the 109.1 denylist, so a token cannot mint, rotate or retire one.
+    path("tokens/", views.personal_token_index, name="personal-token-list"),
+    path("tokens/<uuid:token_id>/", views.personal_token_detail,
+         name="personal-token-detail"),
+    path("tokens/<uuid:token_id>/regenerate/", views.personal_token_regenerate,
+         name="personal-token-regenerate"),
 ]

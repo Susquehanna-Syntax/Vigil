@@ -6,7 +6,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdmin, SettingsPage
+from apps.accounts.permissions import IsAdmin, SettingsPage, not_admin_of
 from vigil import scoping
 
 from .api_schema import (
@@ -410,7 +410,7 @@ def anvil_import(request):
     host_id = request.data.get("host_id") or request.query_params.get("host_id")
     if host_id:
         host, denied = scoping.host_or_404(request, host_id)
-        if denied:
+        if denied := denied or not_admin_of(request.user, [host]):
             return denied
     upload = request.FILES.get("record")
     try:

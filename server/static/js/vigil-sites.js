@@ -3,14 +3,18 @@
 // Owns: Settings → Sites pane — list/create/rename/delete sites and assign
 //   hosts. Reads are open; writes are Business-gated (402 upgrade body).
 // HTML: templates/pages/_settings.html (data-pane="sites")
-// Depends on: vigil-utils.js (apiJson, showToast, confirmModal, escHtml, mountModal)
+// Depends on: vigil-utils.js (apiJson, showToast, confirmModal, escHtml, mountModal),
+//   vigil-cards.js (thingCard), vigil-target.js (chooseMany),
+//   vigil-branding.js (vigilHasFeature, vigilHasRoute — issue #79 gating)
 
 /** One row of /api/v1/sites/. */
 /** @typedef {{id: string, name: string, slug?: string, description?: string|null, is_global?: boolean, host_count?: number}} Site */
-/** A row of /api/v1/hosts/, as far as the assign-hosts modal reads it. */
+/** A row of /api/v1/hosts/, as far as the machines dialog reads it. */
 /** @typedef {{id: string, hostname: string, status: string, site?: string|null, site_name?: string|null, tags?: string[]}} SiteHostRow */
 
 let _sitesLicensed = false;
+/** @type {Site[]} */
+let _sites = [];
 
 /** @param {string} s @returns {string} */
 function _slugify(s) {
@@ -18,19 +22,10 @@ function _slugify(s) {
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
-/** @returns {Promise<boolean>} */
-async function _sitesFeatureActive() {
-  try {
-    const lic = await apiJson('/api/v1/license/');
-    const f = (lic.features || []).find((/** @type {{name: string}} */ x) => x.name === 'sites');
-    return !!(f && f.active);
-  } catch (e) { return false; }
-}
-
 async function loadSites() {
   const list = /** @type {HTMLElement} */ (document.getElementById('sites-list'));
   if (!list) return;
-  _sitesLicensed = await _sitesFeatureActive();
+  _sitesLicensed = vigilHasFeature('sites');
   const note = document.getElementById('ns-note');
   const createBtn = /** @type {HTMLButtonElement|null} */ (document.getElementById('ns-create'));
   if (createBtn) createBtn.disabled = !_sitesLicensed;
@@ -41,41 +36,24 @@ async function loadSites() {
   if (note) note.textContent = _sitesLicensed
     ? '' : t('Sites is a Business feature — Free installs use the single default site.');
 
+  if (!vigilHasRoute('sites')) {
+    // Issue #79: the endpoint only exists with Business. Community shows the
+    // local default site as the one row it is, and asks the server nothing.
+    _sites = [{ id: '', name: t('Global'), description: t('Every host belongs to the one default site.'), is_global: true }];
+    drawSites();
+    return;
+  }
+
   try {
-    const sites = await apiJson('/api/v1/sites/');
-    /** @type {Record<string, Site>} */
-    const byId = {};
-    list.innerHTML = '';
-    sites.forEach((/** @type {Site} */ s) => {
-      byId[s.id] = s;
-      const row = document.createElement('div');
-      row.className = 'site-row';
-      const actions = _sitesLicensed
-        ? `<button class="btn btn-sky btn-sm site-edit" data-id="${s.id}">${escHtml(t('Edit'))}</button>` +
-          `<button class="btn btn-sky btn-sm site-assign" data-id="${s.id}">${escHtml(t('Hosts'))}</button>` +
-          (s.is_global ? '' : `<button class="btn btn-rose btn-sm site-del" data-id="${s.id}">${escHtml(t('Delete'))}</button>`)
-        : '';
-      row.innerHTML =
-        `<div class="site-row-main">` +
-          `<span class="site-row-name">${escHtml(s.name)}${s.is_global ? ` <span class="site-badge">${escHtml(t('global'))}</span>` : ''}</span>` +
-          `<span class="site-row-desc muted">${escHtml(s.description || '')}</span>` +
-        `</div>` +
-        `<div class="site-row-meta">` +
-          `<span class="muted">${escHtml(tn('{n} host', '{n} hosts', s.host_count))}</span>` +
-          `<div class="site-row-actions">${actions}</div>` +
-        `</div>`;
-      list.appendChild(row);
-    });
-    if (!sites.length) list.innerHTML = `<p class="muted">${escHtml(t('No sites yet.'))}</p>`;
-    list.querySelectorAll('.site-edit').forEach((/** @type {HTMLElement} */ b) => b.addEventListener('click', () => editSite(byId[b.dataset.id])));
-    list.querySelectorAll('.site-assign').forEach((/** @type {HTMLElement} */ b) => b.addEventListener('click', () => assignHosts(byId[b.dataset.id])));
-    list.querySelectorAll('.site-del').forEach((/** @type {HTMLElement} */ b) => b.addEventListener('click', () => deleteSite(byId[b.dataset.id])));
+    _sites = await apiJson('/api/v1/sites/');
+    drawSites();
   } catch (e) {
     list.innerHTML = `<p class="muted">${escHtml(t('Could not load sites: {message}', { message: e.message }))}</p>`;
   }
 }
 
 async function createSite() {
+  if (!vigilHasRoute('sites')) return;   // issue #79: the endpoint is Business-only
   const name = /** @type {HTMLInputElement} */ (document.getElementById('ns-name')).value.trim();
   let slug = /** @type {HTMLInputElement} */ (document.getElementById('ns-slug')).value.trim();
   const description = /** @type {HTMLInputElement} */ (document.getElementById('ns-description')).value.trim();
@@ -100,6 +78,7 @@ async function createSite() {
 /** @param {Site|undefined} site @returns {void} */
 function editSite(site) {
   if (!site) return;
+  if (!vigilHasRoute('sites')) return;   // issue #79: the endpoint is Business-only
   const m = mountModal('site-edit');
   m.setBody(`
     <div class="modal-title"><span>${escHtml(t('Edit site'))}</span>
@@ -133,6 +112,7 @@ function editSite(site) {
 
 /** @param {Site|undefined} site @returns {Promise<void>} */
 async function deleteSite(site) {
+  if (!vigilHasRoute('sites')) return;   // issue #79: the endpoint is Business-only
   if (!site || site.is_global) return;
   const ok = await confirmModal(t('Delete site "{name}"? Its hosts return to Global.', { name: site.name }), { danger: true });
   if (!ok) return;
@@ -147,149 +127,65 @@ async function deleteSite(site) {
 
 /** @param {Site|undefined} site @returns {Promise<void>} */
 async function assignHosts(site) {
+  if (!vigilHasRoute('sites')) return;   // issue #79: the endpoint is Business-only
   if (!site) return;
 
-  // Mount and open first, then fetch. Awaiting the network before showing
-  // anything left the screen dead from click to render, which reads as lag
-  // however fast the request actually is.
-  const m = mountModal('site-assign', { wide: true });
-  // Same title as the loaded body below, so the skeleton does not flash a bare site name.
-  const _saTitle = t('Hosts in {site}', { site: escHtml(site.name) });
-  m.setBody(`
-    <div class="modal-title"><span>${_saTitle}</span>
-      <button class="modal-close" id="sa-x"><svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
-    </div>
-    <div class="modal-skeleton">
-      <div class="sk-line sk-w60"></div>
-      <div class="sk-line"></div><div class="sk-line"></div><div class="sk-line sk-w80"></div>
-    </div>`);
-  /** @type {HTMLElement} */ (m.modal.querySelector('#sa-x')).onclick = () => m.close();
-  requestAnimationFrame(m.open);
-
   /** @type {SiteHostRow[]} */
-  let hosts = [];
+  let hosts;
   try { hosts = await apiJson('/api/v1/hosts/'); }
-  catch (e) { m.close(); showToast(t('Could not load hosts'), 'error'); return; }
-
-  // Membership as it stood when the modal opened; Save diffs against this.
-  const before = new Set(hosts.filter((/** @type {SiteHostRow} */ h) => h.site === site.id).map((/** @type {SiteHostRow} */ h) => h.id));
-  const selected = new Set(before);
-  // A local `t` here would hide the translate helper in this scope.
-  const allTagNames = [...new Set(hosts.flatMap((/** @type {SiteHostRow} */ h) => h.tags || []))].sort();
-  let qText = '';
-  let qStatus = '';
-  /** @type {Set<string>} */
-  const qTags = new Set();
-
-  const chip = (/** @type {string} */ val, /** @type {string} */ label, /** @type {string} */ kind) =>
-    `<button type="button" class="sa-chip" data-kind="${kind}" data-val="${escAttr(val)}">${escHtml(label)}</button>`;
-
-  m.setBody(`
-    <div class="modal-title"><span>${_saTitle}</span>
-      <button class="modal-close" id="sa-x"><svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
-    </div>
-    <p class="muted sa-intro">${escHtml(t('A host belongs to exactly one site. Unchecking returns it to Global.'))}</p>
-    <input type="text" class="deploy-host-search" id="sa-search" placeholder="${escAttr(t('Search hosts by hostname…'))}">
-    <div class="sa-chips" id="sa-chips">
-      ${['online', 'offline', 'pending'].map((s) => chip(s, s, 'status')).join('')}
-      ${allTagNames.map((tag) => chip(tag, '#' + tag, 'tag')).join('')}
-    </div>
-    <div class="assign-list" id="sa-rows"></div>
-    <p class="muted" id="sa-note"></p>
-    <div class="confirm-actions">
-      <button class="btn btn-outline btn-sm" id="sa-cancel">${escHtml(t('Cancel'))}</button>
-      <button class="btn btn-mint btn-sm" id="sa-save">${escHtml(t('Save changes'))}</button>
-    </div>`);
-
-  const rowsEl = /** @type {HTMLElement} */ (m.modal.querySelector('#sa-rows'));
-
-  function visible() {
-    return hosts.filter((/** @type {SiteHostRow} */ h) => {
-      if (qText && !h.hostname.toLowerCase().includes(qText)) return false;
-      if (qStatus && h.status !== qStatus) return false;
-      if (qTags.size && !(h.tags || []).some((/** @type {string} */ tag) => qTags.has(tag))) return false;
-      return true;
-    });
-  }
-
-  function note() {
-    const add = [...selected].filter((/** @type {string} */ id) => !before.has(id)).length;
-    const rm = [...before].filter((/** @type {string} */ id) => !selected.has(id)).length;
-    /** @type {HTMLElement} */ (m.modal.querySelector('#sa-note')).textContent =
-      add || rm ? t('{add} to add, {remove} to remove.', { add, remove: rm }) : t('No changes.');
-  }
-
-  function render() {
-    const rows = visible();
-    rowsEl.innerHTML = rows.length
-      ? rows.map((/** @type {SiteHostRow} */ h) => `
-          <label class="assign-row">
-            <input type="checkbox" value="${h.id}"${selected.has(h.id) ? ' checked' : ''}>
-            <span class="sa-name">${escHtml(h.hostname)}</span>
-            <span class="sa-status sa-${escHtml(h.status)}">${escHtml(h.status)}</span>
-            <span class="sa-site">${escHtml(h.site_name || t('Global'))}</span>
-          </label>`).join('')
-      : `<div class="host-pick-empty">${escHtml(t('No hosts match those filters.'))}</div>`;
-    rowsEl.querySelectorAll('input[type=checkbox]').forEach((/** @type {HTMLInputElement} */ cb) => {
-      cb.addEventListener('change', () => {
-        if (cb.checked) selected.add(cb.value); else selected.delete(cb.value);
-        note();
-      });
-    });
-    note();
-  }
-
-  /** @type {HTMLElement} */ (m.modal.querySelector('#sa-search')).addEventListener('input', (/** @type {Event} */ e) => {
-    qText = /** @type {HTMLInputElement} */ (e.target).value.trim().toLowerCase();
-    render();
+  catch (e) { showToast(t('Could not load hosts'), 'error'); return; }
+  const before = hosts.filter((h) => h.site === site.id).map((h) => h.id);
+  chooseMany({
+    title: t('Machines in {site}', { site: site.name }), find: t('Search by name, tag or site'),
+    items: hosts.map((h) => ({ id: h.id, name: h.hostname, meta: h.site_name || t('Global'), words: `${(h.tags || []).join(' ')} ${h.status}` })),
+    chosen: before, done: (ids) => _saveSiteHosts(site, before, ids),
+    count: (n) => t('{machines}. One you untick returns to Global.', { machines: tn('{n} machine chosen', '{n} machines chosen', n) }),
+    none: t('No machine matches.'),
   });
-  /** @type {HTMLElement} */ (m.modal.querySelector('#sa-chips')).addEventListener('click', (/** @type {MouseEvent} */ e) => {
-    const b = /** @type {HTMLElement|null} */ (/** @type {HTMLElement|null} */ (e.target).closest('.sa-chip'));
-    if (!b) return;
-    if (b.dataset.kind === 'status') {
-      const same = qStatus === b.dataset.val;
-      qStatus = same ? '' : b.dataset.val;
-      m.modal.querySelectorAll('.sa-chip[data-kind=status]')
-        .forEach((/** @type {HTMLElement} */ c) => c.classList.toggle('on', !same && c === b));
-    } else {
-      const v = b.dataset.val;
-      if (qTags.has(v)) qTags.delete(v); else qTags.add(v);
-      b.classList.toggle('on', qTags.has(v));
-    }
-    render();
-  });
-
-  const close = () => m.close();
-  /** @type {HTMLElement} */ (m.modal.querySelector('#sa-x')).onclick = close;
-  /** @type {HTMLElement} */ (m.modal.querySelector('#sa-cancel')).onclick = close;
-  /** @type {HTMLElement} */ (m.modal.querySelector('#sa-save')).onclick = async () => {
-    const add = [...selected].filter((/** @type {string} */ id) => !before.has(id));
-    const rm = [...before].filter((/** @type {string} */ id) => !selected.has(id));
-    if (!add.length && !rm.length) { close(); return; }
-    let ok = 0;
-    /** @type {string[]} */
-    const failed = [];
-    for (const hid of add) {
-      try { await apiJson(`/api/v1/sites/${site.id}/hosts/${hid}/`, { method: 'PUT' }); ok++; }
-      catch (e) { failed.push(e.message); }
-    }
-    for (const hid of rm) {
-      try { await apiJson(`/api/v1/sites/${site.id}/hosts/${hid}/`, { method: 'DELETE' }); ok++; }
-      catch (e) { failed.push(e.message); }
-    }
-    if (failed.length) {
-      /** @type {HTMLElement} */ (m.modal.querySelector('#sa-note')).textContent =
-        t('{ok} applied, {failed} failed: {reason}', { ok, failed: failed.length, reason: failed[0] });
-      loadSites();
-      return;
-    }
-    showToast(t('Updated {name}', { name: site.name }), 'success');
-    close();
-    loadSites();
-  };
-
-  render();
 }
+
+/** A machine is in exactly one site. @param {Site} site @param {string[]} before @param {string[]} after */
+async function _saveSiteHosts(site, before, after) {
+  if (!vigilHasRoute('sites')) return;   // issue #79: the endpoint is Business-only
+  const moves = [...after.filter((id) => !before.includes(id)).map((id) => ({ id, method: 'PUT' })),
+    ...before.filter((id) => !after.includes(id)).map((id) => ({ id, method: 'DELETE' }))];
+  if (!moves.length) return;
+  /** @type {string[]} */
+  const failed = [];
+  for (const { id, method } of moves) {
+    try { await apiJson(`/api/v1/sites/${site.id}/hosts/${id}/`, { method }); }
+    catch (e) { failed.push(e.message); }
+  }
+  if (failed.length) showToast(t('{ok} applied, {failed} failed: {reason}', { ok: moves.length - failed.length, failed: failed.length, reason: failed[0] }), 'error');
+  else showToast(t('Updated {name}', { name: site.name }), 'success');
+  loadSites();
+}
+
+/** One site: its name opens it. @param {Site} s @returns {string} */
+function siteCard(s) {
+  const id = escAttr(s.id);
+  const global = s.is_global ? ` <span class="site-badge">${escHtml(t('global'))}</span>` : '';
+  const text = escHtml([tn('{n} machine', '{n} machines', s.host_count || 0), s.description].filter(Boolean).join(' · '));
+  if (!_sitesLicensed) return `<div class="bl-card"><b>${escHtml(s.name)}</b>${global}<div class="muted-note bl-desc-line">${text}</div></div>`;
+  return thingCard({ name: s.name, open: `data-site-edit="${id}"`, chips: global, text, actions: [
+    { attrs: `data-site-hosts="${id}"`, label: t('Machines') },
+    { attrs: `data-site-edit="${id}"`, label: t('Edit'), menu: true },
+    ...(s.is_global ? [] : [{ attrs: `data-site-delete="${id}"`, label: t('Delete'), menu: true, danger: true }]),
+  ] });
+}
+
+function drawSites() {
+  const text = /** @type {HTMLInputElement|null} */ (document.getElementById('sites-q'))?.value || '';
+  const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const found = _sites.filter((s) => words.every((w) => `${s.name} ${s.description || ''}`.toLowerCase().includes(w)));
+  document.getElementById('sites-list').innerHTML = found.map(siteCard).join('')
+    || `<p class="empty-hint">${escHtml(_sites.length ? t('No site matches.') : t('No sites yet.'))}</p>`;
+}
+
+const _siteOf = (/** @type {string|undefined} */ id) => _sites.find((s) => String(s.id) === id);
+delegateClick('[data-site-edit]', (el) => editSite(_siteOf(el.dataset.siteEdit)));
+delegateClick('[data-site-hosts]', (el) => assignHosts(_siteOf(el.dataset.siteHosts)));
+delegateClick('[data-site-delete]', (el) => deleteSite(_siteOf(el.dataset.siteDelete)));
 
 document.addEventListener('DOMContentLoaded', () => {
   const nm = /** @type {HTMLInputElement|null} */ (document.getElementById('ns-name'));
@@ -300,5 +196,6 @@ document.addEventListener('DOMContentLoaded', () => {
     sl.addEventListener('input', () => { slugEdited = true; });
     nm.addEventListener('input', () => { if (!slugEdited) sl.value = _slugify(nm.value); });
   }
+  document.getElementById('sites-q')?.addEventListener('input', drawSites);
   if (document.getElementById('sites-list')) loadSites();
 });

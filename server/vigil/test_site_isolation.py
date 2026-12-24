@@ -15,14 +15,18 @@ fails the run, and an empty table is the milestone's finish line.
 import re
 import base64
 import json
+import shutil
+import tempfile
 import time
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest import mock
 
 from nacl.signing import SigningKey
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.files.base import ContentFile
 from django.db import transaction
 from django.test import TestCase, override_settings
 from django.urls import get_resolver
@@ -34,12 +38,17 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from apps.accounts.models import Role
-from apps.agentprofiles.models import AgentProfile
-from apps.alerts.models import Alert, AlertRule, DeviceAlert, MaintenanceWindow, NotificationChannel
+from apps.baselines.models import Baseline
+from apps.agentprofiles.models import AgentProfile, EnrollmentKey
+from apps.backups.models import BackupJob
+from apps.alerts.models import (Alert, AlertRule, DeviceAlert, LogWatchRule,
+                                MaintenanceWindow, NotificationChannel)
 from apps.automations.models import Automation
+from apps.compliance.models import ComplianceException
 from apps.dashboards.models import Dashboard
+from apps.filetransfer.models import FileUpload
 from apps.hosts.models import (DeviceCheck, DiscoveredHost, DiscoveryScan, Host,
-                               LogTailSession, Tag, UnmanagedDevice)
+                               HostAccount, LogTailSession, SecurityRequirement, Tag, UnmanagedDevice)
 from apps.jackil.models import IntegrationKey
 from apps.metrics.models import MetricPoint
 from apps.playbooks.models import Playbook
@@ -48,12 +57,17 @@ from apps.relays.models import Relay
 from apps.remote.models import RemoteSession
 from apps.reports.models import Report
 from apps.reprovision.models import InstallProfile, OSImage, RebuildJob
+from apps.services.models import ServiceRequirement
 from apps.software.models import SoftwareItem
 from apps.stacks.models import (
+    DnsProviderCredential,
     GitCredential,
     ManagedStack,
     RegistryCredential,
+    StackDomain,
     StackRevision,
+    VolumeBackup,
+    VolumeBackupPolicy,
 )
 from apps.statuspage.models import HostUptimeSample, StatusPage
 from apps.tasks.models import PatchRollout, PatchWave, Task, TaskDefinition, TaskRun
@@ -100,6 +114,8 @@ FILLERS = {
     "site_id": lambda o: o["site"].id,
     "role_id": lambda o: o["role"].id,
     "policy_id": lambda o: o["policy"].id,
+    "baseline_id": lambda o: o["baseline"].id,
+    "requirement_id": lambda o: o["requirement"].id,
     "playbook_id": lambda o: o["playbook"].id,
     "channel_id": lambda o: o["channel"].id,
     "automation_id": lambda o: o["automation"].id,
@@ -108,11 +124,18 @@ FILLERS = {
     "job_id": lambda o: o["job"].id,
     "page_id": lambda o: o["page"].id,
     "window_id": lambda o: o["window"].id,
+    "requirement_id": lambda o: o["requirement"].id,
     "finding_id": lambda o: o["finding"].id,
+    # A benchmark exception's id (2027.1). Per site through the host it names: a
+    # withdraw that answered for another site's rule would undo a decision made
+    # elsewhere.
+    "exception_id": lambda o: o["compliance_exception"].id,
     # Both sites' SoftwareItem rows share this name_key (Spec 4): the two
     # requests are then identical, so the body can differ only if a site-B row leaks.
     "name_key": "shared-app",
     "pk": lambda o: o["webhook"].pk,
+    "client_report_id": lambda o: o["client_report"].pk,
+    "issue_id": lambda o: o["report_issue"].pk,
     # A container, a file, a package: filler with no site marker in it, so the
     # only difference between the two requests is the object id.
     "name": "nginx",
@@ -126,10 +149,17 @@ FILLERS = {
     "category": "cpu",
     "metric_name": "cpu_pct",
     "filename": "task.yaml",
+    "username": "ops",
 }
 
 #: Routes deliberately not probed, each with a one-line reason.
+WIZARDS = ("one library for the whole install; a wizard holds no site's data, and the "
+           "target editor decides where its runner may create")
+
 ALLOWLIST = {
+    "api/v1/backups/<uuid:job_id>/report": "a backup tool reporting in; the job's own token is the access control",
+    "api/v1/builder/drafts/<uuid:draft_id>/": "your own drafts only, whatever the site",
+    "api/v1/ssh-keys/<uuid:set_id>/": "a key set reaches hosts by tag on every site; install admins only",
     "api/v1/health/": "unauthenticated liveness probe; carries no rows",
     "api/v1/playbooks/library/<str:template_id>/use/": "a bundled template, identical for every site",
     "api/v1/sites/grants/<int:grant_id>/": "instance admins only; a module grant belongs to no site",
@@ -137,6 +167,12 @@ ALLOWLIST = {
     # site. Who may change them is the settings split (S1 04h).
     "api/v1/jackil/integration-keys/<int:pk>/devices/": "instance-wide; an integration key belongs to no site",
     "api/v1/jackil/integration-keys/<int:pk>/revoke/": "instance-wide; an integration key belongs to no site",
+    # Every id an answer names is looked up in the runner's own sites
+    # (apps.wizards.render), which its own tests cover.
+    "api/v1/wizards/<int:pk>/": WIZARDS,
+    "api/v1/wizards/<int:pk>/export/": WIZARDS,
+    "api/v1/wizards/<int:pk>/preview/": WIZARDS,
+    "api/v1/wizards/<int:pk>/create/": WIZARDS,
     "api/v1/about/": "build and edition metadata, identical for every site",
     "setup/": "first-run bootstrap, before any site exists",
     "login/": "public sign-in page",
@@ -151,13 +187,21 @@ ALLOWLIST = {
     "api/v1/checkin": "agent-token auth",
     "api/v1/agent/log-tail/<uuid:session_id>/": "agent-token auth",
     "api/v1/agent/stack-env/<uuid:ticket_id>/": "agent-token auth",
+    "api/v1/agent/edge-dns/<uuid:ticket_id>/": "agent-token auth",
+    "api/v1/agent/volume-backups/<uuid:backup_id>/parts/": "agent-token auth",
+    "api/v1/agent/volume-backups/<uuid:backup_id>/finish/": "agent-token auth",
+    "api/v1/agent/volume-restores/<uuid:restore_id>/source/": "agent-token auth",
+    "api/v1/agent/volume-restores/<uuid:restore_id>/finish/": "agent-token auth",
     "api/v1/agent/stack-source/<uuid:ticket_id>/": "agent-token auth",
+    "api/v1/agent/file-ticket/<uuid:ticket_id>/": "agent-token auth",
+    "api/v1/agent/file-upload/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-adopt/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/registry-auth/": "agent-token auth",
+    "api/v1/agent/logs/": "agent-token auth",
     "api/v1/agent/wake": "agent-token auth",
     "api/v1/reprovision/enroll": "installer by one-time token",
     "reprovision/^answer/(?P<token>[\\w\\-]+)/?(?P<filename>[\\w\\-.]*)$": "installer by one-time token",
-    "reprovision/^tree/(?P<image_id>[0-9a-fA-F\\-]+)/(?P<path>.*)$": "installer by one-time token",
+    "reprovision/^tree/(?P<token>[\\w\\-]+)/(?P<path>.*)$": "installer by one-time token",
     "agent/enroll-config/<str:token>/": "installer by one-time token",
     "agent/download/<str:platform>/": "agent binary, identical for every site",
     "agent/upload/<str:platform>/": "agent binary upload, identical for every site",
@@ -179,6 +223,8 @@ ALLOWLIST = {
     "api/v1/accounts/capabilities/": "the caller's own role",
     "api/v1/accounts/session/": "the caller's own session",
     "api/v1/accounts/session/activity/": "the caller's own session",
+    "api/v1/accounts/tokens/<uuid:token_id>/": "the caller's own personal token",
+    "api/v1/accounts/tokens/<uuid:token_id>/regenerate/": "the caller's own personal token",
     "api/v1/accounts/totp/": "the caller's own second factor",
     "api/v1/accounts/totp/enroll/": "the caller's own second factor",
     "api/v1/accounts/totp/enroll/confirm/": "the caller's own second factor",
@@ -191,7 +237,14 @@ ALLOWLIST = {
     "api/v1/accounts/security-keys/assert/": "the caller's own second factor",
     "api/v1/instance-settings/": "instance-wide; one value shared by every site",
     "api/v1/instance-settings/test/": "instance-wide; one value shared by every site",
+    "api/v1/backups/stores/": "instance-wide; a storage place is offered to every site, by name",
+    "api/v1/backups/stores/<uuid:store_id>/": "instance-wide; only a full admin can use it",
     "api/v1/instance-settings/backups/": "instance-wide; one backup of the whole install",
+    "api/v1/instance/upgrade/": "instance-wide; the upgrade wizard reads the whole install",
+    "api/v1/instance/upgrade/fix/": "instance-wide; the upgrade wizard fixes the whole install",
+    "api/v1/instance/first-run/": "instance-wide; one setup checklist for the whole install",
+    "api/v1/instance/first-run/dismiss/": "instance-wide; one setup checklist for the whole install",
+    "api/v1/instance/first-run/reviewed/": "instance-wide; one setup checklist for the whole install",
     "api/v1/license/": "instance-wide; one license for the whole install",
     "api/v1/license/refresh/": "instance-wide; one license for the whole install",
     "api/v1/civil/settings/": "instance-wide; one SSO tenant for the whole install",
@@ -225,6 +278,12 @@ ALLOWLIST = {
     # GET and DELETE reach _scan_or_404, adopt reaches the same guard.
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/": "see the collection above",
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/adopt/": "see the collection above",
+    # The wipe approval names an approval row, but it is fetched with
+    # host=host_or_404(host_id): an id belonging to another site's host 404s
+    # with the host it hangs off, so the host_id already on the route answers
+    # for it and no approval is ever reachable on its own.
+    "api/v1/hosts/<uuid:host_id>/wipe/approve/<int:approval_id>/":
+        "the approval row is fetched under the site-scoped host",
     # The scope itself: these rows are what every site filter resolves against.
     "api/v1/sites/": "the scope itself; site rows are the boundary, not behind it",
     "api/v1/sites/<uuid:site_id>/": "the scope itself; site rows are the boundary, not behind it",
@@ -248,12 +307,24 @@ ALLOWLIST = {
     "api/v1/relays/<uuid:relay_id>/": "instance-wide; a relay carries no site",
     "api/v1/relays/<uuid:relay_id>/rotate-key/": "instance-wide; a relay carries no site",
     "api/v1/reprovision/profiles/<uuid:profile_id>/": "instance-wide; an install profile carries no site",
+    # An alert rule is global config: it names a condition, not a site's row. GET
+    # is open to every signed-in user (the rule picker lists them all); only an
+    # admin may create or change one, and its optional scope is checked against
+    # what the writer may see. Nothing here is behind the site boundary.
+    "api/v1/alerts/rules/<uuid:rule_id>/": "instance-wide; an alert rule carries no owning site",
+    # Overrides tune that instance-wide rule. Every method is admin-only, and a
+    # site admin is held to what stays inside their sites: a row aimed at a host
+    # needs the admin role where that host lives, a tag row needs the rule's own
+    # write authority. The list leaves out hosts the reader cannot see.
+    "api/v1/alerts/rules/<uuid:rule_id>/overrides/": "instance-wide; rule overrides are admin-only rows on a site-less rule, each checked against what the writer may reach",
+    "api/v1/alerts/rules/<uuid:rule_id>/overrides/<uuid:override_id>/": "instance-wide; see the overrides collection above",
 }
 
 #: Route -> {kwarg: filler} for routes whose kwarg name means a different
 #: model than FILLERS assumes.
 ROUTE_FILLERS = {
     "api/v1/hosts/log-tails/<uuid:session_id>/": {"session_id": lambda o: o["logtail"].id},
+    "api/v1/files/uploads/<uuid:upload_id>/download/": {"upload_id": lambda o: o["upload"].id},
     # The device-alert acknowledge names the *alert*, so without this the walk
     # would fill it with site B's host alert and ask a different question.
     "api/v1/alerts/devices/<uuid:alert_id>/acknowledge/": {
@@ -261,10 +332,38 @@ ROUTE_FILLERS = {
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/": {"scan_id": lambda o: o["scan"].id},
     "api/v1/hosts/discovery/scans/<uuid:scan_id>/adopt/": {"scan_id": lambda o: o["scan"].id},
     "api/v1/agent-profiles/<uuid:profile_id>/": {"profile_id": lambda o: o["profile"].id},
+    "api/v1/enrollment-keys/<uuid:key_id>/revoke/": {"key_id": lambda o: o["enroll_key"].id},
     "api/v1/reprovision/profiles/<uuid:profile_id>/preview/": {
         "profile_id": lambda o: o["install_profile"].id},
     "api/v1/stacks/git-credentials/<uuid:cred_id>/": {"cred_id": lambda o: o["git_cred"].id},
     "api/v1/stacks/registries/<uuid:cred_id>/": {"cred_id": lambda o: o["registry_cred"].id},
+    "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/": {
+        "domain_id": lambda o: o["edge_domain"].id},
+    "api/v1/stacks/dns-credentials/<uuid:cred_id>/": {"cred_id": lambda o: o["dns_cred"].id},
+    "api/v1/stacks/dns-credentials/<uuid:cred_id>/reveal/": {"cred_id": lambda o: o["dns_cred"].id},
+    "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/auth/": {
+        "domain_id": lambda o: o["edge_domain"].id},
+    "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/auth/<str:username>/": {
+        "domain_id": lambda o: o["edge_domain"].id, "username": "ops"},
+    "api/v1/backups/plans/<uuid:policy_id>/": {
+        "policy_id": lambda o: o["backup"].policy_id},
+    "api/v1/backups/plans/<uuid:policy_id>/files/": {
+        "policy_id": lambda o: o["backup"].policy_id},
+    "api/v1/backups/plans/<uuid:policy_id>/run/": {
+        "policy_id": lambda o: o["backup"].policy_id},
+    "api/v1/backups/files/<uuid:backup_id>/restore/": {
+        "backup_id": lambda o: o["backup"].id},
+    "api/v1/backups/files/<uuid:backup_id>/download/": {
+        "backup_id": lambda o: o["backup"].id},
+    # Ship rules are not in the fixture; a definite-absent id keeps the walk
+    # honest (404 vs 404 for a site-scoped detail that never existed here).
+    "api/v1/logs/rules/<uuid:rule_id>/": {"rule_id": uuid.UUID(int=0)},
+    "api/v1/alerts/log-watch/<uuid:rule_id>/": {"rule_id": lambda o: o["logwatch"].id},
+    "api/v1/backups/jobs/<uuid:job_id>/": {"job_id": lambda o: o["backup_job"].id},
+    "api/v1/backups/jobs/<uuid:job_id>/rotate/": {"job_id": lambda o: o["backup_job"].id},
+    "api/v1/logs/<uuid:entry_id>/context/": {"entry_id": uuid.UUID(int=0)},
+    "api/v1/logs/reviews/<uuid:review_id>/": {"review_id": uuid.UUID(int=0)},
+    "api/v1/logs/reviews/<uuid:review_id>/run/": {"review_id": uuid.UUID(int=0)},
     "api/v1/jackil/integration/<str:kind>/<str:id>/": {"kind": "host", "id": lambda o: o["host"].id},
     "api/v1/jackil/integration/devices/<str:id>/": {"id": lambda o: o["device"].id},
     "api/v1/jackil/integration/devices/<uuid:id>/": {"id": lambda o: o["device"].id},
@@ -471,6 +570,11 @@ def _business_license():
     return f"{licensing.PREFIX}.{b64u(payload)}.{b64u(_LICENSE_KEY.sign(payload).signature)}"
 
 
+#: The fixtures create a FileUpload per site; its blob belongs in a scratch
+#: media tree, not in server/media.
+_ISOLATION_MEDIA = tempfile.mkdtemp(prefix="vigil-isolation-media-")
+
+
 @override_settings(VIGIL_LICENSE_PUBLIC_KEY=base64.b64encode(
     _LICENSE_KEY.verify_key.encode()).decode())
 class SiteIsolationTests(TestCase):
@@ -479,6 +583,10 @@ class SiteIsolationTests(TestCase):
 
     @classmethod
     def setUpTestData(cls):
+        # Enabled here rather than as a decorator: the fixtures build below,
+        # before any method-level override would be active.
+        cls._media_override = override_settings(MEDIA_ROOT=_ISOLATION_MEDIA)
+        cls._media_override.enable()
         cls.west = Site.objects.create(name="West Campus", slug="west-campus")
         cls.lab = Site.objects.create(name="Lab", slug="lab")
         cls.dana = get_user_model().objects.create_user("dana", password="x")
@@ -522,6 +630,14 @@ class SiteIsolationTests(TestCase):
                 package_name=f"{tag}-pkg",
             )
 
+            # A granted benchmark exception (2027.1), scoped to this site's host:
+            # the row naming an XCCDF rule is what lets the withdraw route tell
+            # "mine" from "theirs, or gone".
+            o["compliance_exception"] = ComplianceException.objects.create(
+                rule_id=f"{tag}-rule", host=o["host"], os="any",
+                reason=f"{tag} documented in runbook SEC-12",
+                expires_at=timezone.now() + timedelta(days=30))
+
             # Time series. The category carries the marker so the fleet-wide
             # metric catalog shows a leak if it ever lists another site's.
             MetricPoint.objects.create(host=o["host"], time=timezone.now(),
@@ -558,6 +674,16 @@ class SiteIsolationTests(TestCase):
             )
             o["logtail"] = LogTailSession.objects.create(
                 host=o["host"], container_name=f"{tag}-container", requested_by=member)
+            o["backup"] = VolumeBackup.objects.create(
+                policy=VolumeBackupPolicy.objects.create(stack=o["stack"]),
+                volume=f"{tag}-data", state="success", key_encrypted=b"x")
+            o["edge_domain"] = StackDomain.objects.create(
+                stack=o["stack"], service="app", port=80,
+                hostname=f"{tag}-edge.example.com", path_prefix="")
+            o["dns_cred"] = DnsProviderCredential.objects.create(
+                name=f"{tag}-dns", provider="cloudflare", token_encrypted=b"",
+                site_id=site.pk,
+            )
             StackRevision.objects.create(
                 stack=o["stack"], number=1, compose_yaml="services: {}\n",
                 note=f"{tag} revision")
@@ -589,6 +715,8 @@ class SiteIsolationTests(TestCase):
             o["relay"] = Relay.objects.create(name=f"shared-{shared}-relay")
             # Per site since 04d-1 (decisions-06 item 5).
             o["profile"] = AgentProfile.objects.create(name=f"{tag}-profile", site_id=site.pk)
+            o["enroll_key"] = EnrollmentKey.objects.create(
+                name=f"{tag}-enroll-key", token_hash=f"{tag}-enroll-key", site_id=site.pk)
             o["device"] = UnmanagedDevice.objects.create(name=f"{tag}-device", site_id=site.pk)
             o["check"] = DeviceCheck.objects.create(
                 device=o["device"], kind="icmp", params={"host": "10.0.0.1"})
@@ -601,9 +729,16 @@ class SiteIsolationTests(TestCase):
                 state=DiscoveryScan.State.DONE)
             DiscoveredHost.objects.create(scan=o["scan"], ip="192.0.2.5", alive_by="ping")
             o["page"] = StatusPage.objects.create(title=f"{tag}-page", site_id=site.pk)
+            o["logwatch"] = LogWatchRule.objects.create(
+                name=f"{tag}-logwatch", kind="eventlog", site_id=site.pk,
+                params={"log": "System", "levels": [1, 2], "event_ids": None,
+                        "provider": None, "window_minutes": 60})
+            o["backup_job"] = BackupJob.objects.create(name=f"{tag}-backup", host=o["host"], token_hash="x")
             o["window"] = MaintenanceWindow.objects.create(
                 name=f"{tag}-window", site_id=site.pk, kind="once",
                 starts_at=timezone.now(), ends_at=timezone.now() + timedelta(hours=1))
+            o["requirement"] = SecurityRequirement.objects.create(
+                site_id=site.pk, require_av=True, max_local_admins=2)
             o["key"] = IntegrationKey.objects.create(
                 name=f"shared-{shared}-key",
                 prefix="ky",
@@ -614,6 +749,11 @@ class SiteIsolationTests(TestCase):
             policy = UpdatePolicy.objects.create(name=f"{tag}-policy", site_id=site.pk)
             policy.save()
             o["policy"] = policy
+            o["baseline"] = Baseline.objects.create(name=f"{tag}-baseline", site_id=site.pk)
+            # #101 service requirements: site-scoped like a policy, and tagged
+            # for this site's host so the admin view's per-host rows resolve.
+            o["requirement"] = ServiceRequirement.objects.create(
+                name=f"{tag}-svc", site_id=site.pk, target_tags=[f"{tag}-tag"])
             o["change"] = PolicyChange.objects.create(
                 policy=policy, host=o["host"], changes=[{"app": f"{tag}-app"}]
             )
@@ -657,6 +797,10 @@ class SiteIsolationTests(TestCase):
                 version="1.0",
                 first_seen=timezone.now(),
             )
+            HostAccount.objects.create(
+                host=o["host"], name="ops", uid="1000", admin=True,
+                shell="/bin/bash", keys=[],
+            )
 
             o["tag"] = Tag.objects.create(name=f"{tag}-tag", site_id=site.pk)
             o["host"].tags = [o["tag"].name]
@@ -672,8 +816,30 @@ class SiteIsolationTests(TestCase):
                 name=f"{tag}-hook", url=f"https://hooks.example.com/{tag}",
                 events=["alert.sent"], created_by=member)
             o["webhook"].sites.set([site])
+            if settings.BUSINESS_CLIENT_REPORTS:  # not in Business before 2027.1.0
+                from apps_business.clientreports.delivery import issue_for
+                from apps_business.clientreports.models import ClientReport
+
+                o["client_report"] = ClientReport.objects.create(
+                    name=f"{tag}-client-report", site=site, recipients=[f"owner@{tag}.test"])
+                o["report_issue"] = issue_for(o["client_report"], date(2026, 11, 1))
+
+            # A pulled file: the download route names the upload, and its
+            # site is its host's.
+            o["upload"] = FileUpload.objects.create(
+                host=o["host"], name=f"{tag}.bin", size=1, sha256="0" * 64,
+                blob=ContentFile(b"x", name=f"{tag}.bin"),
+                expires_at=timezone.now() + timedelta(days=1))
 
             cls.objs[tag] = o
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        override = getattr(cls, "_media_override", None)
+        if override is not None:
+            override.disable()
+        shutil.rmtree(_ISOLATION_MEDIA, ignore_errors=True)
 
     def setUp(self):
         self.client.raise_request_exception = False

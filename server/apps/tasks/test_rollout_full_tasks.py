@@ -70,8 +70,12 @@ class RolloutFullTaskTests(TestCase):
         for task in (*a, b[0]):
             task.state = Task.State.COMPLETED
             task.save()
-        self.assertEqual(_wave_stats(rollout), {"total": 2, "reported": 1, "failed": 0})
+        self.assertEqual(
+            _wave_stats(rollout), {"total": 2, "reported": 1, "not_applicable": 0, "failed": 0}
+        )
         # B's second step fails: B has now reported, and failed.
         b[1].state = Task.State.FAILED
         b[1].save()
-        self.assertEqual(_wave_stats(rollout), {"total": 2, "reported": 2, "failed": 1})
+        self.assertEqual(
+            _wave_stats(rollout), {"total": 2, "reported": 2, "not_applicable": 0, "failed": 1}
+        )

@@ -82,6 +82,47 @@
   color: var(--text-2);
   white-space: nowrap;
 }
+.ctr-bar { height: 3px; margin-top: 4px; border-radius: 2px; background: var(--s3); overflow: hidden; }
+.ctr-bar > div { height: 100%; width: 0; background: var(--mint-ink); }
+.ctr-viewbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 12px; color: var(--text-3); }
+.ctr-viewbar .form-control { width: auto; padding: 5px 10px; font-size: 12px; }
+.ctr-table tbody tr:focus-within { background: var(--wash); }
+.ctr-keys-btn { margin-left: auto; }
+.ctr-keys { margin: 0 0 8px; }
+.ctr-key { display: flex; align-items: center; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.ctr-key dt { flex: 0 0 64px; }
+.ctr-key dd { margin: 0; color: var(--text-1); }
+.ctr-key kbd {
+  padding: 3px 9px; border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--s3); font-family: 'IBM Plex Mono', monospace; font-size: 12px;
+}
+.ctr-pick { float: left; margin: 2px 9px 0 0; accent-color: var(--mint-ink); }
+.ctr-failed { margin-top: 4px; font-size: 11px; color: var(--coral-ink); white-space: normal; overflow-wrap: anywhere; }
+.ctr-prune-choices { display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px; }
+.ctr-prune-choices .form-group { margin-bottom: 4px; }
+.ctr-prune-choice { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--text-1); }
+.ctr-prune-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.ctr-prune-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 12px 0;
+  border-bottom: 1px solid var(--border); font-size: 13px; }
+.ctr-prune-kind { font-weight: 600; color: var(--text-1); }
+.ctr-prune-size { color: var(--text-1); }
+.ctr-prune-names { flex-basis: 100%; font-size: 12px; color: var(--text-3); overflow-wrap: anywhere; }
+.ctr-prune-total { margin: 14px 0 20px; font-size: 13px; font-weight: 600; color: var(--text-1); }
+.ctr-acts { display: flex; gap: 4px; justify-content: flex-end; white-space: nowrap; }
+.ctr-acts .btn { flex: none; }
+.more-menu {
+  position: fixed; z-index: 60; min-width: 160px; padding: 6px;
+  background: var(--s2); border: 1px solid var(--border); border-radius: var(--r-md);
+}
+.more-menu-item {
+  display: block; width: 100%; padding: 8px 12px; border: 0; border-radius: var(--r-sm);
+  background: none; color: var(--text-1); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.more-menu-item:hover, .more-menu-item:focus-visible { background: var(--s3); }
+.more-menu-item:disabled { opacity: .5; cursor: default; }
+.more-menu-item[data-danger] { color: var(--coral-ink); }
+.ctr-ask { font-size: 12px; color: var(--text-1); }
+.ctr-live-pill { margin-left: 10px; text-transform: none; }
 .ctr-state {
   display: inline-block;
   padding: 2px 9px;
@@ -347,7 +388,7 @@
 /* Wide enough for the hosts table's six columns side by side; on a narrower
    screen the table's wrapper scrolls sideways rather than the dialog. */
 .modal.discovery-modal { width: 880px; }
-.discovery-table-wrap { overflow-x: auto; }
+.discovery-table-wrap { position: relative; overflow-x: auto; }
 .discovery-table { min-width: 520px; }
 .discovery-table th, .discovery-table td { padding: 6px 10px; }
 .discovery-table th:first-child, .discovery-table td:first-child { width: 36px; }
@@ -372,3 +413,39 @@
   white-space: nowrap;
 }
 
+
+/* ── One container in full (vigil-container-view.js) ─────────────────── */
+#page-containers.is-viewing > :not(#ctr-view) { display: none; }
+.ctr-open { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.ctr-open:hover { text-decoration: underline; }
+.ctr-view .sted-crumbs { margin-bottom: 26px; }
+.ctr-view .ctr-tabs { gap: 14px; margin: 8px 0 28px; }
+.cv-title { margin: 0 0 10px; font-size: 26px; font-weight: 600; color: var(--text-1); overflow-wrap: anywhere; outline: none; }
+.cv-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+.cv-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.cv-facts { display: grid; grid-template-columns: minmax(130px, 200px) 1fr; gap: 16px 28px; margin: 0; max-width: 900px; font-size: 14px; }
+.cv-facts dt { color: var(--text-3); }
+.cv-facts dd { margin: 0; color: var(--text-1); overflow-wrap: anywhere; }
+.cv-section { margin: 38px 0 16px; font-size: 15px; font-weight: 600; color: var(--text-1); }
+.cv-section:first-child { margin-top: 0; }
+.cv-lead, .cv-note { margin: 0 0 18px; font-size: 13.5px; color: var(--text-2); }
+.ctr-view td { overflow-wrap: anywhere; }
+.ctr-view .table-roomy td:last-child:not(:has(button)), .ctr-view .table-roomy th:last-child { text-align: left; }
+.cv-logbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
+.cv-logbar .form-control { width: auto; }
+.cv-logbar input.form-control { flex: 0 1 260px; }
+.cv-gap { flex: 1; }
+.cv-log-hits { min-width: 60px; font-size: 12.5px; color: var(--text-3); }
+.cv-logbar [aria-pressed="true"] { border-color: var(--sky-ink); color: var(--sky-ink); }
+.cv-log { white-space: pre; }
+.cv-log.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-log > .is-hit { background: var(--wash); }
+.cv-log > .is-now { outline: 1px solid var(--sky-ink); }
+.cv-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 34px; }
+.cv-chart h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--text-1); }
+.cv-chart h3 span { margin-left: 8px; font-weight: 400; color: var(--text-2); }
+.cv-key { display: inline-block; width: 10px; height: 3px; margin: 0 7px 3px 6px; border-radius: 2px; vertical-align: middle; }
+.cv-key.is--mint { background: var(--mint); }
+.cv-key.is--peach { background: var(--peach); }
+.cv-chart > div { position: relative; height: 190px; }
+@media (max-width: 700px) { .cv-facts { grid-template-columns: 1fr; gap: 4px; } .cv-facts dd { margin-bottom: 14px; } .cv-charts { grid-template-columns: 1fr; } }

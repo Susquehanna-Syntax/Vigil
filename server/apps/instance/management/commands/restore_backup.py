@@ -7,13 +7,15 @@ read-only one:
 
     docker compose cp celery-worker:/var/lib/vigil/backups/<archive> ./backup.tar.gz
     docker compose stop web celery-worker celery-beat link
-    docker compose run --rm --no-deps --entrypoint "" \\
+    docker compose run --rm --no-deps --user root --entrypoint "" \\
         -e VIGIL_SECRETS_DIR=/restore-secrets -v <project>_secrets:/restore-secrets \\
         -v "$PWD/backup.tar.gz:/tmp/backup.tar.gz:ro" \\
         web python manage.py restore_backup /tmp/backup.tar.gz --yes
     docker compose up -d          # migrations run on start
 
-(<project> is the compose project name, usually the directory's name.)
+(<project> is the compose project name, usually the directory's name. Root is
+needed because the copied archive keeps its private mode, so the image's own
+user cannot read it; volume-init gives the restored files back on the next up.)
 
 What comes back: the database, the uploaded media, and DJANGO_SECRET_KEY and
 VIGIL_SIGNING_KEY_SEED (without them agents refuse the server and stored

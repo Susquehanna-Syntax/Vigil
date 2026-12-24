@@ -83,7 +83,7 @@ class ResizableModalTests(SimpleTestCase):
         for variant in ("modal-wide", "modal-xwide", "modal-flow"):
             self.assertIn(variant, sel)
         self.assertIn("data-resizable", sel)
-        self.assertRegex(self.src, r"_resizableInit\(el\)\s*\{\s*\n\s*"
+        self.assertRegex(self.src, r"_resizableInit\(el\)\s*\{[^}]*_windowChrome\(el\); return; \}\s*\n\s*"
                                    r"if \(!el\.matches\(_RESIZABLE_SEL\) \|\| "
                                    r"el\.matches\('\.m-pop'\)\) return;")
 

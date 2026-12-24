@@ -12,10 +12,10 @@ variable if set, the dev key when DEBUG.
 """
 from pathlib import Path
 
-#: Mercantil's production key. Born in KMS the day the license server goes
-#: live (Mercantil docs/architecture.md); until then release builds verify no
-#: license at all, which is the free tier and nothing worse.
-PRODUCTION_PUBLIC_KEY = ""
+#: The public half of the key Mercantil, the license server, signs with. Only
+#: that server has the private half. Changing this turns off every license
+#: already issued, until the new key signs them again.
+PRODUCTION_PUBLIC_KEY = "KPChEq2TeSMYayugq9TSzSrO5DnN2JihGcGrDZlH7PI="
 #: Mercantil's dev key. Its private half never leaves the developers' machines
 #: (gitignored there), so trusting it lets nobody else sign anything.
 DEV_PUBLIC_KEY = "HDIgm72yEkIopWgvsv0Q6Gp695l4ecOZMYnP2by7+IQ="

@@ -23,6 +23,7 @@ const CHECK = {
  *  vigil-nav.js first, because that is where navigateTo comes from. */
 function page() {
   const w = load('vigil-utils.js', 'vigil-nav.js', 'vigil-sitepick.js', 'vigil-devices.js');
+  w.pageDialog = () => {};
   const byId = {};
   for (const id of ['device-checks', 'device-checks-list', 'device-check-add']) {
     byId[id] = new w.StubElement('div');
@@ -41,7 +42,7 @@ function page() {
   // openDeviceModal fills the whole form before it opens the Checks section, so
   // the fixture has to have a field for each one it touches.
   for (const id of ['device-modal-title', 'device-overlay', 'device-modal',
-                    'device-delete-btn']) {
+                    'device-delete-btn', 'device-step-checks']) {
     byId[id] = new w.StubElement('div');
   }
   for (const id of ['device-id', 'device-name', 'device-type', 'device-ip', 'device-mac',

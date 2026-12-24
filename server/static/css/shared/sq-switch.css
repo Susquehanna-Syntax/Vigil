@@ -1,0 +1,12 @@
+/* Shared by the SQSY apps. Change it in the design-language repo, not here. sha256 cf283b23447492da35bd1a424047515cebcab6d41df4ea3ac617afd6156ada42 */
+/* The page that says which organization or site you are looking at. */
+.sq-switch { max-width: 720px; }
+.sq-switch-tools { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-bottom: 16px; }
+.sq-switch-tools input { flex: 1; }
+.sq-switch-list { padding: 8px 24px; background: var(--s1); border: 1px solid var(--border); border-radius: var(--r-md); }
+.sq-switch-row { display: flex; align-items: center; gap: 14px; min-height: 60px; margin: 0; }
+.sq-switch-row[hidden] { display: none; }
+.sq-switch-row + .sq-switch-row { border-top: 1px solid var(--border); }
+.sq-switch-name { flex: 1; min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
+.sq-switch-here { font-size: 13px; color: var(--text-2); }
+label.sq-switch-row { cursor: pointer; }

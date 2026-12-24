@@ -10,6 +10,5 @@ class PlaybookStepInline(admin.TabularInline):
 
 @admin.register(Playbook)
 class PlaybookAdmin(admin.ModelAdmin):
-    list_display = ("name", "auto_enroll", "target_tags", "created_by", "created_at")
-    list_filter = ("auto_enroll",)
+    list_display = ("name", "target_tags", "created_by", "created_at")
     inlines = [PlaybookStepInline]

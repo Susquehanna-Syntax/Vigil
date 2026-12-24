@@ -7,6 +7,7 @@ secrets it is not changing.
 """
 
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -15,8 +16,9 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdmin
+from apps.accounts.permissions import IsAdmin, is_admin_of, not_admin_of
 from apps.hosts.crypto import decrypt_secret, encrypt_secret
+from apps.hosts.models import Host
 from vigil import hooks, scoping
 
 from .api_schema import (
@@ -42,9 +44,18 @@ from .api_schema import (
     StacksStackSerializer,
     StacksTaskSerializer,
     StacksTotpSerializer,
+    StacksUpdatePolicyBodySerializer,
+    StacksUpdatePolicyListSerializer,
+    StacksUpdatePolicySerializer,
+    StacksUpdateRunListSerializer,
     StacksValidateSerializer,
 )
-from .models import ManagedStack, StackRevision
+from .models import (
+    ContainerUpdatePolicy,
+    ContainerUpdateRun,
+    ManagedStack,
+    StackRevision,
+)
 from .validation import (
     NAME_RE,
     StackError,
@@ -188,9 +199,15 @@ def stack_index(request):
                     {"detail": "host must be a host id"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-        return Response({"results": [_row(s) for s in qs]})
+        # A compose file is for the admins of its host's site, as each stack's
+        # own page is: seeing the host is not enough.
+        stacks = list(qs)
+        scoping.prime_site_ids([s.host for s in stacks])
+        return Response({"results": [_row(s) for s in stacks if is_admin_of(request.user, s.host)]})
     host, denied = scoping.host_or_404(request, request.data.get("host_id"))
     if denied:
+        return denied
+    if denied := not_admin_of(request.user, [host]):
         return denied
     name = str(request.data.get("name") or "").strip()
     if not NAME_RE.match(name):
@@ -294,7 +311,22 @@ def stack_detail(request, stack_id):
     if request.method == "DELETE":
         # The stack keeps running on the host; removing it there is a
         # stack_remove task (phase 09). This only forgets Vigil's copy.
+        from .backups import kept_backups
+
+        if kept := kept_backups(policy__stack=stack):
+            return Response(
+                {"detail": f"{kept} volume backup(s) of this stack could not be opened any more: "
+                 "delete its backup policies first"},
+                status=status.HTTP_409_CONFLICT)
+        from apps.hosts.models import ContainerStack
+
+        seen = ContainerStack.objects.filter(host=stack.host, project=stack.name)
+        if stack.host.docker_containers.filter(stack=stack.name).exists():
+            seen.update(ownership=ContainerStack.Ownership.EXTERNAL)
+        else:
+            seen.delete()   # or a stack that is down stays listed as Vigil's for ever
         stack.delete()
+        hooks.emit("stack_deleted", stack=stack, user=request.user)
         return Response(status=status.HTTP_204_NO_CONTENT)
     if "git" in request.data:
         # New repository settings take effect by pulling them.
@@ -357,6 +389,7 @@ def stack_revisions(request, stack_id):
     stack = _stack_or_404(request, stack_id)
     if stack is None:
         return Response(status=status.HTTP_404_NOT_FOUND)
+    current_env = dict(_env_pairs(stack))
     return Response(
         {
             "results": [
@@ -368,11 +401,13 @@ def stack_revisions(request, stack_id):
                     "git_commit": r.git_commit,
                     "current": r.number == stack.revision,
                     "deployed": r.number == stack.deployed_revision,
-                    "env_keys": [k for k, _v in _env_pairs(r)],
+                    "env_keys": list(env),
+                    # Names only: what changed, never what it was or is.
+                    "env_changed": [k for k, v in env.items() if k in current_env and current_env[k] != v],
                     "created_by": r.created_by.username if r.created_by else None,
                     "created_at": r.created_at.isoformat(),
                 }
-                for r in stack.revisions.all()[:50]
+                for r, env in ((r, dict(_env_pairs(r))) for r in stack.revisions.all()[:50])
             ]
         }
     )
@@ -401,6 +436,30 @@ def stack_revision_name(request, stack_id, number):
     rev.name = " ".join(name.split())
     rev.save(update_fields=["name"])
     return Response({"number": rev.number, "name": rev.name})
+
+
+@extend_schema(request=None, responses={201: StacksStackSerializer, 400: StacksErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def stack_revision_restore(request, stack_id, number):
+    """Go back to a revision: its compose file and .env become the next one.
+
+    Its .env never passes through the browser. The file is checked again,
+    since what a stack may contain can have tightened since it was saved."""
+    stack = _stack_or_404(request, stack_id)
+    if stack is None:
+        return Response(status=status.HTTP_404_NOT_FOUND)
+    rev = stack.revisions.filter(number=number).first()
+    if rev is None:
+        return Response(status=status.HTTP_404_NOT_FOUND)
+    if error := _save(
+        request,
+        stack,
+        {"compose_yaml": rev.compose_yaml, "env_text": render_env(_env_pairs(rev))},
+        note=f"back to r{rev.number}",
+    ):
+        return error
+    return Response(_row(stack), status=status.HTTP_201_CREATED)
 
 
 @extend_schema(
@@ -727,6 +786,8 @@ def stack_adopt(request):
     host, denied = scoping.host_or_404(request, request.data.get("host_id"))
     if denied:
         return denied
+    if denied := not_admin_of(request.user, [host]):
+        return denied
     project = str(request.data.get("project") or "")
     if not NAME_RE.match(project):
         return Response(
@@ -851,3 +912,202 @@ def agent_stack_adopt(request, ticket_id):
         )
     hooks.emit("stack_saved", stack=stack, user=ticket.requested_by, revision=1)
     return Response({"ok": True})
+
+
+# ── container auto-update policies (upd.1) ─────────────────────────────────
+
+
+def _visible_policies(user):
+    """The update policies *user* may read: those for a host they can see, and
+    those for a tag, which name no host."""
+    hosts = scoping.filter_by_site(Host.objects.all(), user)
+    return ContainerUpdatePolicy.objects.filter(
+        Q(host__in=hosts) | Q(stack__host__in=hosts) | Q(host=None, stack=None))
+
+
+def _policy_payload(p) -> dict:
+    return {
+        "id": str(p.pk),
+        "name": p.name,
+        "enabled": p.enabled,
+        "mode": p.mode,
+        "stack": str(p.stack_id) if p.stack_id else None,
+        "host": str(p.host_id) if p.host_id else None,
+        "container_pattern": p.container_pattern,
+        "tag": p.tag,
+        "cron_minute": p.cron_minute,
+        "cron_hour": p.cron_hour,
+        "cron_dow": p.cron_dow,
+        "window_hours": p.window_hours,
+        "health_wait_seconds": p.health_wait_seconds,
+        "max_parallel": p.max_parallel,
+        "exclude_patterns": list(p.exclude_patterns or []),
+    }
+
+
+def _policy_target_error(data) -> str:
+    """The API insists on one target (the module reads none as "everything"
+    for hand-made rows, but the UI must be explicit)."""
+    if not (data.get("stack") or data.get("host") or data.get("tag")):
+        return "set a target: a stack, a host, or a tag"
+    if data.get("stack") and (data.get("host") or data.get("tag")):
+        return "a stack policy cannot also name a host or a tag"
+    if data.get("container_pattern") and not data.get("host"):
+        return "container_pattern only narrows a host target"
+    return ""
+
+
+def _policy_fk(value, model, field: str):
+    if not value:
+        return None
+    obj = model.objects.filter(pk=value).first()
+    if obj is None:
+        raise StackError(f"unknown {field}")
+    return obj
+
+
+@extend_schema(
+    request=StacksUpdatePolicyBodySerializer,
+    responses={
+        200: StacksUpdatePolicyListSerializer,
+        201: StacksUpdatePolicySerializer,
+        400: StacksErrorSerializer,
+        403: StacksErrorSerializer,
+    },
+)
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def update_policies(request):
+    """List the auto-update policies; admins create them."""
+    if request.method == "GET":
+        return Response(
+            {"policies": [_policy_payload(p)
+                          for p in _visible_policies(request.user)]}
+        )
+    if not scoping.is_instance_admin(request.user):
+        # A policy can target any site's hosts: install admins only.
+        return Response({"detail": "install admins only"},
+                        status=status.HTTP_403_FORBIDDEN)
+    data = request.data
+    body = StacksUpdatePolicyBodySerializer(data=data)
+    body.is_valid(raise_exception=False)
+    if err := _policy_target_error(data):
+        return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST)
+    name = str(data.get("name") or "").strip()[:120]
+    if not name:
+        return Response({"detail": "name is required"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    if ContainerUpdatePolicy.objects.filter(name=name).exists():
+        return Response({"detail": f"a policy named {name!r} already exists"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    try:
+        stack = _policy_fk(data.get("stack"), ManagedStack, "stack")
+        host = _policy_fk(data.get("host"), Host, "host")
+    except StackError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    policy = ContainerUpdatePolicy(name=name, created_by=request.user, **{
+        f: body.validated_data[f]
+        for f in ("mode", "enabled", "container_pattern", "tag", "cron_minute",
+                  "cron_hour", "cron_dow", "window_hours", "health_wait_seconds",
+                  "max_parallel", "exclude_patterns")
+        if f in body.validated_data
+    })
+    if policy.host_id and policy.container_pattern:
+        policy.container_pattern = str(data.get("container_pattern"))[:200]
+    policy.stack, policy.host = stack, host
+    policy.save()
+    hooks.emit("container_update_policy_saved", policy=policy, user=request.user,
+               action="created")
+    return Response(_policy_payload(policy), status=status.HTTP_201_CREATED)
+
+
+@extend_schema(
+    request=StacksUpdatePolicyBodySerializer,
+    responses={
+        200: StacksUpdatePolicySerializer,
+        204: OpenApiTypes.NONE,
+        400: StacksErrorSerializer,
+        403: StacksErrorSerializer,
+        404: StacksErrorSerializer,
+    },
+)
+@api_view(["GET", "PATCH", "DELETE"])
+@permission_classes([IsAuthenticated])
+def update_policy_detail(request, policy_id):
+    policy = _visible_policies(request.user).filter(pk=policy_id).first()
+    if policy is None:
+        return Response(status=status.HTTP_404_NOT_FOUND)
+    if request.method == "GET":
+        return Response(_policy_payload(policy))
+    if not scoping.is_instance_admin(request.user):
+        # A policy can target any site's hosts: install admins only.
+        return Response({"detail": "install admins only"},
+                        status=status.HTTP_403_FORBIDDEN)
+    if request.method == "DELETE":
+        policy.delete()
+        hooks.emit("container_update_policy_saved", policy=policy,
+                   user=request.user, action="deleted")
+        return Response(status=status.HTTP_204_NO_CONTENT)
+    data = request.data
+    body = StacksUpdatePolicyBodySerializer(data=data, partial=True)
+    body.is_valid()
+    merged = {**{f: getattr(policy, f) for f in ("stack_id", "host_id", "tag",
+                                                 "container_pattern")},
+              **{f: data.get(f, getattr(policy, f))
+                 for f in ("mode", "enabled", "tag", "container_pattern")},
+              **{f: data.get(f) or getattr(policy, f)
+                 for f in ("stack", "host")}}
+    if err := _policy_target_error(merged):
+        return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST)
+    for field in ("mode", "cron_minute", "cron_hour", "cron_dow",
+                  "health_wait_seconds", "window_hours", "max_parallel",
+                  "exclude_patterns", "enabled"):
+        if field in body.validated_data:
+            setattr(policy, field, body.validated_data[field])
+    if "container_pattern" in body.validated_data:
+        policy.container_pattern = body.validated_data["container_pattern"][:200]
+    try:
+        if "stack" in data:
+            policy.stack = _policy_fk(data.get("stack"), ManagedStack, "stack")
+        if "host" in data:
+            policy.host = _policy_fk(data.get("host"), Host, "host")
+    except StackError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    policy.save()
+    hooks.emit("container_update_policy_saved", policy=policy, user=request.user,
+               action="updated")
+    return Response(_policy_payload(policy))
+
+
+@extend_schema(
+    parameters=[
+        OpenApiParameter("host", OpenApiTypes.UUID),
+        OpenApiParameter("policy", OpenApiTypes.UUID),
+    ],
+    responses={200: StacksUpdateRunListSerializer},
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def update_runs(request):
+    """The update history — newest first, optionally narrowed to one host."""
+    runs = ContainerUpdateRun.objects.select_related("policy")
+    if host_id := request.query_params.get("host"):
+        runs = runs.filter(host_id=host_id)
+    if policy_id := request.query_params.get("policy"):
+        runs = runs.filter(policy_id=policy_id)
+    return Response({"runs": [
+        {
+            "id": str(r.pk),
+            "policy": r.policy.name,
+            "policy_id": str(r.policy_id),
+            "host": str(r.host_id),
+            "container": r.container,
+            "state": r.state,
+            "old_image_digest": r.old_image_digest,
+            "new_image_digest": r.new_image_digest,
+            "log": r.log,
+            "started_at": r.started_at,
+            "finished_at": r.finished_at,
+        }
+        for r in runs[:200]
+    ]})

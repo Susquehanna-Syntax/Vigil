@@ -1,7 +1,7 @@
 {% load static %}{% load i18n %}
 {# Monitor page section — pin bar + host dropdown + gauges + charts + processes #}
 {# Logic: static/js/vigil-monitor.js (charts) + vigil-host-cards.js (pin bar / dropdown) | Styles: css/vigil/*.css .monitor-*, .gauge-*, .chart-*, .pin-*, .proc-* | Data: client-side fetch /api/v1/metrics/{host}/{cat}/{metric}/ #}
-    <section id="page-monitor" class="page">
+    <section id="page-monitor" class="page"{% if monitor_host_count == 1 %} data-autoselect-host="{{ monitor_hosts.0.id }}"{% endif %}>
 
       <div class="page-header">
         <div>
@@ -57,6 +57,24 @@
         <div class="monitor-empty-desc">
           {% translate "Pick a host from the bar above, or pin your favorites for quick access." %}
         </div>
+        {% if monitor_hosts %}
+        {% comment %}The hosts the user can already see, so a click can open
+        one directly; vigil-monitor.js delegates from this container. The
+        data-* mirror the dropdown item's, for the case where a listed host
+        is not in the dropdown DOM.{% endcomment %}
+        <ul class="monitor-empty-hosts">
+          {% for h in monitor_hosts %}
+          <li><button type="button" class="monitor-empty-host" data-host-id="{{ h.id }}" data-hostname="{{ h.hostname }}" data-status="{{ h.status }}" data-os="{{ h.os }}" data-ip="{{ h.ip }}" data-mode="{{ h.mode }}">
+            <div class="status-dot status-dot-xs {{ h.status }}"></div>
+            <span class="meh-name">{{ h.hostname }}</span>
+            <span class="meh-meta">{% if h.os %}{{ h.os }} · {% endif %}{{ h.mode_label }}</span>
+          </button></li>
+          {% endfor %}
+        </ul>
+        {% if monitor_host_count > 8 %}
+        <div class="monitor-empty-more">{% blocktranslate with n=monitor_host_count|add:"-8" %}and {{ n }} more: use Select Host{% endblocktranslate %}</div>
+        {% endif %}
+        {% endif %}
       </div>
 
       <!-- Active monitor view (hidden until host selected) -->
@@ -99,7 +117,7 @@
           </div>
         </div>
 
-        <div class="detail-section mon-jackil-section" id="mon-jackil-section" style="display:none;">
+        <div class="detail-section mon-jackil-section" id="mon-jackil-section" hidden>
           <div class="detail-section-title">{% translate "Related in Jackil" %}</div>
           <div id="mon-jackil-body" class="mon-jackil-body"></div>
         </div>

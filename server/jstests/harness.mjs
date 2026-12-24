@@ -97,6 +97,9 @@ class StubElement {
     return i < 0 ? null : sibs[i + 1] || null;
   }
   remove() { if (this._parent) this._parent.removeChild(this); }
+  before(...nodes) { for (const n of nodes) this._parent.insertBefore(n, this); }
+  hasAttribute(k) { return this.getAttribute(k) !== null; }
+  toggleAttribute(k, on = !this.hasAttribute(k)) { if (on) this.setAttribute(k, ''); else this.removeAttribute(k); return on; }
   after(n) {
     const parent = this._parent;
     if (!parent) return;
@@ -221,6 +224,14 @@ class StubElement {
   // The DOM methods Vigil's renderers use on a host, in terms of the one child
   // store. clear() only empties: children and text are separate stores here, so
   // dropping text as a side effect would wipe what an earlier test put there.
+  insertBefore(node, before) {
+    node.remove();
+    const at = before ? this.children.indexOf(before) : this.children.length;
+    this.children.splice(at, 0, node);
+    node._parent = this;
+    node.ownerDocument = this.ownerDocument;
+    return node;
+  }
   replaceChildren(...nodes) {
     // A browser's drops the elements it removes, and the parent link has to go
     // the same way: a node left pointing at a container that no longer holds it
@@ -235,6 +246,7 @@ class StubElement {
     for (let node = this; node; node = node._parent) if (node._matches(sel)) return node;
     return null;
   }
+  contains(other) { for (let node = other; node; node = node._parent) if (node === this) return true; return false; }
   matchesSelector(sel) { return this._matches(sel); }
   matches(sel) { return this._matches(sel); }
 }
@@ -262,7 +274,10 @@ export function load(...files) {
   let active = null;
   const ctx = {
     console,
-    setTimeout, clearTimeout, setInterval, clearInterval,
+    // vigil-modal.js watches the page for dialogs opening; nothing here opens one.
+    MutationObserver: class { observe() {} disconnect() {} },
+    // A page that polls must not keep the test process alive.
+    setTimeout, clearTimeout, setInterval: (...args) => setInterval(...args).unref(), clearInterval,
     URL, URLSearchParams, TextEncoder, TextDecoder, Intl,
     KeyboardEvent: StubKeyboardEvent,
     MouseEvent: StubMouseEvent,

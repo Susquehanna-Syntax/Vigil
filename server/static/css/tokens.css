@@ -1,4 +1,4 @@
-/* tokens.css — Vigil's design tokens: colours, radii, motion, and the four themes. */
+/* tokens.css — Vigil's design tokens: colours, radii, motion, and the five themes. */
 /* Loaded before vigil.css by every page that loads vigil.css. Stylelint lets literal colours live only here. */
 
 /* ═══════════════════════════════════════════
@@ -189,6 +189,44 @@
   color-scheme: light;
 }
 
+/* Light (stored as "classic"). The conventional light mode: white cards on a
+   cool off-white ground, neutral greys. Paper stays as the warm option; System
+   picks Light when the OS is light. */
+:root[data-theme="classic"] {
+  --bg: #f4f5f7; --s1: #ffffff; --s2: #eceef2; --s3: #e2e5ea; --s4: #d3d8df;
+  --border: #dadee4;
+  --text-1: #1b1d22; --text-2: #4a505c; --text-3: #5f6673;
+
+  /* Accents stay the pastels as fills; as text they use Paper's deep inks,
+     which clear 5.5:1 on every surface here. */
+  --rose-ink: #8c4059; --lavender-ink: #5f4c99; --mint-ink: #1b6448;
+  --peach-ink: #7d4e27; --sky-ink: #285c82; --lemon-ink: #66590e; --coral-ink: #924038;
+  --teal-ink: #17605a;
+
+  /* Paper's tint strengths: pastel fills need them on a light ground. */
+  --tint-a: 0.30; --tint-a-line: 0.60; --tint-a-hover: 0.42;
+
+  --rgb-grey: 95, 102, 115;
+  --st-ok: #008f80;
+  --st-failed: #c4461f;
+  --st-pending: #7a5fd0;
+  --st-na: #8a8793;
+  --st-skipped: #868c96;
+  --oc-1: #2a7fc0;
+  --oc-2: #b8621f;
+  --oc-3: #7a5fd0;
+  --oc-4: #8a7512;
+
+  /* Surfaces over content, not dark glass with white text. */
+  --glass: rgba(244, 245, 247, 0.82);
+  --glass-edge: rgba(17, 24, 39, 0.08);
+  --on-accent: #1b1d22;
+  --wash: rgba(17, 24, 39, 0.05);
+  --scrim: rgba(17, 24, 39, 0.36);
+  --grid-line: rgba(17, 24, 39, 0.07);
+  color-scheme: light;
+}
+
 /* Ink (experimental). #100F0F, a warm near-black for OLED and dark rooms.
    Surfaces step in smaller increments, so borders carry more of the
    structure than they do in Dark. */
@@ -244,6 +282,11 @@
   --tp-light-side: #e4dfae;
   --tp-light-long: #f7f3d6;
   --tp-light-short: #d9d3a0;
+  /* Light (#f4f5f7): ground, side, body card, recessed row */
+  --tp-classic-bg: #f4f5f7;
+  --tp-classic-side: #eceef2;
+  --tp-classic-long: #ffffff;
+  --tp-classic-short: #e2e5ea;
   --tp-river-bg: #141c2b;
   --tp-river-side: #222d41;
   --tp-river-long: #2b374d;

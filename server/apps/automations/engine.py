@@ -24,10 +24,11 @@ def _build_for(automation, why: list | None = None):
     definition, unknown playbook, a step that no longer validates).
 
     Returns ``(kind, built, risk)``: for a task automation ``built`` is
-    ``(params, risk, expires_at)`` — one signed task per host; for a playbook
-    automation it is the list from ``build_playbook_steps`` — one chain per
-    host. Either way each task keeps its own branches, relevant: block and
-    step ids. When it returns None, the reason is appended to *why*.
+    ``(params, risk, expires_at, schedule_kwargs)`` — one signed task per
+    host; for a playbook automation it is the list from
+    ``build_playbook_steps`` — one chain per host. Either way each task keeps
+    its own branches, relevant: block and step ids. When it returns None, the
+    reason is appended to *why*.
     """
     def nothing(reason: str):
         if why is not None:
@@ -36,7 +37,8 @@ def _build_for(automation, why: list | None = None):
 
     from apps.playbooks.models import Playbook
     from apps.tasks.dispatch import (build_playbook_steps, highest_risk,
-                                     resolve_task_spec, task_params)
+                                     resolve_task_spec, task_params,
+                                     task_schedule)
 
     try:
         if automation.action_kind == automation.ActionKind.PLAYBOOK:
@@ -63,7 +65,7 @@ def _build_for(automation, why: list | None = None):
                                  inputs=automation.inputs or {},
                                  params_override=automation.params_override or {})
         params, risk, expires_at = task_params(spec)
-        return "task", (params, risk, expires_at), risk
+        return "task", (params, risk, expires_at, task_schedule(spec)), risk
     except Exception as exc:  # noqa: BLE001 — a broken target must not break the trigger
         logger.warning("automation %s: could not build its task: %s", automation.pk, exc)
         return nothing(f"It could not be built: {exc}")
@@ -129,6 +131,8 @@ def _resolve_hosts(automation, event_host):
         if not wanted:
             return []
         return list(qs.filter(tag_rows__in=wanted).distinct())
+    if automation.target == T.HOSTS:
+        return list(qs.filter(pk__in=automation.target_hosts))
     return list(qs)  # ALL
 
 
@@ -224,7 +228,7 @@ def _run_automation(automation, event_host, nothing, narrow_to, why) -> int:
                 create_chain(run, host, built, requested_by=automation.created_by,
                              label=f"automation: {automation.name} → {label}")
             else:
-                params, task_risk, expires_at = built
+                params, task_risk, expires_at, sched = built
                 Task.objects.create(
                     host=host,
                     run=run,
@@ -236,6 +240,7 @@ def _run_automation(automation, event_host, nothing, narrow_to, why) -> int:
                     state=Task.State.PENDING,
                     expires_at=expires_at,
                     nonce=secrets.token_hex(32),
+                    **sched,
                 )
             created += 1
         if created:
@@ -258,6 +263,8 @@ def _no_hosts_reason(automation, event_host) -> str:
                 "Run now has none. Pick a host, tags or all hosts instead.")
     if automation.target == T.HOST:
         return "Its target host was deleted."
+    if automation.target == T.HOSTS:
+        return "None of the hosts picked for it is there any more."
     if automation.target == T.TAGS:
         return ("No approved host carries its target tags. Monitor-mode hosts "
                 "are never targeted.")
@@ -345,6 +352,8 @@ def _apply_operator(mode, needle: str, haystacks: list, choices) -> bool:
         found = any(pattern.search(h) for h in haystacks)
         return not found if mode == choices.NOT_REGEX else found
 
+    # h is the text a rule looks at. The two "not" operators use the same test as
+    # their opposite; the answer is turned round below.
     tests = {
         choices.CONTAINS: lambda h: needle in h,
         choices.NOT_CONTAINS: lambda h: needle in h,

@@ -35,6 +35,11 @@ AGENT_KEY = "vigil:sess:{sid}:agent"
 #: it was signed; a session key outliving its session is only a leak.
 KEY_TTL_SECONDS = 600
 
+#: How long to wait for Redis to answer. It has to be longer than any ``pop``
+#: waits (``WAKE_SECONDS`` in ``views``), because Redis is silent until then. The
+#: client's own default is 5 seconds, which ended every quiet wait in an error.
+READ_TIMEOUT_SECONDS = 60
+
 #: How often a memory-bus pop looks again. Tests and runserver only.
 _POLL_SECONDS = 0.01
 
@@ -115,7 +120,8 @@ class RedisBus:
         if self._async is None or self._async_loop is not loop:
             import redis.asyncio
 
-            self._async = redis.asyncio.from_url(settings.CELERY_BROKER_URL)
+            self._async = redis.asyncio.from_url(
+                settings.CELERY_BROKER_URL, socket_timeout=READ_TIMEOUT_SECONDS)
             self._async_loop = loop
         return self._async
 

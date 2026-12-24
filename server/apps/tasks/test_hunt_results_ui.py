@@ -75,16 +75,15 @@ class HuntResultsModuleTests(SimpleTestCase):
         self.assertIn("hostname', 'step_id', 'evidence_type'", hunts)
 
     def test_csv_export_guards_formulas(self):
+        # The export goes through the shared helper, never a file of its own making.
         hunts = _src("vigil-hunts.js")
-        # Cells starting with a formula char get a ' prefix before quoting.
-        # Tab and CR lead a formula in some spreadsheets too (OWASP CSV injection).
-        self.assertIn("/^[=+\\-@\\t\\r]/", hunts)
-        self.assertIn("s = \"'\" + s", hunts)
-        # RFC 4180: quote every field, double embedded quotes.
-        self.assertIn('s.replace(/"/g, \'""\')', hunts)
-        # Downloaded via a Blob and a temporary <a download>.
-        self.assertIn("new Blob(", hunts)
-        self.assertIn("a.download", hunts)
+        self.assertIn("downloadCsv(`hunt-results-", hunts)
+        self.assertNotIn("new Blob(", hunts)
+        # The helper guards the characters that lead a formula (OWASP CSV injection).
+        # What it does to each of them is tested in jstests/tasks-ticks.test.mjs.
+        table = _src("vigil-table.js")
+        self.assertIn("/^[=+\\-@\\t\\r]/", table)
+        self.assertIn("new Blob([csvText(rows)]", table)
 
     def test_refetch_replaces_rows_instead_of_appending(self):
         hunts = _src("vigil-hunts.js")

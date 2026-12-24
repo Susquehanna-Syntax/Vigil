@@ -1,0 +1,148 @@
+{% load i18n %}{# A client's monthly report (Business: client_reports), as a page and as an email. #}
+{# Email programs know no flexbox, no CSS variables and no scripts: tables and plain colours only. #}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ report.name }}: {{ month }}</title>
+<style nonce="{{ request.csp_nonce }}">
+  body { margin: 0; padding: 32px 16px; font: 15px/1.55 "Segoe UI", Helvetica, Arial, sans-serif; color: #1d1b22; background: #ffffff; }
+  .page { max-width: 760px; margin: 0 auto; }
+  .head { padding-bottom: 16px; border-bottom: 3px solid {{ accent }}; }
+  .head img { max-height: 40px; max-width: 200px; margin-bottom: 12px; }
+  h1 { margin: 0; font-size: 24px; }
+  h2 { margin: 32px 0 6px; font-size: 17px; }
+  p { margin: 0 0 10px; }
+  .muted { color: #6e6b76; font-size: 13px; }
+  .list + .muted { margin-top: 8px; }
+  .intro { margin-top: 18px; white-space: pre-line; }
+  table { width: 100%; border-collapse: collapse; }
+  .facts { margin-top: 20px; }
+  .facts td { width: 25%; padding: 14px; border: 1px solid #dcd9e0; vertical-align: top; font-size: 13px; }
+  .facts b { display: block; font-size: 24px; }
+  .list { font-size: 14px; }
+  .list th, .list td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #dcd9e0; }
+  .line td { padding: 8px 0 2px; font-size: 13px; }
+  .columns { table-layout: fixed; border-bottom: 1px solid #dcd9e0; }
+  .columns td, .list .bar td { padding: 0; border: 0; font-size: 0; line-height: 0; }
+  .columns, .bar { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .foot { margin-top: 36px; padding-top: 12px; border-top: 1px solid #dcd9e0; }
+  .print { float: right; padding: 8px 14px; font: inherit; }
+  @media print { body { padding: 0; } .print { display: none; } tr { page-break-inside: avoid; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="head">
+    {% if request %}<button class="print" id="print" type="button">{% translate "Print or save as PDF" %}</button>{% endif %}
+    {% if logo %}<div><img src="{{ logo }}" alt="{{ product }}"></div>{% endif %}
+    <h1>{{ report.name }}</h1>
+    <div class="muted">{{ month }} · {% if report.site %}{{ report.site.name }} · {% endif %}{% blocktranslate count n=data.hosts %}{{ n }} computer{% plural %}{{ n }} computers{% endblocktranslate %}</div>
+  </div>
+
+  {% if report.intro %}<p class="intro">{{ report.intro }}</p>{% endif %}
+
+  {% if "uptime" in sections or "alerts" in sections or "updates" in sections or "vulnerabilities" in sections %}
+  <table class="facts" role="presentation"><tr>
+    {% if "uptime" in sections %}<td><b>{% if data.uptime.percent is None %}–{% else %}{{ data.uptime.percent|floatformat:"-2" }}%{% endif %}</b>{% translate "online this month" %}</td>{% endif %}
+    {% if "alerts" in sections %}<td><b>{{ data.alerts.solved }} / {{ data.alerts.total }}</b>{% translate "problems solved" %}</td>{% endif %}
+    {% if "updates" in sections %}<td><b>{% if data.updates.hosts %}{{ data.updates.percent|floatformat:"-1" }}%{% else %}–{% endif %}</b>{% translate "of computers up to date" %}</td>{% endif %}
+    {% if "vulnerabilities" in sections %}<td><b>{{ data.vulnerabilities.critical.open }}</b>{% translate "critical security problems open" %}</td>{% endif %}
+  </tr></table>
+  {% endif %}
+
+  {% if "uptime" in sections %}
+  <h2>{% translate "Availability" %}</h2>
+  {% if not data.uptime.measured %}<p class="muted">{% translate "Nothing was measured this month." %}</p>
+  {% elif not data.uptime.below %}<p>{% translate "Every computer was online all month." %}</p>
+  {% else %}
+  <p>{% blocktranslate count n=data.uptime.always_up %}{{ n }} computer was online all month. These were not:{% plural %}{{ n }} computers were online all month. These were not:{% endblocktranslate %}</p>
+  <table class="list">
+    <tr><th>{% translate "Computer" %}</th><th>{% translate "Online" %}</th></tr>
+    {% for row in data.uptime.below %}<tr><td>{{ row.host }}</td><td>{{ row.percent|floatformat:"-2" }}%</td></tr>{% endfor %}
+  </table>
+  <p class="muted">{% translate "A laptop or desktop that is switched off counts as not online." %}</p>
+  {% endif %}
+
+  {% endif %}
+
+  {% if "alerts" in sections %}
+  <h2>{% translate "Problems found" %}</h2>
+  {% if not data.alerts.total %}<p>{% translate "None this month." %}</p>
+  {% else %}
+  <p>{% blocktranslate with critical=data.alerts.by_severity.critical warning=data.alerts.by_severity.warning info=data.alerts.by_severity.info %}Critical: {{ critical }}. Warnings: {{ warning }}. Notices: {{ info }}.{% endblocktranslate %}
+    {% if data.alerts.median_minutes is not None %}{% blocktranslate count n=data.alerts.median_minutes %}Half of those solved took {{ n }} minute or less.{% plural %}Half of those solved took {{ n }} minutes or less.{% endblocktranslate %}{% endif %}</p>
+  {% if data.alerts.critical %}
+  <table class="list">
+    <tr><th>{% translate "Critical problem" %}</th><th>{% translate "Computer" %}</th><th>{% translate "Found" %}</th><th></th></tr>
+    {% for alert in data.alerts.critical %}<tr><td>{{ alert.message }}</td><td>{{ alert.host }}</td><td>{{ alert.at|date:"j M, H:i" }}</td><td>{% if alert.solved %}{% translate "solved" %}{% else %}{% translate "open" %}{% endif %}</td></tr>{% endfor %}
+  </table>{% endif %}
+  {% endif %}
+
+  {% endif %}
+
+  {% if "updates" in sections %}
+  <h2>{% translate "Updates" %}</h2>
+  {% if not data.updates.hosts %}<p class="muted">{% translate "Updates are not followed on these computers." %}</p>
+  {% elif not data.updates.late %}<p>{% translate "No important update is late on any computer." %}</p>
+  {% else %}
+  <p>{% blocktranslate count n=data.updates.late_hosts %}{{ n }} computer has updates that are later than agreed.{% plural %}{{ n }} computers have updates that are later than agreed.{% endblocktranslate %}</p>
+  <table class="list">
+    <tr><th>{% translate "Computer" %}</th><th>{% translate "Late updates" %}</th><th>{% translate "Oldest has waited" %}</th></tr>
+    {% for row in data.updates.late %}<tr><td>{{ row.host }}</td><td>{{ row.updates }}</td><td>{% blocktranslate count n=row.days %}{{ n }} day{% plural %}{{ n }} days{% endblocktranslate %}</td></tr>{% endfor %}
+  </table>
+  {% endif %}
+
+  {% if data.updates.hosts and data.updates.unknown %}<p class="muted">{% blocktranslate count n=data.updates.unknown %}{{ n }} computer has not reported its updates and is not counted.{% plural %}{{ n }} computers have not reported their updates and are not counted.{% endblocktranslate %}</p>{% endif %}
+
+  {% endif %}
+
+  {% if "vulnerabilities" in sections %}
+  <h2>{% translate "Security problems in installed software" %}</h2>
+  <table class="list">
+    <tr><th></th><th>{% translate "Critical" %}</th><th>{% translate "High" %}</th><th>{% translate "Medium" %}</th><th>{% translate "Low" %}</th></tr>
+    <tr><td>{% translate "Found this month" %}</td>{% for row in data.vulnerabilities.values %}<td>{{ row.found }}</td>{% endfor %}</tr>
+    <tr><td>{% translate "Fixed this month" %}</td>{% for row in data.vulnerabilities.values %}<td>{{ row.fixed }}</td>{% endfor %}</tr>
+    <tr><td>{% translate "Still open" %}</td>{% for row in data.vulnerabilities.values %}<td>{{ row.open }}</td>{% endfor %}</tr>
+  </table>
+
+  {% endif %}
+
+  {% if data.backups and "backups" in sections %}
+  <h2>{% translate "Backups" %}</h2>
+  <table class="list">
+    <tr><th>{% translate "Backup" %}</th><th>{% translate "Computer" %}</th><th>{% translate "Last success" %}</th><th></th></tr>
+    {% for job in data.backups %}<tr><td>{{ job.name }}</td><td>{{ job.host }}</td><td>{% if job.last_success %}{{ job.last_success|date:"j M Y, H:i" }}{% else %}{% translate "never" %}{% endif %}</td><td>{% if job.state == "ok" %}{% translate "working" %}{% elif job.state == "waiting" %}{% translate "not run yet" %}{% elif job.state == "late" %}{% translate "late" %}{% else %}{% translate "failed" %}{% endif %}</td></tr>{% endfor %}
+  </table>
+  {% endif %}
+
+  {% if data.new_hosts and "new_hosts" in sections %}
+  <h2>{% translate "New computers" %}</h2>
+  <p>{{ data.new_hosts|join:", " }}</p>
+  {% endif %}
+
+  {# Drawn with table cells: a mail program shows neither pictures of our own nor scripts. #}
+  {% for chart in charts %}
+  <h2>{{ chart.title }}</h2>
+  {% if chart.lines %}
+  {% for line in chart.lines %}
+  <table class="line" role="presentation"><tr><td>{{ line.name }}</td><td align="right"><b>{{ line.summary }}</b></td></tr></table>
+  <table class="columns" role="presentation" cellspacing="1" cellpadding="0"><tr valign="bottom">
+    {% for height in line.columns %}<td><table role="presentation" cellspacing="0" cellpadding="0"><tr><td height="{{ height }}"{% if height %} bgcolor="{{ accent }}"{% endif %}></td></tr></table></td>{% endfor %}
+  </tr></table>
+  {% endfor %}
+  <p class="muted">{% blocktranslate with from=chart.from|date:"j M" to=chart.to|date:"j M" %}One column for each day, from {{ from }} to {{ to }}.{% endblocktranslate %}</p>
+  {% elif chart.bars %}
+  <table class="list">
+    {% for bar in chart.bars %}<tr><td width="45%">{{ bar.name }}</td><td><table class="bar" role="presentation" cellspacing="0" cellpadding="0"><tr><td width="{{ bar.width }}%" height="12" bgcolor="{{ accent }}"></td><td></td></tr></table></td><td width="12%" align="right">{{ bar.value }}</td></tr>{% endfor %}
+  </table>
+  {% else %}<p class="muted">{% translate "Nothing ran this month." %}</p>{% endif %}
+  {% if chart.more %}<p class="muted">{% blocktranslate count n=chart.more %}{{ n }} more is not shown.{% plural %}{{ n }} more are not shown.{% endblocktranslate %}</p>{% endif %}
+  {% endfor %}
+
+  <div class="foot muted">{% blocktranslate with at=made_at|date:"j F Y, H:i" %}Updates, open security problems and backups are as they were on {{ at }}.{% endblocktranslate %}<br>{{ brand.footer_text|default:product }}</div>
+</div>
+{% if request %}<script nonce="{{ request.csp_nonce }}">document.getElementById('print').addEventListener('click', () => window.print());</script>{% endif %}
+</body>
+</html>

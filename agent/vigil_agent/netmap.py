@@ -102,7 +102,24 @@ def _address(entry, family) -> dict | None:
         return None
     if ip.is_loopback:
         return None
-    return {"family": family_name, "address": str(ip), "prefix": prefix}
+    out = {"family": family_name, "address": str(ip), "prefix": prefix}
+    # WOL (2027.1) needs the directed broadcast per subnet: psutil reports it
+    # on Linux and Windows, but a platform that doesn't gets the arithmetic
+    # answer, which for IPv4 is the same address.
+    if family_name == "ipv4":
+        out["broadcast"] = (_text(getattr(entry, "broadcast", ""), 64)
+                            or _v4_broadcast(ip, prefix))
+    return out
+
+
+def _v4_broadcast(ip, prefix) -> str | None:
+    """The subnet's broadcast address, or None when the prefix is unknown."""
+    if prefix is None:
+        return None
+    try:
+        return str(ipaddress.ip_network(f"{ip}/{prefix}", strict=False).broadcast_address)
+    except ValueError:
+        return None
 
 
 def _prefix_v4(netmask) -> int | None:
@@ -198,6 +215,7 @@ def _connections(conns, listening: list, processes: dict) -> list:
             "process": process, "count": count}
            for (proto, direction, remote, remote_port, local_port, process),
                count in counts.items()]
+    # The busiest first: the cap below drops the rest.
     out.sort(key=lambda r: (-r["count"], r["direction"], r["remote_ip"],
                             r["remote_port"], r["local_port"], r["proto"]))
     return out[:MAX_CONNECTIONS]

@@ -148,6 +148,11 @@ allow_reprovision: false
 `allow_reprovision` and nothing else — not mode, not the allowlist. The
 authority to wipe a machine lives on that machine.
 
+The flag is read strictly: only an unquoted `true` arms it. A quoted `"true"`
+(or a templated `"false"`, which YAML reads as a truthy string) is not a
+boolean, so the agent keeps reprovisioning off and logs a warning rather than
+acting on a value it cannot trust.
+
 The install one-liner can set it at enrolment time, so adoption is a flag, not
 a chore. The read-only `reprovision_preflight` probe is **not** covered by the
 carve-out — it changes nothing, so it behaves as an ordinary low-risk
@@ -178,6 +183,10 @@ rely on that alone, the file is made **not worth stealing**:
 
 A full interception yields a crackable password hash, public SSH keys, and a
 token that is already consumed. Not nothing; not a foothold.
+
+The install tree — the package source the installer mounts — is served under
+the same token, the same state window and the same IP pin as the answer file,
+and never advances the job.
 
 **Transport.** If `VIGIL_PUBLIC_URL` is plain HTTP, that file crosses the LAN
 in the clear. This is not hard-blocked, because that would break exactly the
@@ -306,6 +315,15 @@ retries in place on the existing row instead of creating a second. Before
 2026.7.2 every pull created a new row, so retrying a failing import left the
 library holding several identical entries.
 
+Both image jobs are durable against a worker restart: `reprovision.fetch_image`
+and `reprovision.import_iso` ack only when they finish (`acks_late`) and are
+rejected back to the queue if their worker dies, under hard and soft time
+limits. A restart can still lose the row's owner all the same, so beat runs
+`reprovision.sweep_image_stalls` every five minutes: it fails anything left at
+`downloading`/`importing` past `VIGIL_IMAGE_STALL_TIMEOUT_SECONDS` and removes
+the half-written temp file with it. Same shape as the rebuild deadline sweep in
+§3.3 — without a sweep, an interrupted image job is permanent.
+
 On import Vigil reads the ISO with **`pycdlib`** — a pure-Python ISO9660
 reader, because a Docker container cannot loop-mount — extracts kernel and
 initrd, unpacks the install tree, verifies the checksum, then **discards the
@@ -387,7 +405,7 @@ so a fourth can be added without touching callers.
 |---|---|---|
 | Ubuntu | `autoinstall ds=nocloud-net;s=<base>/reprovision/answer/<tok>/` | Directory: serves `user-data` and `meta-data` |
 | Debian | `auto=true priority=critical url=<base>/reprovision/answer/<tok>` | Single preseed file |
-| RHEL | `inst.ks=<base>/reprovision/answer/<tok> inst.repo=<base>/reprovision/tree/<image_id>/` | Single kickstart file |
+| RHEL | `inst.ks=<base>/reprovision/answer/<tok> inst.repo=<base>/reprovision/tree/<tok>/` | Single kickstart file |
 
 Each renderer emits the Vigil enrolment block into the family's post-install
 stage (`late-commands`, `d-i preseed/late_command`, `%post`), invoking
@@ -441,7 +459,7 @@ GET    /api/v1/reprovision/jobs/{id}/             detail + timeline
 POST   /api/v1/reprovision/jobs/{id}/abort/       PENDING | STAGING | STAGED only
 
 GET    /reprovision/answer/<opaque>               installer-facing, unauthenticated
-GET    /reprovision/tree/<image_id>/...           installer-facing, unauthenticated
+GET    /reprovision/tree/<opaque>/...             installer-facing, unauthenticated
 POST   /api/v1/reprovision/enroll                 one-time token, throttled per IP
 ```
 
@@ -461,7 +479,7 @@ Ceremony payload:
 
 `completion_tag` and `post_playbook` were removed from this payload in
 2026.12.0 — tags come from the install profile, and a playbook that should run
-on a rebuilt machine is auto-enroll's job: it fires when the machine checks
+on a rebuilt machine is a baseline's job: it runs when the machine checks
 back in carrying the profile's tags, and it keeps working for a machine
 rebuilt by any other route. `acknowledge_plaintext_transport` is optional when
 the standing acknowledgement is recorded (§4.2).

@@ -190,35 +190,6 @@ code.code-tight-sm {
 .provider-test.ok { color: var(--mint-ink); }
 .provider-test.bad { color: var(--rose-ink); }
 
-/* Status pages */
-.sp-list { display: flex; flex-direction: column; gap: 16px; }
-.sp-card { background: var(--s1); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 20px 22px; }
-.sp-card-head { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
-.sp-title-input { flex: 1; }
-.sp-url { font-size: 12px; margin-bottom: 14px; font-family: 'IBM Plex Mono', monospace; word-break: break-all; }
-.sp-url a { color: var(--sky-ink); }
-.sp-hosts { display: flex; flex-direction: column; gap: 7px; margin-bottom: 14px; }
-.sp-host { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center;
-  background: var(--s2); border-radius: var(--r-sm); padding: 9px 12px; }
-.sp-host input[type=checkbox] { accent-color: var(--mint); width: 16px; height: 16px; }
-.sp-host-label { padding: 6px 10px; font-size: 13px; background: var(--bg); border: 1px solid var(--border);
-  border-radius: 8px; color: var(--text-1); }
-.sp-host-status { font-size: 11px; font-weight: 600; }
-.sp-host-status.up { color: var(--mint-ink); } .sp-host-status.down { color: var(--rose-ink); }
-/* A device whose checks have never reported says neither up nor down. */
-.sp-host-status.unknown { color: var(--text-3); }
-/* The state dot the Inventory list uses, beside a device's name in the picker. */
-.sp-device-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-  margin-right: 5px; vertical-align: middle; background: var(--text-3); }
-.sp-device-dot.up { background: var(--mint); } .sp-device-dot.down { background: var(--rose); }
-.sp-card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-/* Markup vigil-statuspages.js builds (08k). `.section-label:first-child` is
-   (0,2,0) and comes earlier, so the flush label carries two classes to settle
-   margin-top either way. */
-.sp-branding-check { margin-bottom: 14px; }
-.section-label.sp-section-label-flush { margin-top: 0; }
-.muted-note.sp-note-plain { text-transform: none; letter-spacing: 0; font-weight: 400; }
-
 /* Confirm modal */
 .confirm-msg { font-size: 14px; color: var(--text-1); line-height: 1.6; margin-bottom: 26px; }
 .confirm-actions { display: flex; gap: 10px; justify-content: flex-end; }
@@ -231,7 +202,9 @@ code.code-tight-sm {
 /* YAML syntax coloring (display-only, in code blocks) */
 .y-key { color: var(--sky-ink); }
 .y-str { color: var(--mint-ink); }
-.y-num { color: var(--peach-ink); }
+.y-num, .y-bool { color: var(--peach-ink); }
+.y-anchor { color: var(--lavender-ink); }
+.y-var { color: var(--lavender-ink); font-weight: 600; }
 .y-dash, .y-punc { color: var(--text-3); }
 .y-comment { color: var(--text-3); font-style: italic; }
 .ai-sug-yaml, .bl-call pre { color: var(--text-1); }
@@ -345,7 +318,8 @@ code.code-tight-sm {
 .picker-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; }
 .picker-row { display: flex; justify-content: space-between; align-items: center; gap: 12px;
   background: var(--s2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 15px; }
-.picker-row:hover { border-color: var(--s4); }
+.picker-row:not(.picker-row-disabled) { cursor: pointer; }
+.picker-row:not(.picker-row-disabled):hover { background: var(--s3); }
 .picker-row-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .picker-row-name { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 8px; }
 .picker-row-meta { font-size: 12px; color: var(--text-3); }
@@ -397,13 +371,13 @@ code.code-tight-sm {
 @media (max-width: 800px) { .te-grid { grid-template-columns: 1fr; } .modal.te-modal { height: 92vh; } }
 
 /* Styled native selects (custom caret, consistent with inputs) */
-select.form-control {
+select.form-control, .pick-control {
   appearance: none; -webkit-appearance: none; -moz-appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236e6b76' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 12px center;
   padding-right: 34px; cursor: pointer;
 }
-select.form-control:hover { border-color: var(--s4); }
+select.form-control:hover, .pick-control:hover { border-color: var(--s4); }
 
 /* The picker/task-edit modals stack above the editor modals they open from. */
 #picker-overlay, #picker-modal { z-index: 320; }
@@ -423,7 +397,7 @@ select.form-control:hover { border-color: var(--s4); }
 /* Picker rows that can't be selected in this context (e.g. high-risk task
    offered while building a baseline) stay visible but inert. */
 .picker-row-disabled { opacity: 0.55; }
-.picker-row-disabled .btn[disabled] { cursor: not-allowed; }
+.picker-row-disabled .name-link { cursor: not-allowed; color: inherit; text-decoration: none; }
 .picker-why, .bl-step-warn { color: var(--rose-ink); }
 
 /* Inputs modal — per-use param overrides for a task definition. */
@@ -463,6 +437,10 @@ select.form-control:hover { border-color: var(--s4); }
 .theme-prev--dark .tp-side { background: var(--tp-dark-side); }
 .theme-prev--dark .tp-line--long { background: var(--tp-dark-long); }
 .theme-prev--dark .tp-line--short { background: var(--tp-dark-short); }
+.theme-prev--classic { background: var(--tp-classic-bg); }
+.theme-prev--classic .tp-side { background: var(--tp-classic-side); }
+.theme-prev--classic .tp-line--long { background: var(--tp-classic-long); }
+.theme-prev--classic .tp-line--short { background: var(--tp-classic-short); }
 .theme-prev--light { background: var(--tp-light-bg); }
 .theme-prev--light .tp-side { background: var(--tp-light-side); }
 .theme-prev--light .tp-line--long { background: var(--tp-light-long); }
@@ -542,17 +520,9 @@ select.form-control:hover { border-color: var(--s4); }
   background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink);
   font-size: 0.68rem; font-weight: 600; letter-spacing: 0.02em; vertical-align: middle;
 }
-.assign-list { max-height: 320px; overflow-y: auto; margin-bottom: 10px; }
-.assign-row {
-  display: flex; align-items: center; gap: 10px;
-  padding: 8px 2px; border-bottom: 1px solid var(--border); font-size: 0.86rem;
-}
-.assign-row:last-child { border-bottom: none; }
 :root[data-density="compact"] .site-row { padding: 8px 0; }
-:root[data-density="compact"] .assign-row { padding: 5px 2px; }
 
-/* Host membership editor: search + status/tag chips + current-site column */
-.sa-intro { margin-bottom: 10px; }
+/* Small chips that filter or list */
 .sa-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .sa-chip {
   font-size: 12px; padding: 3px 10px; border-radius: 11px; cursor: pointer;
@@ -562,13 +532,6 @@ select.form-control:hover { border-color: var(--s4); }
 }
 .sa-chip:hover { color: var(--text-2); }
 .sa-chip.on { color: var(--sky-ink); border-color: var(--sky); background: var(--sa-chip-on-bg); }
-.assign-row { display: grid; grid-template-columns: auto 1fr auto auto; }
-.sa-name { font-weight: 500; }
-.sa-status { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-3); }
-.sa-online { color: var(--mint-ink); }
-.sa-offline { color: var(--text-3); }
-.sa-pending { color: var(--peach-ink); }
-.sa-site { font-size: 12px; color: var(--text-3); min-width: 90px; text-align: right; }
 
 /* ═══════════════════════════════════════════
    BRANDING — instance footer + login logo
@@ -709,3 +672,66 @@ td.agent-hostname { font-weight: 600; }
 .ak-locked-note { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--text-2); }
 .ak-locked-form { border: 0; padding: 0; margin: 0; min-width: 0; opacity: 0.55; }
 .ak-locked-form :disabled { cursor: not-allowed; }
+
+/* ── Upgrade to 2027.1 (mig.3) ────────────────────────────────────────
+   The stepper, its check cards, the wave dialog's field errors, the live
+   progress rows, and the every-page banner. Logic: static/js/upgrade-wizard.js. */
+
+/* A licence that is running out, or monitoring that missed something. */
+.license-banner { margin: 0 0 14px; padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
+  background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); }
+.license-banner--critical { background: rgba(var(--rgb-coral), var(--tint-a)); color: var(--coral-ink); }
+
+.upgrade-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 0 0 14px; padding: 9px 14px; border-radius: 10px;
+  background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); font-size: 13px; }
+.upgrade-banner-message { color: inherit; font-weight: 600; }
+.upgrade-banner-dismiss { margin-left: auto; display: inline-flex; background: none; border: 0;
+  padding: 4px; cursor: pointer; color: inherit; }
+.upgrade-banner-dismiss svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 2; fill: none; }
+
+.uw-stepper { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0 16px; }
+.uw-step-btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px;
+  border-radius: 20px; border: 1px solid transparent; background: var(--s3);
+  color: var(--text-2); font-size: 12px; font-weight: 600; cursor: pointer; }
+.uw-step-btn.active { background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink); }
+.uw-step-panel { display: none; }
+.uw-step-panel.active { display: block; }
+
+.uw-checks { display: flex; flex-direction: column; gap: 10px; }
+.uw-check { border: 1px solid var(--s3); border-radius: 10px; padding: 12px 14px; }
+.uw-check-head { display: flex; align-items: center; gap: 10px; }
+.uw-check-title { font-weight: 600; font-size: 13px; }
+.uw-check-detail { margin: 8px 0 0; font-size: 12.5px; color: var(--text-2); }
+.uw-check--blocker { border-color: var(--chip-rose-bg); }
+
+.uw-chip { display: inline-flex; align-items: center; font-size: 11px; font-weight: 600;
+  padding: 3px 10px; border-radius: 20px; }
+.uw-chip--ok { background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink); }
+.uw-chip--action { background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); }
+.uw-chip--blocker { background: var(--chip-rose-bg); color: var(--rose-ink); }
+.uw-chip--na, .uw-chip--other { background: var(--s3); color: var(--text-2); }
+
+.uw-fix-code { margin-top: 10px; display: flex; align-items: flex-start; gap: 8px; }
+.uw-fix-code pre { flex: 1; margin: 0; padding: 9px 12px; border-radius: 8px;
+  background: var(--s3); font-size: 12px; overflow-x: auto; }
+.uw-fix-code code { background: none; padding: 0; }
+
+.uw-agent-tools { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 12px 0; }
+.uw-filter { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); }
+.uw-filter .form-control { min-width: 140px; }
+.uw-host-table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+.uw-host-table th { text-align: left; font-size: 11px; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--text-2); padding: 6px 8px; cursor: pointer; user-select: none; }
+.uw-host-table td { padding: 6px 8px; font-size: 13px; border-top: 1px solid var(--s3); }
+
+.uw-wave-progress { margin-top: 16px; border-top: 1px solid var(--s3); padding-top: 14px; }
+.uw-wave-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+  font-size: 12.5px; color: var(--text-2); }
+.uw-progress-rows { display: flex; flex-direction: column; gap: 4px; }
+.uw-row { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; }
+.uw-row-name { font-weight: 600; min-width: 180px; }
+.uw-row-state { color: var(--text-2); }
+.uw-row-error { color: var(--rose-ink); }
+
+.uw-field-error { font-size: 11.5px; color: var(--rose-ink); min-height: 14px; margin-top: 3px; }

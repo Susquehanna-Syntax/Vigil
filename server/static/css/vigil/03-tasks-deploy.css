@@ -16,7 +16,8 @@
   font-family: 'IBM Plex Mono', monospace;
 }
 .task-detail { font-size: 12px; color: var(--text-3); margin-top: 2px; }
-.task-content { flex: 1; }
+.task-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.task-item > input, .task-item > .state-chip { flex-shrink: 0; }
 
 .state-badge {
   font-size: 10px; font-weight: 700;
@@ -60,12 +61,11 @@
   display: flex;
   align-items: center;
   gap: 22px;
-  cursor: pointer;
   border: 1.5px solid transparent;
   transition: transform 0.4s var(--ease-out-expo), background 0.3s, border-color 0.3s;
 }
+.def-card[data-comm-kind] { cursor: pointer; }
 .def-card:hover { transform: translateX(2px); background: var(--s2); border-color: var(--s4); }
-.def-card:active { transform: translateX(0) scale(0.995); transition-duration: 0.12s; }
 .def-card-body {
   flex: 1;
   display: flex;
@@ -350,28 +350,6 @@
   overflow: hidden;
   min-height: 0;
 }
-.deploy-grid {
-  display: grid;
-  grid-template-columns: 47% 47%;
-  gap: 0 6%;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-.deploy-grid > div {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-.deploy-col-title {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  color: var(--text-3);
-  margin-bottom: 10px;
-}
 .deploy-yaml-wrap {
   background: var(--s2);
   border: 1px solid var(--border);
@@ -416,9 +394,7 @@
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--s2);
-  overflow: hidden;
-  flex: 1;
-  min-height: 0;
+  max-height: min(46vh, 380px);
   overflow-y: auto;
 }
 .deploy-host-row {
@@ -462,11 +438,8 @@
 .deploy-input-row.bool { flex-direction: row; align-items: center; gap: 10px; }
 .deploy-input-row.bool input { accent-color: var(--sky); width: 16px; height: 16px; }
 .deploy-input-row.bool .deploy-input-label { font-weight: 500; }
-.deploy-right-col { display: flex; flex-direction: column; min-height: 0; }
-.deploy-right-col > #deploy-target-hosts,
-.deploy-right-col > #deploy-target-tags { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 
-/* Deploy tabs (LEFT pane) */
+/* Picking machines, or going by tag */
 .deploy-tabs {
   display: flex;
   gap: 2px;
@@ -488,9 +461,6 @@
 }
 .deploy-tab:hover { color: var(--text-1); }
 .deploy-tab.active { color: var(--text-1); border-bottom-color: var(--sky); }
-.deploy-tab-panels { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-.deploy-panel { display: none; height: 100%; overflow-y: auto; }
-.deploy-panel.active { display: block; }
 .deploy-policy-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -563,8 +533,7 @@
 /* The deploy dialog's and the wave editor's own looks, moved out of
    base.html (08e). A rule that repeats a declaration the element's shared
    class already makes — `.deploy-policy-grid`'s and `.form-group`'s bottom
-   margin, `.confirm-hint`'s top margin, `.deploy-col-title`'s and
-   `.deploy-tabs`' bottom margin — carries that shared class too, so it beats
+   margin, `.confirm-hint`'s top margin — carries that shared class too, so it beats
    it as the inline used to. */
 .deploy-run-now {
   display: flex; align-items: center; gap: 8px;
@@ -572,18 +541,10 @@
 }
 .deploy-policy-grid.deploy-policy-grid-top { margin-top: 10px; }
 .deploy-criteria-regex { font-family: 'IBM Plex Mono', monospace; }
-.deploy-target-head {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 8px; flex-shrink: 0;
-}
-.deploy-col-title.deploy-col-title-flush { margin-bottom: 0; }
-.deploy-tabs.deploy-tabs-flush { margin-bottom: 0; }
 .deploy-select-all { accent-color: var(--sky); width: 14px; height: 14px; cursor: pointer; }
 .confirm-hint.confirm-hint-tight { margin-top: 8px; }
 .confirm-hint.confirm-hint-wide { margin-top: 10px; }
 .confirm-hint.confirm-hint-flush { margin-top: 4px; }
-/* The wave editor's match count, painted in the accent colour. */
-.confirm-hint.wave-match-preview { margin-top: 6px; color: var(--sky-ink); }
 .deploy-policy-help.deploy-tag-help { margin-bottom: 10px; }
 .deploy-footer {
   display: flex; align-items: center; justify-content: space-between;
@@ -591,31 +552,19 @@
 }
 .deploy-footer-actions { display: flex; gap: 10px; }
 
-.wave-editor-body { overflow-y: auto; }
 .wave-editor-close-icon {
   fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
 }
 .muted-note.muted-note-below-field { margin-top: 6px; }
 .form-label-optional { color: var(--text-3); font-weight: 400; }
-.wave-row { display: flex; gap: 12px; }
-.wave-row > .form-group { flex: 1; }
-.form-check.wave-enabled-check { margin-bottom: 4px; }
 
-/* The rollout start and submit-to-community dialogs' own looks, moved out of
+/* The submit-to-community dialog's own look, moved out of
    base.html (08f). A rule that repeats a declaration the element's shared class
    already makes — `.modal-actions`' gap, `.form-group`'s bottom margin — carries
    that shared class too, or sits as its child selector, so it beats it as the
    inline used to. */
 .modal-scroll-body { overflow-y: auto; }
 .modal-actions.modal-actions-centered { align-items: center; gap: 10px; }
-.rollout-start-pair { display: flex; gap: 12px; margin-bottom: 14px; }
-/* As `.wave-row > .form-group` does for the wave editor's two columns. */
-.rollout-start-pair > .form-group { flex: 1; margin-bottom: 0; }
-.form-group.form-group-12 { margin-bottom: 12px; }
-.form-group.form-group-tight { margin-bottom: 14px; }
-.rollout-start-actions {
-  display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px;
-}
 .community-catalog-link { color: var(--sky-ink); }
 .community-submit-steps { margin: 6px 0 0 18px; padding: 0; line-height: 1.7; }
 .community-submit-actions {

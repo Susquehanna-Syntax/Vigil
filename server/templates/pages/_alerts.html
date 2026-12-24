@@ -1,5 +1,5 @@
 {% load i18n %}{# Alerts page section #}
-{# Logic: static/js/vigil-alerts.js (client-side rendered — refreshAlerts) | Styles: css/vigil/*.css .alert-*, .tab-*, .bulk-bar | Data: fetched from /api/v1/alerts/?state=... #}
+{# Logic: static/js/vigil-alerts.js (client-side rendered — refreshAlerts) | Styles: css/vigil/*.css .alert-*, .tab-*, .pick-bar | Data: fetched from /api/v1/alerts/?state=... #}
     <section id="page-alerts" class="page">
 
       <div class="page-header">
@@ -22,10 +22,9 @@
       </div>
 
       {# Bulk action bar — appears when any alert is checked #}
-      <div class="bulk-bar" id="alerts-bulk-bar" hidden>
-        <span class="bulk-bar-count" id="alerts-bulk-count">{% translate "0 selected" %}</span>
-        <div class="bulk-bar-actions">
-          <div class="ack-menu-wrap">
+      <div class="pick-bar" id="alerts-bulk-bar" hidden>
+          <span id="alerts-bulk-count" role="status">{% translate "0 selected" %}</span>
+          <div class="ack-menu-wrap opens-up">
             <button class="btn btn-sm btn-mint" data-act="toggleAckMenu" data-a1="$event" data-a2="bulk">
               {% translate "Ack selected" %}
               <svg class="alerts-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
@@ -41,7 +40,6 @@
           </div>
           <button class="btn btn-sm btn-lemon" data-act="bulkAlertAction" data-a1="unacknowledge">{% translate "Un-ack selected" %}</button>
           <button class="btn btn-sm btn-ghost" data-act="clearAlertSelection">{% translate "Clear" %}</button>
-        </div>
       </div>
 
       <!-- Firing -->
@@ -57,6 +55,25 @@
       <!-- Resolved -->
       <div class="tab-content" id="alerts-resolved">
         <div class="alert-list" id="alerts-list-resolved"></div>
+      </div>
+
+      {# Log watch rules (issue #100): Windows Event Log and journald/syslog #}
+      {# counts, pushed only to hosts reporting the feature for each kind. #}
+      {# Hidden until the admin-only list loads, so viewers never see it. #}
+      {# Logic: static/js/vigil-alerts.js | API: /api/v1/alerts/log-watch/ #}
+      <div class="section-label set-label-far" id="logwatch-label" hidden>{% translate "Log watch rules" %}</div>
+      <div class="totp-card" id="logwatch-card" hidden>
+        <p class="totp-sub">{% translate "Hosts count the matching lines in their own logs and send only the number. Use Alert on it to be told when a count is too high." %}</p>
+        <div id="logwatch-list"></div>
+        <button class="btn btn-accent btn-sm" data-act="addLogWatchRule">{% translate "Add a log watch rule" %}</button>
+      </div>
+
+      {# Alert rules (issue #96). Logic: static/js/vigil-alerts.js | API: GET/POST /api/v1/alerts/rules/, GET/PATCH .../<id>/ #}
+      <div class="section-label set-label-far">{% translate "Alert rules" %}</div>
+      <div class="totp-card">
+        <p class="totp-sub">{% blocktranslate %}The thresholds that raise alerts. A rule with no scope applies to every host; narrow one to a site or to hosts carrying a tag.{% endblocktranslate %}</p>
+        <div id="rules-list"><p class="muted">{% translate "Loading…" %}</p></div>
+        <button class="btn btn-accent btn-sm" data-act="addAlertRule">{% translate "New rule" %}</button>
       </div>
 
     </section>

@@ -22,11 +22,14 @@ import socket
 import subprocess
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from nacl.exceptions import BadSignatureError
 
+from . import verify as _verify
+from .client import agent_request_headers
 from .verify import agent_fingerprint
 
 logger = logging.getLogger("vigil.sessions")
@@ -43,7 +46,7 @@ if os.name == "posix":
 #: A session never outlives this, however long both peers stay quiet. Matches
 #: the server's own hard limit (apps/remote/ws.py).
 MAX_SECONDS = 8 * 3600
-KINDS = ("shell", "container", "rdp")
+KINDS = ("shell", "container", "rdp", "docker", "logtail", "files", "rustdesk")
 _CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 _WAKE_PATH = "/api/v1/agent/wake"
@@ -65,6 +68,9 @@ _MAX_AHEAD_SECONDS = 120
 #: What a refusal looks like to the server: the session never opens. There is
 #: deliberately no channel for a refusal to travel back on.
 MAX_SESSIONS = 3
+#: Log tails are counted on their own: five people reading a log must not keep
+#: the sixth from opening a shell.
+MAX_TAILS = 5
 _READ_BYTES = 16 * 1024
 _PIPE_READ = 4096
 _POLL_SECONDS = 0.2
@@ -130,13 +136,18 @@ def _check_body(body: dict, moment: float) -> str | None:
 
 
 def check_ticket(ticket, verify_key, agent_token: str, seen: SeenNonces,
-                 now: float | None = None) -> dict:
+                 now: float | None = None, pq_key=None) -> dict:
     """The check this agent performs on a wake ticket. Raises ``ValueError``
     (or ``TypeError`` for a payload that is not an object at all) with a short
     reason for anything it should refuse; returns the signed body otherwise.
     Ported from the server's reference ``verify_ticket``, plus what only a
     receiver can check: who the ticket is for, and whether its nonce has been
-    used."""
+    used.
+
+    ``pq_key`` (pq.3) is this server's pinned ML-DSA key, or None where the agent
+    verifies Ed25519 alone. With one held, ``sig_pq`` over the same canonical
+    ticket bytes is required — a ticket without it is refused exactly as one with
+    a bad Ed25519 signature is."""
     if verify_key is None:
         raise ValueError("no pinned server key")
     if not isinstance(ticket, dict):
@@ -146,14 +157,18 @@ def check_ticket(ticket, verify_key, agent_token: str, seen: SeenNonces,
     sig = ticket.get("sig")
     if not isinstance(sig, str) or not sig:
         raise ValueError("ticket has no signature")
-    body = {k: v for k, v in ticket.items() if k != "sig"}
+    body = {k: v for k, v in ticket.items() if k not in ("sig", "sig_pq")}
     if body.get("v") != 1:
         raise ValueError(f"unsupported ticket version {body.get('v')!r}")
 
+    canonical = _canonical(body)
     try:
-        verify_key.verify(_canonical(body), base64.b64decode(sig))
+        verify_key.verify(canonical, base64.b64decode(sig))
     except (BadSignatureError, binascii.Error, ValueError, TypeError) as exc:
         raise ValueError("ticket signature does not verify") from exc
+    if not _verify.resolve_pq_key(pq_key, ticket.get("sig_pq"), canonical,
+                                  _verify.PQ_CTX_TICKET):
+        raise ValueError("ticket has no valid post-quantum signature")
 
     if body.get("agent") != agent_fingerprint(agent_token):
         raise ValueError("ticket is not for this agent")
@@ -174,6 +189,17 @@ def allowed(config, kind: str) -> bool:
     """Whether this host's own config permits a session of *kind*."""
     if kind == "rdp":
         return bool(config.remote_desktop_allowed)
+    if kind == "rustdesk":
+        return bool(config.rustdesk_allowed)
+    if kind == "docker":
+        return bool(config.live_docker_allowed)
+    if kind == "logtail":
+        # Reading a log and shipping it are one permission on this host.
+        return bool(config.log_ship)
+    if kind == "files":
+        # A read-only browser rides the shell's opt-in: same channel, and the
+        # agent's own path validators keep it to what a task could read.
+        return bool(config.remote_shell_allowed)
     return bool(config.remote_shell_allowed)
 
 
@@ -194,6 +220,11 @@ class WakeThread(threading.Thread):
         super().__init__(daemon=True, name="vigil-wake")
         self.config = config
         self.get_verify_key = get_verify_key
+        #: The server's pinned ML-DSA key for this agent, or None where it
+        #: verifies Ed25519 alone. Read per ticket: the wake thread outlives a
+        #: check-in that learns or rotates the key.
+        self.get_pq_key = lambda: _verify.get_pq_key(
+            Path(config.data_dir), getattr(config, "server_public_key", ""))
         self.is_shutdown = is_shutdown
         self.seen = SeenNonces()
         #: Why the loop stopped, so a caller (or a test) can tell a shutdown
@@ -214,7 +245,10 @@ class WakeThread(threading.Thread):
         backoff = self.retry_seconds
         while not self.is_shutdown():
             if not (self.config.remote_shell_allowed
-                    or self.config.remote_desktop_allowed):
+                    or self.config.remote_desktop_allowed
+                    or self.config.rustdesk_allowed
+                    or self.config.log_ship
+                    or self._docker_live_here()):
                 # Not opted in: no request at all, so no evidence this agent
                 # exists for anyone watching the server.
                 if self._sleep(self.idle_poll_seconds):
@@ -235,11 +269,22 @@ class WakeThread(threading.Thread):
             if quick and not opened and self._sleep(self.min_poll_seconds):
                 return
 
+    def _docker_live_here(self) -> bool:
+        """Live docker sessions are on by default, so only a host with an
+        engine that answers polls for them; every other host stays silent."""
+        if not self.config.live_docker_allowed:
+            return False
+        from . import engine_probe
+
+        return engine_probe.available()
+
     def _poll_once(self) -> int:
         """One long-poll; how many tickets it carried."""
         url = self.config.server_url.rstrip("/") + _WAKE_PATH
+        # Signed like every other agent request (issue #66): a GET over the
+        # wake path with no body, plus the bearer it always carried.
         resp = self.http.get(url, timeout=_WAKE_TIMEOUT,
-                             headers={"Authorization": f"Bearer {self.config.agent_token}"})
+                             headers=agent_request_headers(self.config, "GET", url))
         resp.raise_for_status()
         body = resp.json()
         tickets = body.get("sessions") if isinstance(body, dict) else None
@@ -253,7 +298,8 @@ class WakeThread(threading.Thread):
         kind = ticket.get("kind") if isinstance(ticket, dict) else "?"
         try:
             body = check_ticket(ticket, self.get_verify_key(),
-                                self.config.agent_token, self.seen)
+                                self.config.agent_token, self.seen,
+                                pq_key=self.get_pq_key())
         except (ValueError, TypeError) as exc:
             _refuse(kind, str(exc))
             return
@@ -263,10 +309,12 @@ class WakeThread(threading.Thread):
         # Drop finished sessions: this list is how the agent holds a shell open,
         # and it must not hold one open after the shell has gone.
         self._running = [t for t in self._running if t.is_alive()]
-        if len(self._running) >= MAX_SESSIONS:
+        tail = kind == "logtail"
+        held = sum((getattr(t, "kind", None) == "logtail") == tail for t in self._running)
+        if held >= (MAX_TAILS if tail else MAX_SESSIONS):
             _refuse(kind, "too many sessions")
             return
-        thread = SessionThread(self.config, body)
+        thread = SessionThread(self.config, body, get_verify_key=self.get_verify_key)
         self._running.append(thread)
         thread.start()
 
@@ -325,14 +373,24 @@ class Ws:
             logger.debug("session websocket close failed: %s", exc)
 
 
-def _connect(url: str, token: str):
+def _connect(url: str, token: str, config=None):
     """The real WebSocket. The agent authenticates with its own token: the
-    server will not accept a session socket for a ticket it did not issue."""
+    server will not accept a session socket for a ticket it did not issue.
+
+    With a *config* the upgrade is signed too (issue #66): a GET over the
+    socket's path and query with no body — the handshake is a GET, so that is
+    exactly what the server hashes and verifies.
+    """
     import websocket
 
+    if config is not None:
+        header = [f"{name}: {value}" for name, value in
+                  agent_request_headers(config, "GET", url).items()]
+    else:
+        header = [f"Authorization: Bearer {token}"]
     conn = websocket.create_connection(
         url,
-        header=[f"Authorization: Bearer {token}"],
+        header=header,
         sslopt={"ca_certs": requests.certs.where()},
         timeout=_POLL_SECONDS * 10,
     )
@@ -360,11 +418,16 @@ class SessionThread(threading.Thread):
     pinned server key and its nonce spent by :class:`WakeThread` — that is what
     makes it safe to hand this class a payload that came off the network."""
 
-    def __init__(self, config, ticket, ws_factory=_connect, argv=None):
+    def __init__(self, config, ticket, ws_factory=None, argv=None, get_verify_key=None):
         super().__init__(daemon=True, name=f"vigil-session-{ticket.get('sid')}")
         self.config = config
+        #: The pinned key ring, for a docker session's per-op signatures.
+        self.get_verify_key = get_verify_key
         self.ticket = ticket
-        self.ws_factory = ws_factory
+        # The default connection signs, so it needs this host's key file: bound
+        # here, and a test factory keeps the plain (url, token) call it has
+        # always had (issue #66).
+        self.ws_factory = ws_factory or (lambda url, token: _connect(url, token, config))
         self.argv = list(argv) if argv else None
         self.sid = str(ticket["sid"])
         self.kind = ticket["kind"]
@@ -389,6 +452,21 @@ class SessionThread(threading.Thread):
         self.reason: str | None = None
 
     def run(self) -> None:
+        if self.kind == "docker":
+            self._run_docker()
+            return
+        if self.kind == "logtail":
+            self._run_logtail()
+            return
+        if self.kind == "rustdesk":
+            # No socket: the screen goes through RustDesk's own relay.
+            from .rustdesk.session import Session
+
+            Session(self.config, self.ticket).run()
+            return
+        if self.kind == "files":
+            self._run_files()
+            return
         try:
             if os.name != "posix" and self.kind == "container":
                 # No docker on Windows, and no pty to run it in if there were.
@@ -417,6 +495,98 @@ class SessionThread(threading.Thread):
             self._cleanup()
             logger.info("remote session %s closed (%s)", self.sid,
                         self.reason or "closed")
+            self._done.set()
+
+    def _run_docker(self) -> None:
+        """A live docker session (dx.1): no local process, just requests from
+        the socket answered by :class:`docker_live.DockerLive`."""
+        from .docker_live import DockerLive
+
+        live = None
+        try:
+            ws = self.ws_factory(session_url(self.config.server_url, self.sid),
+                                 self.config.agent_token)
+            self._ws = ws
+            live = DockerLive(self.config, self.ticket, ws,
+                              get_verify_key=self.get_verify_key or (lambda: None))
+            logger.info("remote session %s docker opened", self.sid)
+            deadline = time.monotonic() + MAX_SECONDS
+            while not self._stopping.is_set():
+                if time.monotonic() >= deadline:
+                    self._end("time limit")
+                    break
+                raw = ws.recv()
+                if raw is None:
+                    continue
+                if not live.handle(raw):
+                    self._end("closed")
+                    break
+        except Exception as exc:  # noqa: BLE001 - a closed socket raises websocket's own types
+            logger.debug("session %s ended: %s", self.sid, exc)
+            self._end(f"error ({type(exc).__name__})")
+        finally:
+            if live is not None:
+                live.close()
+            self._cleanup()
+            logger.info("remote session %s closed (%s)", self.sid, self.reason or "closed")
+            self._done.set()
+
+    def _run_logtail(self) -> None:
+        """A live log tail (logs.3): no local process and nothing typed, only
+        the new lines of one log until the page leaves or its time is up."""
+        from .logtail import LogTail
+
+        try:
+            ws = self.ws_factory(session_url(self.config.server_url, self.sid),
+                                 self.config.agent_token)
+            self._ws = ws
+            tail = LogTail(self.config, ws)
+            logger.info("remote session %s logtail opened", self.sid)
+            while not self._stopping.is_set():
+                raw = ws.recv()
+                if not (raw is None or tail.handle(raw)) or not tail.tick():
+                    self._end(tail.reason or "closed")
+                    break
+        except Exception as exc:  # noqa: BLE001 - a closed socket raises websocket's own types
+            logger.debug("session %s ended: %s", self.sid, exc)
+            self._end(f"error ({type(exc).__name__})")
+        finally:
+            self._cleanup()
+            logger.info("remote session %s closed (%s)", self.sid, self.reason or "closed")
+            self._done.set()
+
+    def _run_files(self) -> None:
+        """A live file browser (98.3): no local process, just the page's list,
+        stat and send requests answered by :class:`files_session.FilesSession`
+        — the same read-only ground a task could cover, and no more."""
+        from .files_session import FilesSession
+
+        handler = None
+        try:
+            ws = self.ws_factory(session_url(self.config.server_url, self.sid),
+                                 self.config.agent_token)
+            self._ws = ws
+            handler = FilesSession(self.config, self.ticket, ws)
+            logger.info("remote session %s files opened", self.sid)
+            deadline = time.monotonic() + MAX_SECONDS
+            while not self._stopping.is_set():
+                if time.monotonic() >= deadline:
+                    self._end("time limit")
+                    break
+                raw = ws.recv()
+                if raw is None:
+                    continue
+                if not handler.handle(raw):
+                    self._end("closed")
+                    break
+        except Exception as exc:  # noqa: BLE001 - a closed socket raises websocket's own types
+            logger.debug("session %s ended: %s", self.sid, exc)
+            self._end(f"error ({type(exc).__name__})")
+        finally:
+            if handler is not None:
+                handler.close()
+            self._cleanup()
+            logger.info("remote session %s closed (%s)", self.sid, self.reason or "closed")
             self._done.set()
 
     # -- the local end -------------------------------------------------------

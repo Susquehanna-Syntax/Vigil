@@ -61,6 +61,21 @@ machine that could not look is worse than being told nothing — and logs the
 reason once per start rather than a traceback every cycle. Ordinary metrics are
 unaffected.
 
+**Security posture degrades section by section without elevation.** The hourly
+posture probe reports antivirus state, disk encryption and local
+administrators as three independent sections. `Get-BitLockerVolume` requires
+elevation, and reading the local Administrators group membership can fail the
+same way on hardened hosts; a monitor-mode Windows host may therefore show
+Defender state while its encryption or admin section reads "not reported".
+A managed or full_control host runs as `LocalSystem` and answers all three.
+No posture probe reads a recovery key at any privilege level: the BitLocker
+query selects only `MountPoint`, `EncryptionMethod` and `ProtectionStatus`.
+
+**Disk health needs root.** `smartctl` (from smartmontools, which the agent
+uses if it is installed and never installs) can only ask a disk as root, so a
+monitor-mode host shows its disks as "unknown". That raises no alert. RAID state
+from `/proc/mdstat` works in every mode, and so do Windows' own disk states.
+
 **Reprovision cannot stage.** `ProtectSystem=strict` makes `/boot` read-only
 *even for root*, so a rebuild fails at the staging step:
 
@@ -95,6 +110,91 @@ through the `docker` group, which is root by another name.
 
 Every container action is a signed task like any other; no UI path hands
 anyone the socket.
+
+## Log shipping (2027.1 logs.2)
+
+The agent can read this host's logs and ship the lines the dashboard's rules
+select, so they land in Vigil's unified log screen. It is a read path only: the
+agent opens logs, never edits or removes them, and a background thread does the
+shipping, so a slow or unreachable server never delays a check-in. While it is
+away nothing is read: the lines wait in the logs themselves.
+
+What it may read:
+
+- **journald** through `journalctl`, as root in managed/full_control. Monitor
+  mode runs unprivileged and sees only what its own journal access already
+  allows.
+- **files under `/var/log`** that a rule names, or the system's own (`syslog`,
+  `messages`, `auth.log` and the like) when a rule asks for all of this source.
+  A symlink anywhere below `/var/log` is refused, and the file is checked again
+  once it is open, so a link planted there cannot turn log shipping into a read
+  of `/etc/shadow`. Rotated and compressed copies are not read.
+- **the Windows Event Log**: the Application and System channels. The **Security**
+  channel is held to a higher bar and is read only when this host's `agent.yml`
+  says `allow_security_log: true` — never inferred, and never widened by
+  anything the server sends.
+- **container logs** through `docker logs` — a single non-streaming read, never
+  `--follow` — so through the same engine-socket rules as Containers above.
+
+Which lines ship, at what severity, and how many a minute are the server's rules
+to decide; the agent applies those filters and the per-minute cap before a single
+line leaves the host. The whole path sits behind the `log_ship` kill switch in
+`agent.yml` (on by default): set it `false` and the agent stops advertising the
+feature and reads nothing at all.
+
+**Live logs.** An administrator, or an operator with `logs:tail`, can also follow one of these logs in the
+dashboard as it is written. It reads the same files and channels under the same
+rules and the same `log_ship` switch, but is not limited to what a ship rule
+selects. Nothing is stored, and it ends after 30 minutes.
+
+## Remote control with RustDesk (2027.1)
+
+Off unless `agent.yml` has `remote_rustdesk: {enabled: true}`, and never in monitor
+mode. The agent downloads a pinned RustDesk client into a folder only administrators
+can write, and only when `install: true` is set as well.
+
+The agent does not look at the screen itself. It starts a small program as the person
+signed in at the screen, with that person's rights: through `systemd-run` on Linux,
+their own logon token on Windows, and `launchctl asuser` on macOS. That program asks
+for their consent and runs RustDesk only after a yes. Nothing keeps running after the
+session. See [rustdesk.md](rustdesk.md).
+
+## Backing up and restoring stack volumes (2027.1)
+
+Off unless `agent.yml` says `allow_volume_backup: true`, and separately
+`allow_volume_restore: true`. Neither comes with `full_control` or the allowlist, and
+neither works in monitor mode.
+
+A backup reads all of a stack's data and sends it off this host, encrypted. The agent
+reads and writes volumes through a small container that has no network, only the rights
+`tar` needs, and an image pinned by digest. A policy can stop the stack while its files
+are read, and can run one command inside one of the stack's own services before and
+after. See [backups.md](backups.md).
+
+## Backing up and restoring folders (2027.1)
+
+Off unless `agent.yml` says `allow_folder_backup: true`, and separately
+`allow_folder_restore: true`, with the same rules as for volumes.
+
+An admin in Vigil can then have any folder of this host copied, as root or SYSTEM, encrypted, to
+a storage place set up in Vigil. Only the agent's own data folder and `agent.yml` are left out. A restore makes a
+new folder and never writes over one that exists. It is refused where another account could change
+the path, unless `file_actions_allow_user_dirs: true`.
+
+## Native backup status (2027.1)
+
+`backup_watch` is an agent-local, read-only list for Windows Server Backup and
+restic heartbeat reports. It does not execute backup or restore tasks and does
+not change the agent mode. The agent reads the last run and POSTs it to the
+job's report endpoint; the server decides whether the run is late.
+
+Windows Server Backup must be installed for `windows_server_backup` entries. If
+it is absent, the agent reports nothing. Restic entries need the `restic`
+executable, access to the configured repository, and read access to an absolute
+`password_file`. The agent supplies that file through `RESTIC_PASSWORD_FILE`;
+it never places the password in argv. Job tokens belong in `agent.yml` (mode
+0600 on Linux), and the installer must not echo them to logs. See
+`agent/config.example.yml` for the entry shape and reporting interval.
 
 ## Switching modes
 
@@ -168,20 +268,28 @@ depends on the host's mode, in the same way everything else does:
   up; a refusal names the hash it wanted.
 - `monitor` never runs scripts, same as never running anything else.
 
-**Any edit changes the hash, and the new hash must be approved on each
-managed host before the edited script runs there.** This is deliberate, not a
-friction: the approval is per-contents, so approving a script is a decision
-about *that* script, and editing it is a new decision. Approving once does not
-buy you "allow this task's script forever."
+The hash covers the `shell:` as well as the body: the same text run by two
+shells can take two different paths, so an approval binds both. A body-only
+hash (the form approved before 2027.1, and the only form 2026.x agents check)
+still runs on a 2027.1 agent under any shell, but the agent logs a deprecation
+warning naming the shell-bound hash to approve instead. A future release will
+refuse body-only hashes. The task editor shows both hashes while mixed agent
+versions are in service.
+
+**Any edit to the script or its `shell:` changes the hash**, and the new hash
+must be approved on each managed host before the edited script runs there. This
+is deliberate, not a friction: the approval is per-contents, so approving a
+script is a decision about *that* script, and editing it is a new decision.
+Approving once does not buy you "allow this task's script forever."
 
 To approve one:
 
 ```bash
-# copy the hash shown in the task editor
+# copy the "Agents 2027.1+" hash shown in the task editor (it is shell-bound)
 sudo vigil-agent allow-script --hash sha256:<hex>
 
-# or let it hash the file for you
-sudo vigil-agent allow-script path/to/script.sh
+# or let it hash the file for you, naming the shell the task runs it with
+sudo vigil-agent allow-script --shell bash path/to/script.sh
 ```
 
 either of which writes to `agent.yml`:
@@ -191,13 +299,15 @@ allowed_script_hashes:
   - sha256:<64 hex>
 ```
 
-To compute the hash by hand, `sha256sum script.sh` (Linux/macOS) or
-`(Get-FileHash -Algorithm SHA256 .\script.ps1).Hash.ToLower()` (Windows), then
-prefix with `sha256:`. The file must use LF line endings and end with exactly
-one newline — that is how Vigil normalises the body before hashing, and it is
-the most common cause of "the hash I computed is not the one the agent
-wanted". `vigil-agent allow-script` does this for you; that is why it is the
-recommended path.
+To compute the hash by hand, prefix the normalised body with `shell:<shell>`
+and a newline, then hash that: `printf 'shell:bash\n' | cat - script.sh |
+sha256sum` (Linux/macOS), or `(Get-FileHash -Algorithm SHA256 .\script.ps1).Hash.ToLower()`
+(Windows) for the body alone. Prefix the result with `sha256:`. The file must
+use LF line endings and end with exactly one newline — that is how Vigil
+normalises the body before hashing, and it is the most common cause of "the
+hash I computed is not the one the agent wanted". `vigil-agent allow-script`
+does this for you; that is why it is the recommended path. Without `--shell` it
+approves the deprecated body-only hash.
 
 There is no setting that says "allow inline scripts". An inline script *is*
 `run_command` with the command text coming from the server instead of a file;
@@ -216,8 +326,10 @@ allow_reprovision: true
 mode: managed          # or full_control — never monitor
 ```
 
-Both are required. `reprovision_preflight` is read-only and is a normal
-allowlist entry.
+Both are required, and `allow_reprovision` must be an unquoted `true`. A quoted
+`"true"` is a string rather than a boolean, so the agent leaves reprovisioning
+off and logs a warning.
+`reprovision_preflight` is read-only and is a normal allowlist entry.
 
 ## Code signing on Windows
 

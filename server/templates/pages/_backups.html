@@ -1,0 +1,61 @@
+{% load i18n %}
+{# Backups page: every backup in one list, one page for each, and the storage places. Admins only. #}
+{# Logic: static/js/vigil-backups.js, vigil-backup-jobs.js | API: /api/v1/backups/ #}
+    <section id="page-backups" class="page">
+      <div id="backups-all">
+        <div class="page-header">
+          <div>
+            <div class="page-title">{% translate "Backups" %}<span>.</span></div>
+            <div class="page-sub" id="backups-sum"></div>
+          </div>
+          <div class="right">
+            <button class="btn btn-accent btn-sm" type="button" data-act="newBackup">{% translate "New backup" %}</button>
+          </div>
+        </div>
+        <div class="tab-bar" data-tab-group="backups">
+          <div class="tab active" data-tab="backups-tab-list">{% translate "All backups" %}</div>
+          <div class="tab" data-tab="backups-tab-stores">{% translate "Storage places" %}</div>
+        </div>
+        <div class="tab-content active" id="backups-tab-list">
+          <div class="view-head">
+            <p>{% translate "Vigil can copy folders and Docker volumes itself, or watch a backup that another tool makes. Either way you get an alert when one fails or is missing." %}</p>
+            <input type="search" class="form-control" id="backups-filter" placeholder="{% translate "Search backups, machines or places" %}" aria-label="{% translate "Search backups, machines or places" %}">
+          </div>
+          <div class="table-wrap">
+            <table class="hunt-table table-roomy">
+              <thead>
+                <tr>
+                  <th>{% translate "Backup" %}</th>
+                  <th>{% translate "Machine" %}</th>
+                  <th>{% translate "What is copied" %}</th>
+                  <th>{% translate "Where it goes" %}</th>
+                  <th>{% translate "When" %}</th>
+                  <th>{% translate "Now" %}</th>
+                  <th>{% translate "Last good copy" %}</th>
+                </tr>
+              </thead>
+              <tbody id="backups-list"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="tab-content" id="backups-tab-stores">
+          <div class="view-head">
+            <p>{% translate "Where copies are kept. Set a place up once, then choose it by name for any backup." %}</p>
+            <button class="btn btn-accent btn-sm" type="button" id="backup-store-add" data-act="newBackupStore" hidden>{% translate "Add a storage place" %}</button>
+          </div>
+          <div class="table-wrap">
+            <table class="hunt-table table-roomy">
+              <thead>
+                <tr>
+                  <th>{% translate "Place" %}</th>
+                  <th>{% translate "Where" %}</th>
+                  <th>{% translate "Used by" %}</th>
+                </tr>
+              </thead>
+              <tbody id="backup-stores"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div id="backups-one" hidden></div>
+    </section>

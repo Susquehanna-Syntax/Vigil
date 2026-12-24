@@ -140,78 +140,51 @@ function _renderPlaybookList(playbooks) {
     const tags = (b.target_tags || []).length
       ? (b.target_tags || []).map(tag => `<span class="chip">${escHtml(tag)}</span>`).join(' ')
       : `<span class="muted-note">${escHtml(t('every approved host'))}</span>`;
-    return `<div class="bl-card">
-      <div class="bl-card-head">
-        <div>
-          <span class="bl-name">${escHtml(b.name)}</span>
-          <span class="bl-badge ${b.auto_enroll ? 'on' : 'off'}">${b.auto_enroll ? escHtml(t('auto-enroll on')) : escHtml(t('auto-enroll off'))}</span>
-          ${b.completion_tag ? `<span class="chip">${escHtml(t('done: {tag}', { tag: b.completion_tag }))}</span>` : ''}
-          ${b.failing_hosts ? `<span class="chip chip-rose">${escHtml(tn('held back on {n} host', 'held back on {n} hosts', b.failing_hosts))}</span>` : ''}
-          ${b.description ? `<div class="muted-note bl-desc-line">${escHtml(b.description)}</div>` : ''}
-        </div>
-        <div class="card-actions">
-          <button class="btn btn-${b.auto_enroll ? 'lemon' : 'mint'} btn-xs" data-bl-toggle="${b.id}" data-enabled="${b.auto_enroll}" data-name="${escAttr(b.name)}" data-tags="${escAttr((b.target_tags || []).join(', '))}" data-done="${escAttr(b.completion_tag || '')}">${b.auto_enroll ? escHtml(t('Turn auto-enroll off')) : escHtml(t('Turn auto-enroll on'))}</button>
-          ${b.failing_hosts ? `<button class="btn btn-accent btn-xs" data-bl-failures="${b.id}" data-name="${escAttr(b.name)}">${escHtml(t('Review failures'))}</button>` : ''}
-          <button class="btn btn-peach btn-xs" data-bl-dup="${b.id}">${escHtml(t('Duplicate'))}</button>
-          <button class="btn btn-sky btn-xs" data-bl-edit="${b.id}">${escHtml(t('Edit'))}</button>
-          <button class="btn btn-lemon btn-xs" data-bl-archive="${b.id}">${escHtml(t('Archive'))}</button>
-          <button class="btn btn-rose btn-xs" data-bl-del="${b.id}">${escHtml(t('Delete'))}</button>
-        </div>
-      </div>
-      <div class="bl-seq">${steps}</div>
-      <div class="bl-meta">
-        <span>${tn('{n} step', '{n} steps', b.steps.length, { n: `<b>${b.steps.length}</b>` })}</span>
-        <span>${escHtml(t('Runs on:'))} ${tags}</span>
-      </div>
-      <div class="bl-call">
-        <div class="bl-call-label">${escHtml(t('Call from a task:'))}</div>
-        <pre>${yamlToHtml(blCallSnippet(b.name))}</pre>
-      </div>
-    </div>`;
+    const id = escAttr(b.id);
+    return thingCard({ name: b.name, open: `data-bl-edit="${id}"`, text: escHtml(b.description || ''),
+      chips: `${b.auto_enroll ? stateChip(t('In a baseline'), 'ok') : ''}
+        ${b.completion_tag ? `<span class="chip">${escHtml(t('done: {tag}', { tag: b.completion_tag }))}</span>` : ''}
+        ${b.failing_hosts ? `<span class="chip chip-rose">${escHtml(tn('held back on {n} host', 'held back on {n} hosts', b.failing_hosts))}</span>` : ''}`,
+      body: `<div class="bl-seq">${steps}</div>
+        <div class="bl-meta"><span>${tn('{n} step', '{n} steps', b.steps.length, { n: `<b>${b.steps.length}</b>` })}</span>
+          <span>${escHtml(t('Runs on:'))} ${tags}</span></div>
+        <div class="bl-call"><div class="bl-call-label">${escHtml(t('Call from a task:'))}</div><pre>${yamlToHtml(blCallSnippet(b.name))}</pre></div>`,
+      actions: [{ attrs: `data-bl-keep="${id}"`, label: t('Keep it on machines'), kind: 'btn-mint' },
+        ...(b.failing_hosts ? [{ attrs: `data-bl-failures="${id}" data-name="${escAttr(b.name)}"`, label: t('Review failures'), kind: 'btn-accent' }] : []),
+        { attrs: `data-bl-edit="${id}"`, label: t('Edit'), menu: true }, { attrs: `data-bl-dup="${id}"`, label: t('Duplicate'), menu: true },
+        { attrs: `data-bl-yaml="${id}"`, label: t('Edit as YAML'), menu: true }, { attrs: `data-bl-archive="${id}"`, label: t('Archive'), menu: true },
+        { attrs: `data-bl-del="${id}"`, label: t('Delete'), menu: true, danger: true }] });
   }).join('');
-  _wireCards(playbooks);
 }
 
-function _wireCards(playbooks) {
-  const list = document.getElementById('playbooks-list');
-  list.querySelectorAll('[data-bl-del]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', async () => {
-    if (!(await confirmModal(t('Delete this playbook? Tasks that call it by name will start failing.'), { danger: true, confirmText: t('Delete') }))) return;
-    await fetch(`/api/v1/playbooks/${btn.dataset.blDel}/`, { method: 'DELETE', headers: { 'X-CSRFToken': getCsrf() }, credentials: 'same-origin' });
-    loadPlaybooks();
-  }));
-  list.querySelectorAll('[data-bl-toggle]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', async () => {
-    const turningOn = btn.dataset.enabled !== 'true';
-    if (turningOn && !(await _confirmAutoEnroll(btn.dataset))) return;
-    try {
-      await apiJson(`/api/v1/playbooks/${btn.dataset.blToggle}/`, {
-        method: 'PATCH', body: JSON.stringify({ auto_enroll: turningOn }) });
-    } catch (e) {
-      showToast(e.message || t('Could not change auto-enroll'), 'error');
-      return;
-    }
-    loadPlaybooks();
-  }));
-  list.querySelectorAll('[data-bl-archive]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', async () => {
-    if (!(await confirmModal(
-      t('Archive this playbook? It stops auto-enrolling and leaves the list. Anything already referencing it keeps working, and its run history stays.'),
-      { confirmText: t('Archive'), danger: false }))) return;
-    await apiJson(`/api/v1/playbooks/${btn.dataset.blArchive}/archive/`, {
-      method: 'POST', body: JSON.stringify({}) });
-    loadPlaybooks();
-  }));
-  list.querySelectorAll('[data-bl-failures]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener(
-    'click', () => _openFailures(btn.dataset.blFailures, btn.dataset.name)));
-  list.querySelectorAll('[data-bl-edit]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', () => _startEdit(btn.dataset.blEdit)));
-  list.querySelectorAll('[data-bl-dup]').forEach((/** @type {HTMLButtonElement} */ btn) => btn.addEventListener('click', () => {
-    const b = playbooks.find(x => x.id === btn.dataset.blDup);
-    _openEditor({ name: b.name + ' (copy)', description: b.description,
-      target_tags: b.target_tags, completion_tag: b.completion_tag,
-      steps: b.steps, flow: b.flow }, null);
-  }));
-}
+const _playbookRow = (/** @type {string|undefined} */ id) => _allPlaybooks.find((b) => String(b.id) === String(id));
+
+delegateClick('[data-bl-edit]', (el) => _startEdit(el.dataset.blEdit));
+delegateClick('[data-bl-yaml]', (el) => openContentYaml('playbook', el.dataset.blYaml));
+delegateClick('[data-bl-failures]', (el) => _openFailures(el.dataset.blFailures, el.dataset.name));
+delegateClick('[data-bl-keep]', (el) => {
+  const p = _playbookRow(el.dataset.blKeep);
+  editBaseline('', { name: p.name, playbook: p.id, playbook_name: p.name, target: p.target_tags.length ? 'tags' : 'all', target_tags: [...p.target_tags] });
+});
+delegateClick('[data-bl-dup]', (el) => {
+  const b = _playbookRow(el.dataset.blDup);
+  _openEditor({ name: t('{name} (copy)', { name: b.name }), description: b.description, target_tags: b.target_tags, completion_tag: b.completion_tag, steps: b.steps, flow: b.flow }, null);
+});
+delegateClick('[data-bl-archive]', async (el) => {
+  if (!(await confirmModal(
+    t('Archive this playbook? Baselines that run it are switched off, and it leaves the list. Anything already referencing it keeps working, and its run history stays.'),
+    { confirmText: t('Archive'), danger: false }))) return;
+  try { await apiJson(`/api/v1/playbooks/${el.dataset.blArchive}/archive/`, { method: 'POST', body: '{}' }); } catch (e) { showToast(e.message, 'error'); }
+  loadPlaybooks();
+});
+delegateClick('[data-bl-del]', async (el) => {
+  if (!(await confirmModal(t('Delete this playbook? Tasks that call it by name will start failing.'), { danger: true, confirmText: t('Delete') }))) return;
+  try { await apiJson(`/api/v1/playbooks/${el.dataset.blDel}/`, { method: 'DELETE' }); } catch (e) { showToast(e.message, 'error'); }
+  loadPlaybooks();
+});
 
 /* ── Held-back hosts ─────────────────────────────────────────────────── */
-/* Auto-enrolment stops on a host whose last run of the playbook failed. That
+/* A baseline stops on a host whose last run of the playbook failed. That
    is the whole point — a broken playbook used to redispatch to the same
    machine every five minutes for good — but a quarantine nobody can see is
    just a playbook that silently stopped working, so it gets a screen of its
@@ -250,7 +223,7 @@ async function _openFailures(playbookId, name) {
     : `<p class="muted-note">${escHtml(t('Nothing is held back any more.'))}</p>`;
 
   m.setBody(head
-    + `<p class="muted-note">${escHtml(t('Auto-enrolment stops on a host when its last run of this playbook failed there, so one broken playbook cannot redispatch to the same machine every five minutes. Retrying dispatches it again — that new run is what clears this.'))}</p>`
+    + `<p class="muted-note">${escHtml(t('A baseline stops on a host when its last run of this playbook failed there, so one broken playbook cannot redispatch to the same machine every five minutes. Retrying dispatches it again — that new run is what clears this.'))}</p>`
     + `<div class="blf-list">${body}</div>`
     + `<div class="modal-actions">
          ${rows.length ? `<button class="btn btn-lemon" data-blf-retry-all>${escHtml(t('Retry all {count}', { count: rows.length }))}</button>` : ''}
@@ -337,12 +310,12 @@ function _blElifAdd(at) {
   _renderEditorSteps();
 }
 
-function _blElifRemove(addr) {
+async function _blElifRemove(addr) {
   const at = addr.split('#')[0];
   const node = _blAt(at).node;
   const k = +addr.split('#')[1].slice(4) - 1;
   const inside = flowSteps(node.elifs[k].then).length;
-  if (inside && !confirm(`Remove this exit and the ${inside} step${inside === 1 ? '' : 's'} inside it?`)) return;
+  if (inside && !await confirmModal(tn('Remove this exit and the {n} step inside it?', 'Remove this exit and the {n} steps inside it?', inside), { confirmText: t('Remove') })) return;
   node.elifs.splice(k, 1);
   _renderEditorSteps();
 }
@@ -416,11 +389,11 @@ function _wireFlowCanvas(wrap) {
   wrap.querySelectorAll('[data-flow-insert]').forEach(el => el.addEventListener('click', () => _blInsertMenu(el)));
 }
 
-function _blRemove(at) {
+async function _blRemove(at) {
   const { list, i, node } = _blAt(at);
   const inside = node && node.kind === 'if'
     ? flowArms(node).reduce((k, arm) => k + flowSteps(arm.list).length, 0) : 0;
-  if (inside && !confirm(`Remove this if and the ${inside} step${inside === 1 ? '' : 's'} inside it?`)) return;
+  if (inside && !await confirmModal(tn('Remove this if and the {n} step inside it?', 'Remove this if and the {n} steps inside it?', inside), { confirmText: t('Remove') })) return;
   list.splice(i, 1);
   _blSel = null;
   _renderEditorSteps();
@@ -636,11 +609,6 @@ const _BL_INPUT_ID_HINT = t('Letters, digits and underscores, starting with a le
 // The sample lines of the choices field: a value format, not a sentence.
 const _BL_CHOICE_SAMPLE_1 = 'nightly = Nightly maintenance'; // i18n-ignore
 const _BL_CHOICE_SAMPLE_2 = 'weekend = Weekend window'; // i18n-ignore
-// The auto-enrolment target is bolded, so both its halves are built apart.
-function _blEveryHostText() {
-  return `<strong>${escHtml(t('EVERY approved host'))}</strong>`;
-}
-
 function _blInputChoices(inp) {
   return String(inp.choicesText || '')
     .split('\n')
@@ -862,6 +830,7 @@ function _openEditor(data, editingId) {
   _blView = null;
   document.getElementById('bl-editor-overlay').classList.add('open');
   modal.classList.add('open');
+  pageDialog(modal, { finish: '#bl-save-btn', anytime: !!editingId });
   _renderEditorSteps();
 }
 
@@ -975,7 +944,6 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('bl-library-btn')?.addEventListener('click', _openPlaybookTemplatePicker);
   document.getElementById('bl-cancel-btn')?.addEventListener('click', _closeBlEditor);
   document.getElementById('bl-cancel-btn-2')?.addEventListener('click', _closeBlEditor);
-  document.getElementById('bl-editor-overlay')?.addEventListener('click', _closeBlEditor);
   const search = document.getElementById('bl-search');
   if (search) search.addEventListener('input', () => _renderPlaybookList(_filterPlaybooks()));
 
@@ -994,45 +962,6 @@ document.addEventListener('DOMContentLoaded', () => {
 if (typeof navigateTo === 'function') {
   const _origNavPlaybooks = navigateTo;
   window.navigateTo = function (p) { _origNavPlaybooks(p); if (p === 'playbooks') loadPlaybooks(); };
-}
-
-
-/* Turning auto-enrol on is the one action here that reaches every machine at
-   once, without anyone watching, so it says out loud what it is about to do
-   and how many hosts that is. */
-async function _confirmAutoEnroll(data) {
-  const tags = (data.tags || '').trim();
-  if (!(data.done || '').trim()) {
-    showToast(t('Set a completion tag first — without one the playbook would run again on every pass.'), 'error');
-    return false;
-  }
-  // Each piece is bolded or set as code, so it is built apart and reaches the
-  // sentence as a placeholder value.
-  const strongTags = `<strong>${escHtml(tags)}</strong>`; // i18n-ignore
-  const doneTag = `<code>${escHtml(data.done)}</code>`; // i18n-ignore
-  const target = tags ? t('every host tagged {tags}', { tags: strongTags }) : _blEveryHostText(); // i18n-ignore
-  let count = '';
-  try {
-    const hosts = await apiJson('/api/v1/hosts/');
-    const wanted = tags.split(',').map(tg => tg.trim().toLowerCase()).filter(Boolean);
-    const done = (data.done || '').trim().toLowerCase();
-    const matching = (hosts.results || hosts || []).filter((h) => {
-      const ht = (h.tags || []).map(tg => String(tg).toLowerCase());
-      if (ht.includes(done)) return false;
-      return wanted.length ? wanted.some(tg => ht.includes(tg)) : true;
-    });
-    count = `<p>${tn('{n} host matches right now and would start running it within five minutes.',
-                     '{n} hosts match right now and would start running it within five minutes.',
-                     matching.length, { n: `<strong>${matching.length}</strong>` })}</p>`;
-  } catch (e) { /* state-ok: an optional count on a confirmation; the warning still stands without it */ }
-
-  return confirmModal(
-    `<p>${t('{name} will run unattended on {target}.', { name: `<strong>${escHtml(data.name)}</strong>`, target })}</p>` // i18n-ignore
-    + count
-    + `<p>${t('Each host is tagged {done} when it finishes, and is not run again while it carries that tag.', { done: doneTag })}</p>`
-    + `<p class="muted-note">${t('Rollouts are the staged alternative: they cover the same machines a wave at a time and stop at the first wave that fails.')}</p>`,
-    { title: t('Run this on every matching host?'),
-      confirmText: t('Yes, turn auto-enroll on'), danger: true, html: true });
 }
 
 /* Sync latest (S1 decisions-06 item 16): every step takes its task's

@@ -1,0 +1,19 @@
+{% load i18n %}
+{# Remote control page: see and use the screen of someone who agrees to it, through RustDesk (issue #97). #}
+{# Logic: static/js/vigil-rustdesk.js | API: /api/v1/remote/rustdesk/sessions/ #}
+<section id="page-remote" class="page">
+  <div class="page-header">
+    <div>
+      <div class="page-title">{% translate "Remote control" %}<span>.</span></div>
+      <div class="page-sub">{% translate "See and use someone's screen, once they agree to it" %}</div>
+    </div>
+  </div>
+  <div id="rustdesk-now"></div>
+  <h3 class="section-label rustdesk-past">{% translate "Sessions" %}</h3>
+  <div class="table-wrap">
+    <table class="hunt-table table-roomy table-baseline">
+      <thead><tr><th>{% translate "Host" %}</th><th>{% translate "Asked by" %}</th><th>{% translate "State" %}</th><th>{% translate "Started" %}</th><th></th></tr></thead>
+      <tbody id="rustdesk-sessions"></tbody>
+    </table>
+  </div>
+</section>

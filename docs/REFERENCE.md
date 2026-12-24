@@ -83,7 +83,7 @@ USE_SQLITE=true .venv/bin/python manage.py runserver
 cp .env.example .env
 ```
 
-**1. Generate a signing key seed** (32-byte Ed25519 seed, base64-encoded — required, every checkin signs with it):
+**1. Generate a signing key seed** (32-byte Ed25519 seed, base64-encoded — required, every checkin signs with it). The post-quantum half of the fleet's signatures (ML-DSA-65, agents that advertise `signed_pq`) is *derived* from this one seed, so there is no second secret to generate and rotating it rotates both: see [docs/wire-protocol.md](wire-protocol.md) section 4.
 
 ```bash
 python3 -c "import os, base64; print(base64.b64encode(os.urandom(32)).decode())"
@@ -177,9 +177,16 @@ disk as the database is a copy, not a backup.
 | `POSTGRES_PASSWORD` | `vigil` | PostgreSQL password |
 | `POSTGRES_HOST` | `db` in compose, `localhost` otherwise | PostgreSQL host. The compose file sets this itself — editing it in `.env` changes nothing |
 | `CELERY_BROKER_URL` | `redis://redis:6379/0` in compose | Redis URL. The compose file sets this itself — editing it in `.env` changes nothing |
+| `VIGIL_IMAGE_FETCH_SOFT_TIME_LIMIT_SECONDS` | `14400` (4 h) | When a Celery worker is asked politely to stop an ISO download. The fetcher turns it into a failed image; `0` disables the limit |
+| `VIGIL_IMAGE_FETCH_TIME_LIMIT_SECONDS` | soft + 3600 | Hard kill for the same download. A worker SIGKILLed here reports nothing — the stall sweep is what fails the row |
+| `VIGIL_IMAGE_IMPORT_SOFT_TIME_LIMIT_SECONDS` | `21600` (6 h) | Same pair for ISO extraction, which is disk-bound rather than network-bound |
+| `VIGIL_IMAGE_IMPORT_TIME_LIMIT_SECONDS` | soft + 3600 | Hard kill for the import |
+| `VIGIL_IMAGE_STALL_TIMEOUT_SECONDS` | `86400` (24 h) | How long the current download or import attempt may run before `reprovision.sweep_image_stalls` fails it. Raise it above both time limits, or a slow-but-live fetch is failed underneath its worker |
+| `VIGIL_CELERY_VISIBILITY_TIMEOUT_SECONDS` | longest hard limit + 3600 | Redis re-delivers an unacked task after this. The image tasks ack only when they finish, so below the longest hard limit one ISO would be downloaded twice at once. Tasks a crashed worker had prefetched also wait this long |
 | `VIGIL_SIGNING_KEY_SEED` | _(empty)_ | Base64 Ed25519 seed — required for task deployment |
 | `VIGIL_TIMEZONE` | `UTC` | IANA timezone for schedule window evaluation (e.g. `America/New_York`) |
 | `VIGIL_METRIC_RETENTION_DAYS` | `30` | Days of raw metric history to keep |
+| `VIGIL_WARRANTY_ALERT_DAYS` | `60` | Business: days before a host's warranty ends to raise an info alert. `0` turns it off. Also under Settings |
 | `VIGIL_ALERT_RETENTION_DAYS` | `90` | Days to keep *resolved* alerts. Firing and acknowledged alerts are never pruned. `0` disables pruning |
 | `VIGIL_MAX_REQUEST_BODY_BYTES` | `8388608` (8 MB) | Largest request body Django will accept. Task results are the big payload — a Trivy scan report. Raising Django's 2.5 MB default matters because the limit is enforced before any view runs: an oversized result fails the whole POST with a bare `400` nothing can annotate, and the task stays `DISPATCHED` forever |
 | `VIGIL_AGENT_VERSION` | _(ignored)_ | **No longer used.** The expected agent version is detected from the agent bundled in the build. Leaving it set is harmless — the server logs a note at startup and carries on |
@@ -192,8 +199,58 @@ disk as the database is a copy, not a backup.
 | `EMAIL_PORT` | `587` | SMTP port |
 | `VIGIL_NOTIFICATION_FROM_EMAIL` | `vigil@localhost` | From address for alert emails |
 | `VIGIL_PUBLIC_URL` | — | External URL for remote access; its host/origin are auto-added to `ALLOWED_HOSTS`/`CSRF_TRUSTED_ORIGINS` |
-| `VIGIL_TRUST_PROXY` | `false` | Trust `X-Forwarded-Proto`/`Host` from a TLS-terminating proxy/tunnel |
+| `VIGIL_AGENT_LEGACY_BEARER` | `all` | What an agent's token may do without a signature: `all`, `unkeyed` (only hosts with no signing key), `checkin` (only the agent upgrade) or `off`. See [wire-protocol.md](wire-protocol.md), "Request signing" |
+| `VIGIL_TLS_MODE` | follows `VIGIL_PUBLIC_URL` | `off` (plain HTTP) or `proxy` (a proxy or tunnel ends TLS). Sets the defaults of proxy trust, Secure cookies, the redirect and HSTS; see [REMOTE-ACCESS.md](REMOTE-ACCESS.md) |
 | `TUNNEL_TOKEN` | — | Cloudflare Tunnel token for `docker compose --profile tunnel up` |
+| `VIGIL_DB_CONN_MAX_AGE` | `60` | Seconds a Celery worker keeps its PostgreSQL connection for the next task. Health-checked before reuse, so a stale connection after a Postgres restart is replaced, not surfaced as an error. `0` opens one per task. The web server always opens one per request. Above `600` Vigil logs a startup warning — see **Database connections** below |
+
+---
+
+## Database connections
+
+Vigil's Celery workers **reuse** their PostgreSQL connection for 60 seconds rather than
+opening and closing one for every task. `CONN_HEALTH_CHECKS` pings a connection before
+it is handed out, so one that Postgres closed during a restart is replaced instead of
+failing the task. The web server opens one for each request and closes it afterwards:
+it is asynchronous, each request has a thread of its own, and a connection kept in such
+a thread would never be used again. SQLite
+(local dev) is unaffected — it has no pool to size.
+
+The lifetime is `VIGIL_DB_CONN_MAX_AGE` (seconds, default `60`; `0` disables
+pooling). A non-integer value crashes at startup rather than silently falling back,
+and anything above `600` logs a warning: a connection that old can hide a
+PostgreSQL failover for its whole lifetime.
+
+### Sizing against `max_connections`
+
+Postgres enforces a hard `max_connections` (the shipped image uses the upstream
+default of **100**, of which 3 are reserved for superusers). Estimate the connections
+you need as:
+
+```
+connections ≈ web requests at the same moment + celery-worker concurrency + celery-beat + link + 2
+```
+
+| Client | Default | Why |
+|---|---|---|
+| `web` | **a few** | one for each request being answered; most take milliseconds |
+| `celery-worker` | **as configured** | prefork concurrency; the shipped `celery worker` command sets none, so it defaults to the host's CPU count. Add `--concurrency N` (or `CELERY_WORKER_CONCURRENCY`) to pin it |
+| `celery-beat` | **1** | the scheduler, one process |
+| `link` | **1** | `relay_link` |
+| reserve | **+2** | `migrate_once` / `close_open_sessions` and an admin `dbshell` |
+
+With the shipped defaults (worker concurrency left unset, so a typical 4–8 core
+host) this lands around 10–20 connections, comfortably inside 100. If you
+**raise Celery concurrency, re-check the sum** against your
+`max_connections`: on a 32-core host an unset worker concurrency alone is 32, and
+several replicas add up fast. Raise Postgres `max_connections` (and its shared
+buffers) to match, or cap the clients.
+
+To confirm the real number under load, count what Vigil's database is holding:
+
+```sql
+SELECT count(*) FROM pg_stat_activity WHERE datname = 'vigil';
+```
 
 ---
 
@@ -201,10 +258,15 @@ disk as the database is a copy, not a backup.
 
 Agents are outbound-only, so reaching Vigil from outside the LAN is just a matter
 of exposing the server at a public or overlay address. Set `VIGIL_PUBLIC_URL` to
-your external URL and `VIGIL_TRUST_PROXY=true` when a proxy terminates TLS. The
+your external URL; an `https://` one also turns on what a TLS proxy needs. The
 repo ships a `cloudflared` sidecar (`docker compose --profile tunnel up -d`) for
 Cloudflare Tunnel. Full recipes for **Cloudflare Tunnel**, **Tailscale**, and a
 generic **reverse proxy** are in [docs/REMOTE-ACCESS.md](REMOTE-ACCESS.md).
+
+That page also has a short **Post-quantum TLS** note: the hybrid key exchange
+(`X25519MLKEM768`) needs OpenSSL ≥ 3.5 on both ends, Cloudflare's tunnel already
+negotiates it for you, and nothing about Vigil's certificates or URLs changes
+either way.
 
 ---
 
@@ -378,8 +440,8 @@ schedule:
   window:
     start_hour: 8       # 0–23
     start_minute: 0     # 0–59, default 0
-    end_hour: 17        # inclusive through end_hour:59
-    end_minute: 0
+    end_hour: 17        # inclusive; with end_minute 0 the hour runs through :59
+    end_minute: 0       # non-zero ends the window exactly at that minute
     days: [mon, tue, wed, thu, fri]   # default: all 7
 
 # Optional: retry failed steps
@@ -424,7 +486,7 @@ actions:
 ```
 
 **`when:`** gates a single step on a predicate over `agent.*` (platform facts:
-`os`, `arch`, `pkg_manager`, `hostname`) and `inputs.*` (the values supplied at
+`os`, `arch`, `pkg_manager`, `hostname`, `features`) and `inputs.*` (the values supplied at
 deploy time). A step whose predicate is false is skipped and recorded, and does
 not block later steps. Referencing an input you did not declare is rejected when
 the task is saved — otherwise the step would silently never run.
@@ -433,7 +495,7 @@ the task is saved — otherwise the step would silently never run.
 hour. Use it for source builds, large image pulls, and filesystem scans on big
 volumes rather than detaching the work with `nohup` and polling for it.
 
-**Schedule windows** are evaluated in the server's `VIGIL_TIMEZONE`. Tasks outside the window stay `PENDING` and are dispatched on the next checkin that falls inside the window.
+**Schedule windows** are evaluated in the server's `VIGIL_TIMEZONE`. Tasks outside the window stay `PENDING` and are dispatched on the next checkin that falls inside the window. A window whose start is later than its end wraps past midnight; the hours after midnight then belong to the day the window opened, so a Friday-only `23:00–02:00` window covers Friday night into early Saturday, not Friday morning.
 
 **Retry** — on step failure the agent re-runs the step after `delay_seconds`, up to `attempts` times, before marking the task as failed.
 
@@ -470,7 +532,7 @@ actions:
 
 ### Available actions
 
-All 53 primitives are defined in `server/apps/tasks/spec.py` and executed in `agent/vigil_agent/executor.py`. `run_command` and `execute_script` require `full_control` mode; all others require `managed` or higher.
+The most used ones are below; the wiki's action reference has every one, with an example. They are defined in `server/apps/tasks/registry.py` and executed in `agent/vigil_agent/executor.py`. `run_command` and `execute_script` require `full_control` mode; all others require `managed` or higher.
 
 **Service management**
 
@@ -491,7 +553,7 @@ All 53 primitives are defined in `server/apps/tasks/spec.py` and executed in `ag
 | `restart_container` | `container_name` | — |
 | `start_container` | `container_name` | — |
 | `stop_container` | `container_name` | — |
-| `remove_container` | `container_name` | — |
+| `remove_container` | `container_name` | `volumes`, `forget` |
 | `pull_image` | `image` | — |
 | `recreate_container` | `container_name` | `image` |
 | `docker_compose_up` | `compose_file` | `services` |
@@ -518,6 +580,16 @@ All 53 primitives are defined in `server/apps/tasks/spec.py` and executed in `ag
 | `copy_file` | `src`, `dest` | — |
 | `move_file` | `src`, `dest` | — |
 | `set_permissions` | `path` | `owner`, `group`, `mode` |
+
+These six actions run as root, so they refuse a path that goes through a
+symbolic link (except one root made, such as `/etc` on macOS or `/lib` on Linux),
+and a path inside a directory a non-root user can write — home
+directories, `/tmp`, group-writable folders. Whoever can write such a directory
+decides where such a path leads by the time the action runs, and root follows
+it. To change a file that lives in one of those places, write it as its owner
+(`run_command` with `runuser`), target a root-owned path instead, or set
+`file_actions_allow_user_dirs: true` in that host's agent config; symlinked
+paths stay refused either way.
 
 **System**
 
@@ -603,6 +675,40 @@ again when the tags are applied.
 
 `update_agent` replaces the agent executable, so the server stamps the verified SHA-256 of each platform binary into the signed task — TLS alone is not proof enough for that swap.
 
+**Backups, passwords and devices** (2027.1)
+
+| Action | Params | Optional | Risk |
+|---|---|---|---|
+| `run_backup` | `backup` | — | high |
+| `restore_backup` | `backup` | `target` | high |
+| `rotate_password` | `account` | — | high |
+| `collect_recovery_keys` | — | — | low |
+| `rotate_recovery_keys` | — | — | high |
+| `disable_account`, `enable_account` | `username` | — | high |
+| `check_baseline` | `baseline` | — | low |
+| `fix_baseline` | `baseline` | — | high |
+| `scan_benchmark` | — | — | high |
+| `lock_device` | `message` | — | high |
+| `unlock_device`, `request_wipe` | — | — | high |
+| `wake_host` | `host` | — | low |
+
+These do what the page of the feature does, through the same code
+(`server/apps/tasks/vigil_steps.py`). The agent only reports the step; the server
+then starts the work for the person who started the task, or who made the playbook's
+automation. That person needs the same role as on the page. If Vigil can't start it,
+the step fails and the task's output says why. The step is done once the work has
+started: a backup or a password change ends later, and its own page shows how.
+
+- `restore_backup` puts the newest copy beside what is in use, never over it.
+- What asks for a two-factor code on its page is high risk here, so a task asks for one
+  too, and a playbook or automation needs **Allow high-risk steps**.
+- `request_wipe` only asks. A second admin approves it on the machine's page. It works
+  only in a task an admin runs by hand, never in a playbook, automation or rollout.
+- Params can use `inputs`, but not the result of an earlier step: Vigil goes by the
+  task it signed, never by what an agent reports.
+- A host in managed mode needs the step in its allowlist, next to what the agent needs
+  for the work itself.
+
 **Reprovisioning** (see [`docs/reprovisioning.md`](reprovisioning.md))
 
 | Action | Params | Optional |
@@ -613,6 +719,40 @@ again when the tags are applied.
 | `reprovision_cleanup` | `job_id` | — |
 
 All except `reprovision_preflight` are high-risk and additionally gated by the agent's own `allow_reprovision` opt-in — a compromised server cannot wipe a host that never opted in.
+
+### Inline-script templates
+
+The Windows helpdesk entries in the built-in library (`flush-dns`,
+`run-gpupdate`, `reset-print-spooler`, `reset-windows-update`) are
+*inline-script templates* — task templates whose step is the existing
+`execute_script` action with an inline `script` body. They are templates,
+not new actions; a new one follows the same convention:
+
+- One `execute_script` step carries the body inline with a `shell` appropriate
+  to the platform (`powershell` on Windows; `bash`/`sh` on macOS and Linux).
+  Never `script_name`, and never a `write_file` step followed by
+  `execute_script`: the script text lives in the template, so the operator
+  reads exactly what will run.
+- The step is guarded by `when: agent.os == "<platform>"`, so a host on
+  another operating system reports the step skipped.
+- Inputs reach the body as `VIGIL_INPUT_<ID>` environment variables. A script
+  body never contains `${{ … }}` markers — the validator refuses them, because
+  scripts are full of bare braces.
+- The host owner approves the exact bytes: outside `full_control` the agent
+  runs the body only if its SHA-256 hash is allowlisted on that host
+  (`vigil-agent allow-script`). Any edit changes the hash and needs a new
+  approval.
+- Anything the script deletes is a named glob or a named directory — never a
+  recursive delete — and destructive scripts prefer refusing over guessing
+  (see `reset-windows-update`, which quits if its backup target already
+  exists). Every service the script stops is started again from a `finally`
+  block, so no failure leaves it stopped.
+- PowerShell carries on after most errors and still exits 0, so a failed
+  script would be reported as done. Start the body with
+  `$ErrorActionPreference = 'Stop'`, and end one that runs a program with
+  `exit $LASTEXITCODE`.
+- The template declares the risk its effect warrants; an inline script still
+  derives an effective risk of `high`, because the body is arbitrary code.
 
 ### Deployment flow
 
@@ -685,6 +825,8 @@ has no name, so *contains* cannot match it and *does not contain* passes it.
 
 Vigil ships with **20 default alert rules** created automatically on first migration. Rules evaluate every 60 seconds via Celery beat. Alerts auto-resolve when the metric returns below the threshold.
 
+A saved rule can list **exceptions**: per-host or per-tag overrides that change its threshold, its sustained-for window, or silence it (`no alerts`) for just that target — a host's exception beats a tag's. Manage them in the rule editor; `GET/POST /api/v1/alerts/rules/<id>/overrides/` and `DELETE /api/v1/alerts/rules/<id>/overrides/<override_id>/` carry the same data.
+
 **CPU**
 
 | Rule | Threshold | Severity | Duration |
@@ -756,20 +898,20 @@ Vigil implements RFC 6238 TOTP natively. Task deployments require a 6-digit TOTP
 
 Task deploys are blocked until enrolled. TOTP can be disabled from Settings (requires a current code).
 
-### High-risk steps in a baseline
+### High-risk steps in a playbook
 
-A baseline dispatches **unattended**, on every host that matches it at
-enrollment. Run by hand, a high-risk task costs a TOTP code and a 60-second
-delay with somebody watching; in a baseline there is nobody to prompt. So
-baselines refused high-risk definitions outright.
+A baseline or an automation runs its playbook **unattended**, on every host it
+covers. Run by hand, a high-risk task costs a TOTP code and a 60-second
+delay with somebody watching; in a playbook there is nobody to prompt. So
+playbooks refused high-risk definitions outright.
 
-Since 2026.7.3 that is a per-baseline opt-in — **Allow high-risk steps in this
-baseline**, off by default. Ticking it costs a fresh TOTP code, and that one
-confirmation authorizes every future dispatch of that baseline, the same
-bargain baseline creation already makes for standard-risk steps. Unticking it
+Since 2026.7.3 that is a per-playbook opt-in — **Allow high-risk steps in this
+playbook**, off by default. Ticking it costs a fresh TOTP code, and that one
+confirmation authorizes every future dispatch of that playbook, the same
+bargain playbook creation already makes for standard-risk steps. Unticking it
 costs nothing: withdrawing an authorization needs no authorization.
-Duplicating a baseline does not inherit the flag — the original's code
-authorized that baseline, not a copy of it.
+Duplicating a playbook does not inherit the flag — the original's code
+authorized that playbook, not a copy of it.
 
 **`update_agent` stays excluded whatever the flag says.** It replaces the
 executable that enforces the agent's own allowlist, so it keeps the human and
@@ -909,6 +1051,8 @@ The **Firewall** app (sidebar, between Vulns and Monitor) reads and edits a host
 
 Unlike metrics, firewall state is not part of the regular checkin. Selecting a host dispatches `list_firewall_rules`; the snapshot lands with the host's *next* check-in, not immediately. **The first view of a host is an empty "Nothing read yet" state — that's normal, not a bug.** Press Refresh (or wait for the interval) and the tab fills in once the read completes. The same is true after any edit: the tab doesn't re-read automatically, so re-refresh to confirm a change landed.
 
+Refresh queues a task, so it needs `tasks:run` on that host — the check the deploy endpoints make — and answers 403 without it. Reading a stored snapshot stays open to anyone who can see the host.
+
 ### Three changes the tab refuses
 
 `server/apps/hosts/firewall_guard.py` refuses three shapes of change outright, before the 2FA prompt ever appears:
@@ -957,8 +1101,13 @@ and reinstalling the machine — is not granted by `full_control`** and cannot b
 allowlisted. It requires its own flag:
 
 ```yaml
-allow_reprovision: true   # default false, everywhere
+allow_reprovision: true   # default false, everywhere; must be unquoted
 ```
+
+Write it as an unquoted `true`/`false`. A quoted `"false"` — a common result of
+templating the file — is a string rather than a boolean, so the agent leaves
+reprovisioning off and says so in its log. That is deliberate: the flag grants a
+wipe, so it acts only on a value the agent can read as a clear yes.
 
 The authority to destroy a machine lives on that machine, so a compromised
 Vigil server cannot order a fleet to rebuild itself.
@@ -968,7 +1117,7 @@ Vigil server cannot order a fleet to rebuild itself.
 ## Remote Reprovisioning
 
 Start one from **Reprovision → Rebuild jobs → Rebuild a host…**, or from the
-host's detail drawer. Both open the same ceremony — picking the host up front
+host's page. Both open the same ceremony — picking the host up front
 only saves finding its card first, it does not shorten the confirmation.
 
 Rebuild a host's operating system from the console: pick an image and a
@@ -1068,7 +1217,7 @@ Two settings exist in this repo specifically because of the upload path — both
 
 ## API Reference
 
-### Agent-facing (Bearer token)
+### Agent-facing (signed by the host's key, or its token)
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -1140,7 +1289,7 @@ about on a multi-GPU host.
 | `GET` `PUT` `DELETE` | `/api/v1/tasks/definitions/{id}/` | Read / update / delete a definition |
 | `POST` | `/api/v1/tasks/definitions/{id}/fork/` | Fork a community template |
 | `POST` | `/api/v1/tasks/definitions/{id}/deploy/` | Deploy across hosts (requires TOTP) |
-| `GET` | `/api/v1/tasks/history/?page=N` | Paginated task history feed (50/page, polled by the History tab) |
+| `GET` | `/api/v1/tasks/history/?page=N&q=words` | Paginated task history feed (50/page, polled by the History tab), searched with `q` |
 | `GET` | `/api/v1/tasks/runs/{id}/` | Run detail with per-host step status |
 
 > The legacy single-action dispatch endpoint (`POST /api/v1/tasks/`) was removed in 2026.1.9 — it bypassed the TOTP gate. Use the definition-deploy endpoint instead. Community publish/unpublish endpoints were also removed; the community catalog now lives on GitHub (see [Community catalog](#community-catalog)).

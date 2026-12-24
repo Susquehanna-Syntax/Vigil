@@ -8,16 +8,18 @@
 // HTML: #managed-stacks in templates/pages/_containers.html;
 //   #page-stack-editor in templates/pages/_stack_editor.html.
 // Depends on: vigil-utils.js (escHtml, escAttr, apiJson, showToast, getCsrf,
-//   confirmModal, totpPrompt, yamlToHtml, timeAgo, mountModal), vigil-nav.js
+//   confirmModal, totpPrompt, timeAgo, mountModal), vigil-nav.js
 //   (navigateTo — wrapped below, and it needs every .page section to exist, so
 //   this file loads after base.html's content block is parsed).
 // API: /api/v1/stacks/ (CRUD), /validate/, /<id>/revisions/, /<id>/env/reveal/
+//      /update-policies/ (the stack badge)
 //      (TOTP), /<id>/deploy/ (TOTP), /<id>/remove/ (TOTP), /<id>/pull/ (Git),
 //      /git-credentials/ (list, add with TOTP, delete)
 
 const stackEd = {
-  hostId: null, stack: null, env: [], stacks: [], listed: new Set(), running: new Set(), revisions: [], dirty: false,
-  source: 'editor', gitCreds: null, gitSnapshot: null, empty: false,
+  hostId: null, stack: null, env: [], stacks: [], policies: [], listed: new Set(), running: new Set(), revisions: [], dirty: false,
+  source: 'editor', gitCreds: null, gitSnapshot: null, empty: false, parking: false,
+  edge: null, domains: [], dnsCreds: null, sdomOnce: {},
 };
 let _stackCheckSeq = 0;
 let _stackCheckTimer = null;
@@ -37,6 +39,8 @@ async function renderManagedStacks(hostId) {
   try { rows = (await apiJson(`/api/v1/stacks/?host=${encodeURIComponent(hostId)}`)).results || []; }
   catch { rows = null; }
   if (rows === null) { stackEd.stacks = []; wrap.innerHTML = ''; return; }   // not an admin: nothing to manage
+  try { stackEd.policies = (await apiJson('/api/v1/stacks/update-policies/')).policies || []; }
+  catch { stackEd.policies = []; /* state-ok: the policy badge is an optional extra */ }
   if (stackEd.hostId !== hostId) { stackEd.listed = new Set(); stackEd.running = new Set(); }
   stackEd.hostId = hostId;
   stackEd.stacks = rows;
@@ -74,11 +78,40 @@ function setListedStacks(names, withContainers) {
   if (stackEd.stacks) _renderManagedBar();
 }
 
+/** The auto-update policy covering this Vigil-managed stack, or null. */
+function managedStackUpdatePolicy(name) {
+  const st = (stackEd.stacks || []).find((s) => s.name === name);
+  if (!st) return null;
+  const p = (stackEd.policies || []).find((x) => x.enabled && x.stack === st.id);
+  return p ? { name: p.name, mode: p.mode } : null;
+}
+
 /** The Edit button for a stack header, or '' when Vigil does not manage it. */
 function managedStackEditButton(name) {
   const s = (stackEd.stacks || []).find(m => m.name === name);
   return s ? `<button class="btn btn-xs btn-outline" type="button" data-stack-edit="${escAttr(s.id)}" title="${escAttr(t('Edit its compose file and .env (revision {revision})', { revision: s.revision }))}">${escHtml(t('Edit'))}</button>` : '';
 }
+
+/** The Delete button of a stack that is down, or '' when Vigil does not manage it. */
+function managedStackDeleteButton(name) {
+  const s = (stackEd.stacks || []).find(m => m.name === name);
+  return s ? `<span class="docker-stack-acts"><button class="btn btn-xs btn-outline" type="button" data-stack-delete="${escAttr(s.id)}">${escHtml(t('Delete permanently'))}</button></span>` : '';
+}
+
+delegateClick('[data-stack-delete]', async (btn) => {
+  const stack = (stackEd.stacks || []).find(s => s.id === btn.dataset.stackDelete);
+  if (!stack) return;
+  const sure = await confirmModal(
+    t('Delete {name} from Vigil, with its compose file, .env, domains and every revision? Its volumes and files on {hostname} stay. This cannot be undone.',
+      { name: stack.name, hostname: stack.hostname }),
+    { title: t('Delete this stack for good?'), danger: true, confirmText: t('Delete') });
+  if (!sure) return;
+  try {
+    await apiJson(`/api/v1/stacks/${stack.id}/`, { method: 'DELETE' });
+    showToast(t('Deleted {name}', { name: stack.name }), 'success');
+    refreshContainers();
+  } catch (e) { showToast(e.message, 'error'); }
+});
 
 function _renderStackEnv() {
   const wrap = /** @type {HTMLElement} */ (document.getElementById('stack-env'));
@@ -101,10 +134,78 @@ function _renderStackEnv() {
   });
 }
 
+/* ── Import a .env file ──────────────────────────────────────────────── */
+// The server's own limit for a stack's .env (apps/stacks/validation.py).
+const _ENV_FILE_MAX = 64000;
+
+/** The variables in a .env file's text, by the server's rules plus what such
+ * files commonly carry: a leading `export`, a byte-order mark, Windows line ends.
+ * A name given twice keeps its last value. Throws an Error naming the first line
+ * that cannot be used, so a file is taken whole or not at all.
+ * @param {string} text @returns {Map<string, string>} */
+function parseEnvFile(text) {
+  const vars = new Map();
+  text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/).forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) return;
+    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,127})\s*=\s*(.*)$/.exec(line);
+    if (!m) throw new Error(t('Line {n} is not KEY=value. Nothing was imported.', { n: i + 1 }));
+    const value = m[2];
+    const quote = value[0];
+    if ((quote === '"' || quote === "'") && value.indexOf(quote, 1) < 0) {
+      throw new Error(t('Line {n}: a value cannot span lines. Nothing was imported.', { n: i + 1 }));
+    }
+    vars.set(m[1], value);
+  });
+  return vars;
+}
+
+/** *rows* with *vars* filled in: a name already listed gets the file's value in
+ * place, a new one goes to the end, and blank rows are dropped.
+ * @param {StackEnvRow[]} rows @param {Map<string, string>} vars
+ * @returns {{rows: StackEnvRow[], added: number, replaced: number}} */
+function mergeEnvFile(rows, vars) {
+  const left = new Map(vars);
+  const merged = rows.filter(e => e.key.trim() || e.value).map((e) => {
+    const key = e.key.trim();
+    if (!left.has(key)) return e;
+    const value = left.get(key);
+    left.delete(key);
+    // No longer the stored value, so an empty one is saved as empty, not kept.
+    return { key, value, stored: false };
+  });
+  const replaced = vars.size - left.size;
+  left.forEach((value, key) => merged.push({ key, value, stored: false }));
+  return { rows: merged, added: left.size, replaced };
+}
+
+/** Fill the rows from a file the operator picked. It is read here and stays in
+ * the form, values hidden, until the stack is saved.
+ * @param {HTMLInputElement} input */
+async function importStackEnv(input) {
+  const file = input.files && input.files[0];
+  input.value = '';   // so picking the same file again is a change
+  if (!file) return;
+  if (file.size > _ENV_FILE_MAX) { showToast(t('That file is too large for a .env'), 'error'); return; }
+  const stack = stackEd.stack;
+  let vars;
+  try {
+    vars = parseEnvFile(await file.text());
+  } catch (e) { showToast(e.message, 'error'); return; }
+  if (stackEd.stack !== stack) return;   // another stack was opened meanwhile
+  if (!vars.size) { showToast(t('That file has no variables'), 'error'); return; }
+  const { rows, added, replaced } = mergeEnvFile(stackEd.env, vars);
+  stackEd.env = rows;
+  _renderStackEnv();
+  _markStackDirty();
+  _scheduleStackCheck();
+  showToast(t('Imported: {added} new, {replaced} replaced. Save the stack to keep them.', { added, replaced }), 'success');
+}
+
 /** @param {string} id @returns {HTMLElement} */
 function _stedEl(id) { return /** @type {HTMLElement} */ (document.getElementById(id)); }
 
-/** @typedef {{key: string, value?: string, stored?: boolean, revealed?: boolean}} StackEnvRow */
+/** @typedef {{key: string, value?: string, original?: string, stored?: boolean, revealed?: boolean}} StackEnvRow */
 /** The Git settings a save sends, and the `git` block of an API stack row. */
 /** @typedef {{url?: string, branch?: string, pin?: string, path?: string, credential_id?: string|null}} StackGitFields */
 /* One saved-stack request body: POSTed to create, PUT to change. Only
@@ -121,31 +222,22 @@ function _stedHostLabel(stack) {
   return '';
 }
 
-function _stedGutter(lines) {
-  let out = '';
-  for (let i = 1; i <= lines; i += 1) {
-    out += `<div class="sted-ln${i === stackEd.errorLine ? ' is-error' : ''}">${i}</div>`;
-  }
-  return out;
+/** @type {ReturnType<typeof createCodeEditor>|null} */
+let _stackEditor = null;
+
+/** The compose file's editor, wired up the first time it is wanted. */
+function stackEditor() {
+  _stackEditor = _stackEditor || createCodeEditor({
+    text: /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose')),
+    colours: _stedEl('sted-hl'),
+    gutter: _stedEl('sted-gutter'),
+    onSave: () => saveStack(),
+  });
+  return _stackEditor;
 }
 
-function _syncStackEditor() {
-  const ta = /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose'));
-  const hl = _stedEl('sted-hl');
-  const gutter = _stedEl('sted-gutter');
-  if (!ta || !hl || !gutter) return;
-  hl.innerHTML = yamlToHtml(ta.value) + '\n';   // trailing NL keeps last line visible
-  gutter.innerHTML = _stedGutter(ta.value.split('\n').length);
-  _mirrorStackScroll();
-}
-
-function _mirrorStackScroll() {
-  const ta = /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose'));
-  const hl = _stedEl('sted-hl');
-  const gutter = _stedEl('sted-gutter');
-  if (!ta || !hl || !gutter) return;
-  hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft;
-  gutter.scrollTop = ta.scrollTop;
+function _stackEditorShown() {
+  return !!document.getElementById('page-stack-editor')?.classList.contains('active');
 }
 
 const STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;   // apps/stacks/validation.py NAME_RE
@@ -217,12 +309,12 @@ function _clearStackDirty() {
 }
 
 async function openStackEditor(stackId) {
+  if (!await pageFree('stack-editor')) return;
   const stack = stackId ? stackEd.stacks.find(s => s.id === stackId) : null;
   stackEd.stack = stack;
   stackEd.env = stack ? stack.env.map(e => ({ key: e.key, value: '', stored: true })) : [];
   stackEd.revisions = [];
   stackEd.gitSnapshot = null;
-  stackEd.errorLine = null;
   stackEd.source = (stack && stack.git) ? 'git' : 'editor';
   _clearStackDirty();
   _stedEl('sted-host').textContent = _stedHostLabel(stack);
@@ -249,13 +341,24 @@ async function openStackEditor(stackId) {
   }
   _renderStackEnv();
   _stedButtons();
-  _syncStackEditor();
+  stackEditor().closeFind(false);
+  stackEditor().refresh();
+  stackEditor().mark([]);
   _setStackStatus(null);
   navigateTo('stack-editor');
   (stack ? /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose')) : name).focus();
+  _sdomReset(!!stack);
   if (stack) _loadStackRevisions();
   _loadGitCredentials();   // fills #sted-git-cred; _renderGitCredentials() re-selects from gitSnapshot
   _validateStack();
+}
+
+/** Put the editor aside as it is; the dock brings it back. */
+function parkStackEditor() {
+  stackEd.parking = true;
+  pagePark('stack-editor', stackEd.stack ? stackEd.stack.name : t('New stack'),
+    { leave: () => navigateTo('containers'), back: () => navigateTo('stack-editor') });
+  stackEd.parking = false;
 }
 
 async function closeStackEditor() {
@@ -294,31 +397,41 @@ function _setStackStatus(problems) {
   pill.textContent = problems ? tn('{n} problem', '{n} problems', problems) : t('valid');
 }
 
+/** One problem: its line is a button that goes there. */
+function _problemHtml(p) {
+  const mark = { error: '✕', warning: '!', info: 'i' }[p.severity];
+  return `<li class="sted-problem is-${escAttr(p.severity)}"><span aria-hidden="true">${mark}</span> <span>${escHtml(p.message)}</span>`
+    + (p.line ? ` <button class="sted-check-line" type="button" data-sted-line="${escAttr(p.line)}">${escHtml(t('line {line}', { line: p.line }))}</button>` : '')
+    + (p.add ? ` <button class="btn btn-ghost btn-xs" type="button" data-sted-add-env="${escAttr(p.add)}"`
+      + ` aria-label="${escAttr(t('Add {var} to the .env', { var: p.add }))}">${escHtml(t('Add {var}', { var: p.add }))}</button>` : '')
+    + '</li>';
+}
+
+/** The server's problems in the reader's language, with what fixes each. */
+function _stackProblems(r) {
+  const places = (r.problems || []).filter(p => p.severity === 'warning');
+  return [
+    ...(r.problems || []).filter(p => p.severity === 'error'),
+    ...(r.missing_env || []).map((v, i) => ({ ...places[i], severity: 'warning', message: t('{var} is used but not set', { var: v }), add: v })),
+    ...(r.unused_env || []).map(v => ({ severity: 'info', message: t('{var} is set but nothing in the file uses it', { var: v }) })),
+  ];
+}
+
 function _renderStackCheck(r) {
-  const wrap = _stedEl('sted-check');
-  if (!wrap) return;
-  const problems = (r.ok ? 0 : 1) + (r.missing_env || []).length;
+  const services = r.services || [];
+  const problems = _stackProblems(r);
   let html = '';
   if (r.ok) {
-    const services = r.services || [];
     html += `<div class="sted-check-ok">✓ ${escHtml(t('valid'))} · ${escHtml(tn('{n} service', '{n} services', services.length))}</div>`;
     if (services.length) {
       html += `<div class="sted-services">${services.map(s => `<span class="chip chip-muted sted-service">${escHtml(s.name)}`
         + `<span class="sted-service-img">${escHtml(s.build ? 'build' : (s.image || ''))}</span></span>`).join('')}</div>`;
     }
-  } else {
-    html += `<div class="sted-check-bad">✕ ${escHtml(r.error || t('This file does not validate.'))}`
-      + (r.line ? `<span class="sted-check-line">${escHtml(t('line {line}', { line: r.line }))}</span>` : '') + '</div>';
   }
-  (r.missing_env || []).forEach((v) => {
-    html += `<div class="sted-missing">${escHtml(t('{var} is used but not set', { var: v }))}`
-      + `<button class="btn btn-ghost btn-xs" type="button" data-sted-add-env="${escAttr(v)}"`
-      + ` aria-label="${escAttr(t('Add {var} to the .env', { var: v }))}">${escHtml(t('Add {var}', { var: v }))}</button></div>`;
-  });
-  wrap.innerHTML = html;
-  stackEd.errorLine = r.ok ? null : (r.line || null);
-  _syncStackEditor();
-  _setStackStatus(problems);
+  if (problems.length) html += `<ul class="sted-problems">${problems.map(_problemHtml).join('')}</ul>`;
+  _stedEl('sted-check').innerHTML = html;
+  stackEditor().mark(problems);
+  _setStackStatus(problems.filter(p => p.severity !== 'info').length);
 }
 
 async function _validateStack() {
@@ -350,14 +463,13 @@ async function _loadStackRevisions() {
   if (!stackEd.stack) { wrap.innerHTML = ''; return; }   // saved-and-closed beats the in-flight fetch
   try {
     const revs = (await apiJson(`/api/v1/stacks/${stackEd.stack.id}/revisions/`)).results || [];
-    const isGit = !!stackEd.stack.git;
     wrap.innerHTML = revs.map(r => `<div class="apps-detail-item sted-rev">
         <span class="apps-name">r${r.number}${r.name ? ` <span class="sted-rev-name">${escHtml(r.name)}</span>` : ''}${r.git_commit ? ` <code class="sted-git-chip">${escHtml(r.git_commit.slice(0, 12))}</code>` : ''}</span><span class="apps-detail-scope">${escHtml(r.note || '')} · ${escHtml(r.created_by || '')} · ${escHtml(timeAgo(r.created_at) || '')}</span>
         <span class="sted-rev-acts">
           ${r.current ? `<span class="chip chip-mint">${escHtml(t('current'))}</span>` : ''}
           ${r.deployed ? `<span class="chip chip-muted">${escHtml(t('deployed'))}</span>` : ''}
           <button class="btn btn-ghost btn-xs" type="button" data-stack-rev-name="${r.number}">${r.name ? escHtml(t('Rename')) : escHtml(t('Name'))}</button>
-          ${r.current || isGit ? '' : `<button class="btn btn-ghost btn-xs" type="button" data-stack-load-rev="${r.number}">${escHtml(t('Load this file'))}</button>`}
+          <button class="btn btn-ghost btn-xs" type="button" data-stack-rev-review="${r.number}">${escHtml(t('Compare'))}</button>
         </span>
       </div>`).join('');
     stackEd.revisions = revs;
@@ -694,7 +806,7 @@ async function saveStack() {
     // Reopen the saved row — but only if the editor is still on screen. An
     // async Ctrl+S can land after the operator has moved on, and dragging
     // them back to the page they left would be worse than a stale view.
-    if (document.getElementById('page-stack-editor')?.classList.contains('active')) openStackEditor(saved.id);
+    if (_stackEditorShown()) openStackEditor(saved.id);
   } catch (e) { _stackError(e.message); }
 }
 
@@ -726,15 +838,20 @@ async function revealStackEnv() {
     return;
   }
   const values = Object.fromEntries(body.env.map(e => [e.key, e.value]));
-  stackEd.env = stackEd.env.map(e => (e.stored && e.key in values) ? { ...e, value: values[e.key], revealed: true } : e);
+  stackEd.env = stackEd.env.map(e => (e.stored && e.key in values) ? { ...e, value: values[e.key], original: values[e.key], revealed: true } : e);
   _renderStackEnv();
   const shown = stackEd.env.filter(e => e.revealed).length;
   showToast(shown ? tn('Showing {n} value', 'Showing {n} values', shown) : t('No saved values matched these variables'), shown ? 'success' : 'info');
 }
 
 async function deployStack() {
-  const body = await _stackTotpAction(`/api/v1/stacks/${stackEd.stack.id}/deploy/`, {});
-  if (body) _deployedToast(stackEd.stack.name, body);
+  const stack = stackEd.stack;
+  const body = await _stackTotpAction(`/api/v1/stacks/${stack.id}/deploy/`, {});
+  if (!body) return;
+  _deployedToast(stack.name, body);
+  if (stackEd.stack !== stack || !_stackEditorShown()) return;
+  followDeploy(stack, body.task);
+  showStackTab('sted-pane-deploy');
 }
 
 // rebuilds is false only for a Git stack on an agent too old to run up --build:
@@ -792,6 +909,337 @@ async function removeStack() {
   if (stackEd.hostId) renderManagedStacks(stackEd.hostId);
 }
 
+
+/* ── Domains tab: the host's managed edge proxy (dom.1) ───────────────── */
+
+function composeServices(text) {
+  const names = [];
+  let inServices = false;
+  for (const line of String(text || '').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
+    const body = line.replace(/#.*$/, '').trim();
+    if (indent === 0) { inServices = body === 'services:'; continue; }
+    if (inServices && indent === 2) {
+      const m = body.match(/^([A-Za-z0-9_.-]+):$/);
+      if (m && !names.includes(m[1])) names.push(m[1]);
+    }
+  }
+  return names;
+}
+
+const SDOM_CERT = {
+  issued: { cls: 'sdom-ok', label: () => t('certificate issued') },
+  pending: { cls: 'sdom-wait', label: () => t('certificate pending') },
+  dns: { cls: 'sdom-bad', label: () => t('waiting on DNS') },
+  none: { cls: 'sdom-off', label: () => t('plain HTTP') },
+  off: { cls: 'sdom-off', label: () => t('proxy off') },
+};
+
+/** The pills one domain row carries: DNS and certificate first, then one per
+ *  dom.2 option that is actually on. Pure, so the jstests can see what a row
+ *  would say without a browser. */
+function sdomPills(domain) {
+  const dns = domain.dns_ok === true
+    ? { cls: 'sdom-ok', label: t('DNS points here') }
+    : domain.dns_ok === false
+      ? { cls: 'sdom-bad', label: t('DNS is elsewhere') }
+      : { cls: 'sdom-off', label: t('DNS unchecked') };
+  const cert = SDOM_CERT[domain.cert_state] || { cls: 'sdom-off', label: domain.cert_state };
+  const pills = [dns, { cls: cert.cls, label: typeof cert.label === 'function' ? cert.label() : cert.label }];
+  if (domain.tls_mode === 'dns01') pills.push({ cls: 'sdom-off', label: t('DNS-01 issuance') });
+  else if (domain.tls_mode === 'internal') pills.push({ cls: 'sdom-off', label: t('internal CA') });
+  if (domain.wildcard) pills.push({ cls: 'sdom-off', label: t('wildcard') });
+  if (domain.needs_edge_image) {
+    pills.push({ cls: 'sdom-bad', label: t('needs edge image with {provider}', { provider: domain.needs_edge_image }) });
+  }
+  if ((domain.basic_auth_usernames || []).length) pills.push({ cls: 'sdom-off', label: t('basic auth') });
+  const allowed = (domain.ip_allowlist || []).length;
+  if (allowed) pills.push({ cls: 'sdom-off', label: t('allowlist') + ' ' + allowed });
+  return pills;
+}
+
+function _domainsListHtml(rows, once) {
+  if (!rows.length) {
+    return '<div class="bl-hint">' + escHtml(t('No domains yet — the one you add below gets a route within seconds.')) + '</div>';
+  }
+  const seen = once || {};
+  return rows.map((d) => {
+    const pills = sdomPills(d)
+      .map((pill) => `<span class="sdom-pill ${pill.cls}">${escHtml(pill.label)}</span>`).join('');
+    const host = d.wildcard ? '*.' + escHtml(d.hostname) : escHtml(d.hostname);
+    const prefix = d.path_prefix ? `<span class="sdom-prefix">${escHtml(d.path_prefix)}</span>` : '';
+    const err = d.last_error ? `<div class="sdom-lasterr">${escHtml(d.last_error)}</div>` : '';
+    const users = (d.basic_auth_usernames || []).map((u) => `<span class="sdom-pill sdom-off">${escHtml(u)} `
+      + `<button class="btn btn-ghost btn-xs" type="button" data-sdom-deluser="${escAttr(d.id)}" `
+      + `data-sdom-deluser-name="${escAttr(u)}" aria-label="${escAttr(t('Remove {user}', { user: u }))}">×</button></span>`).join('');
+    const addBtn = `<button class="btn btn-ghost btn-xs" type="button" data-sdom-user="${escAttr(d.id)}">${escHtml(t('Add user'))}</button>`;
+    const shownOnce = seen[d.id]
+      ? `<div class="bl-hint">${escHtml(t('Basic-auth password for {user} — shown once, copy it now:', { user: seen[d.id].user }))} `
+        + `<code>${escHtml(seen[d.id].password)}</code></div>`
+      : '';
+    return `<div class="sdom-row">
+      <div class="sdom-head">
+        <span class="sdom-host">${host}${prefix}</span>
+        <span class="sdom-target">${escHtml(String(d.service))}:${d.port}</span>${pills}
+        <button class="btn btn-ghost btn-xs" type="button" data-sdom-remove="${escAttr(d.id)}">${escHtml(t('Remove'))}</button>
+      </div>
+      <div class="sdom-head">${users}${addBtn}</div>
+      <div class="sdom-hint">${escHtml(d.dns_hint || '')}</div>${shownOnce}${err}
+    </div>`;
+  }).join('');
+}
+
+function _sdomError(message) {
+  const el = _stedEl('sdom-error');
+  if (!el) return;
+  el.textContent = message || '';
+  el.classList.toggle('show', !!message);
+}
+
+function _renderDomainServices() {
+  const sel = _stedEl('sdom-service');
+  if (!sel) return;
+  const services = composeServices(/** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose')).value);
+  sel.innerHTML = services.length
+    ? services.map((name) => `<option value="${escAttr(name)}">${escHtml(name)}</option>`).join('')
+    : `<option value="">${escHtml(t('(no services in this compose file)'))}</option>`;
+}
+
+async function loadEdgeStatus() {
+  if (!stackEd.stack) return null;
+  let st;
+  try {
+    st = await apiJson(`/api/v1/stacks/edge/${stackEd.stack.host_id}/`);
+  } catch (e) { _sdomError(e.message); return null; }
+  stackEd.edge = st;
+  _stedEl('sdom-off').hidden = st.enabled;
+  _stedEl('sdom-live').hidden = !st.enabled;
+  if (!st.enabled) {
+    const enable = /** @type {HTMLElement} */ (document.querySelector('.sted [data-sdom-enable]'));
+    enable.hidden = !!st.needs_agent || (st.ports_taken || []).length > 0;
+    _stedEl('sdom-off-hint').textContent = st.needs_agent
+      ? t("{hostname}'s agent predates 2027.1 — update it before enabling domains", { hostname: stackEd.stack.hostname })
+      : (st.ports_taken || []).length
+        ? t('Ports already published — {list}. Stop those containers before enabling domains.',
+          { list: st.ports_taken.map((pt) => `${pt.container} (${pt.port})`).join(', ') })
+        : t('Vigil runs one managed proxy on this host, in its own stack called vigil-edge. It takes ports 80 and 443 and serves HTTPS for every domain you add below.');
+  } else {
+    _stedEl('sdom-dns-hint').textContent = st.dns_hint
+      ? t('Domains go live once they resolve here — {hint}.', { hint: st.dns_hint })
+      : '';
+  }
+  return st;
+}
+
+async function loadDomains() {
+  if (!stackEd.stack) return;
+  let body;
+  try {
+    body = await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/`);
+  } catch (e) { _sdomError(e.message); return; }
+  stackEd.domains = body.results || [];
+  _renderDomainServices();
+  // A one-time basic-auth password rides along to this one render, then is
+  // dropped — the server bcrypts it and never sends it again.
+  _stedEl('sdom-list').innerHTML = _domainsListHtml(stackEd.domains, stackEd.sdomOnce);
+  stackEd.sdomOnce = {};
+}
+
+/* The DNS-01 credential picker (dom.2). A host whose edge image predates the
+   DNS modules, or an install that never made one, returns a 404 — tolerated by
+   leaving the select empty rather than failing the whole Domains tab. */
+async function _loadSdomCredentials() {
+  if (stackEd.dnsCreds === null) {
+    stackEd.dnsCreds = [];
+    try {
+      stackEd.dnsCreds = (await apiJson('/api/v1/stacks/dns-credentials/')).results || [];
+    } catch { /* state-ok: no DNS credentials endpoint, or none yet — empty picker */ stackEd.dnsCreds = []; }
+  }
+  _renderSdomCredentials();
+}
+
+function _renderSdomCredentials() {
+  const sel = _stedEl('sdom-credential');
+  if (!sel) return;
+  sel.innerHTML = `<option value="">${escHtml(t('(no DNS credential)'))}</option>`
+    + (stackEd.dnsCreds || []).map((c) => `<option value="${escAttr(c.id)}">${escHtml(c.name)} — ${escHtml(c.provider)}</option>`).join('');
+}
+
+/** TLS mode drives the two dependent fields: only DNS-01 has a credential to
+ *  pick, and only DNS-01 or the internal CA can issue a wildcard. */
+function _sdomTlsChange() {
+  const mode = /** @type {HTMLSelectElement} */ (_stedEl('sdom-tls')).value;
+  const credField = _stedEl('sdom-credential-field');
+  if (credField) credField.hidden = mode !== 'dns01';
+  const wildcard = /** @type {HTMLInputElement} */ (_stedEl('sdom-wildcard'));
+  if (wildcard) {
+    wildcard.disabled = !(mode === 'dns01' || mode === 'internal');
+    if (wildcard.disabled) wildcard.checked = false;
+  }
+}
+
+async function sdomRefresh() {
+  await loadEdgeStatus();
+  await _loadSdomCredentials();
+  _sdomTlsChange();
+  await loadDomains();
+}
+
+async function enableEdgeDomains() {
+  const code = await totpPrompt(
+    t('vigil-edge opens ports 80 and 443 on {hostname} and runs as root.', { hostname: stackEd.stack.hostname }),
+    { title: t('Enable domains'), confirmText: t('Enable domains') });
+  if (!code) return;
+  try {
+    await apiJson(`/api/v1/stacks/edge/${stackEd.stack.host_id}/`,
+      { method: 'POST', body: JSON.stringify({ totp: code.trim() }) });
+    showToast(t('Enabling the proxy — the agent picks it up at its next check-in'), 'success');
+    await sdomRefresh();
+  } catch (e) { _sdomError(e.message); }
+}
+
+async function addStackDomain() {
+  if (!stackEd.stack) return;
+  const service = /** @type {HTMLSelectElement} */ (_stedEl('sdom-service')).value;
+  const port = parseInt(/** @type {HTMLInputElement} */ (_stedEl('sdom-port')).value, 10);
+  const hostname = /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value.trim();
+  const pathPrefix = /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value.trim();
+  const tlsMode = /** @type {HTMLSelectElement} */ (_stedEl('sdom-tls')).value;
+  const credential = _stedEl('sdom-credential') ? /** @type {HTMLSelectElement} */ (_stedEl('sdom-credential')).value : '';
+  const wildcard = /** @type {HTMLInputElement} */ (_stedEl('sdom-wildcard')).checked;
+  const allowlist = /** @type {HTMLInputElement} */ (_stedEl('sdom-allowlist')).value
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  const maxBody = parseInt(/** @type {HTMLInputElement} */ (_stedEl('sdom-maxbody')).value, 10);
+  const headers = _sdomHeaders();
+  _sdomError('');
+  if (!service) { _sdomError(t('Pick the service this domain routes to.')); return; }
+  if (!port || port < 1 || port > 65535) { _sdomError(t('The container port must be between 1 and 65535.')); return; }
+  if (!hostname) { _sdomError(t('Enter the hostname, like app.example.com.')); return; }
+  if (tlsMode === 'dns01' && !credential) { _sdomError(t('DNS-01 needs a DNS credential — add one first.')); return; }
+  const code = await totpPrompt(
+    t('This rewrites the whole host\'s proxy config, as root on {hostname}.', { hostname: stackEd.stack.hostname }),
+    { title: t('Add domain'), confirmText: t('Add') });
+  if (!code) return;
+  // The dom.1 keys stay first and `totp` last, so a request that turns on none
+  // of the dom.2 options is byte-identical to the one dom.1 sent.
+  /** @type {Record<string, any>} */
+  const payload = {
+    service, port, hostname, path_prefix: pathPrefix,
+    https: /** @type {HTMLInputElement} */ (_stedEl('sdom-https')).checked,
+    redirect_http: /** @type {HTMLInputElement} */ (_stedEl('sdom-redirect')).checked,
+  };
+  if (tlsMode !== 'http01') payload.tls_mode = tlsMode;
+  if (wildcard) payload.wildcard = true;
+  if (tlsMode === 'dns01' && credential) payload.dns_credential = credential;
+  if (allowlist.length) payload.ip_allowlist = allowlist;
+  if (Object.keys(headers).length) payload.headers = headers;
+  if (maxBody > 0) payload.max_body_bytes = maxBody * 1024 * 1024;
+  payload.totp = code.trim();
+  try {
+    await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/`, { method: 'POST', body: JSON.stringify(payload) });
+    _sdomResetAddForm();
+    showToast(t('Adding {hostname} — the routes reload at the next check-in', { hostname }), 'success');
+    await loadDomains();
+  } catch (e) { _sdomError(e.message); }
+}
+
+/** The four security-header toggles, or an empty object when none is on. */
+function _sdomHeaders() {
+  const on = (/** @type {string} */ id) => {
+    const el = _stedEl(id);
+    return !!el && /** @type {HTMLInputElement} */ (el).checked;
+  };
+  const headers = { hsts: on('sdom-hsts'), frame: on('sdom-frame'), nosniff: on('sdom-nosniff'), referrer: on('sdom-referrer') };
+  return Object.values(headers).some(Boolean) ? headers : {};
+}
+
+/** Back to a blank add-domain form, dom.1 fields and the dom.2 options alike. */
+function _sdomResetAddForm() {
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-hostname')).value = '';
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-prefix')).value = '';
+  /** @type {HTMLSelectElement} */ (_stedEl('sdom-tls')).value = 'http01';
+  if (_stedEl('sdom-credential')) /** @type {HTMLSelectElement} */ (_stedEl('sdom-credential')).value = '';
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-wildcard')).checked = false;
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-allowlist')).value = '';
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-maxbody')).value = '';
+  ['sdom-hsts', 'sdom-frame', 'sdom-nosniff', 'sdom-referrer'].forEach((id) => {
+    /** @type {HTMLInputElement} */ (_stedEl(id)).checked = false;
+  });
+  /** @type {HTMLInputElement} */ (_stedEl('sdom-authuser')).value = '';
+  _sdomTlsChange();
+}
+
+async function addSdomUser(domainId) {
+  if (!stackEd.stack) return;
+  const username = /** @type {HTMLInputElement} */ (_stedEl('sdom-authuser')).value.trim();
+  _sdomError('');
+  if (!username) { _sdomError(t('Enter the basic-auth username to add.')); return; }
+  const code = await totpPrompt(
+    t('This rewrites the whole host\'s proxy config, as root on {hostname}.', { hostname: stackEd.stack.hostname }),
+    { title: t('Add basic-auth user'), confirmText: t('Add') });
+  if (!code) return;
+  try {
+    const res = await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/${domainId}/auth/`,
+      { method: 'POST', body: JSON.stringify({ username, totp: code.trim() }) });
+    // The plaintext password exists only in this response; it rides into the
+    // next render and is then dropped, so it is shown exactly once.
+    stackEd.sdomOnce[domainId] = { user: res.username || username, password: res.password || '' };
+    /** @type {HTMLInputElement} */ (_stedEl('sdom-authuser')).value = '';
+    showToast(t('Added {user} — the password is shown once, copy it now', { user: username }), 'success');
+    await loadDomains();
+  } catch (e) { _sdomError(e.message); }
+}
+
+async function removeSdomUser(domainId, username) {
+  if (!stackEd.stack) return;
+  const go = await confirmModal(
+    t('Stop {user} from signing in to this route?', { user: username }),
+    { danger: true, confirmText: t('Remove') });
+  if (!go) return;
+  const code = await totpPrompt(t('This rewrites the whole host\'s proxy config, as root.'));
+  if (!code) return;
+  try {
+    await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/${domainId}/auth/${encodeURIComponent(username)}/`,
+      { method: 'DELETE', body: JSON.stringify({ totp: code.trim() }) });
+    showToast(t('Removed {user}', { user: username }), 'success');
+    await loadDomains();
+  } catch (e) { _sdomError(e.message); }
+}
+
+async function removeStackDomain(domainId) {
+  const d = (stackEd.domains || []).find((x) => x.id === domainId);
+  const go = await confirmModal(
+    t('Stop serving {hostname}? The proxy drops its route on the next reload.', { hostname: d ? d.hostname : domainId }),
+    { danger: true, confirmText: t('Remove') });
+  if (!go) return;
+  const code = await totpPrompt(t('This rewrites the whole host\'s proxy config, as root.'));
+  if (!code) return;
+  try {
+    await apiJson(`/api/v1/stacks/${stackEd.stack.id}/domains/${domainId}/`,
+      { method: 'DELETE', body: JSON.stringify({ totp: code.trim() }) });
+    showToast(t('Route removed — the proxy reloads at the next check-in'), 'success');
+    await loadDomains();
+  } catch (e) { _sdomError(e.message); }
+}
+
+function _sdomReset(editing) {
+  stackEd.edge = null;
+  stackEd.domains = [];
+  stackEd.sdomOnce = {};
+  _stedEl('sdom-off').hidden = true;
+  _stedEl('sdom-live').hidden = true;
+  _sdomError('');
+  _sdomResetAddForm();
+  /** @type {HTMLElement} */ (_stedEl('sted-domains-tab')).hidden = !editing;
+  // The other tabs load when they are clicked, and still hold the last stack.
+  if (!_stedEl('sted-pane-compose').classList.contains('active')) {
+    /** @type {HTMLElement} */ (document.querySelector('.sted [data-tab="sted-pane-compose"]')).click();
+  }
+  sbakReset(editing);
+  resetReview();
+}
+
 /* ── Wiring ──────────────────────────────────────────────────────────── */
 delegateClick('[data-stack-new]', () => openStackEditor(null));
 delegateClick('[data-stack-edit]', (el) => openStackEditor(el.dataset.stackEdit));
@@ -802,11 +1250,22 @@ delegateClick('[data-stack-remove]', () => removeStack());
 delegateClick('[data-sted-source]', (el) => _setStackSource(el.dataset.stedSource));
 delegateClick('[data-sted-git-pull]', () => pullStackFromGit());
 delegateClick('[data-stack-env-reveal]', () => revealStackEnv());
+delegateClick('[data-tab="sted-pane-domains"]', () => { if (stackEd.stack) sdomRefresh(); });
+delegateClick('[data-sdom-enable]', () => enableEdgeDomains());
+delegateClick('[data-sdom-add]', () => addStackDomain());
+delegateClick('[data-sdom-remove]', (el) => removeStackDomain(el.dataset.sdomRemove));
+delegateClick('[data-sdom-user]', (el) => addSdomUser(el.dataset.sdomUser));
+delegateClick('[data-sdom-deluser]', (el) => removeSdomUser(el.dataset.sdomDeluser, el.dataset.sdomDeluserName));
 delegateClick('[data-stack-env-add]', () => {
   stackEd.env.push({ key: '', value: '', stored: false });
   _renderStackEnv();
   _markStackDirty();
   _scheduleStackCheck();
+});
+delegateClick('[data-stack-env-import]', () => _stedEl('stack-env-file').click());
+document.addEventListener('change', (ev) => {
+  const input = /** @type {HTMLInputElement} */ (ev.target);
+  if (input.id === 'stack-env-file') importStackEnv(input);
 });
 delegateClick('[data-env-remove]', (el) => {
   stackEd.env.splice(parseInt(el.dataset.envRemove, 10), 1);
@@ -824,9 +1283,10 @@ delegateClick('[data-stack-load-rev]', (el) => {
   const rev = (stackEd.revisions || []).find(r => r.number === parseInt(el.dataset.stackLoadRev, 10));
   if (!rev) return;
   /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose')).value = rev.compose_yaml;
-  _syncStackEditor();
+  stackEditor().refresh();
   _markStackDirty();
   _scheduleStackCheck();
+  showStackTab('sted-pane-compose');
   showToast(t('Loaded r{number}\'s compose file — Save makes it the next revision', { number: rev.number }), 'success');
 });
 document.addEventListener('input', (ev) => {
@@ -840,7 +1300,7 @@ document.addEventListener('input', (ev) => {
     return;
   }
   if (/** @type {HTMLElement} */ (ev.target).id === 'stack-compose') {
-    _syncStackEditor();
+    stackEditor().refresh();
     _markStackDirty();
     _scheduleStackCheck();
   } else if (/** @type {HTMLElement} */ (ev.target).id === 'stack-name') {
@@ -849,40 +1309,9 @@ document.addEventListener('input', (ev) => {
     _markStackDirty();
   }
 });
-document.addEventListener('scroll', (ev) => {
-  if (ev.target && /** @type {HTMLElement} */ (ev.target).id === 'stack-compose') _mirrorStackScroll();
-}, true);
+delegateClick('[data-sted-line]', (el) => stackEditor().goTo(Number(el.dataset.stedLine)));
 document.addEventListener('keydown', (ev) => {
-  const ta = /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose'));
-  const inEditor = ev.target === ta;
-  if ((ev.metaKey || ev.ctrlKey) && inEditor && ev.key.toLowerCase() === 's') {
-    ev.preventDefault();
-    saveStack();
-    return;
-  }
-  if (inEditor && ev.key === 'Tab') {
-    // Two-space soft tab, and Shift+Tab takes up to two back — the editor is
-    // the page's only place to type YAML, so the Tab key must not leave it.
-    ev.preventDefault();
-    const start = ta.selectionStart, end = ta.selectionEnd;
-    if (ev.shiftKey) {
-      const lineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
-      let cut = 0;
-      while (cut < 2 && ta.value[lineStart + cut] === ' ') cut += 1;
-      if (cut) {
-        ta.value = ta.value.slice(0, lineStart) + ta.value.slice(lineStart + cut);
-        ta.selectionStart = ta.selectionEnd = Math.max(lineStart, start - cut);
-      }
-    } else {
-      ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
-      ta.selectionStart = ta.selectionEnd = start + 2;
-    }
-    _syncStackEditor();
-    _markStackDirty();
-    _scheduleStackCheck();
-    return;
-  }
-  if (ev.key === 'Escape' && document.getElementById('page-stack-editor')?.classList.contains('active')) {
+  if (ev.key === 'Escape' && _stackEditorShown()) {
     // vigil-modal.js stops the event while a dialog is open, so Escape
     // reaching here means the editor is the topmost thing on screen.
     closeStackEditor();
@@ -896,6 +1325,8 @@ document.addEventListener('keydown', (ev) => {
   const wire = () => {
     const sel = /** @type {HTMLSelectElement} */ (_stedEl('sted-git-cred'));
     if (sel) sel.addEventListener('change', () => _pickGitCredential());
+    const tls = /** @type {HTMLSelectElement} */ (_stedEl('sdom-tls'));
+    if (tls) tls.addEventListener('change', () => _sdomTlsChange());
   };
   document.addEventListener('DOMContentLoaded', wire);
   if (document.readyState !== 'loading') wire();
@@ -909,7 +1340,7 @@ document.addEventListener('keydown', (ev) => {
   window.navigateTo = function (pageName) {
     if (!navigating && pageName !== 'stack-editor'
         && document.getElementById('page-stack-editor')?.classList.contains('active')
-        && stackEd.dirty) {
+        && stackEd.dirty && !stackEd.parking) {
       navigating = true;
       confirmModal(t('Discard unsaved changes to this stack?'), { danger: true, confirmText: t('Discard') })
         .then((go) => {

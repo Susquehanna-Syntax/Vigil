@@ -3,10 +3,11 @@
 No model uses the manager yet (04b switches them), so these tests attach one
 to Host and Alert by hand.
 """
+from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.http import HttpResponse, StreamingHttpResponse
-from django.test import RequestFactory, TestCase
+from django.test import AsyncRequestFactory, RequestFactory, TestCase
 
 from apps.accounts.models import Role
 from apps.alerts.models import Alert, AlertRule
@@ -182,6 +183,24 @@ class SiteScopeMiddlewareTests(_FromNoScope, _TwoSites):
         response = self.run_request(self.dana, view)
         self.assertIsNone(scoping.current_scope())
         self.assertEqual(b"".join(response.streaming_content), b"west-1\n")
+
+    def test_under_asgi_a_body_is_sent_piece_by_piece_and_stays_scoped(self):
+        made = []
+
+        def rows():
+            for number in range(3):
+                made.append(number)
+                yield ",".join(self.names(self.hosts.all()))
+
+        request = AsyncRequestFactory().get("/")
+        request.user = self.dana
+        response = scoping.SiteScopeMiddleware(
+            lambda request: StreamingHttpResponse(rows()))(request)
+
+        async def read():
+            return [(chunk, len(made)) async for chunk in response]
+
+        self.assertEqual(async_to_sync(read)(), [(b"west-1", 1), (b"west-1", 2), (b"west-1", 3)])
 
     def test_installed(self):
         from django.conf import settings

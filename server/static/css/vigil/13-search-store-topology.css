@@ -409,3 +409,5 @@
 }
 .modal-dock-chip:hover, .modal-dock-chip:focus-visible { background: var(--s3); outline: 2px solid var(--sky); outline-offset: 1px; }
 @media (max-width: 640px) { .modal-winbtns .modal-min, .modal-winbtns .modal-pop { display: none; } .modal-title-drag { cursor: auto; } }
+
+/* Client reports: the months sent before, in the report's dialog. */

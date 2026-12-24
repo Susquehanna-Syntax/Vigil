@@ -1,0 +1,45 @@
+name: Reset Windows Update components (Windows)
+description: |
+  Clear a stuck Windows Update: stop wuauserv, bits and cryptsvc, rename
+  %SystemRoot%\SoftwareDistribution to a timestamped .bak folder, then
+  start the three services again — Windows rebuilds the folder on the
+  next scan. The update history is kept in the backup folder; the script
+  renames and never deletes. It tries for half a minute if Windows is still
+  using the folder, then fails. The services start again either way. The
+  step is guarded by a when: so it runs only on Windows hosts. The script
+  is inline: the agent runs these exact bytes only after the host owner
+  has approved this body's hash.
+risk: standard
+author: Vigil
+created: 2026-12-15
+actions:
+  - id: reset-wu
+    type: execute_script
+    when: agent.os == "windows"
+    params:
+      shell: powershell
+      script: |
+        $ErrorActionPreference = 'Stop'
+        $dist = Join-Path $env:SystemRoot 'SoftwareDistribution'
+        $bak = "$dist.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        $reset = @('wuauserv', 'bits', 'cryptsvc')
+        $services = $reset + @(Get-Service -Name $reset -DependentServices | Where-Object Status -eq 'Running' | ForEach-Object Name)
+        if (Test-Path -LiteralPath $bak) { throw "Refusing: $bak already exists - remove the older backup first." }
+        try {
+          # Windows can need a few seconds to let go of the folder, and may start a
+          # service again meanwhile.
+          for ($try = 1; ; $try++) {
+            try {
+              Stop-Service -Name $reset -Force
+              Rename-Item -LiteralPath $dist -NewName (Split-Path -Leaf $bak)
+              break
+            } catch {
+              if ($try -ge 10) { throw }
+              Start-Sleep -Seconds 3
+            }
+          }
+          "Renamed $dist to $bak."
+        } finally {
+          foreach ($service in $services) { Start-Service -Name $service -ErrorAction Continue -ErrorVariable +failed }
+        }
+        if ($failed) { exit 1 }

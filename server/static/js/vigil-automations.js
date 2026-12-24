@@ -1,9 +1,11 @@
 // @ts-check
 // vigil-automations.js
-// Owns: the Automation sub-panel on the Playbooks page. Create rules that run
+// Owns: the Automations tab of Deployments: the cards and the editor. Create rules that run
 // a task or playbook when an event fires (with severity/tag filters) or on a
 // cron schedule. Backed by /api/v1/automations/.
-// Depends on: vigil-utils.js (apiJson, confirmModal, showToast, escHtml).
+// Depends on: vigil-utils.js, vigil-cards.js (thingCard), vigil-steps.js (openSteps), vigil-target.js,
+//   vigil-pickers.js (openPicker, declaredInputs, inputsInStep), vigil-sitepick.js,
+//   vigil-baselines.js (BASELINE_DAYS), vigil-contentyaml.js.
 
 /** The five cron fields as `views._row` renders them — each a string. */
 /** @typedef {{minute: string, hour: string, dom: string, month: string, dow: string}} AutomationCron */
@@ -59,18 +61,6 @@ let _autoPlaybooks = [];   // playbook names
 let _autoHosts = [];       // selectable hosts
 /** @type {{id: string|number, name: string, severity?: string}[]} alert rules (for specific-event) */
 let _autoRules = [];       // alert rules (for specific-event)
-/** task input overrides for the automation being edited */
-/** @type {Record<string, Record<string, any>>} */
-let _autoParamsOverride = {};  // task input overrides for the automation being edited
-/** values for the picked playbook's or task's declared inputs */
-/** @type {Record<string, any>} */
-let _autoInputs = {};          // values for the picked playbook's or task's declared inputs
-/** definition id → its detail row, so the Inputs button is instant */
-/** @type {Record<string, AutoTaskDef>} */
-let _autoDefCache = {};        // definition id → its detail row, so the Inputs button is instant
-/** playbook id → its detail row, for the same reason on playbooks */
-/** @type {Record<string|number, {inputs?: any[]}>} */
-let _autoPlaybookCache = {};   // playbook id → its detail row, for the same reason on playbooks
 /** unfiltered, so the search box can re-filter without refetching */
 /** @type {AutomationRow[]} */
 let _allAutomations = [];  // unfiltered, so the search box can re-filter without refetching
@@ -93,7 +83,6 @@ async function loadAutomations() {
     _autoPlaybooks = playbooks;
     _autoHosts = hosts;
     _autoRules = rules;
-    _fillEditorOptions();
     _allAutomations = data.automations;
     _renderAutomations(_filterAutomations());
     // The #open/automation/<id> deep link needs the row it is named after,
@@ -129,467 +118,281 @@ function _renderAutomations(autos) {
       <p>${escHtml(t('Run a task or playbook automatically — for example "when a critical alert fires, run the cleanup playbook on that host," or "every night at 2am, run backups on the backup hosts."'))}</p></div>`;
     return;
   }
-  list.innerHTML = autos.map(a => {
-    const when = a.trigger === 'event'
-      // Each sentence is trusted catalog text; its values carry their own escaped markup.
-      ? `<span class="automation-badge event">${escHtml(t('on event'))}</span> `
-        + t('when {event}', { event: `<b>${escHtml(_autoEvents[a.event] || a.event)}</b>` })
-        + `${a.event_rule_name ? ` — <b>${escHtml(a.event_rule_name)}</b>` : ''}`
-        + `${a.event_host_name ? ` ${t('on {host}', { host: `<b>${escHtml(a.event_host_name)}</b>` })}` : ''}`
-        + `${_autoCondSummary(a)}`
-      : `<span class="automation-badge schedule">${escHtml(t('scheduled'))}</span> `
-        + t('cron {expression}', { expression: `<code class="inline">${escHtml(a.cron_display)}</code>` });
-    const action = a.action_kind === 'playbook'
-      ? t('playbook {name}', { name: `<b>${escHtml(a.playbook_name)}</b>` })
-      : t('task {name}', { name: `<b>${escHtml(a.task_name || '?')}</b>` });
-    const target = { event_host: t('the event host'), tags: t('hosts tagged {tags}', { tags: (a.target_tags || []).join(', ') }),
-                     host: t('a specific host'), all: t('all managed hosts') }[a.target] || a.target;
-    const last = a.last_run ? new Date(a.last_run).toLocaleString() : t('never');
-    return `<div class="bl-card">
-      <div class="bl-card-head">
-        <div>
-          <span class="bl-name">${escHtml(a.name)}</span>
-          <span class="bl-badge ${a.enabled ? 'on' : 'off'}">${a.enabled ? escHtml(t('enabled')) : escHtml(t('off'))}</span>
-        </div>
-        <div class="card-actions">
-          <button class="btn btn-mint btn-xs" data-au-run="${a.id}">${escHtml(t('Run now'))}</button>
-          <button class="btn btn-${a.enabled ? 'lemon' : 'mint'} btn-xs" data-au-toggle="${a.id}" data-en="${a.enabled}">${a.enabled ? escHtml(t('Disable')) : escHtml(t('Enable'))}</button>
-          <button class="btn btn-sky btn-xs" data-au-edit="${a.id}">${escHtml(t('Edit'))}</button>
-          <button class="btn btn-rose btn-xs" data-au-del="${a.id}">${escHtml(t('Delete'))}</button>
-        </div>
-      </div>
-      <div class="muted-note auto-card-note">${t('{when} → run {action} on {target}.', { when, action, target: escHtml(target) })}</div>
-      <div class="bl-meta"><span>${tn('Ran {n} time', 'Ran {n} times', a.run_count, { n: `<b>${a.run_count}</b>` })}</span><span>${escHtml(t('Last run:'))} ${escHtml(last)}</span></div>
-    </div>`;
-  }).join('');
-  _wireAutoCards(autos);
+  list.innerHTML = autos.map(_automationCard).join('');
 }
 
-function _wireAutoCards(autos) {
-  const list = document.getElementById('automations-list');
-  list.querySelectorAll('[data-au-del]').forEach((/** @type {HTMLElement & {dataset: AutomationCardDataset}} */ b) => b.addEventListener('click', async () => {
-    if (!(await confirmModal(t('Delete this automation?'), { danger: true, confirmText: t('Delete') }))) return;
-    await fetch(`/api/v1/automations/${b.dataset.auDel}/`, { method: 'DELETE', headers: { 'X-CSRFToken': getCsrf() }, credentials: 'same-origin' });
-    loadAutomations();
-  }));
-  list.querySelectorAll('[data-au-toggle]').forEach((/** @type {HTMLElement & {dataset: AutomationCardDataset}} */ b) => b.addEventListener('click', async () => {
-    await apiJson(`/api/v1/automations/${b.dataset.auToggle}/`, { method: 'PATCH', body: JSON.stringify({ enabled: b.dataset.en !== 'true' }) });
-    loadAutomations();
-  }));
-  list.querySelectorAll('[data-au-run]').forEach((/** @type {HTMLElement & {dataset: AutomationCardDataset}} */ b) => b.addEventListener('click', async () => {
-    try { const r = await apiJson(`/api/v1/automations/${b.dataset.auRun}/run/`, { method: 'POST', body: '{}' });
-      if (!r.dispatched && r.reason) showToast(t('Nothing dispatched. {reason}', { reason: r.reason }), 'error');
-      else showToast(tn('Dispatched to {n} host', 'Dispatched to {n} hosts', r.dispatched), 'success');
-      loadAutomations();
-    } catch (e) { showToast(t('Run failed: {message}', { message: e.message }), 'error'); }
-  }));
-  list.querySelectorAll('[data-au-edit]').forEach((/** @type {HTMLElement & {dataset: AutomationCardDataset}} */ b) => b.addEventListener('click', () =>
-    _openAutoEditor(autos.find(a => a.id === b.dataset.auEdit))));
+/** @param {AutomationRow} a @returns {string} */
+function _automationCard(a) {
+  // Each sentence is trusted catalog text; its values carry their own escaped markup.
+  const when = a.trigger === 'event'
+    ? t('When {event}', { event: `<b>${escHtml(_autoEvents[a.event] || a.event)}</b>` })
+      + `${a.event_rule_name ? ` — <b>${escHtml(a.event_rule_name)}</b>` : ''}`
+      + `${a.event_host_name ? ` ${t('on {host}', { host: `<b>${escHtml(a.event_host_name)}</b>` })}` : ''}`
+      + _autoCondSummary(a)
+    : escHtml(_autoClockText(a.cron));
+  const action = a.action_kind === 'playbook'
+    ? t('playbook {name}', { name: `<b>${escHtml(a.playbook_name)}</b>` })
+    : t('task {name}', { name: `<b>${escHtml(a.task_name || '?')}</b>` });
+  const last = a.last_run ? timeAgo(a.last_run) : t('never');
+  const id = escAttr(a.id);
+  return thingCard({ name: a.name, open: `data-au-edit="${id}"`, chips: stateChip(a.enabled ? t('On') : t('Off'), a.enabled ? 'ok' : ''),
+    text: t('{when} → run {action} on {target}.', { when, action, target: escHtml(_autoWhereText(a)) }),
+    body: `<div class="bl-meta"><span>${tn('Ran {n} time', 'Ran {n} times', a.run_count, { n: `<b>${a.run_count}</b>` })}</span><span>${escHtml(t('Last run:'))} ${escHtml(last)}</span></div>`,
+    actions: [{ attrs: `data-au-run="${id}"`, label: t('Run now'), kind: 'btn-mint' },
+      { attrs: `data-au-edit="${id}"`, label: t('Edit'), menu: true },
+      { attrs: `data-au-toggle="${id}"`, label: a.enabled ? t('Switch off') : t('Switch on'), menu: true },
+      { attrs: `data-au-yaml="${id}"`, label: t('Edit as YAML'), menu: true },
+      { attrs: `data-au-del="${id}"`, label: t('Delete'), menu: true, danger: true }] });
 }
 
-/** @typedef {{auDel?: string, auToggle?: string, auRun?: string, auEdit?: string, en?: string}} AutomationCardDataset */
-
-/* ── Editor ──────────────────────────────────────────────────────────── */
-function _fillEditorOptions() {
-  // Only the event trigger is still a native select; task/playbook/host are
-  // chosen through the searchable picker modal.
-  // One select for the whole trigger. "schedule" is a value alongside the
-  // events rather than a separate kind, because picking a kind and then an
-  // event was two choices to express one thing.
-  const ev = /** @type {HTMLSelectElement} */ (document.getElementById('auto-trigger'));
-  if (ev) ev.innerHTML =
-    Object.entries(_autoEvents).map(([k, v]) => `<option value="${escAttr(k)}">${escHtml(v)}</option>`).join('')
-    + `<option value="schedule">${escHtml(t('On a schedule'))}</option>`;
-  const rule = /** @type {HTMLSelectElement} */ (document.getElementById('auto-event-rule'));
-  if (rule) rule.innerHTML = `<option value="">${escHtml(t('any alert'))}</option>` +
-    _autoRules.map(r => `<option value="${escAttr(String(r.id))}">${escHtml(r.name)} (${escHtml(r.severity)})</option>`).join('');
-  // Scopes which alerts fire this automation, not which hosts it runs on.
-  // The host itself is chosen through the picker, so there is no <option>
-  // list to rebuild here — only the button's label needs refreshing.
-  _autoRefreshEventHostLabel();
+/** @param {any} a an automation, or the editor's values @returns {string} which machines it runs on */
+function _autoWhereText(a) {
+  if (a.dispatch_mode === 'rollout') return t('the machines in your waves, one wave at a time');
+  return a.target === 'event_host' ? t('the machine it happened on')
+    : a.target === 'host' ? t('one machine') : targetText({ target_tags: [], target_hosts: [], ...a });
 }
 
-// Open the picker for the current action kind and store the choice.
-function _autoPickAction() {
-  const kind = /** @type {HTMLSelectElement} */ (document.getElementById('auto-action-kind')).value;
-  if (kind === 'task') {
-    openPicker({ type: 'task', title: t('Pick a task to run'), onSelect: (item) => {
-      if (item.raw && !_autoDefs.some(d => String(d.id) === String(item.key))) _autoDefs.push(item.raw);
-      /** @type {HTMLInputElement} */ (document.getElementById('auto-action-task')).value = item.key;
-      _autoParamsOverride = {};   // new task — old inputs are meaningless
-      _autoInputs = {};           // ditto for its declared inputs
-      _autoRefreshActionLabel();
-    } });
-  } else {
-    openPicker({ type: 'playbook', title: t('Pick a playbook to run'), onSelect: (item) => {
-      if (!_autoPlaybooks.some(b => b.name === item.key)) _autoPlaybooks.push(item.raw);
-      /** @type {HTMLInputElement} */ (document.getElementById('auto-action-playbook')).value = item.key;
-      _autoInputs = {};
-      _autoRefreshActionLabel();
-    } });
-  }
+/** @param {AutomationCron|undefined} c @returns {string} */
+function _autoClockText(c) {
+  if (!c) return '';
+  const plain = _autoPlainClock(c);
+  return plain ? t('{days} at {time}', { days: BASELINE_DAYS.find((d) => d[0] === c.dow)[1], time: plain }) : t('On the schedule {cron}', { cron: `${c.minute} ${c.hour} ${c.dom} ${c.month} ${c.dow}` });
 }
 
-function _autoPickHost() {
-  openPicker({ type: 'machine', title: t('Pick a host'), allowAdd: false, onSelect: (item) => {
-    if (!_autoHosts.some(h => String(h.id) === String(item.key))) _autoHosts.push(item.raw);
-    /** @type {HTMLInputElement} */ (document.getElementById('auto-target-host')).value = item.key;
-    _autoRefreshHostLabel();
-  } });
+/** The clock time of a schedule the editor can show as a time and days, else "". @param {AutomationCron} c @returns {string} */
+function _autoPlainClock(c) {
+  const number = (/** @type {string} */ x) => /^\d{1,2}$/.test(x);
+  return number(c.minute) && number(c.hour) && c.dom === '*' && c.month === '*' && BASELINE_DAYS.some((d) => d[0] === c.dow)
+    ? `${c.hour.padStart(2, '0')}:${c.minute.padStart(2, '0')}` : '';
 }
 
-// Inputs for the action the editor has picked: a playbook's declared inputs,
-// or the task's. The playbook list row carries them; a task's are in its
-// definition detail, fetched once per editor session.
-async function _autoActionInputs() {
-  const kind = /** @type {HTMLSelectElement} */ (document.getElementById('auto-action-kind')).value;
-  if (kind === 'playbook') {
-    const name = (/** @type {HTMLInputElement} */ (document.getElementById('auto-action-playbook')).value || '').trim().toLowerCase();
-    if (!name) return [];
-    const row = _autoPlaybooks.find(p => (p.name || '').toLowerCase() === name);
-    if (!row) return [];
-    if (row.inputs) return row.inputs;
-    if (!_autoPlaybookCache[row.id]) {
-      _autoPlaybookCache[row.id] = await apiJson(`/api/v1/playbooks/${row.id}/`)
-        .catch(() => ({ inputs: [] }));
-    }
-    return _autoPlaybookCache[row.id].inputs || [];
-  }
-  const id = /** @type {HTMLInputElement} */ (document.getElementById('auto-action-task')).value;
-  if (!id) return [];
-  if (!_autoDefCache[id]) {
-    _autoDefCache[id] = /** @type {AutoTaskDef} */ (await apiJson(`/api/v1/tasks/definitions/${id}/`)
-      .catch(() => ({ id: id, name: '', parsed_spec: {} })));
-  }
-  return (_autoDefCache[id].parsed_spec && _autoDefCache[id].parsed_spec.inputs) || [];
+/** @param {string} what @param {() => Promise<any>} run */
+async function _autoDo(what, run) {
+  try { await run(); } catch (e) { showToast(t('{what} failed: {message}', { what, message: e.message }), 'error'); }
+  loadAutomations();
+}
+const _autoRow = (/** @type {HTMLElement} */ el, /** @type {string} */ key) => _allAutomations.find((a) => a.id === el.dataset[key]);
+
+delegateClick('[data-au-edit]', (el) => _openAutoEditor(_autoRow(el, 'auEdit')));
+delegateClick('[data-au-yaml]', (el) => openContentYaml('automation', el.dataset.auYaml));
+delegateClick('[data-au-toggle]', (el) => {
+  const a = _autoRow(el, 'auToggle');
+  if (a) _autoDo(t('Saving'), () => apiJson(`/api/v1/automations/${a.id}/`, { method: 'PATCH', body: JSON.stringify({ enabled: !a.enabled }) }));
+});
+delegateClick('[data-au-del]', async (el) => {
+  const a = _autoRow(el, 'auDel');
+  if (!a || !await confirmModal(t('Delete {name}?', { name: a.name }), { danger: true, confirmText: t('Delete') })) return;
+  _autoDo(t('Deleting'), () => apiJson(`/api/v1/automations/${a.id}/`, { method: 'DELETE' }));
+});
+delegateClick('[data-au-run]', (el) => _autoDo(t('Running'), async () => {
+  const r = await apiJson(`/api/v1/automations/${el.dataset.auRun}/run/`, { method: 'POST', body: '{}' });
+  if (!r.dispatched && r.reason) showToast(t('Nothing dispatched. {reason}', { reason: r.reason }), 'error');
+  else showToast(tn('Dispatched to {n} host', 'Dispatched to {n} hosts', r.dispatched), 'success');
+}));
+
+/* ── The editor: When, Run, On, Finish ───────────────────────────────── */
+
+/** What the editor starts with. @param {any} a none for a new one @returns {any} */
+function automationValues(a) {
+  const cron = a?.cron || { minute: '0', hour: '2', dom: '*', month: '*', dow: '*' };
+  const time = _autoPlainClock(cron);
+  return { name: '', enabled: true, allow_high_risk: false, trigger: 'event', event: Object.keys(_autoEvents)[0] || '', condition_logic: 'all',
+    action_kind: 'task', task_definition: '', playbook_name: '', params_override: {}, inputs: {}, target_tags: [], ...a,
+    site_id: undefined, event_rule: a?.event_rule || '', event_host: a?.event_host || '', conditions: (a?.conditions || []).map((/** @type {any} */ c) => ({ ...c })),
+    ...cron, clock: time ? 'plain' : 'cron', time: time || '02:00',
+    // One machine and several are the same question.
+    target: ['event_host', undefined].includes(a?.target) ? 'all' : a.target === 'host' ? 'hosts' : a.target,
+    target_hosts: a?.target === 'host' ? [a.target_host].filter(Boolean) : [...(a?.target_hosts || [])],
+    where: a?.dispatch_mode === 'rollout' ? 'waves' : a && a.target !== 'event_host' ? 'chosen' : 'event', declared: [], inputsWrong: '' };
 }
 
-function _autoInputsNote() {
-  const note = /** @type {HTMLElement} */ (document.getElementById('auto-inputs-note'));
-  if (!note) return;
-  const kind = /** @type {HTMLSelectElement} */ (document.getElementById('auto-action-kind'))?.value;
-  const n = Object.keys(_autoInputs || {}).length;
-  if (n && (kind === 'task' || kind === 'playbook')) {
-    note.hidden = false;
-    note.textContent = tn('{n} input set — Inputs', '{n} inputs set — Inputs', n);
-  } else {
-    note.hidden = true;
-    note.textContent = '';
-  }
-}
-
-// The Inputs button. A target that declares inputs gets the same form as the
-// deploy dialog; a task that declares none keeps the old per-action override
-// editor, and a playbook with none says so — there is nothing to fill.
-async function _openAutoInputs() {
-  const kind = /** @type {HTMLSelectElement} */ (document.getElementById('auto-action-kind')).value;
-  /** @type {any[]} */
-  let inputs;
-  try {
-    inputs = await _autoActionInputs();
-  } catch (e) {
-    return showToast(t("Could not load this target's inputs: {message}", { message: e.message || t('Request failed') }), 'error');
-  }
-  if (!inputs.length) {
-    if (kind === 'playbook') return showToast(t('This playbook has no inputs'), 'error');
-    return _openAutoParamOverride();
-  }
-  const m = mountModal('auto-inputs', { variant: 'm-pop' });
-  m.setBody(`<div class="modal-title">
-      <span>${escHtml(t('Inputs'))}</span>
-      <button class="modal-close" data-ai-close aria-label="${escAttr(t('Close'))}">
-        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>
-    <div class="muted-note auto-inputs-note">${escHtml(t('The automation runs with these values, whenever it fires — nobody is asked when it does.'))}</div>
-    <div class="inputs-form" id="ai-form"></div>
-    <div class="confirm-actions">
-      ${kind === 'task' ? `<button class="btn btn-outline btn-sm" data-ai-adv>${escHtml(t('Advanced: override action params'))}</button>` : ''}
-      <button class="btn btn-outline btn-sm" data-ai-close>${escHtml(t('Cancel'))}</button>
-      <button class="btn btn-mint btn-sm" data-ai-save>${escHtml(t('Save'))}</button>
-    </div>`);
-  inputsFormMount(/** @type {HTMLElement} */ (m.modal.querySelector('#ai-form')), inputs, _autoInputs);
-  m.modal.querySelectorAll('[data-ai-close]').forEach(b => b.addEventListener('click', m.close));
-  m.modal.querySelector('[data-ai-adv]')?.addEventListener('click', () => {
-    m.close();
-    _openAutoParamOverride();
-  });
-  m.modal.querySelector('[data-ai-save]').addEventListener('click', () => {
-    const read = inputsFormRead(/** @type {HTMLElement} */ (m.modal.querySelector('#ai-form')));
-    if (read.error) return showToast(read.error, 'error');
-    _autoInputs = read.values;
-    _autoInputsNote();
-    m.close();
-  });
-  m.open();
-}
-
-function _openAutoParamOverride() {
-  const id = /** @type {HTMLInputElement} */ (document.getElementById('auto-action-task')).value;
-  // A picker row is the same /api/v1/tasks/definitions/ row the Playbooks page
-  // types as TaskDef, and openInputsModal reads that shape (`name`,
-  // `parsed_spec.actions`).
-  const def = _autoDefs.find(d => String(d.id) === id);
-  if (!def) return showToast(t('Pick a task first'), 'error');
-  openInputsModal({ def, override: _autoParamsOverride,
-    onSave: (ov) => { _autoParamsOverride = ov; } });
-}
-
-function _autoSyncVisibility() {
-  const ev = /** @type {HTMLSelectElement} */ (document.getElementById('auto-trigger')).value;
-  const isSchedule = ev === 'schedule';
-  const trig = isSchedule ? 'schedule' : 'event';
-  /** @type {HTMLElement} */ (document.getElementById('auto-event-fields')).style.display = isSchedule ? 'none' : '';
-  document.getElementById('auto-sched-fields').hidden = !isSchedule;
-  // The rule picker only means anything for an alert event, and there is more
-  // than one of those now.
-  const isAlert = !isSchedule && ev.startsWith('alert_');
-  /** @type {HTMLElement} */ (document.getElementById('auto-rule-wrap')).style.display = isAlert ? '' : 'none';
-  // A host scope makes sense for any event that carries one.
-  const hostWrap = document.getElementById('auto-event-host-wrap');
-  if (hostWrap) hostWrap.style.display = isSchedule ? 'none' : '';
-  // Conditions read an event payload, so they mean nothing on a schedule.
-  const condWrap = document.getElementById('auto-cond-wrap');
-  if (condWrap) condWrap.style.display = isSchedule ? 'none' : '';
-
-  _autoRefreshActionLabel();
-
-  const kind = /** @type {HTMLSelectElement} */ (document.getElementById('auto-action-kind')).value;
-  const inputsBtn = document.getElementById('auto-inputs-btn');
-  if (inputsBtn) inputsBtn.hidden = false;
-  _autoInputsNote();
-
-  const tgt = /** @type {HTMLSelectElement} */ (document.getElementById('auto-target')).value;
-  document.getElementById('auto-target-tags').hidden = tgt !== 'tags';
-  document.getElementById('auto-target-host-btn').hidden = tgt !== 'host';
-  // scheduled automations can't target the event host
-  const evOpt = /** @type {HTMLOptionElement} */ (document.querySelector('#auto-target option[value="event_host"]'));
-  if (evOpt) evOpt.disabled = trig === 'schedule';
-  if (trig === 'schedule' && tgt === 'event_host') { /** @type {HTMLSelectElement} */ (document.getElementById('auto-target')).value = 'all'; _autoSyncVisibility(); }
-}
-
-function _autoRefreshActionLabel() {
-  const kind = /** @type {HTMLSelectElement} */ (document.getElementById('auto-action-kind')).value;
-  const label = document.getElementById('auto-action-label');
-  if (kind === 'task') {
-    const id = /** @type {HTMLInputElement} */ (document.getElementById('auto-action-task')).value;
-    const d = _autoDefs.find(x => String(x.id) === String(id));
-    label.textContent = d ? d.name : t('Choose a task…');
-  } else {
-    const name = /** @type {HTMLInputElement} */ (document.getElementById('auto-action-playbook')).value;
-    label.textContent = name || t('Choose a playbook…');
-  }
-}
-
-function _autoRefreshHostLabel() {
-  const id = /** @type {HTMLInputElement} */ (document.getElementById('auto-target-host')).value;
-  const h = _autoHosts.find(x => String(x.id) === String(id));
-  /** @type {HTMLElement} */ (document.getElementById('auto-target-host-label')).textContent = h ? h.hostname : t('Choose a host…');
-}
-
-// Whether the automation was already allowed high-risk steps when the editor
-// opened: a TOTP code is asked only when the box is newly ticked.
-let _autoHighRiskWasOn = false;
-
-// The warning shows while the box is ticked and the authorization is new.
-
-// The warning shows while the box is ticked and the authorization is new.
-function _autoSyncHighRiskWarning() {
-  const box = /** @type {HTMLInputElement} */ (document.getElementById('auto-allow-high-risk'));
-  const warn = /** @type {HTMLElement} */ (document.getElementById('auto-highrisk-warn'));
-  if (box && warn) warn.style.display = box.checked && !_autoHighRiskWasOn ? '' : 'none';
-}
-
-function _closeAutoEditor() {
-  document.getElementById('auto-editor-overlay').classList.remove('open');
-  document.getElementById('auto-editor-modal').classList.remove('open');
-}
-
-/** @param {AutomationRow|null} a @returns {void} */
-function _openAutoEditor(a) {
-  const modal = /** @type {HTMLElement} */ (document.getElementById('auto-editor-modal'));
-  // dataset.editing is read back at save time to pick PATCH vs POST; a dataset
-  // value is a string on the way in and on the way out.
-  modal.dataset.editing = a ? a.id : '';
-  modal.dataset.popout = a && a.id ? `#open/automation/${a.id}` : '';
-  /** @type {HTMLElement} */ (document.getElementById('auto-editor-title')).textContent = a ? t('Edit automation') : t('New automation');
-  /** @param {string} id @param {any} v @returns {void} */
-  const set = (id, v) => { const el = /** @type {HTMLInputElement} */ (document.getElementById(id)); if (el) el.value = v; };
-  set('auto-name', a ? a.name : '');
-  sitePickFill(/** @type {HTMLSelectElement} */ (document.getElementById('auto-site')), /** @type {HTMLElement|null} */ (document.getElementById('auto-site-field')),
-    a ? a.site_id : null, { editing: !!a });
-  set('auto-trigger', a
-    ? (a.trigger === 'schedule' ? 'schedule' : a.event)
-    : (Object.keys(_autoEvents)[0] || 'schedule'));
-  set('auto-event-rule', a && a.event_rule ? a.event_rule : '');
-  set('auto-event-host', a && a.event_host ? a.event_host : '');
-  set('auto-cond-logic', (a && a.condition_logic) || 'all');
-  _autoConds = a && Array.isArray(a.conditions) ? a.conditions.map(c => ({ ...c })) : [];
-  _renderAutoConditions();
-  const cron = (a && a.cron) || { minute: '0', hour: '2', dom: '*', month: '*', dow: '*' };
-  set('auto-cron-min', cron.minute); set('auto-cron-hour', cron.hour); set('auto-cron-dom', cron.dom);
-  set('auto-cron-mon', cron.month); set('auto-cron-dow', cron.dow);
-  set('auto-action-kind', a ? a.action_kind : 'task');
-  set('auto-action-task', a && a.task_definition ? a.task_definition : '');
-  set('auto-action-playbook', a ? a.playbook_name : '');
-  set('auto-target', a ? a.target : 'event_host');
-  set('auto-dispatch-mode', a ? (a.dispatch_mode || 'direct') : 'direct');
-  set('auto-target-tags', a ? (a.target_tags || []).join(', ') : '');
-  set('auto-target-host', a && a.target_host ? a.target_host : '');
-  _autoParamsOverride = (a && a.params_override) || {};
-  _autoInputs = (a && a.inputs) || {};
-  _autoDefCache = {};
-  _autoPlaybookCache = {};
-  /** @type {HTMLInputElement} */ (document.getElementById('auto-enabled')).checked = a ? a.enabled : true;
-  _autoHighRiskWasOn = !!(a && a.id && a.allow_high_risk);
-  /** @type {HTMLInputElement} */ (document.getElementById('auto-allow-high-risk')).checked = _autoHighRiskWasOn;
-  _autoSyncHighRiskWarning();
-  _autoSyncVisibility();
-  _autoRefreshActionLabel();
-  _autoRefreshHostLabel();
-  _autoInputsNote();
-  document.getElementById('auto-editor-overlay').classList.add('open');
-  modal.classList.add('open');
-}
-
-// View/edit the referenced task (opens the task editor) or playbook (opens
-// its editor). Playbooks are edited on the Playbooks sub-tab.
-function _viewAutoAction() {
-  const kind = /** @type {HTMLSelectElement} */ (document.getElementById('auto-action-kind')).value;
-  if (kind === 'task') {
-    const id = /** @type {HTMLInputElement} */ (document.getElementById('auto-action-task')).value;
-    if (!id) return showToast(t('Pick a task first'), 'error');
-    // Stacked task modal — keeps the automation editor open behind it.
-    openTaskModal({ id, onSaved: (/** @type {AutoPickRow} */ def) => {
-      const idx = _autoDefs.findIndex(d => String(d.id) === String(def.id));
-      if (idx >= 0) _autoDefs[idx] = def; else _autoDefs.push(def);
-      _autoRefreshActionLabel();
-    } });
-  } else {
-    const name = /** @type {HTMLInputElement} */ (document.getElementById('auto-action-playbook')).value;
-    if (!name) return showToast(t('Pick a playbook first'), 'error');
-    const b = _autoPlaybooks.find(x => x.name === name);
-    _closeAutoEditor();
-    /** @type {HTMLElement} */ (document.querySelector('#page-playbooks .sub-tab[data-subtab="bl-panel"]'))?.click();
-    if (b && typeof _startEdit === 'function') _startEdit(b.id);
-  }
-}
-
-async function _saveAutomation() {
-  /** @param {string} id @returns {string} */
-  const v = id => /** @type {HTMLInputElement} */ (document.getElementById(id)).value.trim();
-  // One select carries both: "schedule" is the kind, anything else is the
-  // event and implies the kind.
-  const when = v('auto-trigger');
-  const isSchedule = when === 'schedule';
+/** @param {any} v @returns {any} what the server is sent */
+function automationBody(v) {
+  const timed = v.trigger === 'schedule';
+  const [hour, minute] = v.time.split(':').map((/** @type {string} */ n) => String(Number(n)));
+  const cron = v.clock === 'plain' ? { minute, hour, dom: '*', month: '*', dow: v.dow } : { minute: v.minute, hour: v.hour, dom: v.dom, month: v.month, dow: v.dow };
   const body = {
-    name: v('auto-name'),
-    trigger: isSchedule ? 'schedule' : 'event',
-    event: isSchedule ? '' : when,
-    event_rule: v('auto-event-rule') || null,
-    event_host: v('auto-event-host') || null,
-    condition_logic: v('auto-cond-logic'),
-    conditions: _readAutoConditions(),
-    cron: { minute: v('auto-cron-min'), hour: v('auto-cron-hour'), dom: v('auto-cron-dom'),
-            month: v('auto-cron-mon'), dow: v('auto-cron-dow') },
-    action_kind: v('auto-action-kind'),
-    task_definition: v('auto-action-task') || null,
-    playbook_name: v('auto-action-playbook'),
-    target: v('auto-target'),
-    dispatch_mode: v('auto-dispatch-mode'),
-    target_tags: v('auto-target-tags').split(',').map(s => s.trim()).filter(Boolean),
-    target_host: v('auto-target-host') || null,
-    params_override: _autoParamsOverride,
-    inputs: _autoInputs,
-    enabled: /** @type {HTMLInputElement} */ (document.getElementById('auto-enabled')).checked,
-    allow_high_risk: /** @type {HTMLInputElement} */ (document.getElementById('auto-allow-high-risk')).checked,
+    name: v.name.trim(), enabled: v.enabled, allow_high_risk: v.allow_high_risk,
+    trigger: v.trigger, event: timed ? '' : v.event, event_rule: (!timed && v.event.startsWith('alert_') && v.event_rule) || null, event_host: (!timed && v.event_host) || null,
+    condition_logic: v.condition_logic, conditions: timed ? [] : v.conditions.filter((/** @type {any} */ c) => c.field && c.op).map((/** @type {any} */ c) => ({ field: c.field, op: c.op, value: c.value || '' })),
+    ...(timed ? { cron } : {}),
+    action_kind: v.action_kind, task_definition: v.action_kind === 'task' ? v.task_definition : null, playbook_name: v.action_kind === 'playbook' ? v.playbook_name : '',
+    params_override: v.params_override, inputs: v.inputs,
+    ...automationWhere(v), target_tags: v.target_tags, target_hosts: v.target_hosts, target_host: null,
   };
-  const siteId = sitePickValue(/** @type {HTMLSelectElement} */ (document.getElementById('auto-site')), /** @type {HTMLElement|null} */ (document.getElementById('auto-site-field')));
-  if (siteId !== undefined) body.site_id = siteId;
-  if (!body.name) return showToast(t('Name the automation'), 'error');
-  // Only asked when the flag is being turned on: codes are single-use, so
-  // one spent on a no-op change is burned for nothing.
-  if (body.allow_high_risk && !_autoHighRiskWasOn) {
+  return v.site_id === undefined ? body : { ...body, site_id: v.site_id };
+}
+
+/** Where it runs, as the server names it. In waves the waves decide, so the target is only a formality.
+ *  @param {any} v @returns {{target: string, dispatch_mode: string}} */
+function automationWhere(v) {
+  return { target: v.where === 'event' ? 'event_host' : v.where === 'waves' ? 'all' : v.target, dispatch_mode: v.where === 'waves' ? 'rollout' : 'direct' };
+}
+
+/** @param {any} v @returns {string} */
+function automationSentence(v) {
+  const body = automationBody(v);
+  const when = v.trigger === 'schedule' ? _autoClockText(body.cron) : t('When this happens: {event}', { event: _autoEvents[v.event] || v.event });
+  return t('{when}, Vigil runs {action}. It runs on: {where}.', { when, action: v.action_kind === 'task' ? _autoTaskName(v) : v.playbook_name, where: _autoWhereText({ ...v, ...automationWhere(v) }) });
+}
+
+/** @param {any} v @returns {string} */
+function _autoTaskName(v) { return _autoDefs.find((d) => String(d.id) === String(v.task_definition))?.name || v.task_name || ''; }
+
+/** @param {any} v @returns {string} */
+function _autoWhenHtml(v) {
+  const field = (/** @type {string} */ name, /** @type {string} */ label) => stepField(label, `<input class="form-control" name="${name}" value="${escAttr(v[name])}" autocomplete="off" spellcheck="false">`);
+  const days = BASELINE_DAYS.some((d) => d[0] === v.dow) ? BASELINE_DAYS : [...BASELINE_DAYS, [v.dow, v.dow]];
+  const clock = () => `${choiceTiles('clock', v.clock, [{ value: 'plain', title: t('A time and days'), text: t('Such as every day at 02:00.') },
+    { value: 'cron', title: t('A cron schedule'), text: t('For anything else, such as every 15 minutes.') }])}
+    ${v.clock === 'plain' ? `<div class="steps-pair">${stepField(t('At'), `<input class="form-control" type="time" name="time" value="${escAttr(v.time)}">`)}
+      ${stepField(t('On'), `<select class="form-control" name="dow">${optionsHtml(days, v.dow)}</select>`)}</div>`
+    : `<div class="field-row">${field('minute', t('Minute'))}${field('hour', t('Hour'))}${field('dom', t('Day of the month'))}${field('month', t('Month'))}${field('dow', t('Day of the week'))}</div>
+      <p class="field-help">${escHtml(t('* means every one, */15 every fifteenth, 1-5 a range. Day 0 is Sunday.'))}</p>`}`;
+  const host = _autoHosts.find((h) => String(h.id) === String(v.event_host));
+  const event = () => `<div class="steps-pair">${stepField(t('What happens'), `<select class="form-control" name="event">${optionsHtml(Object.entries(_autoEvents), v.event)}</select>`)}
+      ${v.event.startsWith('alert_') ? stepField(t('Which alert'), `<select class="form-control" name="event_rule">${optionsHtml([['', t('Any alert')], ..._autoRules.map((r) => [r.id, `${r.name} (${r.severity})`])], v.event_rule)}</select>`) : ''}</div>
+    <div><span class="form-label">${escHtml(t('On which machine'))}</span><button class="form-control pick-control" type="button" data-auto-host>${escHtml(host ? String(host.hostname) : t('Any machine'))}</button>
+      ${host ? `<button class="btn btn-ghost btn-sm" type="button" data-auto-any-host>${escHtml(t('Use any machine'))}</button>` : ''}</div>
+    <div><div class="auto-cond-head"><span class="form-label">${escHtml(t('Only when (optional)'))}</span>
+      ${v.conditions.length > 1 ? `<select class="form-control auto-cond-logic" name="condition_logic" aria-label="${escAttr(t('How the conditions count'))}">${optionsHtml([['all', t('All of these are true')], ['any', t('One of these is true')]], v.condition_logic)}</select>` : ''}
+      <button class="btn btn-outline btn-sm" type="button" data-auto-cond-add>${escHtml(t('Add a condition'))}</button></div><div data-auto-conds></div></div>`;
+  return `${choiceTiles('trigger', v.trigger, [{ value: 'event', title: t('Something happens'), text: t('An alert, a new machine, a finished task.') },
+    { value: 'schedule', title: t('It is time'), text: t('On the days and at the time you choose.') }])}${v.trigger === 'schedule' ? clock() : event()}`;
+}
+
+/** @param {HTMLElement} root @param {any} v @param {() => void} redraw */
+function _autoWhenReady(root, v, redraw) {
+  root.querySelectorAll('[name=trigger], [name=clock], [name=event]').forEach((el) => { /** @type {HTMLElement} */ (el).onchange = redraw; });
+  const on = (/** @type {string} */ sel, /** @type {() => void} */ run) => { const el = /** @type {HTMLElement|null} */ (root.querySelector(sel)); if (el) el.onclick = run; };
+  on('[data-auto-host]', () => openPicker({ type: 'machine', title: t('Only when it happens on this machine'), allowAdd: false, onSelect: (item) => { v.event_host = item.key; redraw(); } }));
+  on('[data-auto-any-host]', () => { v.event_host = ''; redraw(); });
+  on('[data-auto-cond-add]', () => {
+    const field = _autoCondMeta.fields[0];
+    if (field) v.conditions.push({ field: field.name, op: (field.operators || [])[0] || '', value: '' });
+    redraw();
+  });
+  const box = /** @type {HTMLElement|null} */ (root.querySelector('[data-auto-conds]'));
+  if (box) _autoCondRows(box, v.conditions, redraw);
+}
+
+/** @param {any} v @returns {string} */
+function _autoRunHtml(v) {
+  const task = v.action_kind === 'task';
+  const name = task ? _autoTaskName(v) : v.playbook_name;
+  return `${choiceTiles('action_kind', v.action_kind, [{ value: 'task', title: t('A task'), text: t('One thing, such as restarting a service.') },
+    { value: 'playbook', title: t('A playbook'), text: t('Several tasks in a row.') }])}
+    <button class="form-control pick-control" type="button" data-auto-pick>${escHtml(name || (task ? t('Choose a task') : t('Choose a playbook')))}</button>
+    ${name ? `<div class="chip-line"><button class="btn btn-ghost btn-sm" type="button" data-auto-view>${escHtml(t('Look at {name}', { name }))}</button>
+      ${task ? `<button class="btn btn-ghost btn-sm" type="button" data-auto-params>${escHtml(t('Change what its steps use'))}</button>` : ''}</div>` : ''}
+    ${v.declared.length ? `<p class="field-help">${escHtml(t('It runs with these values each time. Nobody is asked.'))}</p><div class="inputs-form" data-auto-inputs></div>` : ''}`;
+}
+
+/** The inputs of what is chosen now. @param {any} v */
+async function _autoDeclared(v) {
+  const id = v.action_kind === 'task' ? v.task_definition : _autoPlaybooks.find((p) => p.name === v.playbook_name)?.id;
+  try { v.declared = id ? await declaredInputs(v.action_kind, id) : []; } catch (e) { v.declared = []; showToast(e.message, 'error'); }
+  v.inputsWrong = '';
+}
+
+/** @param {HTMLElement} root @param {any} v @param {() => void} redraw */
+function _autoRunReady(root, v, redraw) {
+  const on = (/** @type {string} */ sel, /** @type {() => void} */ run) => { const el = /** @type {HTMLElement|null} */ (root.querySelector(sel)); if (el) el.onclick = run; };
+  const chosen = async () => { Object.assign(v, { params_override: {}, inputs: {} }); await _autoDeclared(v); redraw(); };
+  // The other kind starts empty, so that what is shown is what runs.
+  root.querySelectorAll('[name=action_kind]').forEach((el) => { /** @type {HTMLElement} */ (el).onchange = () => { Object.assign(v, { task_definition: '', playbook_name: '', declared: [] }); redraw(); }; });
+  on('[data-auto-pick]', () => {
+    const task = v.action_kind === 'task';
+    openPicker({ type: v.action_kind, title: task ? t('Choose a task') : t('Choose a playbook'), onSelect: (item) => {
+      const list = task ? _autoDefs : _autoPlaybooks;
+      if (item.raw && !list.some((one) => String(one.id) === String(item.raw.id))) list.push(item.raw);
+      if (task) v.task_definition = item.key; else v.playbook_name = item.key;
+      chosen();
+    } });
+  });
+  on('[data-auto-view]', () => {
+    if (v.action_kind === 'playbook') { _startEdit(_autoPlaybooks.find((p) => p.name === v.playbook_name)?.id); return; }
+    openTaskModal({ id: v.task_definition, onSaved: (def) => { _autoDefs = [..._autoDefs.filter((d) => String(d.id) !== String(def.id)), def]; _autoDeclared(v).then(redraw); } });
+  });
+  on('[data-auto-params]', () => {
+    const def = _autoDefs.find((d) => String(d.id) === String(v.task_definition));
+    if (def) openInputsModal({ def, override: v.params_override, onSave: (/** @type {any} */ ov) => { v.params_override = ov; } });
+  });
+  if (v.declared.length) inputsInStep(/** @type {HTMLElement} */ (root.querySelector('[data-auto-inputs]')), v.declared, v);
+}
+
+/** @param {any} v @param {any} from @returns {string} */
+function _autoOnHtml(v, from) {
+  if (v.trigger === 'schedule' && v.where === 'event') v.where = 'chosen';
+  return `${choiceTiles('where', v.where, [
+    ...(v.trigger === 'event' ? [{ value: 'event', title: t('The machine it happened on'), text: t('Whichever machine that is.') }] : []),
+    { value: 'chosen', title: t('Machines you choose'), text: t('All, by tag, or by name. At the same time.') },
+    { value: 'waves', title: t('Your waves'), text: t('One wave after the other. It stops if too much fails.') }])}
+    ${v.where === 'chosen' ? targetHtml(v, from) : ''}`;
+}
+
+/** @param {any} v @returns {string} */
+function _autoFinishHtml(v) {
+  return `${stepField(t('Name'), `<input class="form-control" name="name" maxlength="120" value="${escAttr(v.name)}" autocomplete="off" placeholder="${escAttr(t('Such as: clean the disk when it is full'))}">`)}
+    <label class="form-group" data-site hidden><span class="form-label">${escHtml(t('Site'))}</span><select class="form-control" data-site-pick></select></label>
+    <label class="setting-check"><input type="checkbox" name="enabled" ${v.enabled ? 'checked' : ''}> ${escHtml(t('Switched on'))}</label>
+    <label class="setting-check"><input type="checkbox" name="allow_high_risk" ${v.allow_high_risk ? 'checked' : ''}> ${escHtml(t('Allow high-risk steps. They run with nobody watching, so you are asked for a code.'))}</label>
+    <p class="page-note">${escHtml(automationSentence(v))}</p>`;
+}
+
+/** @param {any} from @param {any} a @returns {any[]} */
+function _autoSteps(from, a) {
+  return [
+    { name: t('When'), html: _autoWhenHtml, ready: _autoWhenReady,
+      check: (v) => (v.trigger === 'event' ? (v.event ? '' : t('Choose what starts it.')) : v.clock === 'plain' ? (v.time ? '' : t('Choose a time.'))
+        : ['minute', 'hour', 'dom', 'month', 'dow'].every((k) => String(v[k]).trim()) ? '' : t('Fill in all five parts of the schedule.')) },
+    { name: t('Run'), html: _autoRunHtml, ready: _autoRunReady,
+      check: (v) => ((v.action_kind === 'task' ? v.task_definition : v.playbook_name) ? v.inputsWrong : v.action_kind === 'task' ? t('Choose a task.') : t('Choose a playbook.')) },
+    { name: t('Machines'), html: (v) => _autoOnHtml(v, from),
+      ready: (root, v, redraw) => {
+        root.querySelectorAll('[name=where]').forEach((el) => { /** @type {HTMLElement} */ (el).onchange = redraw; });
+        if (v.where === 'chosen') targetReady(root, v, from, redraw);
+      },
+      check: (v) => (v.where === 'chosen' ? targetMissing(v) : '') },
+    { name: t('Finish'), html: _autoFinishHtml,
+      ready: (root, v) => {
+        const field = /** @type {HTMLElement} */ (root.querySelector('[data-site]'));
+        const select = /** @type {HTMLSelectElement} */ (field.querySelector('select'));
+        sitePickFill(select, field, v.site_id === undefined ? a?.site_id : v.site_id, { editing: !!a });
+        select.onchange = () => { v.site_id = sitePickValue(select, field); };
+      },
+      check: (v) => (String(v.name).trim() ? '' : t('Give it a name.')) },
+  ];
+}
+
+/** @param {AutomationRow|null|undefined} a none for a new one @returns {Promise<void>} */
+async function _openAutoEditor(a) {
+  const v = automationValues(a);
+  await _autoDeclared(v);
+  openSteps('auto-steps', { title: a ? t('Edit {name}', { name: a.name }) : t('New automation'), steps: _autoSteps({ hosts: _autoHosts, sites: [] }, a), values: v,
+    finish: t('Save'), save: (now) => _saveAutomation(now, a) });
+}
+
+/** @param {any} v @param {any} a the automation as it was @returns {Promise<boolean>} */
+async function _saveAutomation(v, a) {
+  const body = automationBody(v);
+  // Only asked when it is being turned on: codes are single-use, so one spent
+  // on a no-op change is burned for nothing.
+  if (body.allow_high_risk && !a?.allow_high_risk) {
     const totp = await totpPrompt(t('High-risk steps will run unattended every time this automation fires.'),
       { title: t('Allow high-risk steps'), confirmText: t('Authorize and save') });
-    if (!totp) return;
+    if (!totp) return false;
     body.totp = totp;
   }
-  const editing = document.getElementById('auto-editor-modal').dataset.editing;
-  try {
-    if (editing) await apiJson(`/api/v1/automations/${editing}/`, { method: 'PATCH', body: JSON.stringify(body) });
-    else await apiJson('/api/v1/automations/', { method: 'POST', body: JSON.stringify(body) });
-    showToast(t('Automation saved'), 'success');
-    _closeAutoEditor();
-    loadAutomations();
-  } catch (e) { showToast(e.message, 'error'); }
+  await apiJson(a ? `/api/v1/automations/${a.id}/` : '/api/v1/automations/', { method: a ? 'PATCH' : 'POST', body: JSON.stringify(body) });
+  showToast(t('Automation saved'), 'success');
+  loadAutomations();
+  return true;
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  ['auto-trigger', 'auto-action-kind', 'auto-target'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener('change', _autoSyncVisibility);
-  });
-  const nb = document.getElementById('auto-new-btn');
-  if (nb) nb.addEventListener('click', () => _openAutoEditor(null));
-  const save = document.getElementById('auto-save-btn');
-  if (save) save.addEventListener('click', _saveAutomation);
-  document.getElementById('auto-cancel-btn')?.addEventListener('click', _closeAutoEditor);
-  document.getElementById('auto-cancel-btn-2')?.addEventListener('click', _closeAutoEditor);
-  document.getElementById('auto-editor-overlay')?.addEventListener('click', _closeAutoEditor);
-  document.getElementById('auto-view-action')?.addEventListener('click', _viewAutoAction);
-  document.getElementById('auto-action-btn')?.addEventListener('click', _autoPickAction);
-  document.getElementById('auto-target-host-btn')?.addEventListener('click', _autoPickHost);
-  // Changing task↔playbook clears the previous choice so the label is honest.
-  document.getElementById('auto-action-kind')?.addEventListener('change', () => {
-    /** @type {HTMLInputElement} */ (document.getElementById('auto-action-task')).value = '';
-    /** @type {HTMLInputElement} */ (document.getElementById('auto-action-playbook')).value = '';
-    _autoParamsOverride = {};
-    _autoInputs = {};
-    _autoRefreshActionLabel();
-  });
-  document.getElementById('auto-inputs-btn')?.addEventListener('click', _openAutoInputs);
-  document.getElementById('auto-allow-high-risk')?.addEventListener('change', _autoSyncHighRiskWarning);
+  document.getElementById('auto-new-btn')?.addEventListener('click', () => _openAutoEditor(null));
 });
-
-
-document.addEventListener('DOMContentLoaded', () => {
-  const mode = /** @type {HTMLSelectElement} */ (document.getElementById('auto-dispatch-mode'));
-  const note = document.getElementById('auto-dispatch-hint');
-  if (!mode || !note) return;
-  const sync = () => { note.hidden = mode.value !== 'rollout'; };
-  mode.addEventListener('change', sync);
-  sync();
-});
-
-
-/* ── Event-host picker (which alerts fire this, not which hosts it runs on) ── */
-
-function _autoRefreshEventHostLabel() {
-  const hidden = /** @type {HTMLInputElement} */ (document.getElementById('auto-event-host'));
-  const label = document.getElementById('auto-event-host-label');
-  if (!hidden || !label) return;
-  const host = _autoHosts.find(h => String(h.id) === String(hidden.value));
-  label.textContent = hidden.value ? (host ? (host.hostname || hidden.value) : hidden.value) : t('any host');
-}
-
-function _autoPickEventHost() {
-  openPicker({ type: 'machine', title: t('Only fire for events on this host'), allowAdd: false,
-    onSelect: (item) => {
-      if (!_autoHosts.some(h => String(h.id) === String(item.key))) _autoHosts.push(item.raw);
-      /** @type {HTMLInputElement} */ (document.getElementById('auto-event-host')).value = item.key;
-      _autoRefreshEventHostLabel();
-    } });
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  document.getElementById('auto-event-host-btn')?.addEventListener('click', _autoPickEventHost);
-  document.getElementById('auto-event-host-clear')?.addEventListener('click', () => {
-    /** @type {HTMLInputElement} */ (document.getElementById('auto-event-host')).value = '';
-    _autoRefreshEventHostLabel();
-  });
-});
-
 
 /* Conditions in words, for the card. The list used to print the severity and
    tag filters; those are conditions now, so this is what replaced them. */
@@ -608,9 +411,7 @@ function _autoCondSummary(a) {
 /* ── Condition rows ───────────────────────────────────────────────────────
    Built from the field/operator list the server advertises, so the two can
    never drift: a field added in apps/automations/conditions.py appears here
-   with no JS change, and an operator the server would refuse is not offered.
-   Rows live in _autoConds and are read back on save. */
-let _autoConds = [];
+   with no JS change, and an operator the server would refuse is not offered. */
 
 function _autoFieldMeta(name) {
   return _autoCondMeta.fields.find(f => f.name === name) || _autoCondMeta.fields[0];
@@ -622,63 +423,34 @@ function _autoOpLabel(name) {
   return op ? op.label : name;
 }
 
-function _renderAutoConditions() {
-  const host = document.getElementById('auto-cond-rows');
-  if (!host) return;
-  if (!_autoConds.length) {
-    host.innerHTML = `<div class="auto-cond-empty">${escHtml(t('No conditions.'))}</div>`;
-    return;
-  }
-  host.innerHTML = _autoConds.map((c, i) => {
-    const meta = _autoFieldMeta(c.field) || { operators: [] };
-    const fields = _autoCondMeta.fields.map(f =>
-      `<option value="${escAttr(f.name)}"${f.name === c.field ? ' selected' : ''}>${escHtml(f.label)}</option>`).join('');
-    const ops = (meta.operators || []).map(o =>
-      `<option value="${escAttr(o)}"${o === c.op ? ' selected' : ''}>${escHtml(_autoOpLabel(o))}</option>`).join('');
-    const needsValue = !(_autoCondMeta.valueless || []).includes(c.op);
-    const value = needsValue
-      ? `<input type="text" class="form-control auto-cond-value" data-i="${i}" value="${escAttr(c.value || '')}" placeholder="${escAttr(/** @type {AutoCondField} */ (meta).help || t('value'))}" maxlength="500">`
-      : '';
-    return `<div class="auto-cond-row">`
-      + `<select class="form-control auto-cond-field" data-i="${i}">${fields}</select>`
-      + `<select class="form-control auto-cond-op" data-i="${i}">${ops}</select>`
-      + value
-      + `<button type="button" class="btn btn-ghost btn-sm" data-act="removeAutoCondition" data-a1="${i}">${escHtml(t('Remove'))}</button>`
-    + `</div>`;
-  }).join('');
-
-  host.querySelectorAll('.auto-cond-field').forEach((/** @type {HTMLSelectElement} */ el) => el.addEventListener('change', () => {
-    const i = Number(el.dataset.i);
-    _autoConds[i].field = el.value;
-    // The operator list changes with the field; keep the current operator
-    // only when the new field actually supports it.
-    const allowed = (_autoFieldMeta(el.value) || { operators: [] }).operators || [];
-    if (!allowed.includes(_autoConds[i].op)) _autoConds[i].op = allowed[0] || '';
-    _renderAutoConditions();
-  }));
-  host.querySelectorAll('.auto-cond-op').forEach((/** @type {HTMLSelectElement} */ el) => el.addEventListener('change', () => {
-    _autoConds[Number(el.dataset.i)].op = el.value;
-    _renderAutoConditions();
-  }));
-  host.querySelectorAll('.auto-cond-value').forEach((/** @type {HTMLInputElement} */ el) => el.addEventListener('input', () => {
-    _autoConds[Number(el.dataset.i)].value = el.value;
-  }));
+/** @param {any} c @param {number} i @returns {string} */
+function _autoCondRowHtml(c, i) {
+  const meta = _autoFieldMeta(c.field) || { operators: [] };
+  const needsValue = !(_autoCondMeta.valueless || []).includes(c.op);
+  return `<div class="auto-cond-row" data-i="${i}">
+    <select class="form-control auto-cond-field" aria-label="${escAttr(t('What to look at'))}">${optionsHtml(_autoCondMeta.fields.map(f => [f.name, f.label]), c.field)}</select>
+    <select class="form-control auto-cond-op" aria-label="${escAttr(t('How to compare'))}">${optionsHtml((meta.operators || []).map(o => [o, _autoOpLabel(o)]), c.op)}</select>
+    ${needsValue ? `<input type="text" class="form-control auto-cond-value" aria-label="${escAttr(t('Value'))}" value="${escAttr(c.value || '')}" placeholder="${escAttr(/** @type {AutoCondField} */ (meta).help || t('value'))}" maxlength="500">` : ''}
+    <button type="button" class="btn btn-ghost btn-sm" data-auto-cond-rm>${escHtml(t('Remove'))}</button></div>`;
 }
 
-function addAutoCondition() {
-  const field = _autoCondMeta.fields[0];
-  if (!field) return;
-  _autoConds.push({ field: field.name, op: (field.operators || [])[0] || '', value: '' });
-  _renderAutoConditions();
-}
-
-function removeAutoCondition(index) {
-  _autoConds.splice(Number(index), 1);
-  _renderAutoConditions();
-}
-
-function _readAutoConditions() {
-  return _autoConds
-    .filter(c => c.field && c.op)
-    .map(c => ({ field: c.field, op: c.op, value: c.value || '' }));
+/** @param {HTMLElement} box @param {any[]} conds changed in place @param {() => void} redraw */
+function _autoCondRows(box, conds, redraw) {
+  box.innerHTML = conds.map(_autoCondRowHtml).join('');
+  box.querySelectorAll('.auto-cond-row').forEach((row, i) => {
+    const on = (/** @type {string} */ sel, /** @type {string} */ ev, /** @type {(el: HTMLInputElement) => void} */ run) => {
+      const el = /** @type {HTMLInputElement|null} */ (row.querySelector(sel));
+      el?.addEventListener(ev, () => run(el));
+    };
+    on('.auto-cond-field', 'change', (el) => {
+      conds[i].field = el.value;
+      // Keep the operator only when the new field actually supports it.
+      const allowed = (_autoFieldMeta(el.value) || { operators: [] }).operators || [];
+      if (!allowed.includes(conds[i].op)) conds[i].op = allowed[0] || '';
+      redraw();
+    });
+    on('.auto-cond-op', 'change', (el) => { conds[i].op = el.value; redraw(); });
+    on('.auto-cond-value', 'input', (el) => { conds[i].value = el.value; });
+    on('[data-auto-cond-rm]', 'click', () => { conds.splice(i, 1); redraw(); });
+  });
 }

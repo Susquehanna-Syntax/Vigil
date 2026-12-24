@@ -87,6 +87,7 @@ async function openRebuildModal(hostId, hostname) {
 
   m.setBody(
     `<h3>${escHtml(t('Rebuild {hostname}', { hostname }))}</h3>` +
+    `<section data-form-step="${escAttr(t('Image and profile'))}">` +
     `<p class="bad"><strong>${escHtml(t('This erases everything on the target disk.'))}</strong> ` +
     `${escHtml(t('There is no undo once the installer starts.'))}</p>` +
     `<label>${escHtml(t('Image'))}<select class="form-control" id="rb-image">${imageOpts}</select></label>` +
@@ -97,16 +98,17 @@ async function openRebuildModal(hostId, hostname) {
       ? `<label class="rb-warn"><input type="checkbox" id="rb-ack-plain"> ` +
         `${escHtml(t('Vigil is served over plain HTTP. The answer file carries the admin password hash, SSH keys, and the enrolment token in clear text. Proceed anyway.'))}</label>`
       : '') +
-    `<hr>` +
+    `</section><section data-form-step="${escAttr(t('Confirm'))}">` +
     `<label>${escHtml(t('Password'))}<input class="form-control" type="password" id="rb-password" autocomplete="current-password"></label>` +
     // placeholder is set as a DOM property below, not interpolated: escHtml
     // does not escape quotes, and the hostname is agent-supplied.
-    `<label>${escHtml(t('Type the hostname to confirm'))}<input class="form-control mono" id="rb-hostname" autocomplete="off"></label>` +
+    `<label>${escHtml(t('Type the hostname to confirm'))}<input class="form-control mono" id="rb-hostname" autocomplete="off"></label></section>` +
     `<div class="modal-actions">` +
       `<button class="btn btn-outline" id="rb-cancel">${escHtml(t('Cancel'))}</button>` +
       `<button class="btn btn-danger" id="rb-go" disabled>${escHtml(t('Rebuild this machine'))}</button>` +
     `</div>`);
 
+  pageDialog(m.modal, { finish: '#rb-go' });
   const imageSel = /** @type {HTMLSelectElement} */ (document.getElementById('rb-image'));
   const profileSel = /** @type {HTMLSelectElement} */ (document.getElementById('rb-profile'));
   const summary = document.getElementById('rb-summary');
@@ -1005,6 +1007,7 @@ function _reproOpenProfile(prof) {
   if (agentProfile) agentProfile.value = prof?.agent_profile ? String(prof.agent_profile) : '';
   _reproSyncProfileNetwork();
   _reproSetProfileOpen(true);
+  pageDialog(modal, { finish: '#repro-profile-save', anytime: !!editing });
 }
 
 async function _reproSaveProfile() {

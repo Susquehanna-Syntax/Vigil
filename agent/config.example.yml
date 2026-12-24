@@ -65,8 +65,122 @@ mode: managed
 # The read-only readiness probe (reprovision_preflight) is unaffected by
 # this flag — allowlist it if you want to check rebuild-readiness without
 # arming anything.
+#
+# Must be an unquoted true/false. A quoted "false" is a string, not a boolean:
+# the agent reads that as off and logs a warning.
 
 allow_reprovision: false
+
+
+# ── Lost-device lock and wipe (2027.1) ───────────────────────────────────────
+#
+# allow_device_lock lets Vigil put this machine in lost mode: local accounts
+# are disabled (except the managed local admin), the login screen shows the
+# operator's message, and the machine reboots. device_unlock reverses exactly
+# what the lock recorded. allow_device_wipe (Windows only) lets Vigil factory-
+# reset the machine through the MDM_RemoteWipe class.
+#
+# Neither is implied by full_control or grantable through the allowlist. Only
+# an unquoted true turns them on.
+
+allow_device_lock: false
+allow_device_wipe: false
+
+
+# ── Recovery-key escrow (2027.1) ─────────────────────────────────────────────
+#
+# Let Vigil read this machine's disk-encryption recovery keys — BitLocker
+# recovery passwords on Windows, a freshly issued FileVault key on macOS — and
+# send them to the server for storage.
+#
+# Like reprovisioning, this is NOT implied by full_control and cannot be
+# granted through the allowlist below: whoever holds the key holds the data,
+# wherever the copy travels, so the decision stays on the machine that has the
+# disk. A compromised server cannot turn a fleet's recovery keys into a backup
+# it controls.
+#
+# What each platform does when a task asks:
+#   Windows  reads the recovery passwords BitLocker already has; adds one to a
+#            protected OS volume only when the task explicitly orders it.
+#   macOS    cannot read an existing FileVault key back, so asking issues a NEW
+#            one and retires whatever the server held before. Rotate deliberately.
+#   Linux    reports which devices hold a LUKS header, and no key: a passphrase
+#            is never recoverable from a volume, only replaced by someone who
+#            already has the old one.
+#
+# The server seals a key before storing it and reveals it only to an operator
+# who passes 2FA. Nothing here writes a key to this host's log.
+
+allow_recovery_escrow: false
+
+
+# ── Local admin password (2027.1) ────────────────────────────────────────────
+#
+# allow_local_admin lets Vigil set the password of this host's local admin
+# account and change it on a schedule. The server keeps the password sealed and
+# shows it only to an admin who passes 2FA. Windows and Linux.
+#
+# Not implied by full_control and not grantable through the allowlist. Only an
+# unquoted true turns it on.
+
+allow_local_admin: false
+
+
+# ── Baselines that fix drift (2027.1) ────────────────────────────────────────
+#
+# allow_baseline_enforce lets a Vigil baseline change this host back to what the
+# baseline says: files, services, packages, kernel and registry settings, and
+# accounts, as root. Without it a baseline only reports what it finds. The file a
+# rule replaces is kept under baseline_backups in the agent's data directory.
+#
+# Not implied by full_control and not grantable through the allowlist. Only an
+# unquoted true turns it on.
+
+allow_baseline_enforce: false
+
+
+# ── Stack volume backups (2027.1) ────────────────────────────────────────────
+#
+# allow_volume_backup lets Vigil copy the Docker volumes of the stacks it manages
+# here to S3 storage. They are encrypted on this host first, and the storage login
+# never comes here. allow_volume_restore lets it write a backup back, to a new
+# volume or in place of the current content.
+#
+# Neither is implied by full_control or grantable through the allowlist. Only an
+# unquoted true turns them on.
+
+allow_volume_backup: false
+allow_volume_restore: false
+
+# ── Folder backups (2027.1) ──────────────────────────────────────────────────
+#
+# allow_folder_backup lets Vigil copy folders of this machine to the backup storage
+# chosen in Vigil. The agent reads them as root or SYSTEM, so this covers any folder
+# except its own. Files are encrypted here before they leave. allow_folder_restore
+# lets Vigil write a backup back, always to a new folder and never over an old one.
+#
+# As above: not implied by full_control, not grantable through the allowlist, and
+# only an unquoted true turns them on.
+
+allow_folder_backup: false
+allow_folder_restore: false
+
+
+# ── File actions and user-writable directories ───────────────────────────────
+#
+# write_file, create_directory, delete_path, copy_file, move_file and
+# set_permissions run as root. They refuse a path that goes through a symbolic
+# link (except one root made, such as /etc on macOS), and a path inside a directory someone other than root can write — a
+# home directory, /tmp, a group-writable share — because whoever can write that
+# directory decides where such a path ends up.
+#
+# Set true on a host whose tasks really do manage files in those places. This
+# relaxes the directory check only; symlinked paths stay refused. It is read
+# from this file alone: nothing the dashboard or the server sends can turn it
+# on, and leaving it false costs nothing on a host that keeps its files under
+# root-owned paths.
+
+# file_actions_allow_user_dirs: false
 
 
 # ── Live sessions (2026.15) ──────────────────────────────────────────────────
@@ -84,6 +198,14 @@ allow_remote_desktop: false   # Web RDP: Windows Remote Desktop, xrdp on Linux,
 # remote_desktop_port: 3389   # where the desktop listens on 127.0.0.1
                               # (default 3389; 5900 on a Mac)
 
+# Remote control of this screen with RustDesk. The person at the screen is asked
+# every time, and nothing runs between sessions. Never in monitor mode.
+# remote_rustdesk:
+#   enabled: true               # offer it
+#   install: true               # download the pinned RustDesk client when needed
+#   client_url: https://...     # your own copy instead of GitHub's, https only,
+#   client_sha256: ...          # and its checksum
+
 # The account a web shell runs as (Linux/macOS). Container shells run as
 # whoever the container itself says.
 remote_shell_user: root
@@ -95,6 +217,26 @@ poller: false
 # The local RDP port. Only 127.0.0.1 is ever dialled — this host's own Remote
 # Desktop, never another machine's.
 remote_desktop_port: 3389
+
+
+# ── Log shipping (2027.1 logs.2) ──────────────────────────────────────────────
+#
+# The agent reads this host's logs and ships the lines the dashboard's log rules
+# select (journald, files under /var/log, the Windows Event Log, `docker logs`)
+# so they can be searched and analysed in Vigil. Which lines, and how many a
+# minute, are decided by those server rules; this section only arms the reading
+# here. It is read-only — the agent never edits or deletes a log.
+#
+# log_ship is the local kill switch, on by default. Set it false and the agent
+# stops advertising the feature and reads nothing at all. It also decides whether
+# an administrator or operator may follow a log live in the dashboard.
+log_ship: true
+
+# Reading the Windows Security event log is held to a higher bar than the
+# application and system channels, so it stays closed until you arm it here and
+# is never inferred from anything the server asks for. Only a real `true` opens
+# it; a quoted "true" or any other value is treated as off.
+allow_security_log: false
 
 
 # ── Allowlist (managed mode only) ────────────────────────────────────────────
@@ -191,6 +333,35 @@ process_watch: []
   # - nginx
   # - dockerd
 
+# ── Native backup status (2027.1) ────────────────────────────────────────────
+# Report the last run of Windows Server Backup or restic to a backup job's
+# heartbeat. The list is empty by default and accepts at most 10 entries. Each
+# entry needs the job's UUID, its heartbeat token, and kind. `expected` is the
+# reporting interval in seconds (or a duration such as 15m/1h): default 1h,
+# minimum 15m. The agent does not decide whether a run is late; the server does.
+#
+# Keep these job tokens in agent.yml with mode 0600 on Linux. The installer must
+# not echo them to logs. Windows Server Backup must be installed for the
+# windows_server_backup kind; if it is absent, no status is reported.
+#
+# restic needs the restic executable and a readable repository. password_file
+# must be an absolute path to a file containing the repository password. The
+# agent passes that path as RESTIC_PASSWORD_FILE; the password is never put on
+# the command line. With no snapshot, the agent reports nothing and the server
+# applies the job's overdue schedule.
+
+backup_watch: []
+  # - job_id: "12345678-1234-5678-1234-567812345678"
+  #   token: "vbj_replace_with_the_job_heartbeat_token"
+  #   kind: "restic"
+  #   repository: "/srv/backups/repository"
+  #   password_file: "/etc/vigil/restic-password"
+  #   expected: 3600
+  # - job_id: "87654321-4321-8765-4321-876543218765"
+  #   token: "vbj_replace_with_another_job_heartbeat_token"
+  #   kind: "windows_server_backup"
+  #   expected: 1h
+
 # ── GPU telemetry ────────────────────────────────────────────────────────────
 # GPU metrics are collected automatically when nvidia-smi or rocm-smi is on the
 # PATH, and skipped silently when neither is — no configuration needed. The core
@@ -201,3 +372,18 @@ process_watch: []
 # worth being deliberate about on a multi-GPU host.
 
 gpu_extended: false
+
+# ── Windows Event Log counting ───────────────────────────────────────────────
+# On a Windows host the agent can count Event Log entries for rules the server
+# pushes (failed backups, disk errors, brute-force attempts) and report them as
+# ordinary metrics, which the alert rules then read. The rules arrive over the
+# check-in; there is nothing to list here.
+#
+# The System and Application channels are readable with the account the service
+# already runs as. The Security log is not: an agent running in monitor mode as
+# NT SERVICE\vigil-agent cannot read it at all, and even a managed/full_control
+# agent (LocalSystem) should not count it unless you want it to. So a Security
+# rule is skipped — no metric, one line in the log — until allow_security_log
+# (above, with log shipping) says true, on the host, in this file. The server can
+# never switch it on. See docs/AGENT-PRIVILEGES.md for the account each mode
+# runs as.

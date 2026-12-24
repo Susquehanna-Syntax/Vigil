@@ -1,0 +1,73 @@
+{% load i18n %}{# Compliance page section — CIS benchmark scores: by machine, by rule, and what is excused #}
+{# Logic: static/js/vigil-compliance.js | Styles: css/vigil/17-compliance.css, 21-steps.css | Data: /api/v1/compliance/ fleet/, rules/, hosts/<id>/, exceptions/ #}
+    <section id="page-compliance" class="page"{% if compliance_can_scan %} data-can-scan{% endif %}{% if compliance_can_except %} data-can-except{% endif %}{% if is_admin %} data-can-rule{% endif %}>
+    <div id="compl-one" hidden></div>
+    <div id="compl-all">
+
+      <div class="page-header">
+        <div>
+          <div class="page-title">{% translate "Compliance" %}<span>.</span></div>
+          <div class="page-sub">{% translate "How well your machines follow the CIS security rules" %}</div>
+        </div>
+        <div class="compl-actions">
+          <a class="btn btn-outline btn-sm" href="/api/v1/compliance/export.csv" download="compliance.csv">{% translate "Export CSV" %}</a>
+          <a class="btn btn-outline btn-sm" href="/api/v1/compliance/benchmarks.html" target="_blank" rel="noopener">{% translate "Printable summary" %}</a>
+          {% if compliance_can_scan %}<button class="btn btn-accent btn-sm" type="button" data-compl-scan-pick>{% translate "Scan machines" %}</button>{% endif %}
+        </div>
+      </div>
+
+      <p class="page-note">{% translate "CIS publishes security rules for each operating system. Vigil checks your machines against them once a week. Open a machine or a rule to see what fails and what passes. If a rule does not suit you, make an exception: it has a reason and an end date, and stops counting against the score until then." %}</p>
+
+      <div class="stats-row vuln-stats">
+        <div class="stat-card"><div class="stat-label">{% translate "Average score" %}</div><div class="stat-value" id="compl-average">—</div></div>
+        <div class="stat-card"><div class="stat-label">{% translate "Machines scanned" %}</div><div class="stat-value" id="compl-scanned">—</div></div>
+        <div class="stat-card"><div class="stat-label">{% translate "Rules that fail somewhere" %}</div><div class="stat-value" id="compl-failing">—</div></div>
+      </div>
+
+      <div class="tab-bar vuln-tabs" data-tab-group="compliance">
+        <div class="tab active" data-tab="compl-by-host">{% translate "By machine" %}</div>
+        <div class="tab" data-tab="compl-by-rule">{% translate "By rule" %}</div>
+        {% if is_admin %}<div class="tab" data-tab="compl-yours">{% translate "Your own rules" %}</div>{% endif %}
+        <div class="tab" data-tab="compl-excused">{% translate "Exceptions" %}</div>
+      </div>
+
+      <div class="tab-content active" id="compl-by-host">
+        <div class="view-head">
+          <p>{% translate "The score is the share of rules a machine passes. The lowest come first." %}</p>
+          <input type="search" class="form-control" id="compl-machine-q" placeholder="{% translate "Search machines" %}" aria-label="{% translate "Search machines" %}" autocomplete="off">
+        </div>
+        <div id="compl-machines"></div>
+      </div>
+
+      <div class="tab-content" id="compl-by-rule">
+        <div class="view-head">
+          <div class="tag-choices">
+            <button class="tag-choice" type="button" data-compl-every="" aria-pressed="true">{% translate "What fails" %}</button>
+            <button class="tag-choice" type="button" data-compl-every="1" aria-pressed="false">{% translate "Every rule that applied" %}</button>
+          </div>
+          <input type="search" class="form-control" id="compl-rule-q" placeholder="{% translate "Search rules" %}" aria-label="{% translate "Search rules" %}" autocomplete="off">
+        </div>
+        <div id="compl-rules"></div>
+      </div>
+
+      {% if is_admin %}
+      <div class="tab-content" id="compl-yours">
+        <div class="view-head">
+          <p>{% translate "Something CIS does not ask for, such as a setting, a service or a program. These do not change the CIS score. Each one is a check of a baseline, so Vigil can also fix it." %}</p>
+          <input type="search" class="form-control" id="compl-own-q" placeholder="{% translate "Search your rules" %}" aria-label="{% translate "Search your rules" %}" autocomplete="off">
+          <button class="btn btn-accent btn-sm" type="button" data-compl-own-new>{% translate "New rule" %}</button>
+        </div>
+        <div id="compl-own"></div>
+      </div>
+      {% endif %}
+
+      <div class="tab-content" id="compl-excused">
+        <div class="view-head">
+          <p>{% translate "After its end date, the rule counts again." %}</p>
+          <input type="search" class="form-control" id="compl-exc-q" placeholder="{% translate "Search a rule, machine or reason" %}" aria-label="{% translate "Search exceptions" %}" autocomplete="off">
+          {% if compliance_can_except %}<button class="btn btn-accent btn-sm" type="button" data-compl-except-new>{% translate "New exception" %}</button>{% endif %}
+        </div>
+        <div id="compl-exceptions"></div>
+      </div>
+    </div>
+    </section>

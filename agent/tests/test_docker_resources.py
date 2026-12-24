@@ -31,6 +31,7 @@ class DiskUsageTests(unittest.TestCase):
         self.assertEqual(data["volumes_size"], 1000)
         self.assertEqual(data["volumes_reclaimable"], 300)
         self.assertEqual(data["build_cache_reclaimable"], 40)
+        self.assertEqual(data["build_cache_count"], 1)
         self.assertEqual([v["size"] for v in data["volumes"]], [700, 300, None], "-1 means not measured")
         self.assertEqual(out.data["reclaimable"], 2340)
 
@@ -49,6 +50,41 @@ class RemovePruneTests(unittest.TestCase):
         eng.delete.assert_called_once_with("/images/nginx:1.25")
         self.assertTrue(out.data["removed"])
 
+    def test_bulk_remove_validates_every_reference_before_deleting(self):
+        eng, out = self._run(dr._image_remove, {"image": "nginx:1.25,old:1"},
+                             [{"Untagged": "nginx:1.25"}, {"Untagged": "old:1"}])
+        self.assertEqual([call.args[0] for call in eng.delete.call_args_list],
+                         ["/images/nginx:1.25", "/images/old:1"])
+        self.assertEqual(out.data["removed_count"], 2)
+        eng = MagicMock()
+        with patch.object(executor, "_engine", return_value=eng):
+            with self.assertRaises(ValueError):
+                dr._image_remove({"image": "nginx:1.25,bad reference"}, None)
+        eng.delete.assert_not_called()
+
+    def test_one_refusal_does_not_stop_the_rest(self):
+        eng = MagicMock()
+        eng.delete.side_effect = [None, RuntimeError("volume is in use"), None]
+        with patch.object(executor, "_engine", return_value=eng):
+            with self.assertRaisesRegex(RuntimeError, "removed 2 of 3 volumes. b: volume is in use"):
+                dr._volume_remove({"volume": "a,b,c"}, None)
+        self.assertEqual(eng.delete.call_count, 3)
+
+    def test_nothing_to_remove_is_refused(self):
+        for fn, key in ((dr._image_remove, "image"), (dr._volume_remove, "volume"), (dr._network_remove, "network")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                fn({key: " , "}, None)
+
+    def test_bulk_volume_and_network_remove(self):
+        eng, out = self._run(dr._volume_remove, {"volume": "old,data"}, None)
+        self.assertEqual([call.args[0] for call in eng.delete.call_args_list],
+                         ["/volumes/old", "/volumes/data"])
+        self.assertEqual(out.data["removed_count"], 2)
+        eng, out = self._run(dr._network_remove, {"network": "one,two"}, None)
+        self.assertEqual([call.args[0] for call in eng.delete.call_args_list],
+                         ["/networks/one", "/networks/two"])
+        self.assertEqual(out.data["removed_count"], 2)
+
     def test_image_prune_dangling_by_default_unused_with_all(self):
         reply = {"ImagesDeleted": [{"Deleted": "sha256:x"}], "SpaceReclaimed": 99}
         eng, out = self._run(dr._image_prune, {}, reply)
@@ -61,6 +97,12 @@ class RemovePruneTests(unittest.TestCase):
         eng, out = self._run(dr._volume_prune, {"all": "true"}, {"VolumesDeleted": ["old"], "SpaceReclaimed": 300})
         self.assertEqual(json.loads(eng.post.call_args.kwargs["query"]["filters"]), {"all": ["true"]})
         self.assertEqual(out.data["space_reclaimed"], 300)
+
+    def test_build_cache_prune(self):
+        reply = {"BuildCacheDeleted": ["cache-1"], "SpaceReclaimed": 99}
+        eng, out = self._run(dr._build_cache_prune, {}, reply)
+        eng.post.assert_called_once_with("/build/prune", timeout=600)
+        self.assertEqual((out.data["removed"], out.data["space_reclaimed"]), (1, 99))
 
     def test_names_are_validated_and_builtin_networks_refused(self):
         for fn, params in ((dr._volume_remove, {"volume": "../etc"}), (dr._network_remove, {"network": "a b"}),
@@ -76,6 +118,14 @@ class RemovePruneTests(unittest.TestCase):
                      "network_remove", "network_prune"):
             self.assertIn(name, executor._HANDLERS)
             self.assertIn(name, _ALL_ACTIONS)
+
+    def test_build_cache_prune_is_registered_and_allowlistable(self):
+        from vigil_agent.config import _ALL_ACTIONS, AgentConfig
+        self.assertIn("build_cache_prune", executor._HANDLERS)
+        self.assertIn("build_cache_prune", _ALL_ACTIONS)
+        config = AgentConfig(server_url="http://server", agent_token="token",
+                             mode="managed", allowlist={"build_cache_prune"})
+        self.assertTrue(config.task_allowed("build_cache_prune"))
 
 
 class CheckinCollectionTests(unittest.TestCase):

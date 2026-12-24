@@ -66,10 +66,13 @@ class BackupSettingsTests(TestCase):
             sorted(f["name"] for f in backups["fields"]),
             ["VIGIL_BACKUP_ENABLED", "VIGIL_BACKUP_HOUR", "VIGIL_BACKUP_KEEP",
              "VIGIL_BACKUP_PASSPHRASE", "VIGIL_BACKUP_S3_ACCESS_KEY", "VIGIL_BACKUP_S3_BUCKET",
-             "VIGIL_BACKUP_S3_REGION", "VIGIL_BACKUP_S3_SECRET_KEY", "VIGIL_BACKUP_S3_URL"])
-        secrets = {f["name"]: f for f in backups["fields"]
-                   if f["name"] in ("VIGIL_BACKUP_PASSPHRASE", "VIGIL_BACKUP_S3_SECRET_KEY")}
-        self.assertTrue(all(f["kind"] == "secret" for f in secrets.values()), secrets)
+             "VIGIL_BACKUP_S3_REGION", "VIGIL_BACKUP_S3_SECRET_KEY", "VIGIL_BACKUP_S3_URL",
+             "VIGIL_VOLUME_BACKUP_HELPER_IMAGE"])
+        fields = {f["name"]: f for f in backups["fields"]}
+        secrets = [fields["VIGIL_BACKUP_PASSPHRASE"], fields["VIGIL_BACKUP_S3_SECRET_KEY"]]
+        self.assertTrue(all(f["kind"] == "secret" for f in secrets), secrets)
+        self.assertEqual(fields["VIGIL_VOLUME_BACKUP_HELPER_IMAGE"]["kind"], "str")
+        self.assertRegex(fields["VIGIL_VOLUME_BACKUP_HELPER_IMAGE"]["default"], r"@sha256:\w{64}$")
 
     def test_saving_the_hour(self):
         self.client.force_authenticate(_admin())

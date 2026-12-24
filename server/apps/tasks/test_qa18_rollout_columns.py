@@ -112,17 +112,10 @@ class CardKeyboardTests(SimpleTestCase):
         for forbidden in ("onkeydown=", "onclick="):
             self.assertNotIn(forbidden, js)
 
-        listeners = re.findall(
-            r"addEventListener\('keydown'.*?\n\}\);", js, re.DOTALL
-        )
-        self.assertTrue(listeners, "vigil-rollout.js has no keydown listener")
-        # There is more than one keydown listener on this page (the modals'
-        # Escape); the card's is the one keyed off the open attribute.
-        body = next((b for b in listeners if "[data-rlt-open]" in b), listeners[0])
-        self.assertIn("[data-rlt-open]", body)
-        self.assertIn("openRolloutDetail(", body)
-
-    def test_card_keeps_its_openable_attributes(self):
+    def test_a_rollout_is_opened_with_a_real_button(self):
+        """A button takes the focus and answers to Enter by itself."""
         js = JS.read_text()
-        self.assertIn('role="button"', js)
-        self.assertIn('tabindex="0"', js)
+        opens = re.findall(r"<(\w+)[^>]*data-rlt-open", js)
+        self.assertGreaterEqual(len(opens), 2)
+        self.assertEqual(set(opens), {"button"})
+        self.assertIn("delegateClick('[data-rlt-open]'", js)

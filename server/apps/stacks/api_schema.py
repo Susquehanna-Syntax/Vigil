@@ -181,6 +181,14 @@ class StacksComposeServiceSerializer(serializers.Serializer):
     build = serializers.BooleanField()
 
 
+class StacksProblemSerializer(serializers.Serializer):
+    # Not a choice field: two apps' severities would share one named enum.
+    severity = serializers.CharField(help_text="``error``, ``warning`` or ``info``.")
+    message = serializers.CharField()
+    line = serializers.IntegerField(allow_null=True, help_text="From 1; null when it has no one place.")
+    column = serializers.IntegerField(allow_null=True)
+
+
 class StacksComposeDescriptionSerializer(serializers.Serializer):
     """``describe_compose``'s answer, valid or not: on a refusal ``ok`` is
     false, ``error`` the full reason and ``line`` the line it refused (null
@@ -198,6 +206,11 @@ class StacksComposeDescriptionSerializer(serializers.Serializer):
         child=serializers.CharField(),
         help_text="Bare references nothing supplies a value for.",
     )
+    unused_env = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Keys of the .env nothing in the file uses.",
+    )
+    problems = StacksProblemSerializer(many=True)
 
 
 class StacksRevisionSerializer(serializers.Serializer):
@@ -212,6 +225,10 @@ class StacksRevisionSerializer(serializers.Serializer):
     current = serializers.BooleanField()
     deployed = serializers.BooleanField()
     env_keys = serializers.ListField(child=serializers.CharField())
+    env_changed = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Keys it shares with the current .env whose value differs.",
+    )
     created_by = serializers.CharField(allow_null=True)
     created_at = serializers.DateTimeField()
 
@@ -293,6 +310,196 @@ class StacksAgentEnvSerializer(serializers.Serializer):
     """A redeemed deploy ticket: the .env for the revision deployed, as text."""
 
     env = serializers.CharField(help_text="KEY=value lines.")
+
+
+# ── volume backups (vbk.1, vbk.2) ───────────────────────────────────────────
+
+
+class _VolumeJobSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    state = serializers.CharField(help_text="pending, running, success, failed or pruned.")
+    created_at = serializers.DateTimeField()
+    started_at = serializers.DateTimeField(allow_null=True)
+    finished_at = serializers.DateTimeField(allow_null=True)
+    error = serializers.CharField(allow_blank=True)
+    warning = serializers.CharField(allow_blank=True)
+
+
+class StacksBackupRowSerializer(_VolumeJobSerializer):
+    """One backup of one volume."""
+
+    policy = serializers.CharField()
+    volume = serializers.CharField()
+    size = serializers.IntegerField(allow_null=True)
+    sha256 = serializers.CharField(allow_blank=True)
+    object_key = serializers.CharField()
+
+
+class StacksBackupRestoreRowSerializer(_VolumeJobSerializer):
+    """One restore of one backup."""
+
+    backup = serializers.CharField()
+    volume = serializers.CharField()
+    in_place = serializers.BooleanField()
+    target = serializers.CharField(allow_blank=True)
+    requested_by = serializers.CharField(allow_blank=True)
+
+
+class StacksBackupHookSerializer(serializers.Serializer):
+    """One command inside one service of the stack. No shell."""
+
+    service = serializers.CharField()
+    argv = serializers.ListField(child=serializers.CharField())
+
+
+class _BackupPolicyFields(serializers.Serializer):
+    name = serializers.CharField(allow_blank=True)
+    folders = serializers.ListField(child=serializers.CharField(),
+                                    help_text="Full paths, when it is not about a stack.")
+    volumes = serializers.ListField(child=serializers.CharField(),
+                                    help_text="Empty: every volume the stack declares.")
+    cron = serializers.CharField()
+    retention = serializers.IntegerField(help_text="Good backups to keep of each volume.")
+    store = serializers.CharField(allow_null=True,
+                                  help_text="Null: the storage Vigil's own backups go to.")
+    pre_hook = StacksBackupHookSerializer(allow_null=True)
+    post_hook = StacksBackupHookSerializer(allow_null=True)
+    stop_services = serializers.BooleanField()
+    enabled = serializers.BooleanField()
+
+
+class StacksBackupPolicySerializer(_BackupPolicyFields):
+    """A backup plan: what is backed up on which machine, when and where to."""
+
+    id = serializers.CharField()
+    host = serializers.CharField()
+    hostname = serializers.CharField()
+    stack = serializers.CharField(allow_null=True)
+    stack_name = serializers.CharField(allow_blank=True)
+    store_name = serializers.CharField(allow_blank=True)
+    state = serializers.CharField(help_text="failed, running, ok, waiting or off")
+    last_good_at = serializers.DateTimeField(allow_null=True)
+    can_back_up = serializers.BooleanField(help_text="The host's agent.yml allows it.")
+    last_run = StacksBackupRowSerializer(allow_null=True)
+
+
+class StacksBackupPolicyWriteSerializer(_BackupPolicyFields):
+    """The fields to set; the others keep their value."""
+
+    def get_fields(self):
+        fields = super().get_fields()
+        for field in fields.values():
+            field.required = False
+        return fields
+
+    totp = serializers.CharField(required=False)
+
+
+class StacksBackupPlanNewSerializer(StacksBackupPolicyWriteSerializer):
+    host = serializers.CharField(required=False, help_text="With ``folders``.")
+    stack = serializers.CharField(required=False, help_text="With ``volumes``.")
+
+
+class StacksBackupPlansSerializer(serializers.Serializer):
+    plans = StacksBackupPolicySerializer(many=True)
+
+
+class StacksBackupPlanFilesSerializer(serializers.Serializer):
+    plan = StacksBackupPolicySerializer()
+    backups = StacksBackupRowSerializer(many=True)
+    restores = StacksBackupRestoreRowSerializer(many=True)
+    can_back_up = serializers.BooleanField(help_text="The host's agent.yml allows it.")
+    can_restore = serializers.BooleanField()
+
+
+class StacksBackupStoreSerializer(serializers.Serializer):
+    """A place backups go to. The secret is never shown, only that there is one. An
+    admin who is not a full admin gets ``id`` and ``name``."""
+
+    id = serializers.CharField()
+    name = serializers.CharField()
+    s3_url = serializers.CharField(required=False)
+    s3_bucket = serializers.CharField(required=False)
+    s3_region = serializers.CharField(required=False, allow_blank=True)
+    s3_access_key = serializers.CharField(required=False, allow_blank=True)
+    s3_secret_set = serializers.BooleanField(required=False)
+    shared = serializers.BooleanField(required=False, help_text="Admins of every site may choose it.")
+    plans = serializers.IntegerField(required=False)
+
+
+class StacksBackupStoreWriteSerializer(serializers.Serializer):
+    name = serializers.CharField(required=False)
+    s3_url = serializers.CharField(required=False)
+    s3_bucket = serializers.CharField(required=False)
+    s3_region = serializers.CharField(required=False, allow_blank=True)
+    s3_access_key = serializers.CharField(required=False, allow_blank=True)
+    s3_secret = serializers.CharField(required=False, allow_blank=True)
+    shared = serializers.BooleanField(required=False)
+    totp = serializers.CharField(required=False)
+
+
+class StacksBackupStoresSerializer(serializers.Serializer):
+    stores = StacksBackupStoreSerializer(many=True)
+    vigil_storage = serializers.BooleanField(help_text="Vigil's own backup storage is set up.")
+    can_manage = serializers.BooleanField()
+
+
+class StacksBackupDeleteSerializer(serializers.Serializer):
+    totp = serializers.CharField(required=False)
+    keep_files = serializers.BooleanField(
+        required=False, help_text="Leave the files in the storage. Nothing can open them.")
+
+
+class StacksBackupsIndexSerializer(serializers.Serializer):
+    """The Backups tab."""
+
+    policies = StacksBackupPolicySerializer(many=True)
+    backups = StacksBackupRowSerializer(many=True)
+    restores = StacksBackupRestoreRowSerializer(many=True)
+    volumes = serializers.ListField(child=serializers.CharField())
+    services = serializers.ListField(child=serializers.CharField())
+    can_back_up = serializers.BooleanField(help_text="The host's agent.yml allows it.")
+    can_restore = serializers.BooleanField()
+
+
+class StacksBackupRestoreAskSerializer(serializers.Serializer):
+    target = serializers.CharField(required=False, help_text="A new folder, for a folder.")
+    in_place = serializers.BooleanField(required=False)
+    confirm_name = serializers.CharField(required=False)
+    totp = serializers.CharField(required=False)
+
+
+class StacksBackupDownloadSerializer(serializers.Serializer):
+    url = serializers.CharField()
+
+
+class StacksBackupPartsAskSerializer(serializers.Serializer):
+    from_part = serializers.IntegerField()
+    count = serializers.IntegerField()
+
+
+class StacksBackupPartSerializer(serializers.Serializer):
+    part = serializers.IntegerField()
+    url = serializers.CharField()
+
+
+class StacksBackupPartsSerializer(serializers.Serializer):
+    parts = StacksBackupPartSerializer(many=True)
+
+
+class StacksBackupSourceSerializer(serializers.Serializer):
+    url = serializers.CharField()
+
+
+class StacksBackupReportSerializer(serializers.Serializer):
+    """The agent's last word on a backup or restore: ``error``, or the result."""
+
+    error = serializers.CharField(required=False)
+    warning = serializers.CharField(required=False)
+    size = serializers.IntegerField(required=False)
+    sha256 = serializers.CharField(required=False)
+    etags = serializers.ListField(child=serializers.CharField(), required=False)
+    volume = serializers.CharField(required=False)
 
 
 class StacksErrorSerializer(serializers.Serializer):
@@ -408,3 +615,230 @@ class StacksRegistryAuthSerializer(serializers.Serializer):
     username = serializers.CharField()
     password = serializers.CharField()
     serveraddress = serializers.CharField(help_text="The registry asked for, lowercased.")
+
+
+# ── edge proxy + stack domains (dom.1) ──────────────────────────────────────
+
+
+class StacksEdgeEnableSerializer(StacksTotpSerializer):
+    """Enabling the edge proxy opens ports 80/443 on the host: the body is
+    nothing but the TOTP confirmation."""
+
+
+class StacksEdgeStatusSerializer(serializers.Serializer):
+    """What the Domains tab shows before any route exists."""
+
+    enabled = serializers.BooleanField(help_text="The vigil-edge stack is deployed here.")
+    needs_agent = serializers.BooleanField(
+        help_text="The host's agent does not advertise edge_proxy yet.")
+    ports_taken = serializers.ListField(
+        child=serializers.DictField(),
+        help_text="Containers publishing 80 or 443 — each would block the proxy: "
+                  '{"container": name, "port": n}.',
+    )
+    dns_hint = serializers.CharField()
+
+
+class StacksDomainSerializer(serializers.Serializer):
+    """One hostname routed to one service — POST body and stored row share it.
+
+    On a POST only service/port/hostname are required; the rest default.
+    """
+
+    id = serializers.CharField(required=False)
+    service = serializers.CharField(required=False)
+    port = serializers.IntegerField(required=False)
+    hostname = serializers.CharField(required=False)
+    path_prefix = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text='Route only this path prefix; empty routes the site root.')
+    https = serializers.BooleanField(required=False)
+    redirect_http = serializers.BooleanField(required=False)
+    tls_mode = serializers.CharField(
+        required=False,
+        help_text="http01 | dns01 | internal — how the certificate is issued.")
+    wildcard = serializers.BooleanField(
+        required=False,
+        help_text="Issue *.hostname; dns01 or internal only.")
+    dns_credential = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True,
+        help_text="POST: the DNS provider credential a dns01 route signs with.")
+    dns_provider = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text="The provider behind that credential ('' when none).")
+    needs_edge_image = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text="A provider the edge image was built without — the route "
+                  "shows 'needs edge image with <provider>'; '' when fine.")
+    basic_auth_usernames = serializers.ListField(
+        child=serializers.CharField(), required=False,
+        help_text="Usernames gated by basic auth — the hashes are never shown.")
+    ip_allowlist = serializers.ListField(
+        child=serializers.CharField(), required=False,
+        help_text="CIDRs allowed to reach the route; empty allows everyone.")
+    headers = serializers.DictField(
+        child=serializers.BooleanField(), required=False,
+        help_text="Security-header toggles among hsts, frame, nosniff, "
+                  "referrer, permissions.")
+    max_body_bytes = serializers.IntegerField(
+        required=False, help_text="Refuse request bodies above this; 0 lifts it.")
+    dns_ok = serializers.BooleanField(
+        required=False, allow_null=True,
+        help_text="Does the name resolve to this host? null = never checked.")
+    cert_state = serializers.CharField(
+        required=False,
+        help_text="off | none | dns | pending | issued — see the Domains tab.")
+    last_error = serializers.CharField(required=False, allow_blank=True)
+    dns_hint = serializers.CharField(required=False)
+
+
+class StacksDomainsListSerializer(serializers.Serializer):
+    results = StacksDomainSerializer(many=True)
+
+
+class StacksDomainQueuedSerializer(serializers.Serializer):
+    """The saved route and the edge_apply task that reloaded Caddy with it."""
+
+    id = serializers.CharField()
+    task = serializers.CharField()
+    run = serializers.CharField()
+
+
+# ── DNS provider credentials + basic auth (dom.2) ───────────────────────────
+
+
+class StacksDnsCredentialSerializer(serializers.Serializer):
+    """One provider credential — never a secret. Which half of the secrets
+    it holds shows as booleans; ``access_key_id`` is an identifier, not a
+    secret, so it rides along for route53 rows."""
+
+    id = serializers.CharField()
+    name = serializers.CharField()
+    provider = serializers.CharField(
+        help_text="cloudflare | route53 | digitalocean | hetzner.")
+    has_token = serializers.BooleanField()
+    has_secret = serializers.BooleanField()
+    access_key_id = serializers.CharField(allow_blank=True)
+    region = serializers.CharField(allow_blank=True)
+    site_id = serializers.CharField(allow_null=True)
+    created_at = serializers.DateTimeField()
+
+
+class StacksDnsCredentialListSerializer(serializers.Serializer):
+    results = StacksDnsCredentialSerializer(many=True)
+
+
+class StacksDnsCredentialCreateSerializer(serializers.Serializer):
+    """The POST body: a token for the api_token providers, an AWS key pair
+    for route53; ``totp`` is the confirmation asked before anything is stored."""
+
+    name = serializers.CharField()
+    provider = serializers.CharField(
+        help_text="cloudflare | route53 | digitalocean | hetzner.")
+    token = serializers.CharField(required=False)
+    access_key_id = serializers.CharField(required=False)
+    secret_access_key = serializers.CharField(required=False)
+    region = serializers.CharField(required=False)
+    site_id = serializers.CharField(required=False, allow_null=True)
+    totp = serializers.CharField(required=False)
+
+
+class StacksRevealedDnsCredentialSerializer(serializers.Serializer):
+    """The credential in the clear — only ever after a TOTP step-up, and the
+    reveal writes its own audit row. Unused provider fields come back empty."""
+
+    provider = serializers.CharField()
+    token = serializers.CharField(allow_blank=True)
+    access_key_id = serializers.CharField(allow_blank=True)
+    secret_access_key = serializers.CharField(allow_blank=True)
+    region = serializers.CharField(allow_blank=True)
+
+
+class StacksDomainAuthAddSerializer(StacksTotpSerializer):
+    """Add one basic-auth user to a route. The password is made server-side;
+    the body only names the user."""
+
+    username = serializers.CharField()
+
+
+class StacksDomainAuthAddedSerializer(serializers.Serializer):
+    """The one and only time the generated password leaves the server."""
+
+    username = serializers.CharField()
+    password = serializers.CharField()
+    task = serializers.CharField()
+    run = serializers.CharField()
+
+
+class StacksDomainAuthRemovedSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    task = serializers.CharField()
+    run = serializers.CharField()
+
+
+class StacksAgentEdgeDnsSerializer(serializers.Serializer):
+    """An edge DNS ticket redeemed by its host's agent (dom.2)."""
+
+    dns = serializers.DictField(child=serializers.CharField(),
+                               help_text="Env var name to DNS provider token.")
+
+
+# ── container auto-update (upd.1) ──────────────────────────────────────────
+
+
+class StacksUpdatePolicySerializer(serializers.Serializer):
+    id = serializers.CharField()
+    name = serializers.CharField()
+    enabled = serializers.BooleanField()
+    mode = serializers.CharField()
+    stack = serializers.CharField(allow_null=True)
+    host = serializers.CharField(allow_null=True)
+    container_pattern = serializers.CharField()
+    tag = serializers.CharField()
+    cron_minute = serializers.CharField()
+    cron_hour = serializers.CharField()
+    cron_dow = serializers.CharField()
+    window_hours = serializers.IntegerField()
+    health_wait_seconds = serializers.IntegerField()
+    max_parallel = serializers.IntegerField()
+    exclude_patterns = serializers.ListField(child=serializers.CharField())
+
+
+class StacksUpdatePolicyListSerializer(serializers.Serializer):
+    policies = StacksUpdatePolicySerializer(many=True)
+
+
+class StacksUpdatePolicyBodySerializer(serializers.Serializer):
+    name = serializers.CharField(required=False)
+    enabled = serializers.BooleanField(required=False)
+    mode = serializers.CharField(required=False)
+    stack = serializers.CharField(required=False, allow_null=True)
+    host = serializers.CharField(required=False, allow_null=True)
+    container_pattern = serializers.CharField(required=False)
+    tag = serializers.CharField(required=False)
+    cron_minute = serializers.CharField(required=False)
+    cron_hour = serializers.CharField(required=False)
+    cron_dow = serializers.CharField(required=False)
+    window_hours = serializers.IntegerField(required=False, min_value=1, max_value=24)
+    health_wait_seconds = serializers.IntegerField(required=False, min_value=10,
+                                                   max_value=3600)
+    max_parallel = serializers.IntegerField(required=False, min_value=1, max_value=10)
+    exclude_patterns = serializers.ListField(child=serializers.CharField(),
+                                             required=False, allow_null=True)
+
+
+class StacksUpdateRunSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    policy = serializers.CharField()
+    host = serializers.CharField()
+    container = serializers.CharField()
+    state = serializers.CharField()
+    old_image_digest = serializers.CharField()
+    new_image_digest = serializers.CharField()
+    log = serializers.CharField()
+    started_at = serializers.DateTimeField(allow_null=True)
+    finished_at = serializers.DateTimeField(allow_null=True)
+
+
+class StacksUpdateRunListSerializer(serializers.Serializer):
+    runs = StacksUpdateRunSerializer(many=True)

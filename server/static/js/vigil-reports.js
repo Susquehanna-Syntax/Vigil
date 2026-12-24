@@ -109,7 +109,7 @@ function _rptCardHtml(r) {
   const charts = (r.widgets || []).length;
   return `<div class="def-card">
     <div class="def-card-body">
-      <div class="def-card-title">${escHtml(r.name)}</div>
+      <div class="def-card-title"><button class="name-link" type="button" data-rpt-open="${escAttr(r.id)}">${escHtml(r.name)}</button></div>
       <div class="def-card-desc">${escHtml(shown || t('No sources'))}</div>
       <div class="def-card-meta">
         <span>${escHtml(t('last {days} days', { days: String(r.range_days) }))}</span>
@@ -118,7 +118,6 @@ function _rptCardHtml(r) {
       </div>
     </div>
     <div class="def-card-footer">
-      <button class="btn btn-sky btn-sm" type="button" data-rpt-open="${escAttr(r.id)}">${escHtml(t('Open'))}</button>
       <button class="btn btn-accent btn-sm" type="button" data-rpt-edit="${escAttr(r.id)}">${escHtml(t('Edit'))}</button>
       <button class="btn btn-rose btn-sm" type="button" data-rpt-del="${escAttr(r.id)}">${escHtml(t('Delete'))}</button>
     </div>
@@ -256,6 +255,7 @@ function openReportEditor(report) {
   _renderRptWidgets();
   document.getElementById('rpt-editor-overlay').classList.add('open');
   document.getElementById('rpt-editor-modal').classList.add('open');
+  pageDialog(document.getElementById('rpt-editor-modal'), { finish: '#rpt-save-btn', anytime: !!report });
   _rptRunPreview();
 }
 

@@ -7,10 +7,13 @@
           <div class="page-title">{% translate "Tasks" %}<span>.</span></div>
           <div class="page-sub">{% translate "Author multistep tasks and deploy them across your fleet" %}</div>
         </div>
+        <div class="wr-header">
+        {% if wizards_can_run %}<button class="btn btn-outline" type="button" data-act="wizardsFor" data-a1="task">{% translate "From a wizard" %}</button>{% endif %}
         <button class="btn btn-sky" data-act="openDefinitionEditor">
           <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           {% translate "New Task" %}
         </button>
+        </div>
       </div>
 
       <div class="tab-bar" data-tab-group="tasks">
@@ -25,8 +28,10 @@
           <svg class="task-search-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           <input type="text" class="task-search-input" id="task-library-search" placeholder="{% translate "Search tasks by name, description, or action…" %}" data-input="filterTaskGrid" data-a1="library">
         </div>
-        <label class="apps-filter task-detections-filter"><input type="checkbox" id="task-library-detections" data-change="filterTaskGrid" data-a1="library"> {% translate "Detection tasks only" %}</label>
+        <div class="tick-line"><label class="setting-check"><input type="checkbox" id="task-library-all"> {% translate "Select all" %}</label>
+        <label class="apps-filter task-detections-filter"><input type="checkbox" id="task-library-detections" data-change="filterTaskGrid" data-a1="library"> {% translate "Detection tasks only" %}</label></div>
         <div id="task-library-grid" class="def-grid"></div>
+        <div class="pick-bar" id="task-library-bar" role="status" hidden></div>
       </div>
 
 <!-- History (live-polled from /api/v1/tasks/history/) -->
@@ -44,7 +49,9 @@
       </div>
 
       <div class="tab-content" id="tasks-history">
-        <div id="task-history-list" class="task-list">
+        <div class="view-head"><p>{% translate "What ran on your machines, newest first. Open one to see its output." %}</p>
+          <input type="search" class="form-control" id="task-history-q" placeholder="{% translate "Search a task, machine, person or state" %}" aria-label="{% translate "Search the history" %}" autocomplete="off"></div>
+        <div id="task-history-list">
           <div class="empty-state">
             <div class="empty-state-title">{% translate "Loading…" %}</div>
           </div>

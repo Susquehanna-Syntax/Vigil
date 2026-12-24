@@ -14,6 +14,7 @@ from apps.alerts.maintenance import covers, hosts_in_maintenance, occurrence
 from apps.alerts.models import MaintenanceWindow
 from apps.hosts.device_checks import device_states
 from apps.hosts.models import Host, UnmanagedDevice
+from apps.remote.models import os_family
 from vigil import scoping
 from vigil.licensing import has_feature, upgrade_body
 
@@ -247,6 +248,7 @@ def _notices(page, host_objs, labels):
             continue
         notices.append({"start": start, "end": end,
                         "hosts": covered})
+    # Those under way first, then the soonest.
     notices.sort(key=lambda n: (not (n["start"] <= moment), n["start"]))
     out = []
     for n in notices[:MAX_NOTICES]:
@@ -307,6 +309,7 @@ def _row(p: StatusPage) -> dict:
     return {
         "id": str(p.id), "token": p.token, "title": p.title,
         "enabled": p.enabled, "host_ids": [str(h) for h in (p.host_ids or [])],
+        "chosen_only": p.chosen_only,
         "host_labels": p.host_labels or {},
         "device_ids": [str(d) for d in (p.device_ids or [])],
         "device_labels": p.device_labels or {},
@@ -332,7 +335,9 @@ def selectable_hosts(request):
         request.user,
     ).order_by("hostname")
     return Response([{"id": str(h.id), "hostname": h.hostname,
-                      "up": h.status == Host.Status.ONLINE} for h in hosts])
+                      "up": h.status == Host.Status.ONLINE, "tags": h.tags or [],
+                      "system": os_family(h.os), "site_id": scoping.site_id_of(h)}
+                     for h in scoping.prime_site_ids(hosts)])
 
 
 @extend_schema(responses={200: StatusPageDeviceChoiceSerializer(many=True),
@@ -468,11 +473,13 @@ def _apply(page, request):
         if err := _host_ids_error(request.user, data["host_ids"],
                                   data.get("site_id", page.site_id)):
             return err
+    if not isinstance(data.get("chosen_only", False), bool):
+        return Response({"detail": "chosen_only must be true or false"}, status=400)
     if "device_ids" in data:
         if err := _device_ids_error(request.user, data["device_ids"],
                                     data.get("site_id", page.site_id)):
             return err
-    for field in ("title", "enabled", "host_ids", "host_labels",
+    for field in ("title", "enabled", "host_ids", "chosen_only", "host_labels",
                   "device_ids", "device_labels", *BRANDING_FIELDS):
         if field in data:
             setattr(page, field, data[field] if data[field] != "" else

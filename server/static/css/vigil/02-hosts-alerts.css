@@ -26,7 +26,10 @@
 .host-card-id-row {
   display: flex; align-items: center; gap: 10px;
 }
-.host-card-id-row .host-name { font-size: 14px; font-weight: 600; }
+/* A flex item's automatic minimum size is its content, so a name longer than the
+   card set its own floor and pushed the badge off the edge (issue #80). This is
+   what lets the ellipsis on .host-name further down this file engage. */
+.host-card-id-row .host-name { font-size: 14px; font-weight: 600; min-width: 0; }
 .host-card-id-meta { font-size: 11px; color: var(--text-3); font-family: 'IBM Plex Mono', monospace; display: flex; align-items: center; gap: 5px; }
 .host-os-logo { display: inline-flex; align-items: center; flex-shrink: 0; opacity: 0.85; }
 .host-tag-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
@@ -59,9 +62,32 @@
   padding: 3px 10px; border-radius: 20px;
   letter-spacing: 0.3px; text-transform: uppercase;
 }
+/* The card row is the narrowest place a badge appears (issue #80): with five
+   metric bars below it the card cannot grow, so a wrapping badge was clipped to
+   "MANAGE". It may not shrink or wrap — the drawer keeps the roomy version.
+   After .mode-badge above: these two rules share no declaration today, and an
+   override that loses the cascade fails silently rather than loudly. */
+.host-card-id-row .mode-badge { white-space: nowrap; flex: 0 0 auto; }
+
+/* A FQDN is longer than a card. One line with an ellipsis, and the tooltip the
+   card sets carries the whole hostname (issue #80). */
+.host-card-id-row .host-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+}
+
 .mode-managed { background: rgba(var(--rgb-sky), var(--tint-a)); color: var(--sky-ink); }
 .mode-monitor { background: rgba(var(--rgb-lavender), var(--tint-a)); color: var(--lavender-ink); }
 .mode-full_control { background: rgba(var(--rgb-peach), var(--tint-a)); color: var(--peach-ink); }
+/* The drawer's agent-state pill (issue #67) sits in the mode badge's slot and
+   reuses its shape, with a colour of its own — so "this server wants the agent
+   updated" reads differently from "this host is managed". The unknown variant
+   is grey because there is nothing to compare: it reports a gap, not a fault. */
+.mode-badge.agent-support-update-required {
+  background: rgba(var(--rgb-peach), var(--tint-a)); color: var(--peach-ink);
+}
+.mode-badge.agent-support-unknown {
+  background: var(--s3); color: var(--text-2);
+}
 
 .host-os { font-size: 12px; color: var(--text-3); }
 
@@ -141,8 +167,14 @@
   display: flex; gap: 6px;
   margin-left: 8px;
 }
+/* On a phone the buttons go under the text. */
+@media (max-width: 600px) {
+  .alert-item { flex-wrap: wrap; }
+  .alert-content { flex: 1 1 60%; min-width: 0; }
+  .alert-actions { flex: 1 0 100%; margin-left: 0; }
+}
 
-/* Selection checkbox + bulk action bar */
+/* Selection checkbox */
 .alert-check {
   appearance: none;
   -webkit-appearance: none;
@@ -203,23 +235,6 @@
   font-size: 11px; color: var(--text-3);
   white-space: nowrap;
 }
-.bulk-bar {
-  display: flex; align-items: center; gap: 14px;
-  background: var(--s1);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  padding: 10px 16px;
-  margin-bottom: 14px;
-  animation: fadeUp 0.25s var(--ease-out-expo) both;
-}
-.bulk-bar[hidden] { display: none; }
-.bulk-bar-count {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 12px; font-weight: 600;
-  color: var(--sky-ink);
-}
-.bulk-bar-actions { display: flex; gap: 6px; margin-left: auto; }
-
 /* Ack duration menu — same idiom as .host-dropdown, right-aligned */
 .ack-menu-wrap { position: relative; display: inline-block; }
 .ack-menu {
@@ -252,3 +267,22 @@
 /* A resolved alert's title is dimmer than a firing one's, and `.alert-title`
    sizes that same div two rules above, so the colour carries its class twice. */
 .alert-title.alert-title-muted { color: var(--text-2); }
+
+/* ── Rule exceptions (issue #96) ───────────────────────────────────────────
+   The saved-override rows in the alert rule editor, and the add row under
+   them. The add row wraps like .auto-cond-row above; on a narrow screen the
+   changed values drop under the target instead of squeezing out Remove. */
+.arf-exception-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.arf-exception-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 6px 10px; background: var(--s2); border-radius: var(--r-sm); font-size: 13px;
+}
+.arf-exception-target { font-weight: 600; }
+.arf-exception-changes { color: var(--text-2); flex: 1; min-width: 120px; }
+.arf-exception-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.arf-exception-add .form-control { display: inline-block; width: auto; }
+.arf-exception-add .arf-exception-which { flex: 1 1 140px; min-width: 0; }
+.arf-exception-add [hidden] { display: none; }
+@media (max-width: 600px) {
+  .arf-exception-changes { flex-basis: 100%; order: 3; }
+}

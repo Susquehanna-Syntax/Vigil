@@ -20,6 +20,10 @@ acknowledge the next key, runs `signing_key rotate`, and deploys the task
 again, which the agent runs only if it trusts the new key.
 
     --rotate-cmd "python server/manage.py"
+
+On Windows and macOS it also checks service watch against the machine's own
+service manager: it sets up a few services, requires them, and waits for the
+agent to report which are running. Both need administrator rights.
 """
 import argparse
 import base64
@@ -27,6 +31,7 @@ import hashlib
 import hmac
 import json
 import os
+import plistlib
 import re
 import secrets
 import shlex
@@ -45,15 +50,19 @@ _spent = set()
 
 
 def code() -> str:
-    for offset in (0, 1, -1):
-        counter = int(time.time()) // 30 + offset
-        digest = hmac.new(base64.b32decode(TOTP), struct.pack(">Q", counter), hashlib.sha1).digest()
-        o = digest[-1] & 15
-        value = "%06d" % ((struct.unpack(">I", digest[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
-        if value not in _spent:
-            _spent.add(value)
-            return value
-    raise RuntimeError("no unspent TOTP code; wait for the next window")
+    """A code not used yet. Only the current and next windows' codes: the
+    previous one is accepted too, but stops being so if the clock moves on
+    before the request lands. Both spent means waiting for the next window."""
+    while True:
+        for offset in (0, 1):
+            counter = int(time.time()) // 30 + offset
+            digest = hmac.new(base64.b32decode(TOTP), struct.pack(">Q", counter), hashlib.sha1).digest()
+            o = digest[-1] & 15
+            value = "%06d" % ((struct.unpack(">I", digest[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+            if value not in _spent:
+                _spent.add(value)
+                return value
+        time.sleep(1)
 
 
 class Operator:
@@ -107,6 +116,73 @@ def check_report(detail):
     assert not rejected, f"the agent refused the signature: {rejected}"
 
 
+# Service watch: name -> the value the agent must report (1 running, 0 not).
+WINDOWS_STOPPED = "Vigil E2E (stopped)"   # spaces and parentheses, as vendors use
+MISSING = "vigil-e2e-not-installed"
+LAUNCHD_DIR = Path("/Library/LaunchDaemons")
+LAUNCHD_JOBS = {   # label -> (command, extra keys, expected)
+    "com.vigil.e2e.running": (["/bin/sleep", "3600"], {"KeepAlive": True}, 1),
+    "com.vigil.e2e.ondemand": (["/usr/bin/true"], {}, 1),
+    "com.vigil.e2e.finished": (["/usr/bin/true"], {"RunAtLoad": True}, 0),
+    "com.vigil.e2e.crashing": (["/usr/bin/false"], {"KeepAlive": True}, 0),
+    "com.vigil.e2e.failed": (["/usr/bin/false"], {}, 0),
+}
+
+
+def command(*argv, check=True):
+    done = subprocess.run(argv, check=False, capture_output=True, text=True)
+    assert not check or done.returncode == 0, f"{argv}: {done.stdout} {done.stderr}"
+    return done.stdout
+
+
+def remove_services():
+    if sys.platform == "win32":
+        command("sc.exe", "delete", WINDOWS_STOPPED, check=False)
+    elif sys.platform == "darwin":
+        for label in LAUNCHD_JOBS:
+            command("launchctl", "bootout", f"system/{label}", check=False)
+            (LAUNCHD_DIR / f"{label}.plist").unlink(missing_ok=True)
+
+
+def create_services():
+    """Returns {service name: the value the agent must report}."""
+    remove_services()
+    if sys.platform == "win32":
+        command("sc.exe", "create", WINDOWS_STOPPED, "binPath=", r"C:\Windows\System32\cmd.exe")
+        return {"EventLog": 1, WINDOWS_STOPPED: 0, MISSING: 0}
+    for label, (argv, extra, _) in LAUNCHD_JOBS.items():
+        plist = LAUNCHD_DIR / f"{label}.plist"
+        plist.write_bytes(plistlib.dumps({"Label": label, "ProgramArguments": argv, **extra}))
+        plist.chmod(0o644)
+        command("launchctl", "bootstrap", "system", str(plist))
+    command("launchctl", "kickstart", "system/com.vigil.e2e.failed", check=False)
+    return {**{label: job[2] for label, job in LAUNCHD_JOBS.items()}, MISSING: 0}
+
+
+def check_service_watch(op, host_id, tag):
+    expected = create_services()
+    required = [op.post("/api/v1/services/", {"name": name, "target_tags": [tag]}) for name in expected]
+    covered = {h["host_id"]: h["supports_service_watch"] for h in required[0]["hosts"]}
+    assert covered == {str(host_id): True}, f"the host is not shown as watched: {covered}"
+    seen = {}
+
+    def settled():
+        seen.clear()
+        for point in op.get(f"/api/v1/metrics/{host_id}/service/running/?limit=100"):  # newest first
+            seen.setdefault(point["labels"]["name"], int(point["value"]))
+        return all(seen.get(name) == value for name, value in expected.items())
+    try:
+        wait("the agent to report the services", settled, 90)
+    except TimeoutError:
+        print("expected:", expected)
+        print("reported:", seen)
+        if sys.platform == "darwin":
+            for label in LAUNCHD_JOBS:
+                print(command("launchctl", "print", f"system/{label}", check=False))
+        raise
+    print("service watch:", seen)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", required=True)
@@ -146,7 +222,7 @@ def main():
             # Agent-advertised tags arrive namespaced, so an agent cannot pose
             # as an operator-set tag.
             return next((h for h in op.get("/api/v1/hosts/") if f"agent:{marker}" in (h.get("tags") or [])), None)
-        host = wait("the agent to register", registered, 60)
+        host = wait("the agent to register", registered, 300)
         print("registered:", host["hostname"], host["status"])
 
         op.post(f"/api/v1/hosts/{host['id']}/approve/", {"totp": code()})
@@ -162,7 +238,8 @@ def main():
             now = registered() or {}
             return (now if now.get("last_checkin") and now.get("last_checkin") != before
                     and now.get("mode") == "managed" and now.get("status") == "online" else None)
-        host = wait("a managed-mode check-in after approval", checked_in_since, 60)
+        # A slow runner can spend over a minute on the first full collection.
+        host = wait("a managed-mode check-in after approval", checked_in_since, 240)
         print("checked in after approval, managed")
 
         definitions = op.get("/api/v1/tasks/definitions/")
@@ -179,6 +256,9 @@ def main():
             done = [t for t in tasks if t.get("state") in ("completed", "failed", "skipped")]
             return detail if tasks and len(done) == len(tasks) else None
         check_report(wait("the agent to run the task and report", reported, args.timeout))
+
+        if sys.platform in ("win32", "darwin"):
+            check_service_watch(op, host["id"], f"agent:{marker}")
 
         if args.rotate_cmd:
             def manage(*a):
@@ -210,6 +290,7 @@ def main():
         print((work / "agent.log").read_text()[-6000:])
         return 1
     finally:
+        remove_services()
         agent.terminate()
         try:
             agent.wait(timeout=10)

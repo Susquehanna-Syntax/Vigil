@@ -63,6 +63,26 @@ def active_edition() -> str:
     return licensing.current_state().tier
 
 
+def business_routes() -> list[str]:
+    """The Business API route groups this install mounts (vigil/urls.py).
+
+    Unlike :func:`enabled_features`, this does not change when a licence
+    lapses: the package stays installed and its read endpoints keep answering.
+    """
+    from django.conf import settings
+
+    routes = []
+    if getattr(settings, "BUSINESS_INSTALLED", False):
+        routes += ["branding", "sites"]
+    if getattr(settings, "BUSINESS_API_KEYS", False):
+        routes.append("api_keys")
+    if getattr(settings, "BUSINESS_WEBHOOKS", False):
+        routes.append("webhooks")
+    if getattr(settings, "BUSINESS_CLIENT_REPORTS", False):
+        routes.append("client_reports")
+    return routes
+
+
 def clear() -> None:
     """Reset extension registrations — test helper only."""
     _registered.clear()

@@ -1,0 +1,29 @@
+{% load i18n %}
+{# Accounts: every local account on the fleet, and a page for each one. #}
+{# Logic: static/js/vigil-accounts.js | API: /api/v1/accounts/local/ #}
+<section id="page-accounts" class="page">
+  <div id="accounts-all">
+    <div class="page-header">
+      <div>
+        <div class="page-title">{% translate "Accounts" %}<span>.</span></div>
+        <div class="page-sub" id="accounts-sum"></div>
+      </div>
+    </div>
+    <ol class="how-steps">
+      <li><b>{% translate "Every machine reports its accounts" %}</b><span>{% translate "Once an hour: the names, who is an admin, and which SSH keys let people in." %}</span></li>
+      <li><b>{% translate "Find the ones that shouldn't be there" %}</b><span>{% translate "Someone who left, a test account, or an admin who shouldn't be one." %}</span></li>
+      <li><b>{% translate "Act on all of them at once" %}</b><span>{% translate "Turn an account off everywhere, or let Vigil change its password by itself." %}</span></li>
+    </ol>
+    <div class="view-head">
+      <div class="tag-choices">
+        <button type="button" class="tag-choice" data-accounts-filter="" aria-pressed="true">{% translate "All" %}</button>
+        <button type="button" class="tag-choice" data-accounts-filter="odd" aria-pressed="false">{% translate "Worth a look" %}</button>
+        <button type="button" class="tag-choice" data-accounts-filter="admin" aria-pressed="false">{% translate "Admins" %}</button>
+        <button type="button" class="tag-choice" data-accounts-filter="keys" aria-pressed="false">{% translate "With SSH keys" %}</button>
+      </div>
+      <input type="search" class="form-control" id="accounts-q" placeholder="{% translate "Search accounts or machines" %}" aria-label="{% translate "Search accounts or machines" %}" autocomplete="off">
+    </div>
+    <div id="accounts-list"></div>
+  </div>
+  <div id="accounts-one" hidden></div>
+</section>

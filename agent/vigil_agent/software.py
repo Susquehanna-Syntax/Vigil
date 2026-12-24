@@ -13,6 +13,9 @@ Windows collects from winget, Chocolatey and Scoop, then from the registry's
 Uninstall keys — machine-wide and each logged-in user's, because the agent runs
 as a service account and HKCU is therefore that account's hive rather than any
 person's. A registry entry no package manager reported is emitted unmanaged.
+
+macOS collects Homebrew: installed formulae and casks, with the new version
+stamped from ``brew outdated --json=v2`` (the only listing that covers casks).
 """
 
 from __future__ import annotations
@@ -475,6 +478,43 @@ def _run_and_parse(argv: list[str], parse, errors: dict[str, str], key: str,
         errors[key] = f"{argv[0]} failed (exit {code}): {(err or '').strip()[:200]}"
         return _EMPTY[shape]
     return parse(out)
+
+
+# ── brew (macOS) ──────────────────────────────────────────────────────────────
+
+_BREW_FORMULAE_ARGV = ["brew", "list", "--versions"]
+_BREW_CASKS_ARGV = ["brew", "list", "--cask", "--versions"]
+_BREW_OUTDATED_ARGV = ["brew", "outdated", "--json=v2"]
+
+
+def _parse_brew_versions(text: str) -> list[dict]:
+    """``brew list --versions`` rows: the token, then its installed versions.
+
+    A formula kept at several versions lists them all; the last is the
+    highest — the same reading as the hunt package listing.
+    """
+    items: list[dict] = []
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        items.append(_item("brew", fields[0], fields[0], fields[-1]))
+    return items
+
+
+def _collect_brew(errors: dict[str, str]) -> list[dict]:
+    """Formulae and casks, with the new version from the JSON outdated
+    listing — the only brew form that covers casks."""
+    from .pkg_manager import brew_argv, parse_brew_outdated_json
+
+    items = _run_and_parse(brew_argv(_BREW_FORMULAE_ARGV[1:]), _parse_brew_versions, errors,
+                           "brew", _LIST_SHAPE)
+    items += _run_and_parse(brew_argv(_BREW_CASKS_ARGV[1:]), _parse_brew_versions, errors,
+                            "brew-casks", _LIST_SHAPE)
+    updates = _run_and_parse(brew_argv(_BREW_OUTDATED_ARGV[1:]), parse_brew_outdated_json,
+                             errors, "brew-updates", _MAP_SHAPE)
+    _merge_updates(items, updates, by="id")
+    return items
 
 
 # ── payload ───────────────────────────────────────────────────────────────────
@@ -982,6 +1022,7 @@ def collect_windows() -> dict:
                                  "the agent as LocalSystem")
     for name, collect in _WINDOWS_SOURCES:
         if _which(_SOURCE_BINARIES[name]):
+            # collect=collect keeps this round's function, not the last one's.
             _run_source(name, lambda collect=collect: collect(errors), items,
                         errors)
 
@@ -1007,10 +1048,22 @@ def collect_windows() -> dict:
             "items": items, "errors": errors}
 
 
+def collect_macos() -> dict:
+    """The server's software payload on macOS: Homebrew formulae and casks."""
+    items: list[dict] = []
+    errors: dict[str, str] = {}
+    if _which("brew"):
+        items.extend(_collect_brew(errors))
+    return {"digest": digest(items), "collected_at": _collected_at(),
+            "items": items, "errors": errors}
+
+
 def collect() -> dict:
     """The server's software payload for this host."""
     if sys.platform == "win32":
         return collect_windows()
+    if sys.platform == "darwin":
+        return collect_macos()
     return collect_linux()
 
 
@@ -1038,3 +1091,11 @@ def take_pending() -> dict | None:
         payload = _pending
         _pending = None
     return payload
+
+
+def put_back(payload: dict | None) -> None:
+    """A payload taken but never delivered waits again, unless a newer one does."""
+    global _pending
+    with _pending_lock:
+        if payload is not None and _pending is None:
+            _pending = payload

@@ -16,6 +16,7 @@ from django.utils.timezone import now
 from vigil import scoping
 
 from .models import RemoteSession
+from .rustdesk import expire_due
 from .ws import AGENT_ANSWER_SECONDS, HARD_LIMIT_SECONDS, _close_now
 
 #: The watchdog writes the heartbeat once a minute, so three missed beats means
@@ -30,10 +31,11 @@ HARD_LIMIT_GRACE_SECONDS = 300
 @shared_task(name="remote.sweep_stale")
 @scoping.system_job(reason="remote session sweep: closes stale sessions on every host")
 def sweep_stale() -> int:
-    """Close the PENDING/OPEN rows no live socket can close any more. Returns
-    how many rows it closed."""
-    return _sweep(now(), HEARTBEAT_STALE_SECONDS, ANSWER_GRACE_SECONDS,
-                  HARD_LIMIT_GRACE_SECONDS)
+    """Close the PENDING/OPEN rows no live socket can close any more, and the
+    RustDesk sessions nobody answered. Returns how many rows it ended."""
+    moment = now()
+    return _sweep(moment, HEARTBEAT_STALE_SECONDS, ANSWER_GRACE_SECONDS,
+                  HARD_LIMIT_GRACE_SECONDS) + expire_due(moment)
 
 
 def _sweep(moment, heartbeat_age: int, answer_grace: int, hard_grace: int) -> int:
@@ -48,17 +50,17 @@ def _sweep(moment, heartbeat_age: int, answer_grace: int, hard_grace: int) -> in
     return sum([
         # Nobody ever answered it, and the socket that would have given up on it
         # died without expiring the row.
-        _close_matching(RemoteSession.objects.filter(
+        close_matching(RemoteSession.objects.filter(
             pk__in=expired, state=RemoteSession.State.PENDING),
             "expired", "the agent did not answer"),
         # Attached once, then silent: either the heartbeat stopped or it never
         # started, because the row predates the heartbeat. The earlier close
         # wins its rows by the state guard inside _finish.
-        _close_matching(RemoteSession.objects.filter(
+        close_matching(RemoteSession.objects.filter(
             pk__in=lost, state=RemoteSession.State.OPEN),
             "closed", "connection lost"),
         # Past the socket's own hard limit plus grace: its watchdog died with it.
-        _close_matching(overrun, "closed", "time limit"),
+        close_matching(overrun, "closed", "time limit"),
     ])
 
 
@@ -81,7 +83,7 @@ def _overrun(moment, hard_age: int):
         opened_at__lt=moment - timedelta(seconds=hard_age))
 
 
-def _close_matching(sessions, state: str, reason: str) -> int:
+def close_matching(sessions, state: str, reason: str) -> int:
     closed = 0
     for session in list(sessions.select_related("host", "user")):
         if _close_now(session, state, reason):

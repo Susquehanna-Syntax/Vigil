@@ -37,6 +37,19 @@ CAPABILITIES = {
     # verb here: uploading an ISO chooses what runs as root on every rebuilt
     # machine, so it stays admin-only, like agent_dist.upload_agent.
     "reprovision": frozenset({"view", "rebuild"}),
+    # CIS benchmark exceptions (2027.1). The Policies module owns them because
+    # an exception is a policy statement — "this rule does not apply here" —
+    # and not a finding anyone may dismiss. Delegable so a compliance lead can
+    # grant exceptions for their own site without being made an install admin.
+    "policies": frozenset({"view", "edit"}),
+    # Log entries are read by whoever watches the machines, but ship rules
+    # steer what every agent sends and retention how long the store lives —
+    # both volume and disclosure decisions, so management stays admin.
+    # tail follows a host's log live, shipped or not, so it is not "view".
+    "logs": frozenset({"view", "tail", "manage"}),
+    # Wizards fill in the other editors: manage writes the wizard, run answers
+    # one, and never more than the target editor would let that user make.
+    "wizards": frozenset({"view", "manage", "run"}),
 }
 
 #: What an OPERATOR could do before per-site capabilities existed: deploy and
@@ -51,6 +64,17 @@ LEGACY_OPERATOR = frozenset({
     ("automations", "view"), ("automations", "toggle"),
     ("alerts", "view"), ("alerts", "ack"), ("alerts", "silence"),
     ("statuspages", "view"),
+    # Deliberately no ("policies", …): before the matrix existed, an operator
+    # could not edit a policy at all (those endpoints are IsAdmin), so granting
+    # benchmark exceptions to every existing operator would be a widening.
+    # Same reasoning as ("reprovision", …) above.
+    # Reading logs is watching; deciding what ships and how long it lives
+    # (logs:manage) is not, so it is not inherited here.
+    # Following a log live (logs:tail) shows nothing a task could not print.
+    ("logs", "view"), ("logs", "tail"),
+    # Running one still asks the target editor's own permission, so for an
+    # operator this means task wizards.
+    ("wizards", "view"), ("wizards", "run"),
     # Deliberately no ("reprovision", …): rebuild is destructive and must be
     # granted explicitly per site, never inherited by operators who predate
     # the feature. Same reasoning for ("hosts", "update_agent") and
@@ -164,17 +188,52 @@ def _operator_can(user, site, app: str, verb: str) -> bool:
     return (app, verb) in caps
 
 
+def is_admin_of(user, host) -> bool:
+    """Is *user* an admin where this host lives? Being one elsewhere is not enough."""
+    from vigil import scoping
+
+    return role_of(user, scoping.scope_of(host)) in (Role.ADMIN, OWNER)
+
+
+def not_admin_of(user, hosts):
+    """None when *user* is an admin of every one of *hosts*, else the 403 to send.
+    For views that take their hosts in the request body; IsAdmin sees only the URL."""
+    if all(is_admin_of(user, host) for host in hosts):
+        return None
+    from rest_framework.response import Response
+
+    return Response({"detail": IsAdmin.message, "error": IsAdmin.message}, status=403)
+
+
+def _host_in_url(request, view):
+    """The host this URL is about (``host_id``, or the host of ``stack_id``), when
+    the caller can see it. For any other the view answers 404, as if it were not there."""
+    from vigil import scoping
+
+    kwargs = getattr(view, "kwargs", None) or {}
+    host_id = kwargs.get("host_id")
+    if stack_id := kwargs.get("stack_id"):
+        from apps.stacks.models import ManagedStack
+
+        host_id = ManagedStack.objects.filter(pk=stack_id).values_list("host_id", flat=True).first()
+    return scoping.visible_host(request.user, host_id) if host_id else None
+
+
 class IsAdmin(BasePermission):
     """Server-side admin gate for administrative endpoints.
 
     Any user who isn't an admin must not be able to upload agent binaries,
-    change settings, or decide enrollments.
+    change settings, or decide enrollments. Where the URL names a host or a
+    stack, the user has to be an admin of that host's site.
     """
 
     message = "Administrator access required."
 
     def has_permission(self, request, view):
-        return role_of(request.user) in (Role.ADMIN, OWNER)
+        if role_of(request.user) not in (Role.ADMIN, OWNER):
+            return False
+        host = _host_in_url(request, view)
+        return host is None or is_admin_of(request.user, host)
 
 
 #: What a *site* admin may do on each install-wide settings page (S1 04h,
@@ -193,6 +252,9 @@ SETTINGS_ACCESS = {
     "display": "greyed",
     "retention": "greyed",
     "relays": "greyed",
+    # RustDesk relay settings: the group holds a SECRET, so a site admin may
+    # not even read it — the same rule that hides SMTP and scanner keys.
+    "remote": "hidden",
     "distribution": "greyed",
     "images": "greyed",
     "license": "greyed",
@@ -219,6 +281,26 @@ def settings_access(user, page) -> str:
     if role_of(user) not in (Role.ADMIN, OWNER) or scoping.is_instance_admin(user):
         return "full"
     return SETTINGS_ACCESS[page]
+
+
+#: What an account below administrator can use on each settings page: its own
+#: profile and second factor, and the Branding and License cards every signed-in
+#: account may read. Every other page's endpoints refuse it (IsAdmin).
+_BELOW_ADMIN_ACCESS = {"account": "full", "branding": "greyed", "license": "greyed"}
+
+
+def settings_visibility(user, page) -> str:
+    """What the settings UI is told about *page* for *user*.
+
+    settings_access stays the enforcement answer and says "full" to everyone
+    who is not a site admin, leaving the endpoints' own role checks to refuse
+    them. That is the wrong thing to show a viewer or an operator, so below
+    administrator this answers what those endpoints actually allow."""
+    if role_of(user) in (Role.ADMIN, OWNER):
+        return settings_access(user, page)
+    if page not in SETTINGS_ACCESS:
+        raise KeyError(f"unknown settings page {page!r}")
+    return _BELOW_ADMIN_ACCESS.get(page, "hidden")
 
 
 def SettingsPage(page):

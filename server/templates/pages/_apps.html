@@ -88,9 +88,10 @@
         <div class="hunt-toolbar">
           <input type="search" class="form-control" id="upd-q" placeholder="{% translate "Search KB, package or title…" %}" autocomplete="off">
           <select class="form-control" id="upd-kind">
-            <option value="">{% translate "Windows and Linux" %}</option>
+            <option value="">{% translate "Windows, Linux and Apple" %}</option>
             <option value="windows">{% translate "Windows (by KB)" %}</option>
             <option value="linux">{% translate "Linux (by package)" %}</option>
+            <option value="macos">{% translate "Apple (by software update)" %}</option>
           </select>
           <select class="form-control" id="upd-decision">
             <option value="">{% translate "Any decision" %}</option>
@@ -99,12 +100,12 @@
             <option value="declined">{% translate "Declined" %}</option>
           </select>
         </div>
-        <div class="upd-bulk" id="upd-bulk" hidden>
+        <div class="pick-bar" id="upd-bulk" hidden>
           <span id="upd-bulk-count"></span>
-          <button class="btn btn-outline btn-xs" type="button" data-upd-policy-selected>{% translate "Policy…" %}</button>
-          <button class="btn btn-outline btn-xs" type="button" data-upd-decide="approved">{% translate "Approve" %}</button><span class="field-hint" tabindex="0" aria-label="{% translate "What Approve does" %}" data-hint="{% translate "Install this update at the next maintenance window of every policy that patches — without waiting out the policy's deferral." %}">?</span>
-          <button class="btn btn-outline btn-xs" type="button" data-upd-decide="declined">{% translate "Decline" %}</button><span class="field-hint" tabindex="0" aria-label="{% translate "What Decline does" %}" data-hint="{% translate "Keep this update off every host. It joins every patch policy's exclude list until you clear the decision." %}">?</span>
-          <button class="btn btn-outline btn-xs" type="button" data-upd-decide="clear">{% translate "Clear decision" %}</button><span class="field-hint" tabindex="0" aria-label="{% translate "What Clear decision does" %}" data-hint="{% translate "Forget the approval or decline. Each patch policy goes back to its own rules for this update." %}">?</span>
+          <button class="btn btn-outline btn-sm" type="button" data-upd-policy-selected>{% translate "Policy…" %}</button>
+          <button class="btn btn-outline btn-sm" type="button" data-upd-decide="approved">{% translate "Approve" %}</button><span class="field-hint" tabindex="0" aria-label="{% translate "What Approve does" %}" data-hint="{% translate "Install this update at the next maintenance window of every policy that patches — without waiting out the policy's deferral." %}">?</span>
+          <button class="btn btn-outline btn-sm" type="button" data-upd-decide="declined">{% translate "Decline" %}</button><span class="field-hint" tabindex="0" aria-label="{% translate "What Decline does" %}" data-hint="{% translate "Keep this update off every host. It joins every patch policy's exclude list until you clear the decision." %}">?</span>
+          <button class="btn btn-outline btn-sm" type="button" data-upd-decide="clear">{% translate "Clear decision" %}</button><span class="field-hint" tabindex="0" aria-label="{% translate "What Clear decision does" %}" data-hint="{% translate "Forget the approval or decline. Each patch policy goes back to its own rules for this update." %}">?</span>
         </div>
         <div class="table-wrap">
           <table class="hunt-table apps-table" id="apps-updates-table">

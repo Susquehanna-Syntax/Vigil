@@ -205,6 +205,7 @@ test('no poller at all says how to get one', async () => {
   // The scans block is the one that has something to say, and it survives the
   // scan load that runs alongside the empty picker.
   assert.equal(byId['discovery-scans'].children.length, 1);
+  assert.match(byId['discovery-scans'].querySelector('.discovery-note').textContent, /Poll devices/);
   assert.equal(byId['discovery-form'].hidden, true);
 });
 

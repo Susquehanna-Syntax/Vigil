@@ -310,8 +310,12 @@ feature matrix.
 | [Reference manual](docs/REFERENCE.md) | Install options, environment variables, upgrading, backups, every task action, the API |
 | [Agent privileges](docs/AGENT-PRIVILEGES.md) | What each agent mode can and cannot do |
 | [Remote access](docs/REMOTE-ACCESS.md) | Checking in from off the LAN, reverse proxy, Cloudflare Tunnel |
+| [RustDesk relay](docs/rustdesk.md) | Optional attended remote-control relay server — off by default |
+| [Containers](docs/containers.md) | The live Containers page, who can do what there, and its keyboard shortcuts |
+| [Backups](docs/backups.md) | Encrypted backups of folders and Docker volumes to S3, and restoring them |
 | [Reprovisioning](docs/reprovisioning.md) | Rebuilding hosts from an image library |
 | [Roles and permissions](docs/rbac.md) | Who can do what |
+| [Code map](docs/CODE-MAP.md) | Where to start reading when you want to change something |
 | [Security policy](.github/SECURITY.md) | Reporting a vulnerability |
 | [Contributing](.github/CONTRIBUTING.md) | Inbound license, sign-off, and how to send a change |
 

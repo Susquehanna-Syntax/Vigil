@@ -42,7 +42,7 @@ _PLACE_KEYS = ("x", "y", "w", "h")
 @permission_classes([IsAuthenticated])
 def report_index(request):
     if request.method == "GET":
-        return Response([_row(report, request.user) for report in _visible_reports(request.user)])
+        return Response([_row(report, request.user) for report in visible_reports(request.user)])
 
     if not IsOperator().has_permission(request, None):
         return Response({"detail": IsOperator.message}, status=403)
@@ -68,7 +68,7 @@ def report_index(request):
 @api_view(["GET", "PATCH", "DELETE"])
 @permission_classes([IsAuthenticated])
 def report_detail(request, report_id):
-    report = get_object_or_404(_visible_reports(request.user), pk=report_id)
+    report = get_object_or_404(visible_reports(request.user), pk=report_id)
     if request.method == "GET":
         return Response(_row(report, request.user))
     if not IsOperator().has_permission(request, None):
@@ -130,7 +130,7 @@ def report_preview(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def report_data(request, report_id):
-    report = get_object_or_404(_visible_reports(request.user), pk=report_id)
+    report = get_object_or_404(visible_reports(request.user), pk=report_id)
     return Response(widgets.compute(report, request.user))
 
 
@@ -138,7 +138,7 @@ def report_data(request, report_id):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def report_data_csv(request, report_id, index):
-    report = get_object_or_404(_visible_reports(request.user), pk=report_id)
+    report = get_object_or_404(visible_reports(request.user), pk=report_id)
     computed = widgets.compute(report, request.user)
     if not 0 <= index < len(computed["widgets"]):
         return Response({"detail": "no such widget"}, status=404)
@@ -152,7 +152,7 @@ def report_data_csv(request, report_id, index):
 
 # -- serialisation -------------------------------------------------------------
 
-def _visible_reports(user):
+def visible_reports(user):
     """The reports *user* may open: ones they own, or that name at least one
     playbook or automation they can see. A report built from another site's
     sources is not theirs to read, rename or delete — it 404s."""

@@ -21,6 +21,7 @@ import uuid
 from django.db import models
 
 from apps.hosts.crypto import encrypt_secret
+from vigil import pqsign
 from vigil.signing import get_signing_key
 
 
@@ -101,6 +102,7 @@ def in_service() -> list["Relay"]:
     """
     from vigil.licensing import relays_allowed
 
+    # The dashboard's own relay first, then by priority. The name and ID settle ties.
     enabled = sorted(
         Relay.objects.filter(enabled=True),
         key=lambda r: (r.kind != Relay.Kind.BUILTIN, r.priority, r.name, str(r.id)),
@@ -112,13 +114,31 @@ def in_service_remotes() -> list["Relay"]:
     return [r for r in in_service() if r.kind == Relay.Kind.REMOTE]
 
 
+def enroll_relay() -> "Relay | None":
+    """The relay a new host is pointed at when nobody picks one, or None for
+    the dashboard itself.
+
+    An admin who set a relay up did it because hosts should not depend on
+    reaching the dashboard, so an install command defaults to the relay. One
+    that never linked is skipped while the dashboard still takes agents: a
+    command naming it could not even download the installer. With direct
+    connections off there is no other address to give, so it is used anyway.
+    """
+    remotes = [relay for relay in in_service_remotes() if relay.url]
+    linked = [relay for relay in remotes if relay.connected] or \
+             [relay for relay in remotes if relay.last_seen_at]
+    if linked:
+        return linked[0]
+    return remotes[0] if remotes and not direct_allowed() else None
+
+
 def relay_urls() -> list[str]:
     """Fallback base URLs the agent tries, in order, when its server_url is
     unreachable. Enabled remote relays only; the built-in one is the server_url."""
     return [relay.url for relay in in_service_remotes() if relay.url]
 
 
-def signed_relay_list(agent_token_fingerprint: str) -> dict:
+def signed_relay_list(agent_token_fingerprint: str, *, signed_pq: bool = False) -> dict:
     """The fallback list, signed for one agent.
 
     A check-in response travels through a relay, and a relay that could hand
@@ -128,6 +148,11 @@ def signed_relay_list(agent_token_fingerprint: str) -> dict:
     "type" keeps this signature from being mistaken for anything else the task
     key signs, and "issued" lets the agent refuse a list older than the newest
     it has accepted, so a relay cannot replay one from before it was removed.
+
+    ``signed_pq`` adds ML-DSA-65 over *the same bytes* (pq.3) for an agent that
+    advertised the feature. Ed25519 stays required either way; where this install
+    cannot make an ML-DSA key the field is simply absent, and an agent holding a
+    PQ key refuses the list rather than fall back.
     """
     payload = {
         "v": 1,
@@ -137,12 +162,16 @@ def signed_relay_list(agent_token_fingerprint: str) -> dict:
         "relays": relay_urls(),
         "direct": direct_allowed(),
     }
+    canonical = json.dumps(payload, sort_keys=True).encode()
     signature = base64.b64encode(
-        get_signing_key().sign(json.dumps(payload, sort_keys=True).encode()).signature
+        get_signing_key().sign(canonical).signature
     ).decode()
-    return {
+    body = {
         "relays": payload["relays"],
         "direct": payload["direct"],
         "relays_issued": payload["issued"],
         "relays_sig": signature,
     }
+    if signed_pq:
+        pqsign.add_pq_signature(body, "relays", canonical, pqsign.CTX_RELAYS)
+    return body

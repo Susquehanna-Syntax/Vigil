@@ -132,7 +132,7 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "label": "Remove container",
         "risk": "high",
         "required": ["container_name"],
-        "optional": [],
+        "optional": ["volumes", "forget"],
         "outputs": {"removed": "bool"},
     },
     "docker_compose_up": {
@@ -199,6 +199,22 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": [],
         "outputs": {"rolled_back": "bool", "image": "str"},
     },
+    "edge_apply": {
+        "label": "Load the host's edge proxy config (managed Caddy)",
+        "risk": "high",
+        "required": ["config"],
+        "optional": ["services", "network", "socket", "dns_ticket", "edge"],
+        "outputs": {"loaded": "bool", "certificate_names": "str", "dns_entries": "int"},
+    },
+    "container_update": {
+        "label": "Update a container, roll back if the new build is unhealthy",
+        "risk": "standard",
+        "required": ["container_name"],
+        "optional": ["health_wait_seconds"],
+        "outputs": {"updated": "bool", "healthy": "bool", "rolled_back": "bool",
+                    "via": "str", "old_image_id": "str", "new_image_id": "str",
+                    "old_image_digest": "str", "new_image_digest": "str"},
+    },
     "docker_disk_usage": {
         "label": "Measure container storage (images, volumes, build cache)",
         "risk": "low",
@@ -243,6 +259,13 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "network_prune": {
         "label": "Prune networks no container uses",
+        "risk": "standard",
+        "required": [],
+        "optional": [],
+        "outputs": {"removed": "int", "space_reclaimed": "int"},
+    },
+    "build_cache_prune": {
+        "label": "Prune unused build cache",
         "risk": "standard",
         "required": [],
         "optional": [],
@@ -309,6 +332,27 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": ["owner", "group", "mode"],
         "outputs": {"path": "str"},
     },
+    # ── Staged file transfer (issue #98 phase 1) ─────────────────────────────
+    # The bytes live on the server in a staged upload; the task names a
+    # one-time ticket the agent redeems in pieces. A hand-written task with
+    # this action is the escape hatch; pushes queue it per host themselves.
+    "fetch_file": {
+        "label": "Fetch staged file",
+        "risk": "high",
+        "required": ["ticket_id", "sha256", "size", "dest"],
+        "optional": ["chunk_bytes", "mode", "owner", "group"],
+        "outputs": {"path": "str", "bytes": "int", "sha256": "str"},
+    },
+    # Phase 2 reads the other way: a pull queues this per request, and the
+    # agent refuses sensitive paths and anything over the size_limit before
+    # it PUTs its first chunk.
+    "upload_file": {
+        "label": "Upload file to server",
+        "risk": "standard",
+        "required": ["path", "ticket_id"],
+        "optional": ["size_limit", "chunk_bytes"],
+        "outputs": {"path": "str", "bytes": "int", "sha256": "str"},
+    },
     # ── Package management ──────────────────────────────────────────────────
     "install_package": {
         "label": "Install package",
@@ -352,6 +396,23 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "required": [],
         "optional": ["classifications", "include_kb", "exclude_kb", "severity_floor"],
         "outputs": {"installed_count": "int", "failed_count": "int", "reboot_required": "bool"},
+    },
+    # ── Apple software update ───────────────────────────────────────────────
+    "macos_update_scan": {
+        "label": "Scan for Apple updates",
+        "risk": "low",
+        "required": [],
+        "optional": [],
+        "outputs": {"count": "int"},
+    },
+    "macos_update_install": {
+        "label": "Install Apple updates",
+        "risk": "standard",
+        "required": ["labels"],
+        # No restart: that is the reboot action's, with its own approval.
+        "optional": [],
+        "outputs": {"installed_count": "int", "failed_count": "int",
+                    "reboot_required": "bool"},
     },
     # ── System ──────────────────────────────────────────────────────────────
     "clear_temp_files": {
@@ -668,6 +729,110 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": ["note", "status"],
         "outputs": {"key": "str"},
     },
+    # ── Steps Vigil carries out itself (vigil_steps.py) ──────────────────────
+    #
+    # Markers as well: the agent reports the step, and the server then does what the
+    # page of that feature does, for the person who started the task. That needs
+    # sealed secrets or a choice only Vigil can make, so the task names what to do
+    # and never holds how.
+    "run_backup": {
+        "label": "Run a backup",
+        "risk": "high",
+        "required": ["backup"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "restore_backup": {
+        "label": "Restore a backup",
+        "risk": "high",
+        "required": ["backup"],
+        "optional": ["target"],
+        "outputs": {"requested": "bool"},
+    },
+    "rotate_password": {
+        "label": "Change a local admin password",
+        "risk": "high",
+        "required": ["account"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "collect_recovery_keys": {
+        "label": "Collect the recovery keys",
+        "risk": "low",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "rotate_recovery_keys": {
+        "label": "Change the recovery keys",
+        "risk": "high",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "scan_benchmark": {
+        "label": "Scan against the CIS benchmark",
+        "risk": "high",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "check_baseline": {
+        "label": "Check a baseline",
+        "risk": "low",
+        "required": ["baseline"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "fix_baseline": {
+        "label": "Put a baseline right",
+        "risk": "high",
+        "required": ["baseline"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "disable_account": {
+        "label": "Turn a local account off",
+        "risk": "high",
+        "required": ["username"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "enable_account": {
+        "label": "Turn a local account on",
+        "risk": "high",
+        "required": ["username"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "lock_device": {
+        "label": "Lock a lost device",
+        "risk": "high",
+        "required": ["message"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "unlock_device": {
+        "label": "Unlock a device",
+        "risk": "high",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "request_wipe": {
+        "label": "Ask for a device to be wiped",
+        "risk": "high",
+        "required": [],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
+    "wake_host": {
+        "label": "Wake a machine",
+        "risk": "low",
+        "required": ["host"],
+        "optional": [],
+        "outputs": {"requested": "bool"},
+    },
     # The agent emits a "please scan me" marker; the server picks it up
     # on task completion and creates a VulnScan(requested). The actual
     # scan is launched by the central Nessus instance, not the agent.
@@ -822,6 +987,45 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
                     "version_after": "str"},
     },
 }
+
+
+#: Actions of the agent that only Vigil itself queues, each with the action a task
+#: uses instead. They carry sealed secrets or a list only Vigil can make, so the spec
+#: parser and the step signer refuse them by name.
+STARTED_BY: dict[str, str] = {
+    "volume_backup": "run_backup",
+    "folder_backup": "run_backup",
+    "volume_restore": "restore_backup",
+    "folder_restore": "restore_backup",
+    "local_admin_rotate": "rotate_password",
+    "recovery_keys_collect": "collect_recovery_keys",
+    "cis_scan": "scan_benchmark",
+    "baseline_check": "check_baseline",
+    "baseline_apply": "fix_baseline",
+    "set_user_disabled": "disable_account",
+    "device_lock": "lock_device",
+    "device_unlock": "unlock_device",
+    "device_wipe": "request_wipe",
+    "wake_on_lan": "wake_host",
+}
+
+#: SSH key sets are kept in place all the time, so there is nothing to start.
+SERVER_ONLY_ACTIONS = frozenset(STARTED_BY) | {"ssh_keys_apply"}
+
+
+def only_by_hand(definition) -> str:
+    """Why *definition* can't be in something that runs by itself or that others can
+    set off, or "". A wipe takes two people: whoever asks has to be the one there."""
+    if any(step.get("type") == "request_wipe" for step in (definition.parsed_spec or {}).get("actions") or []):
+        return ("a wipe is asked for by a person, one machine at a time; "
+                "it can't be in a playbook, an automation or a rollout")
+    return ""
+
+
+def server_only_error(action: str) -> str:
+    """Why *action* cannot be in a task, and what can."""
+    instead = f"; use {STARTED_BY[action]} instead" if action in STARTED_BY else ""
+    return f"{action!r} is queued by Vigil itself and can't be used in a task{instead}"
 
 
 def action_outputs(action_type: str) -> dict[str, str]:

@@ -13,6 +13,8 @@ const DISCOVERY_POLL_MS = 5000;
 const SCAN_STATES = { queued: t('Waiting'), sent: t('Running'), done: t('Done'), failed: t('Failed') };
 
 let _discoveryPollers = [];
+//: True once Vigil knows that no host can scan yet, so the empty list says how to set one up.
+let _discoveryNoPoller = false;
 let _discoveryScans = [];
 // The scan whose hosts are drawn, so a poll can tell whether the row it just
 // reloaded — and so whether the detail needs re-reading too.
@@ -111,10 +113,11 @@ async function _loadDiscoveryPollers() {
   }
   _discoveryPollers = Array.isArray(pollers) ? pollers : [];
   const scannable = _discoveryPollers.filter((p) => p && p.can_scan);
+  _discoveryNoPoller = !_discoveryPollers.length;
   if (!_discoveryPollers.length) {
     if (form) form.hidden = true;
     if (help) help.hidden = true;
-    _discoveryNote('discovery-scans', t('No poller yet. Turn on "Poll devices" on a host\'s agent profile to scan from it.'));
+    renderDiscoveryScans();
     return;
   }
   const select = _discoveryEl('discovery-poller');
@@ -162,7 +165,9 @@ function renderDiscoveryScans() {
   const list = _discoveryEl('discovery-scans');
   if (!list) return;
   if (!_discoveryScans.length) {
-    _discoveryNote('discovery-scans', t('No scans yet.'));
+    _discoveryNote('discovery-scans', _discoveryNoPoller
+      ? t('Vigil scans a network from one of your hosts, and none is set up for it yet. Open a host, then its agent profile, and turn on "Poll devices".')
+      : t('No scans yet.'));
     return;
   }
   // The answer is newest first and stays that way: a row is a button, so the

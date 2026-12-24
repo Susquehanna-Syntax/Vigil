@@ -60,6 +60,9 @@ class StatusPage(models.Model):
     enabled = models.BooleanField(default=False)
     # Empty = every non-pending host; else host UUID strings.
     host_ids = models.JSONField(default=list, blank=True)
+    # Never fall back to every host: with an empty host_ids the page shows none,
+    # which is what a page of network devices only wants.
+    chosen_only = models.BooleanField(default=False)
     # Optional per-host display-name overrides: {host_id: "Public name"}.
     # A client-facing page shouldn't have to expose internal hostnames.
     host_labels = models.JSONField(default=dict, blank=True)
@@ -97,7 +100,7 @@ class StatusPage(models.Model):
         from vigil.scoping import owning_site_id
         if site := owning_site_id(self):
             qs = qs.filter(site_assignment__site_id=site)
-        if self.host_ids:
+        if self.host_ids or self.chosen_only:
             qs = qs.filter(id__in=self.host_ids)
         return qs.order_by("hostname")
 

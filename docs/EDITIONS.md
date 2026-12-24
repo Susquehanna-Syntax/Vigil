@@ -44,6 +44,7 @@ with `seats: 9999`). SSO/SAML is "available — talk to us," not a tier.
 | **Branding** (reports, portal) | — | Yes |
 | **Scoped API keys** (bearer keys on the general API, limited to sites, read-only or read-write) | — | Yes |
 | **Webhooks** (signed JSON on alert, task and host events) | — | Yes |
+| **Client reports** (a monthly health report per site, sent by email) | — | Yes |
 | SSO/SAML | — | talk to us |
 
 **Seats are the only meter.** Sites are unlimited on Business because seats

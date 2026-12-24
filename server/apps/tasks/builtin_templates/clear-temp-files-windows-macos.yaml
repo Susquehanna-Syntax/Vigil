@@ -1,0 +1,23 @@
+name: Clear temp files (Windows and macOS)
+description: |
+  Delete files in the system temp directory (the agent's own: C:\Windows\Temp
+  on Windows, root's temp folder on macOS) that are older than the chosen
+  age, and report how many went and how many were left because they are
+  newer or still in use. The everyday fix for a laptop whose disk keeps
+  filling up with installers, extracted archives and crash dumps nobody went
+  back for. The step is guarded by a when: so it runs only on Windows and
+  macOS hosts; on anything else it reports skipped.
+risk: low
+author: Vigil
+created: 2026-12-14
+inputs:
+  - id: days
+    type: number
+    label: Older than (days)
+    default: 7
+actions:
+  - id: clean
+    type: clear_temp_files
+    when: agent.os == "windows" or agent.os == "darwin"
+    params:
+      older_than_days: "${{ inputs.days }}"

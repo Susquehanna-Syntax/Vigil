@@ -10,7 +10,8 @@ from apps.hosts.models import Host
 from apps.tasks.models import Task, TaskDefinition
 from vigil import hooks
 
-from .apps import wire
+from apps.baselines.apply import set_auto_enroll
+from apps.baselines.apps import wire
 from .expansion import PlaybookExpandError, expand_actions
 from .models import Playbook, PlaybookStep, dispatch_to_host, eligible
 
@@ -32,7 +33,9 @@ def make_definition(*, risk="standard", actions=None, name=None):
 def make_playbook(admin, *, name=None, definitions=None, tags=None, auto_enroll=True):
     b = Playbook.objects.create(
         name=name or f"bl-{uuid.uuid4().hex[:6]}",
-        created_by=admin, target_tags=tags or [], auto_enroll=auto_enroll)
+        created_by=admin, target_tags=tags or [])
+    if auto_enroll:
+        set_auto_enroll(b, True)
     for i, d in enumerate(definitions or [make_definition()]):
         PlaybookStep.objects.create(playbook=b, definition=d, order=i)
     return b
@@ -197,7 +200,7 @@ class PlaybookApiTests(TestCase):
         step = b.steps.get()
         step.params_override = {"0": {"service_name": "postgres"}}
         step.save()
-        (_step, params, _risk, _expires), = build_playbook_steps(b, user=self.admin)
+        (_step, params, _risk, _expires, _sched), = build_playbook_steps(b, user=self.admin)
         steps = params["steps"]
         self.assertEqual(steps[0]["params"], {"service_name": "postgres"})
         self.assertEqual(steps[1]["params"], {})

@@ -1,3 +1,5 @@
+import uuid
+
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -8,6 +10,7 @@ from rest_framework.response import Response
 from apps.accounts.permissions import IsAdmin
 from apps.playbooks.models import Playbook
 from apps.hosts.models import Host
+from apps.tasks.registry import only_by_hand
 from apps.tasks.models import TaskDefinition
 from vigil import scoping
 from vigil.hooks import KNOWN_EVENTS
@@ -34,6 +37,7 @@ EVENT_LABELS = {
     "host_rejected": "A host is rejected",
     "task_completed": "A task completes",
     "insight_created": "An insight is created",
+    "log_review_finding": "An AI log review finds something",
 }
 
 
@@ -70,6 +74,7 @@ def _row(a: Automation) -> dict:
         "inputs": a.inputs or {},
         "target": a.target, "target_tags": a.target_tags,
         "target_host": str(a.target_host_id) if a.target_host_id else None,
+        "target_hosts": a.target_hosts,
         "last_run": a.last_run.isoformat() if a.last_run else None,
         "run_count": a.run_count,
     }
@@ -137,18 +142,14 @@ def _apply_inputs(a: Automation, data) -> str | None:
     return None
 
 
-def _apply(a: Automation, data) -> str | None:
-    """Set fields from *data*; returns an error string or None.
-
-    Deliberately does NOT set allow_high_risk: that one is 2FA-guarded and goes
-    through _high_risk_gate, which needs the request. Setting it here would
-    make the YAML import path the way around the gate — the exact hole the
-    playbook importer has a comment about avoiding.
-    """
+def _apply_identity(a: Automation, data) -> None:
     if "name" in data:
         a.name = (data["name"] or "").strip()
     if "enabled" in data:
         a.enabled = bool(data["enabled"])
+
+
+def _apply_event_fields(a: Automation, data) -> str | None:
     if "trigger" in data:
         if data["trigger"] not in Automation.Trigger.values:
             return "invalid trigger"
@@ -171,6 +172,10 @@ def _apply(a: Automation, data) -> str | None:
                         if data["event_host"] else None)
     if "match_text" in data:
         a.match_text = (data["match_text"] or "").strip()[:200]
+    return None
+
+
+def _apply_matching(a: Automation, data) -> str | None:
     if "match_field" in data:
         if data["match_field"] not in Automation.MatchField.values:
             return "invalid match_field"
@@ -190,11 +195,18 @@ def _apply(a: Automation, data) -> str | None:
             # the person who saved it believes is the bad outcome here.
             return err
         a.conditions = clean
+    return None
+
+
+def _apply_cron(a: Automation, data) -> None:
     cron = data.get("cron") or {}
     for k, field in (("minute", "cron_minute"), ("hour", "cron_hour"),
                      ("dom", "cron_dom"), ("month", "cron_month"), ("dow", "cron_dow")):
         if k in cron:
             setattr(a, field, str(cron[k]).strip() or "*")
+
+
+def _apply_action(a: Automation, data) -> str | None:
     if "dispatch_mode" in data:
         if data["dispatch_mode"] not in Automation.DispatchMode.values:
             return "dispatch_mode must be 'direct' or 'rollout'"
@@ -203,23 +215,36 @@ def _apply(a: Automation, data) -> str | None:
         if data["action_kind"] not in Automation.ActionKind.values:
             return "invalid action_kind"
         a.action_kind = data["action_kind"]
-    if "task_definition" in data:
-        chosen = (TaskDefinition.objects.filter(pk=data["task_definition"]).first()
-                  if data["task_definition"] else None)
-        if chosen is None or chosen.pk != a.task_definition_id or a.task_snapshot is None:
-            # Given a task (or a different one): keep that version (item 16).
-            from apps.tasks.pinning import snapshot
-            a.task_snapshot = snapshot(chosen)
-        a.task_definition = chosen
-    if "task_auto_sync" in data:
-        want = bool(data["task_auto_sync"])
-        # Following edits runs whatever the task becomes, so it needs what a
-        # sync needs: a high-risk task only with Allow high-risk (item 16).
-        if want and not a.task_auto_sync and a.task_definition is not None \
-                and a.task_definition.risk_level == "high" and not a.allow_high_risk:
-            return (f"The latest {a.task_definition.name} is high risk: turn on Allow "
-                    "high-risk in this automation before following its edits")
-        a.task_auto_sync = want
+    return None
+
+
+def _apply_task_definition(a: Automation, data) -> None:
+    if "task_definition" not in data:
+        return
+    chosen = (TaskDefinition.objects.filter(pk=data["task_definition"]).first()
+              if data["task_definition"] else None)
+    if chosen is None or chosen.pk != a.task_definition_id or a.task_snapshot is None:
+        # Given a task (or a different one): keep that version (item 16).
+        from apps.tasks.pinning import snapshot
+        a.task_snapshot = snapshot(chosen)
+    a.task_definition = chosen
+
+
+def _apply_task_auto_sync(a: Automation, data) -> str | None:
+    if "task_auto_sync" not in data:
+        return None
+    want = bool(data["task_auto_sync"])
+    # Following edits runs whatever the task becomes, so it needs what a
+    # sync needs: a high-risk task only with Allow high-risk (item 16).
+    if want and not a.task_auto_sync and a.task_definition is not None \
+            and a.task_definition.risk_level == "high" and not a.allow_high_risk:
+        return (f"The latest {a.task_definition.name} is high risk: turn on Allow "
+                "high-risk in this automation before following its edits")
+    a.task_auto_sync = want
+    return None
+
+
+def _apply_playbook(a: Automation, data):
     wanted_playbook = None
     if "playbook_name" in data:
         wanted_playbook = (data["playbook_name"] or "").strip()
@@ -227,8 +252,10 @@ def _apply(a: Automation, data) -> str | None:
                       if wanted_playbook else None)
     if "params_override" in data:
         a.params_override = data["params_override"] or {}
-    if (err := _apply_inputs(a, data)) is not None:
-        return err
+    return wanted_playbook
+
+
+def _apply_target(a: Automation, data) -> str | None:
     if "target" in data:
         if data["target"] not in Automation.Target.values:
             return "invalid target"
@@ -238,7 +265,17 @@ def _apply(a: Automation, data) -> str | None:
     if "target_host" in data:
         a.target_host = (Host.objects.filter(pk=data["target_host"]).first()
                          if data["target_host"] else None)
+    if "target_hosts" in data:
+        try:
+            a.target_hosts = sorted({str(uuid.UUID(str(one))) for one in data["target_hosts"] or []})
+        except (TypeError, ValueError):
+            return "target_hosts must be a list of host ids"
+    if a.target == Automation.Target.HOSTS and not a.target_hosts:
+        return "choose at least one host"
+    return None
 
+
+def _validate_automation(a: Automation, wanted_playbook) -> str | None:
     if not a.name:
         return "name is required"
     if a.trigger == Automation.Trigger.EVENT and not a.event:
@@ -262,6 +299,35 @@ def _apply(a: Automation, data) -> str | None:
     return None
 
 
+def apply_fields(a: Automation, data) -> str | None:
+    """Set fields from *data*; returns an error string or None.
+
+    Deliberately does NOT set allow_high_risk: that one is 2FA-guarded and goes
+    through _high_risk_gate, which needs the request. Setting it here would
+    make the YAML import path the way around the gate — the exact hole the
+    playbook importer has a comment about avoiding.
+    """
+    _apply_identity(a, data)
+    if err := _apply_event_fields(a, data):
+        return err
+    if err := _apply_matching(a, data):
+        return err
+    _apply_cron(a, data)
+    if err := _apply_action(a, data):
+        return err
+    _apply_task_definition(a, data)
+    if a.task_definition is not None and (err := only_by_hand(a.task_definition)):
+        return f"{a.task_definition.name}: {err}"
+    if err := _apply_task_auto_sync(a, data):
+        return err
+    wanted_playbook = _apply_playbook(a, data)
+    if (err := _apply_inputs(a, data)) is not None:
+        return err
+    if err := _apply_target(a, data):
+        return err
+    return _validate_automation(a, wanted_playbook)
+
+
 @extend_schema(methods=["GET"], responses={200: AutomationIndexSerializer})
 @extend_schema(methods=["POST"], request=AutomationWriteRequestSerializer,
                responses={201: AutomationRowSerializer,
@@ -282,7 +348,7 @@ def automation_index(request):
         return denied
     a = Automation(created_by=request.user, trigger=request.data.get("trigger", "event"),
                    action_kind=request.data.get("action_kind", "task"))
-    err = _apply(a, request.data)
+    err = apply_fields(a, request.data)
     if err:
         return Response({"detail": err}, status=400)
     if denied := _high_risk_gate(request, a, request.data.get("allow_high_risk")):
@@ -318,7 +384,7 @@ def automation_detail(request, automation_id):
         _disable_task(a)
         a.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
-    err = _apply(a, request.data)
+    err = apply_fields(a, request.data)
     if err:
         return Response({"detail": err}, status=400)
     if denied := _high_risk_gate(request, a, request.data.get("allow_high_risk")):
@@ -501,7 +567,7 @@ def automation_from_yaml(request):
         data["playbook_name"] = playbook.name
 
     created = automation._state.adding
-    if err := _apply(automation, data):
+    if err := apply_fields(automation, data):
         return Response({"detail": err}, status=400)
     # Keep the catalog's identity, for the same reason playbooks do.
     if parsed.get("uid"):

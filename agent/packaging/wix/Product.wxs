@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Vigil Agent MSI (issue #99). WiX 5, built by scripts/build-msi.ps1.
+  Unsigned on purpose (product decision).
+
+    msiexec /i vigil-agent-windows-msi.msi VIGIL_SERVER=https://vigil.example.com ^
+      VIGIL_SERVER_KEY=<public key> VIGIL_ENROLL_KEY=<key> [VIGIL_SITE=<site>] /qn
+
+  The MSI never contains a secret: the key arrives as a property and is kept
+  out of the install log.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <!-- The UpgradeCode is fixed for the lifetime of the product: upgrades match
+       on it. Experimental builds share their release's number, so the same
+       version installs over itself. -->
+  <Package Name="Vigil Agent"
+           Manufacturer="Susquehanna Syntax"
+           Version="$(var.Version)"
+           UpgradeCode="a6b9d2f4-71c3-4e58-9f0d-2b4e86c1a3d5"
+           Language="1033"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <!-- Inside the transaction: an upgrade that fails puts the old agent back.
+         WiX's default would already have removed it for good. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Vigil Agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- An agent that updated itself may have newer files than the last MSI.
+         Without this, Windows Installer decides to keep those, then removes
+         them with the old product, and the new install is missing files. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <Property Id="VIGIL_SERVER" Secure="yes" />
+    <Property Id="VIGIL_ENROLL_KEY" Secure="yes" Hidden="yes" />
+    <Property Id="VIGIL_SERVER_KEY" Secure="yes" />
+    <Property Id="VIGIL_SITE" Secure="yes" />
+    <!-- Private, so nobody can set it: what the properties must not contain. -->
+    <Property Id="QuoteMark" Value="&quot;" />
+    <Property Id="VigilInstall" Hidden="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Property Id="VIGILCONFIG">
+      <DirectorySearch Id="ConfigDir" Path="[CommonAppDataFolder]Vigil" Depth="0">
+        <FileSearch Id="ConfigFile" Name="agent.yml" />
+      </DirectorySearch>
+    </Property>
+
+    <!-- The helper has a folder of its own: an agent that updates itself swaps
+         the whole of AgentFolder, and uninstall still needs the script. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="AgentFolder" Name="Vigil" />
+      <Directory Id="SetupFolder" Name="Vigil Setup" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AgentPayload" Directory="AgentFolder">
+      <Files Include="$(var.PayloadDir)\**" />
+    </ComponentGroup>
+
+    <Feature Id="Agent" Title="Vigil Agent" AllowAbsent="no">
+      <Component Id="InstallHelper" Directory="SetupFolder"
+                 Guid="3d8c41b6-52a7-4f9e-8b1c-9e6d07f2a4b8">
+        <File Id="VigilInstallPs1" Source="$(var.SourceDir)\vigilinstall.ps1" KeyPath="yes" />
+        <!-- Stopped before any file is replaced or removed, and put back by
+             Windows Installer itself when an upgrade is rolled back. -->
+        <ServiceControl Id="AgentService" Name="vigil-agent" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <ComponentGroupRef Id="AgentPayload" />
+    </Feature>
+
+    <!-- Deferred, as SYSTEM. WixSilentExec does not write the command line (and
+         so the key) to the log; the script keeps its own log. The properties go
+         through the environment, because PowerShell logs its own command line
+         where every user can read it; BadProperty makes sure none of them can
+         end its quotes (%CMDCMDLINE% would bring some back). And only a first install gets them: a standard user can
+         start a repair, and must not choose the server or key with it. -->
+    <SetProperty Id="VigilInstall" Before="VigilInstall" Sequence="execute"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /d /v:off /s /c &quot;set &quot;VIGIL_SERVER=[VIGIL_SERVER]&quot;&amp;set &quot;VIGIL_SERVER_KEY=[VIGIL_SERVER_KEY]&quot;&amp;set &quot;VIGIL_ENROLL_KEY=[VIGIL_ENROLL_KEY]&quot;&amp;set &quot;VIGIL_SITE=[VIGIL_SITE]&quot;&amp;&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#VigilInstallPs1]&quot; -Phase Install -FromProperties&quot;"
+                 Condition="NOT Installed" />
+    <CustomAction Id="SetVigilRepair" Property="VigilInstall"
+                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#VigilInstallPs1]&quot; -Phase Install" />
+    <CustomAction Id="VigilInstall" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+
+    <SetProperty Id="VigilRollback" Before="VigilRollback" Sequence="execute"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#VigilInstallPs1]&quot; -Phase Rollback"
+                 Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+    <CustomAction Id="VigilRollback" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+
+    <!-- Not during an upgrade: agent.yml holds the agent's identity. Ignored
+         when it fails, so nothing can make the product impossible to remove. -->
+    <SetProperty Id="VigilUninstall" Before="VigilUninstall" Sequence="execute"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#VigilInstallPs1]&quot; -Phase Uninstall"
+                 Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="VigilUninstall" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <CustomAction Id="NeedServer"
+                  Error="VIGIL_SERVER is required. Install with: msiexec /i vigil-agent-windows-msi.msi VIGIL_SERVER=https://vigil.example.com VIGIL_ENROLL_KEY=&lt;key&gt; /qn" />
+
+    <CustomAction Id="BadProperty" Error="The VIGIL_ properties must not contain quotation marks or percent signs." />
+
+    <InstallExecuteSequence>
+      <Custom Action="BadProperty" Before="NeedServer"
+              Condition="VIGIL_SERVER &gt;&lt; QuoteMark OR VIGIL_SERVER_KEY &gt;&lt; QuoteMark OR VIGIL_ENROLL_KEY &gt;&lt; QuoteMark OR VIGIL_SITE &gt;&lt; QuoteMark
+                         OR VIGIL_SERVER &gt;&lt; &quot;%&quot; OR VIGIL_SERVER_KEY &gt;&lt; &quot;%&quot; OR VIGIL_ENROLL_KEY &gt;&lt; &quot;%&quot; OR VIGIL_SITE &gt;&lt; &quot;%&quot;" />
+      <Custom Action="NeedServer" Before="CostInitialize"
+              Condition="NOT Installed AND NOT VIGIL_SERVER AND NOT VIGILCONFIG AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="VigilRollback" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="SetVigilRepair" After="VigilRollback" Condition="Installed AND NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="VigilInstall" After="SetVigilRepair" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="VigilUninstall" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

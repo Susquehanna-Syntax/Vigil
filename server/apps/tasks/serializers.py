@@ -8,6 +8,15 @@ class TaskSerializer(serializers.ModelSerializer):
     requested_by_username = serializers.CharField(
         source="requested_by.username", read_only=True, default=None
     )
+    #: The task it was deployed from. None in a playbook's run, which has several.
+    definition = serializers.UUIDField(source="run.definition_id", read_only=True, default=None)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        from apps.escrow.tasks import public_params
+
+        data["params"] = public_params(data.get("params"))
+        return data
 
     class Meta:
         model = Task
@@ -18,6 +27,7 @@ class TaskSerializer(serializers.ModelSerializer):
             "requested_by",
             "requested_by_username",
             "run",
+            "definition",
             "step_order",
             "step_label",
             "action",

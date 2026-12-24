@@ -45,6 +45,9 @@ from .gpu import (
     collect_nvidia_gpu,
 )
 from .zfs import collect_zfs
+from .services import collect_service_state
+from .eventlog import collect_event_log, validate_log_watch_rules
+from .logwatch import collect_log_watch
 from .aggregate import collect_all
 from .identity import (
     _machine_fingerprint_macos,
@@ -64,6 +67,9 @@ from .inventory import (
     _read_mac_addresses,
     collect_inventory,
 )
+from .security_posture import collect_security_posture
+from ..account_inventory import collect_accounts_inventory
+from .storage_health import collect_storage_health
 from .docker_engine import (
     _DOCKER_SOCKET,
     _UnixHTTPConnection,

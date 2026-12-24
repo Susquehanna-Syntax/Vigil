@@ -137,13 +137,15 @@ async function openAgentProfileEditor(profile) {
         <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
+    <section data-form-step="${escAttr(t('Name'))}">
     <div class="setting-row"><label>${escHtml(t('Name'))}</label>
-      <input type="text" class="form-control" id="ap-name" maxlength="80" value=""></div>
+      <input type="text" class="form-control" id="ap-name" data-needed="${escAttr(t('Name'))}" maxlength="80" value=""></div>
     <div class="setting-row" id="ap-site-field" hidden><label for="ap-site">${escHtml(t('Site'))}</label>
       <select class="form-control" id="ap-site"></select></div>
     <div class="setting-row"><label>${escHtml(t('Description'))}</label>
       <input type="text" class="form-control" id="ap-description" maxlength="300" value=""></div>
     <div class="apf-error" id="ap-name-error" hidden></div>
+    </section>
     <div id="ap-form"></div>
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" id="ap-cancel">${escHtml(t('Cancel'))}</button>
@@ -175,6 +177,7 @@ async function openAgentProfileEditor(profile) {
     return;
   }
   apfRender(form, profile, /** @type {any} */ (ctx));
+  const pages = pageDialog(m.modal, { finish: '#ap-save', anytime: !!editing });
 
   /** @type {HTMLElement} */
   const nameError = m.modal.querySelector('#ap-name-error');
@@ -216,7 +219,10 @@ async function openAgentProfileEditor(profile) {
     } catch (e) {
       const errors = _apErrorFields(e);
       apfShowErrors(form, errors);
+      const shown = form.querySelector('.apf-error');
+      if (shown) pages.reveal(shown);
       if (errors && errors.name) {
+        pages.reveal(nameError);
         nameError.textContent = t('Name {reason}', { reason: errors.name });
         nameError.hidden = false;
       } else {

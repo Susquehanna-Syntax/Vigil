@@ -35,6 +35,34 @@ def _object_name(params: dict, key: str, label: str) -> str:
     return value
 
 
+def _object_list(params: dict, key: str) -> list[str]:
+    """The names in *key*, separated by commas, which no Docker name contains.
+
+    The caller checks all of them before it removes any."""
+    refs = [ref.strip() for ref in str(params.get(key) or "").split(",")]
+    return list(dict.fromkeys(ref for ref in refs if ref)) or [""]
+
+
+def _remove_each(refs: list[str], what: str, remove) -> int:
+    """Call *remove* for every one of *refs* and return what its answers add up
+    to. One that is refused does not stop the rest; the failure names them all."""
+    total, failed = 0, []
+    try:
+        for ref in refs:
+            try:
+                total += remove(ref)
+            except Exception as exc:  # noqa: BLE001 — reported below, with the rest
+                if len(refs) == 1:
+                    raise
+                failed.append(f"{ref}: {exc}")
+    finally:
+        collector.request_docker_recheck()
+    if failed:
+        raise RuntimeError(f"removed {len(refs) - len(failed)} of {len(refs)} {what}. "
+                           + "; ".join(failed))
+    return total
+
+
 def _flag(params: dict, key: str) -> bool:
     value = params.get(key)
     if value in (None, "", False, "false", "False"):
@@ -53,7 +81,6 @@ def _docker_disk_usage(params: dict, _config: AgentConfig) -> str:
     volumes = df.get("Volumes") or []
     containers = df.get("Containers") or []
     cache = df.get("BuildCache") or []
-
     def vsize(v):
         size = ((v.get("UsageData") or {}).get("Size"))
         return size if isinstance(size, int) and size >= 0 else None
@@ -73,6 +100,7 @@ def _docker_disk_usage(params: dict, _config: AgentConfig) -> str:
         "volumes_reclaimable": sum(vsize(v) or 0 for v in volumes if vrefs(v) == 0),
         "build_cache_size": sum(int(b.get("Size") or 0) for b in cache),
         "build_cache_reclaimable": sum(int(b.get("Size") or 0) for b in cache if not b.get("InUse")),
+        "build_cache_count": sum(1 for b in cache if not b.get("InUse")),
         "images": [{"id": str(i.get("Id") or "")[:80], "size": int(i.get("Size") or 0),
                     "shared_size": int(i.get("SharedSize") or 0), "containers": int(i.get("Containers") or 0)}
                    for i in images[:2000]],
@@ -84,6 +112,7 @@ def _docker_disk_usage(params: dict, _config: AgentConfig) -> str:
     return ActionOutput(
         text,
         {"images_size": summary["images_size"], "volumes_size": summary["volumes_size"],
+         "build_cache_count": summary["build_cache_count"],
          "reclaimable": summary["images_reclaimable"] + summary["volumes_reclaimable"]
                         + summary["build_cache_reclaimable"],
          "summary": f"images {summary['images_size'] / gib:.1f} GiB, volumes {summary['volumes_size'] / gib:.1f} GiB"},
@@ -91,15 +120,19 @@ def _docker_disk_usage(params: dict, _config: AgentConfig) -> str:
 
 
 def _image_remove(params: dict, _config: AgentConfig) -> str:
-    image = str(params.get("image") or "")
-    if not (_IMAGE_ID.match(image) or _SAFE_IMAGE.match(image)):
-        raise ValueError(f"Invalid image: {image!r}")
-    # No force: an image a container still uses is refused by the engine,
-    # which is the point — removing it would strand that container.
-    deleted = _engine().delete(f"/images/{image}") or []
-    collector.request_docker_recheck()
-    gone = [d.get("Deleted") or d.get("Untagged") for d in deleted if isinstance(d, dict)]
-    return ActionOutput(f"removed {image}: {len(gone)} layer(s)/tag(s)", {"removed": True})
+    images = _object_list(params, "image")
+    for image in images:
+        if not (_IMAGE_ID.match(image) or _SAFE_IMAGE.match(image)):
+            raise ValueError(f"Invalid image: {image!r}")
+
+    def remove(image: str) -> int:
+        # No force: an image a container still uses is refused by the engine,
+        # which is the point — removing it would strand that container.
+        return len(_engine().delete(f"/images/{image}") or [])
+
+    layers = _remove_each(images, "images", remove)
+    return ActionOutput(f"removed {', '.join(images)}: {layers} layer(s)/tag(s)",
+                        {"removed": True, "removed_count": len(images)})
 
 
 def _prune_result(kind: str, body: dict, key: str) -> ActionOutput:
@@ -119,11 +152,17 @@ def _image_prune(params: dict, _config: AgentConfig) -> str:
 
 
 def _volume_remove(params: dict, _config: AgentConfig) -> str:
-    name = _object_name(params, "volume", "volume name")
-    # The engine refuses a volume a container (even a stopped one) still uses.
-    _engine().delete(f"/volumes/{name}")
-    collector.request_docker_recheck()
-    return ActionOutput(f"removed volume {name}", {"removed": True})
+    names = [_object_name({"volume": name}, "volume", "volume name")
+             for name in _object_list(params, "volume")]
+
+    def remove(name: str) -> int:
+        # The engine refuses a volume a container (even a stopped one) still uses.
+        _engine().delete(f"/volumes/{name}")
+        return 1
+
+    _remove_each(names, "volumes", remove)
+    return ActionOutput(f"removed volume {', '.join(names)}",
+                        {"removed": True, "removed_count": len(names)})
 
 
 def _volume_prune(params: dict, _config: AgentConfig) -> str:
@@ -137,14 +176,27 @@ def _volume_prune(params: dict, _config: AgentConfig) -> str:
 
 
 def _network_remove(params: dict, _config: AgentConfig) -> str:
-    name = _object_name(params, "network", "network name")
-    if name in _BUILTIN_NETWORKS:
-        raise ValueError(f"{name} is the engine's own network and cannot be removed")
-    _engine().delete(f"/networks/{name}")
-    collector.request_docker_recheck()
-    return ActionOutput(f"removed network {name}", {"removed": True})
+    names = [_object_name({"network": name}, "network", "network name")
+             for name in _object_list(params, "network")]
+    for name in names:
+        if name in _BUILTIN_NETWORKS:
+            raise ValueError(f"{name} is the engine's own network and cannot be removed")
+
+    def remove(name: str) -> int:
+        _engine().delete(f"/networks/{name}")
+        return 1
+
+    _remove_each(names, "networks", remove)
+    return ActionOutput(f"removed network {', '.join(names)}",
+                        {"removed": True, "removed_count": len(names)})
 
 
 def _network_prune(params: dict, _config: AgentConfig) -> str:
     body = _engine().post("/networks/prune", timeout=120)
     return _prune_result("networks", body, "NetworksDeleted")
+
+
+def _build_cache_prune(params: dict, _config: AgentConfig) -> str:
+    """Remove build cache entries no build is using."""
+    body = _engine().post("/build/prune", timeout=600)
+    return _prune_result("build cache", body, "BuildCacheDeleted")

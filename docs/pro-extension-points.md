@@ -38,6 +38,7 @@ Core emits a small, documented set of events; editions subscribe in their
 | `alert_sent` | `alert` | Vigil announces an alert — a new firing, or a lapsed acknowledgement |
 | `alert_refired` | `alert` | an alert re-fires inside the flap window, which is deliberately *not* announced |
 | `alert_resolved` | `alert` | an alert clears |
+| `log_review_finding` | `alert`, `review` | a scheduled AI log review raises an alert |
 | `task_completed` | `task` | *(reserved — not yet emitted)* |
 
 `alert_sent` is named for the announcement, not the state change. `alert_refired`

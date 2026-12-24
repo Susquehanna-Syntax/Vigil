@@ -264,6 +264,45 @@ class SweepDidNotReportTests(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.state, TaskRun.State.PARTIAL)
 
+    def test_expired_hunt_step_rejects_the_blocked_steps_behind_it(self):
+        # issue #117: a chain whose hunt step stayed pending on an offline
+        # host used to leave the following step BLOCKED forever, and a run
+        # with a BLOCKED step in it never finalizes. The rejection is a
+        # sibling rejection: only the steps after the expired one on this
+        # host are aborted — the earlier ones already ran.
+        from apps.tasks.tasks import expire_stale_tasks
+
+        run = TaskRun.objects.create(
+            name_snapshot="r", host_count=1, step_count=3,
+            state=TaskRun.State.RUNNING,
+        )
+        earlier = Task.objects.create(
+            host=self.host, run=run, action="_script", params=HUNT_PARAMS,
+            nonce=("n" * 31) + "8", ttl_seconds=300,
+            state=Task.State.COMPLETED, step_order=0, completed_at=now(),
+        )
+        self._task(expires_at=now() - timedelta(hours=1), run=run, step_order=1)
+        later = Task.objects.create(
+            host=self.host, run=run, action="_script", params=HUNT_PARAMS,
+            nonce=("n" * 31) + "9", ttl_seconds=300,
+            state=Task.State.BLOCKED, step_order=2,
+        )
+
+        expire_stale_tasks()
+
+        later.refresh_from_db()
+        self.assertEqual(later.state, Task.State.REJECTED)
+        self.assertEqual(later.result_output, "Aborted: step 1 did not report")
+        self.assertIsNotNone(later.completed_at)
+        earlier.refresh_from_db()
+        self.assertEqual(earlier.state, Task.State.COMPLETED)
+        run.refresh_from_db()
+        # Host chain aborted on a step that never reported, but the run's own
+        # outcome is the shared rule in apps/tasks/summary.py — with a
+        # completed step there it is partial, same as a failed step would be.
+        self.assertEqual(run.state, TaskRun.State.PARTIAL)
+        self.assertIsNotNone(run.finished_at)
+
 
 class ResultsApiDidNotReportTests(TestCase):
     def setUp(self):

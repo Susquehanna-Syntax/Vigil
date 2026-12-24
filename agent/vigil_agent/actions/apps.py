@@ -913,6 +913,7 @@ def _ensure_row(payload: dict, app: str, source: str) -> dict | None:
     one that is, so a host with two copies is never called compliant early."""
     rows = [item for item in payload.get("items", [])
             if item.get("id") == app and (not source or item.get("source") == source)]
+    # By source, then version: the same row is picked every time.
     rows.sort(key=lambda i: (str(i.get("source") or ""), str(i.get("version") or "")))
     return rows[0] if rows else None
 

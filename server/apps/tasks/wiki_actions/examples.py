@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from apps.tasks.spec import ACTION_REGISTRY
 
-from .params import EXAMPLE_INPUTS, PARAM_EXAMPLES
+from .params import ACTION_PARAM_EXAMPLES, EXAMPLE_INPUTS, PARAM_EXAMPLES
 
 #: Per-action framing for the sample definition: the task name, and a sentence
 #: saying what it does. Falls back to the registry label.
@@ -34,6 +34,16 @@ EXAMPLE_TITLES: dict[str, tuple[str, str]] = {
                             "Read-only. Reports what is missing without installing."),
     "windows_update_install": ("Install Windows security updates",
                                "Scan first, then install what the scan found."),
+    "macos_update_scan": ("List the Apple updates a Mac is missing",
+                          ("Read-only: it asks macOS which updates it would "
+                           "install and files the list on the Software page.")),
+    "macos_update_install": ("Install selected Apple updates",
+                             ("Runs softwareupdate once for each approved "
+                              "label this Mac is offered, and reports whether "
+                              "macOS says a reboot is needed. On Apple silicon, "
+                              "a macOS upgrade itself can ask for an "
+                              "administrator's password; that label then fails "
+                              "and is reported.")),
     "execute_script": ("Run an allowlisted script",
                        ("Give a script_name to run a file from the agent's "
                         "script directory, or a shell and an inline script "
@@ -80,6 +90,20 @@ EXAMPLE_TITLES: dict[str, tuple[str, str]] = {
                        "Optionally notes the recovery, sets the ticket's "
                        "status, and closes the link so the next failure "
                        "opens a fresh ticket."),
+    "run_backup": ("Back up before the update", "Starts a backup you made on the Backups page. Vigil raises an alert if it fails."),
+    "restore_backup": ("Restore the finance share", "Puts the newest copy beside the folder in use, never over it."),
+    "rotate_password": ("New admin password after a repair", "Vigil makes the password, sends it sealed and keeps it on the Credentials page."),
+    "collect_recovery_keys": ("Collect the disk recovery keys", "BitLocker, FileVault or LUKS. The keys are kept encrypted in Vigil."),
+    "rotate_recovery_keys": ("New disk recovery keys", "Makes new ones and keeps those in Vigil, so a key somebody has seen stops working."),
+    "disable_account": ("Turn off an account of someone who left", "It cannot sign in any more. Nothing of it is deleted."),
+    "enable_account": ("Turn an account back on", "The account can sign in again with the password it had."),
+    "check_baseline": ("Check the laptop baseline", "Only looks. What is different shows on the Baselines tab."),
+    "fix_baseline": ("Put the laptop baseline right", "Runs the baseline's playbook again, or lets the agent correct what a check found."),
+    "scan_benchmark": ("Scan against the CIS benchmark", "The score and every rule show on the Compliance page."),
+    "lock_device": ("Lock a lost laptop", "Locks every session, shows the message and restarts. Unlock it with unlock_device."),
+    "unlock_device": ("Unlock a laptop that was found", "Puts back exactly what the lock changed."),
+    "request_wipe": ("Ask for a stolen laptop to be wiped", "Windows only. Nothing is erased until a second admin approves it on the machine's page. Only in a task you run by hand."),
+    "wake_host": ("Wake the office PC", "A machine on the same network sends the packet."),
     "remove_tag": ("Drop a tag once a host is patched",
                    "Tags are applied server-side from the definition it signed."),
     "run_trivy_scan": ("Scan the host filesystem with Trivy",
@@ -206,6 +230,40 @@ def example_yaml(action: str) -> str:
             "          jellyfin:",
             "            image: jellyfin/jellyfin:10.9",
             "            env_file: .env",
+        ]) + "\n"
+    if action == "fetch_file":
+        # Queued by a push, one per host; shown so the shape is known. The
+        # bytes are never in the task — the ticket is the whole payload.
+        return "\n".join([
+            "name: Push note.bin",
+            "description: \"What Vigil queues when you push a staged file to a host.\"",
+            "risk: high",
+            "actions:",
+            "  - id: fetch-file",
+            "    type: fetch_file",
+            "    params:",
+            "      ticket_id: 6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "      sha256: 6f3c1e0d9a2b47c8e5d1f0a3b9c7e2d4a8f6b1c3e5d7a9f2b4c6e8d0a1f3b5c7",
+            "      size: 2048576",
+            "      dest: /srv/note.bin",
+            "      mode: \"0644\"",
+        ]) + "\n"
+    if action == "upload_file":
+        # Queued by a pull, one per request; shown so the shape is known.
+        # The file itself is never in the task — the ticket says where the
+        # agent may send its chunks.
+        return "\n".join([
+            "name: Pull app.log",
+            "description: \"What Vigil queues when you pull a file from a host.\"",
+            "risk: standard",
+            "actions:",
+            "  - id: upload-file",
+            "    type: upload_file",
+            "    params:",
+            "      ticket_id: 6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "      path: /var/log/app.log",
+            "      size_limit: 26214400",
+            "      chunk_bytes: 8388608",
         ]) + "\n"
     if action == "stack_read":
         return "\n".join([
@@ -382,5 +440,5 @@ def example_yaml(action: str) -> str:
     if params:
         lines.append("    params:")
         for param in params:
-            lines.append(f"      {param}: {PARAM_EXAMPLES[param]}")
+            lines.append(f"      {param}: {ACTION_PARAM_EXAMPLES.get((action, param)) or PARAM_EXAMPLES[param]}")
     return "\n".join(lines) + "\n"

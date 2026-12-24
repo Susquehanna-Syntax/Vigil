@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 MAGIC = b"VIGILENC"
+#: Volume backups: the same pieces, under a random key of their own (no salt).
+VOLUME_MAGIC = b"VIGILVOL"
 VERSION = 1
 CHUNK = 1024 * 1024
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 15, 8, 1
@@ -72,6 +74,39 @@ def seal(src, dst, passphrase: str) -> None:
             chunk, counter = following, counter + 1
 
 
+def _pieces(read, aead: AESGCM, header: bytes):
+    """The plaintext after *header*, piece by piece. SealError on the first that is
+    not right, also when the file just stops."""
+    prefix, counter = header[-8:], 0
+    pending = read(4)
+    if len(pending) != 4:
+        raise SealError("cut short")
+    while pending:
+        (size,) = struct.unpack(">I", pending)
+        if size > CHUNK + 16:
+            raise SealError("bad chunk")
+        sealed = read(size)
+        if len(sealed) != size:
+            raise SealError("cut short")
+        pending = read(4)
+        if len(pending) not in (0, 4):
+            raise SealError("cut short")
+        try:
+            yield aead.decrypt(_nonce(prefix, counter), sealed, _aad(header, not pending))
+        except InvalidTag:
+            raise SealError("wrong passphrase, or the file was altered") from None
+        counter += 1
+
+
+def open_volume(read, key: bytes):
+    """The content of a volume backup (the agent's ``volumes/archive.py`` makes them):
+    the gzipped tar, piece by piece. *read(size)* returns fewer bytes only at the end."""
+    header = read(len(VOLUME_MAGIC) + 1 + 8)
+    if len(header) != len(VOLUME_MAGIC) + 9 or header[:-8] != VOLUME_MAGIC + bytes([VERSION]):
+        raise SealError("not a volume backup")
+    yield from _pieces(read, AESGCM(key), header)
+
+
 def unseal(src, dst, passphrase: str) -> None:
     """Decrypt `src` into `dst`. On any failure `dst` is removed and SealError
     raised, so a half-written plaintext is never left behind as if it were the
@@ -82,30 +117,8 @@ def unseal(src, dst, passphrase: str) -> None:
             if len(header) != _HEADER or header[:len(MAGIC)] != MAGIC or header[len(MAGIC)] != VERSION:
                 raise SealError("not a sealed Vigil backup")
             salt = header[len(MAGIC) + 1:len(MAGIC) + 17]
-            prefix = header[len(MAGIC) + 17:]
-            aead = AESGCM(_key(passphrase, salt))
-            counter = 0
-            pending = fin.read(4)
-            if len(pending) != 4:
-                raise SealError("cut short")
-            while True:
-                (size,) = struct.unpack(">I", pending)
-                if size > CHUNK + 16:
-                    raise SealError("bad chunk")
-                sealed = fin.read(size)
-                if len(sealed) != size:
-                    raise SealError("cut short")
-                pending = fin.read(4)
-                last = not pending
-                try:
-                    fout.write(aead.decrypt(_nonce(prefix, counter), sealed, _aad(header, last)))
-                except InvalidTag:
-                    raise SealError("wrong passphrase, or the file was altered") from None
-                if last:
-                    break
-                if len(pending) != 4:
-                    raise SealError("cut short")
-                counter += 1
+            for piece in _pieces(fin.read, AESGCM(_key(passphrase, salt)), header):
+                fout.write(piece)
     except BaseException:
         try:
             os.unlink(dst)

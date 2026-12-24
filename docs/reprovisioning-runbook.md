@@ -76,6 +76,14 @@ ISO** — storage stays at roughly one copy, and the digest is the record that
 the bytes were what they claimed to be. A failed import lands on `failed` with
 the reason shown, and can never be selected for a rebuild.
 
+An image left `downloading` or `importing` by a worker restart used to stay
+there forever: no error, nothing retried it, and the digest was held, so
+re-pulling the same ISO answered 409. Beat now sweeps both states — an image no
+job is left to finish is marked `failed`, its temp ISO removed, and the pull
+works again as a retry of that row. The window is
+`VIGIL_IMAGE_STALL_TIMEOUT_SECONDS` (a day by default); if you raise the
+download or import time limits for a slow mirror, raise this above them too.
+
 Supported families: Ubuntu (subiquity autoinstall), Debian (preseed), and the
 RHEL family — Rocky, Alma, RHEL, Fedora (kickstart). Windows is planned for a
 later release.
@@ -99,7 +107,7 @@ to the rendered answer file, after everything Vigil generated.
 
 ## Running a rebuild
 
-From the host's detail drawer, **Rebuild OS…**.
+From the host's page, **Rebuild OS…**.
 
 1. **Check the summary.** Target disk and image checksum are shown above the
    confirmation fields, and the readiness probe lists *every* disk it found

@@ -6,7 +6,7 @@
 //   but imports Hosts so it's a Hosts/Inventory concern).
 // HTML: templates/pages/_inventory.html, AD section in templates/pages/_settings.html
 // Depends on: vigil-utils.js (apiJson, showToast),
-//   vigil-host-cards.js (openHostDetail invoked from inventory row click).
+//   vigil-host-cards.js (openHostPage invoked from inventory row click).
 // API: GET /api/v1/hosts/inventory/, GET/POST /api/v1/hosts/ad/{,sync/}
 
 /** @typedef {{id: string, label: string, dv: boolean, fn: (row: any) => HTMLElement, val: (row: any) => string}} InvColumn */
@@ -427,11 +427,8 @@ function exportInventoryCsv() {
     'ram_total_bytes','mac_address','bios_version','bios_date','system_timezone',
     'uptime_seconds','last_logged_user','tags',...customCols,'last_checkin'
   ];
-  const escape = (v) => {
-    const s = (v == null) ? '' : String(v);
-    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-  };
-  const lines = [headers.join(',')];
+  /** @type {any[][]} */
+  const lines = [headers];
   for (const r of inventoryState.rows) {
     const row = [
       r.hostname, r.status, r.os, r.os_name || '', r.os_version || '',
@@ -445,35 +442,14 @@ function exportInventoryCsv() {
     ];
     for (const col of customCols) row.push((r.custom_columns || {})[col] || '');
     row.push(r.last_checkin || '');
-    lines.push(row.map(escape).join(','));
+    lines.push(row);
   }
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'vigil-inventory-' + new Date().toISOString().slice(0,10) + '.csv';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  downloadCsv('vigil-inventory-' + new Date().toISOString().slice(0, 10), lines);
 }
 
 /** @param {any} row @returns {void} */
 function openInventoryDetail(row) {
-  // Reuse the existing host detail panel by synthesizing a card-like dataset.
-  const fakeCard = { dataset: {
-    id: row.host_id,
-    hostname: row.hostname || '',
-    os: row.os || t('Unknown OS'),
-    ip: row.ip_address || '—',
-    status: row.status || '',
-    mode: row.mode || '',
-    modeDisplay: row.mode || '',
-    lastCheckin: row.last_checkin || '',
-    kernel: '',
-    tags: (row.tags || []).join(','),
-  }};
-  openHostDetail(fakeCard);
+  openHostPage(row.host_id);
 }
 
 // Auto-load inventory the first time the page is shown

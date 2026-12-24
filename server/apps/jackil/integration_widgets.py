@@ -115,6 +115,7 @@ def _open_alerts(user, *states):
 # ── the single-number metrics ─────────────────────────────────────────────────
 
 _METRICS = {
+    # `count` finds the number for a user; `tone` turns that number into a colour.
     "hosts_total": {
         "label": "Hosts",
         "count": lambda user: _hosts(user).count(),

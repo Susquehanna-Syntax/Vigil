@@ -12,13 +12,70 @@ class AlertErrorSerializer(serializers.Serializer):
 
 
 class AlertRuleRowSerializer(serializers.Serializer):
-    """One row of the rule picker (``/alerts/rules/``)."""
+    """One row of the rule list / editor (``/alerts/rules/``)."""
 
     id = serializers.CharField()
     name = serializers.CharField()
     category = serializers.CharField()
     severity = serializers.CharField()
     metric = serializers.CharField()
+    operator = serializers.CharField()
+    threshold = serializers.FloatField()
+    duration_seconds = serializers.IntegerField()
+    enabled = serializers.BooleanField()
+    is_default = serializers.BooleanField()
+    target_tags = serializers.ListField(child=serializers.CharField())
+    labels = serializers.DictField(child=serializers.CharField(), help_text="Only series carrying every one of these labels, e.g. {\"rule\": \"backup-fail\"} for a log watch rule.")
+    target_site_id = serializers.UUIDField(allow_null=True)
+    target_hosts = serializers.ListField(child=serializers.UUIDField())
+
+
+class AlertRuleSerializer(AlertRuleRowSerializer):
+    """A single rule, as the editor reads and writes it."""
+
+
+class AlertRuleWriteSerializer(serializers.Serializer):
+    """Create (all core fields required) / update (partial) a rule. The three
+    target fields narrow what the rule applies to; all empty is every host."""
+
+    name = serializers.CharField(required=False)
+    category = serializers.CharField(required=False)
+    metric = serializers.CharField(required=False)
+    operator = serializers.CharField(required=False)
+    threshold = serializers.FloatField(required=False)
+    severity = serializers.CharField(required=False)
+    duration_seconds = serializers.IntegerField(required=False)
+    enabled = serializers.BooleanField(required=False)
+    target_tags = serializers.ListField(child=serializers.CharField(), required=False)
+    labels = serializers.DictField(child=serializers.CharField(), required=False, help_text="Only series carrying every one of these labels, e.g. {\"rule\": \"backup-fail\"} for a log watch rule.")
+    target_site_id = serializers.UUIDField(required=False, allow_null=True)
+    target_hosts = serializers.ListField(child=serializers.UUIDField(), required=False)
+
+
+class AlertRuleOverrideSerializer(serializers.Serializer):
+    """One row of ``/alerts/rules/<id>/overrides/``: a per-host or per-tag
+    value layered on the rule. Exactly one of host/tag is set; a null field
+    inherits the next level down, and ``enabled=False`` excludes the host."""
+
+    id = serializers.CharField()
+    rule = serializers.CharField()
+    host = serializers.UUIDField(allow_null=True)
+    hostname = serializers.CharField(allow_null=True)
+    tag = serializers.CharField(allow_null=True)
+    threshold = serializers.FloatField(allow_null=True)
+    duration_seconds = serializers.IntegerField(allow_null=True)
+    enabled = serializers.BooleanField(allow_null=True)
+
+
+class AlertRuleOverrideWriteSerializer(serializers.Serializer):
+    """Create an override: exactly one of host or tag, plus only the values
+    to change there; omitted or null means inherit from the next level."""
+
+    host = serializers.UUIDField(required=False, allow_null=True)
+    tag = serializers.CharField(required=False)
+    threshold = serializers.FloatField(required=False, allow_null=True)
+    duration_seconds = serializers.IntegerField(required=False, allow_null=True)
+    enabled = serializers.BooleanField(required=False, allow_null=True)
 
 
 class AlertRuleBriefSerializer(serializers.Serializer):
@@ -93,3 +150,79 @@ class AlertDurationRequestSerializer(serializers.Serializer):
 class AlertBulkResultSerializer(serializers.Serializer):
     updated = serializers.IntegerField()
     skipped = serializers.IntegerField()
+
+
+class EscalationStepSerializer(serializers.Serializer):
+    """One escalation step: the delay past ``fired_at`` and the channels that
+    hear the alert once it has stayed FIRING that long."""
+
+    after_minutes = serializers.IntegerField()
+    channel_ids = serializers.ListField(child=serializers.CharField())
+
+
+class EscalationPolicySerializer(serializers.Serializer):
+    """An escalation policy as the API returns it (issue #95 phase 3). Exactly
+    one of ``rule`` / ``device_kind`` is set."""
+
+    id = serializers.CharField()
+    name = serializers.CharField()
+    enabled = serializers.BooleanField()
+    rule = serializers.CharField(allow_null=True,
+                                 help_text="Alert rule id for a host-alert policy; null on a device one.")
+    device_kind = serializers.CharField(allow_blank=True,
+                                        help_text="Device-check kind for a device policy; blank on a rule one.")
+    steps = serializers.ListField(child=EscalationStepSerializer())
+    created_at = serializers.DateTimeField()
+    can_change = serializers.BooleanField(
+        help_text="Whether the caller may change it; a policy for every site is an install admin's.")
+
+
+class EscalationPolicyWriteSerializer(serializers.Serializer):
+    """Create or update a policy. ``rule`` and ``device_kind``: exactly one."""
+
+    name = serializers.CharField(required=False, help_text="Required on create.")
+    enabled = serializers.BooleanField(required=False)
+    rule = serializers.CharField(required=False, allow_null=True,
+                                 help_text="Alert rule id; mutually exclusive with device_kind.")
+    device_kind = serializers.CharField(required=False, allow_blank=True,
+                                        help_text="Device-check kind; mutually exclusive with rule.")
+    steps = serializers.ListField(child=serializers.DictField(), required=False,
+                                  help_text="1-10 steps, after_minutes strictly increasing, channel ids known.")
+
+
+class LogWatchRuleRowSerializer(serializers.Serializer):
+    """One log watch rule (issue #100) as the API renders it: params already
+    normalized to the full shape the agent validates."""
+
+    id = serializers.CharField()
+    name = serializers.CharField()
+    kind = serializers.ChoiceField(choices=["eventlog", "logwatch"])
+    target_tags = serializers.ListField(child=serializers.CharField())
+    site_id = serializers.CharField(allow_null=True)
+    enabled = serializers.BooleanField()
+    params = serializers.DictField(child=serializers.JSONField())
+
+
+class LogWatchRuleWriteSerializer(serializers.Serializer):
+    """A create or full-field update for a log watch rule. ``site_id`` moves
+    a rule between sites (null = global, install admins only) and is checked
+    by scoping, not by the fields below."""
+
+    name = serializers.CharField(max_length=60)
+    kind = serializers.ChoiceField(choices=["eventlog", "logwatch"])
+    target_tags = serializers.ListField(child=serializers.CharField(), required=False)
+    site_id = serializers.CharField(required=False, allow_null=True)
+    enabled = serializers.BooleanField(required=False)
+    params = serializers.DictField(
+        child=serializers.JSONField(),
+        help_text="eventlog: log, levels (1-5, default [1,2]), event_ids, "
+                  "provider, window_minutes (default 60). logwatch: unit, "
+                  "pattern (Python regex, at most 200 characters), "
+                  "window_minutes (1-1440, default 10).")
+
+
+class LogWatchWatchersSerializer(serializers.Serializer):
+    """Hosts that can run the requested rule kind and advertise its feature."""
+
+    hosts = serializers.ListField(child=serializers.CharField())
+    count = serializers.IntegerField()

@@ -2,6 +2,7 @@
 
 from drf_spectacular.utils import extend_schema
 
+from .. import vigil_steps
 from ._common import *  # noqa: F401,F403
 from ._ingest import *  # noqa: F401,F403
 from ._sequence import *  # noqa: F401,F403
@@ -63,10 +64,12 @@ def task_result(request):
         # relay with no uplink, a restart) and sends it now. The expiry was the
         # server's guess; the real outcome replaces it on the row. Nothing that
         # follows a result runs again: the run already moved past this step.
+        output, steps = _maybe_ingest_recovery_keys(
+            task, output, request.data.get("steps"))
         task.state = new_state
         task.result_output = (f"{output}\n[arrived late: the server had marked this task "
                               f"expired at {task.completed_at:%Y-%m-%d %H:%M} UTC]").strip()
-        task.result_data = _clean_step_results(request.data.get("steps"))
+        task.result_data = _clean_step_results(steps)
         task.save(update_fields=["state", "result_output", "result_data"])
         return Response(TaskSerializer(task).data)
 
@@ -76,13 +79,21 @@ def task_result(request):
             status=400,
         )
 
+    # Keys are sealed and stripped before this row is written, so no log or
+    # database copy of a result ever holds recovery key material.
+    output, steps = _maybe_ingest_recovery_keys(task, output, request.data.get("steps"))
     with transaction.atomic():
         task.state = new_state
         task.result_output = output
-        task.result_data = _clean_step_results(request.data.get("steps"))
+        task.result_data = _clean_step_results(steps)
         task.completed_at = now()
+        # May turn the result into a failure: a step whose work Vigil could not start.
+        vigil_steps.carry_out(task)
+        new_state = task.state
         task.save()
-        _ingest_hunt_matches(task, request.data.get("steps"))
+        from apps.baselines.results import record_baseline_results
+        record_baseline_results(task)
+        _ingest_hunt_matches(task, steps)
         if new_state in (
             Task.State.COMPLETED,
             Task.State.FAILED,
@@ -105,8 +116,10 @@ def task_result(request):
             _maybe_apply_tags(task)
             _maybe_request_nessus_scan(task)
             _maybe_ingest_trivy_report(task, output)
+            _maybe_ingest_cis_scan(task, output)
             _maybe_ingest_firewall_rules(task, output)
             _maybe_ingest_docker_usage(task, output)
+            _maybe_ingest_macos_updates(task, output)
         if new_state in (
             Task.State.COMPLETED,
             Task.State.FAILED,
@@ -116,6 +129,12 @@ def task_result(request):
             # run on any terminal state and pick their steps from the agent's
             # per-step statuses rather than the task's.
             _maybe_run_alert_actions(task)
+            from apps.stacks.container_updates import record_update_result
+
+            record_update_result(task)
+            from apps.stacks.backups import task_ended
+
+            task_ended(task)
         if new_state in (Task.State.COMPLETED, Task.State.NOT_APPLICABLE):
             # A chain that stops as not applicable is finished on this host
             # too, so the completion tag must land here as well — otherwise

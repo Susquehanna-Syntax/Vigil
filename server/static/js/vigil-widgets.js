@@ -109,13 +109,13 @@ function _dashCards(items) {
   return `<div class="dash-cards">${items.join('')}</div>`;
 }
 
-//: Take the operator to the thing the card names. A host card opens the host
-//: detail instead of navigating, because hosts have no page of their own.
+//: Take the operator to the thing the card names. A host card opens
+//: that host's page.
 function _dashNavFromCard(/** @type {HTMLElement} */ card) {
   const d = card.dataset;
   if (d.navHost) {
-    const real = /** @type {HTMLElement|null} */ (document.querySelector(`.host-card[data-id="${CSS.escape(d.navHost)}"]`));
-    if (real && typeof openHostDetail === 'function') { openHostDetail(real); return; }
+    openHostPage(d.navHost);
+    return;
   }
   if (!d.nav) return;
   navigateTo(d.nav);
@@ -188,15 +188,17 @@ function _dashHostCard(h) {
        data-mode-display="${escAttr(_MODE_LABEL[h.mode] || h.mode)}"
        data-last-checkin="${escAttr(h.last_checkin || '')}"
        data-agent-version="${escAttr(h.agent_version || '')}"
+       data-agent-supported="${h.agent_supported === false ? '0' : (h.agent_supported === true ? '1' : '')}"
+       data-agent-outdated="${h.agent_outdated ? '1' : '0'}"
        data-reboot-required="${h.reboot_required ? '1' : ''}"
        data-kernel="${escAttr(h.kernel || '')}"
        data-tags="${escAttr(tags.join(','))}">
     <div class="host-card-id">
       <div class="host-card-id-row">
         <div class="status-dot ${escAttr(h.status)}"></div>
-        <div class="host-name">${escHtml(h.hostname)}</div>
+        <div class="host-name" title="${escAttr(h.hostname)}">${escHtml(h.hostname)}</div>
         <div class="mode-badge mode-${escAttr(h.mode)}">${escHtml(_MODE_LABEL[h.mode] || h.mode)}</div>
-        ${h.agent_outdated ? `<span class="chip chip-peach" title="${escAttr(t('Agent v{v} is behind this server', { v: h.agent_version || '' }))}">${escHtml(t('Agent update'))}</span>` : ''}
+        ${h.agent_outdated ? `<span class="chip chip-peach agent-support-pill" title="${escAttr(t('Agent v{v} is behind this server', { v: h.agent_version || '' }))}">${escHtml(t('Agent update'))}</span>` : ''}
       </div>
       <div class="host-card-id-meta">
         <span class="host-os-logo" data-os="${escAttr(os)}"></span>
@@ -324,6 +326,12 @@ async function _renderHostStatusGrid(body, settings) {
   // The logos and the live metric bars come from the hosts page's own code,
   // scoped to this widget so it does not re-fetch metrics for the whole page.
   if (typeof _injectOsLogos === 'function') _injectOsLogos(body);
+  // Same for a card's agent-state pill: the widget renders the drift chip only,
+  // so this adds the window's own state and takes away a flag that has stopped
+  // being true. An element with no `data-agent-supported` is left alone — an
+  // older API response is not a verdict, and a widget (a policy drill-down) that
+  // borrows `.host-card` for its layout never had one to show.
+  if (typeof _reconcileAgentSupportPills === 'function') _reconcileAgentSupportPills(body);
   if (typeof refreshHostCards === 'function') refreshHostCards(body);
 }
 
@@ -1083,6 +1091,7 @@ function _wLicensed(body, payload) {
 }
 
 async function _renderSiteSummary(body) {
+  if (!vigilHasRoute('sites')) { _wEmpty(body, 'Sites needs SQSY Business'); return; }   // issue #79
   let payload;
   try { payload = await _wCached('/api/v1/sites/'); }
   catch (e) { _wEmpty(body, 'Sites needs SQSY Business'); return; }
@@ -1459,7 +1468,7 @@ async function openWidgetSettings(widgetId) {
     const shell = document.querySelector(`[data-widget-body="${CSS.escape(String(widget.id))}"]`)
       ?.closest('.dash-widget');
     const heading = shell && shell.querySelector('.dash-widget-title');
-    if (heading) heading.textContent = (next.title || '').trim() || spec.label || widget.kind;
+    if (heading) heading.textContent = _widgetTitle(widget, next);
     // Repaint just this widget so the change is visible without a round trip;
     // the value itself is persisted with the rest of the layout on save.
     _dashPaintAll();

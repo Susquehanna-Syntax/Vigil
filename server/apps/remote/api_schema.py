@@ -74,6 +74,8 @@ class RemoteSessionOptionsSerializer(serializers.Serializer):
     shell = RemoteSessionOptionSerializer()
     container = RemoteSessionOptionSerializer()
     rdp = RemoteSessionOptionSerializer()
+    rustdesk = RemoteSessionOptionSerializer(
+        required=False, help_text="Only where RustDesk is turned on")
 
 
 class RemoteSessionCloseSerializer(serializers.Serializer):
@@ -100,3 +102,73 @@ class RemoteSessionErrorSerializer(serializers.Serializer):
     """What the refusals here say. This app spells the field ``error``."""
 
     error = serializers.CharField()
+
+
+# ── RustDesk sessions (issue #97 phase 2) ────────────────────────────────────
+
+#: The states of ``RustdeskSession.State``, as the API spells them, and the
+#: five of them an agent may report. Documentation of the field values the
+#: serializers above carry as free text.
+RUSTDESK_STATES = ["requested", "consent_pending", "consented", "connected",
+                   "ended", "refused", "expired", "failed"]
+RUSTDESK_AGENT_STATES = ["consented", "refused", "connected", "ended", "failed", "running"]
+
+
+class RustdeskSessionStartSerializer(serializers.Serializer):
+    """The whole request: which screen to ask about, and a 2FA code."""
+
+    host = serializers.CharField(help_text="The host id to request a session on.")
+    totp = serializers.CharField(help_text="A current 2FA code, as a shell session takes.")
+
+
+class RustdeskSessionStatusSerializer(serializers.Serializer):
+    """One RustDesk session row. No password: only the create response ever
+    carries it, and the row keeps its SHA-256."""
+
+    id = serializers.CharField()
+    host = serializers.CharField()
+    hostname = serializers.CharField()
+    username = serializers.CharField(allow_blank=True)
+    # Not a ChoiceField, for the reason ``RemoteSessionSerializer.kind`` gives:
+    # another serializer here already owns the ``state`` enum name, and sharing
+    # it between two different choice sets makes the schema wrong for both.
+    state = serializers.CharField(help_text="One of: " + ", ".join(RUSTDESK_STATES))
+    #: The one-time RustDesk peer id the technician types into their client.
+    session_id = serializers.CharField()
+    created_at = serializers.DateTimeField(allow_null=True)
+    expires_at = serializers.DateTimeField(allow_null=True)
+    ended_at = serializers.DateTimeField(allow_null=True)
+    end_reason = serializers.CharField(allow_blank=True)
+
+
+class RustdeskSessionCreatedSerializer(RustdeskSessionStatusSerializer):
+    """The status row, plus the one-time password — shown once, here."""
+
+    password = serializers.CharField(
+        help_text="The one-time password. Returned by this response and by nothing else.")
+
+
+class RustdeskHostSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    hostname = serializers.CharField()
+    why = serializers.CharField(allow_blank=True, help_text="Why no session can start there now")
+
+
+class RustdeskOverviewSerializer(serializers.Serializer):
+    not_ready = serializers.CharField(allow_blank=True,
+                                      help_text="Why this install offers no session")
+    relay = serializers.CharField(allow_blank=True)
+    hosts = RustdeskHostSerializer(many=True)
+    sessions = RustdeskSessionStatusSerializer(many=True)
+
+
+class RustdeskAgentStateSerializer(serializers.Serializer):
+    """What the agent says happened, and what it says comes back.
+
+    ``refused`` and ``failed`` are terminal like ``ended``. ``running`` changes
+    nothing: it asks for the state. ``expired`` is not here at all: that is the
+    server's clock, not the host's news.
+    """
+
+    #: The words an agent may report; anything else is a 400.
+    state = serializers.CharField(help_text="One of: " + ", ".join(RUSTDESK_AGENT_STATES))

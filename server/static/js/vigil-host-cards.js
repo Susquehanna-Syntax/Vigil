@@ -1,26 +1,29 @@
 // @ts-check
 // vigil-host-cards.js
-// Owns: Dashboard host cards, host detail drawer, host CRUD actions,
+// Owns: Dashboard host cards, host page, host CRUD actions,
 //   pin bar (Monitor page), and the host dropdown selector.
 // HTML: templates/pages/_dashboard.html (host cards), templates/pages/_monitor.html
-//   (pin bar + dropdown), and the host detail drawer in templates/base.html.
+//   (pin bar + dropdown), and the host page in templates/pages/_host.html.
 // Depends on: vigil-utils.js (apiPost, apiJson, showToast, escHtml,
 //   formatBytes, _formatBytesPerSec, groupByLabel, computeRates),
 //   vigil-deploy.js (_deployHostCache invalidated on delete).
-// API: GET/PATCH /api/v1/hosts/{id}/, GET /api/v1/metrics/{id}/...,
-//   POST /api/v1/hosts/{id}/{approve,reject}/, DELETE /api/v1/hosts/{id}/
+// API: GET/PATCH /api/v1/hosts/{id}/, PUT/DELETE /api/v1/hosts/{id}/pin/,
+//   GET /api/v1/metrics/{id}/...,
+//   POST /api/v1/hosts/{id}/{approve,reject}/, DELETE /api/v1/hosts/{id}/,
+//   POST /api/v1/hosts/{id}/{lock,unlock,wipe/request,wipe/approve/<n>}/
 
 /** @typedef {{id: string, hostname: string, os: string, ip: string, kernel: string, status: string,
- *  mode: string, modeDisplay: string, lastCheckin: string, agentVersion: string, tags: string,
- *  siteName: string, siteId: string}} HostCardDataset */
+ *  mode: string, modeDisplay: string, lastCheckin: string, agentVersion: string,
+ *  agentSupported: string, agentOutdated: string, tags: string, siteName: string,
+ *  siteId: string}} HostCardDataset */
 
-/* ── Host detail panel ───────────────────────────────────────────────── */
+/* ── Host page ─────────────────────────────────────────────────── */
 /** @type {HTMLElement} */
-const overlay = document.getElementById('detail-overlay');
-/** @type {HTMLElement} */
-const panel = document.getElementById('detail-panel');
+const panel = document.getElementById('page-host');
+//: The page the host was opened from: where Back goes, and what the sidebar marks.
+let _hostFrom = 'dashboard';
 
-/** @param {HTMLElement & {dataset: HostCardDataset}} card @returns {void} */
+/** @param {{dataset: {[k: string]: string | undefined}}} card @returns {void} */
 function openHostDetail(card) {
   const d = card.dataset;
   /** @type {HTMLElement} */ (document.getElementById('detail-hostname')).textContent = d.hostname;
@@ -43,6 +46,15 @@ function openHostDetail(card) {
   badge.textContent = d.modeDisplay;
   badge.className = 'mode-badge mode-' + d.mode;
 
+  // The supported-agent window's state (issue #67): painted from the card's own
+  // data so it appears with the rest of the host page, and settled again by
+  // _refreshDetailAgentVersion from the API. An element that never had this
+  // state at all — the inventory page's synthesized row, say — carries neither
+  // datum, and "unknown" there means "I was not told", which shows no pill.
+  _renderDetailAgentSupport(d.agentVersion || '',
+                            d.agentSupported === '0' ? false : (d.agentSupported === '1' ? true : undefined),
+                            d.agentOutdated === '1');
+
   /** @type {HTMLElement} */ (document.getElementById('detail-last-checkin')).textContent =
     d.lastCheckin ? t('Recent') : t('Never');
 
@@ -55,49 +67,38 @@ function openHostDetail(card) {
   // A previous host's update line must never show on the next host; the API
   // refresh below paints the real one.
   _renderDetailAgentUpdate(null);
+  _renderDetailLostMode(null);
+  _renderDetailLostDevice(null, null);
+  _renderDetailAgentKey(null);
   _refreshDetailAgentVersion(d.id);
+  _refreshDetailAgentSupport(d.id);
 
   // Force-update control: only meaningful when the host actually runs
   // tasks (monitor-mode agents never will).
   const updateBtn = /** @type {HTMLElement} */ (document.getElementById('detail-update-agent-btn'));
-  if (updateBtn) updateBtn.style.display = (d.mode === 'monitor') ? 'none' : '';
+  if (updateBtn) updateBtn.hidden = d.mode === 'monitor';
 
-  // Quick actions based on mode
-  const actions = /** @type {HTMLElement} */ (document.getElementById('detail-actions'));
-  if (d.mode === 'monitor') {
-    actions.innerHTML = `<div class="detail-actions-note">${escHtml(t('This host is in monitor mode — no task execution.'))}</div>`;
-  } else {
-    actions.innerHTML = `
-      <button class="btn btn-sm btn-lemon" disabled>
-        <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
-        ${escHtml(t('Restart Service'))}
-      </button>
-      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Clear Temp Files'))}</button>
-      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Run Updates'))}</button>
-      ${d.mode === 'full_control' ? `<button class="btn btn-sm btn-lemon" disabled>${escHtml(t('Reboot'))}</button>` : ''}
-      <button class="btn btn-sm btn-rose" id="detail-rebuild-btn">${escHtml(t('Rebuild OS…'))}</button>
-    `;
-    // Rebuild is offered wherever tasks run. Whether this particular agent
-    // will accept it depends on allow_reprovision in its own agent.yml, and
-    // whether this user may ask depends on the reprovision capability — the
-    // server enforces both; this button only starts the conversation.
-    const rebuildBtn = document.getElementById('detail-rebuild-btn');
-    if (rebuildBtn) {
-      rebuildBtn.onclick = () => openRebuildModal(d.id, d.hostname);
-    }
-  }
+  // Quick actions for this host's mode and state, wired here.
+  _renderDetailActions(d);
 
   // Store host identity on the panel for the delete button.
   panel.dataset.hostId = d.id;
   panel.dataset.hostname = d.hostname;
 
-  overlay.classList.add('open');
-  panel.classList.add('open');
+  const from = document.querySelector('.page.active')?.id.replace(/^page-/, '') || 'dashboard';
+  if (from !== 'host') _hostFrom = from;
+  navigateTo('host');
+  const icon = /** @type {HTMLElement|null} */ (document.querySelector(`.sidebar-icon[data-page="${_hostFrom}"]`));
+  icon?.classList.add('active');
+  _sbFollowPage(_hostFrom, icon);
+  /** @type {HTMLElement|null} */ (document.querySelector('.tab[data-tab="host-overview"]'))?.click();
+  document.getElementById('detail-hostname').focus({ preventScroll: true });
 
   // Tags — initial render from card data, then refresh from API.
   _renderDetailTags(d.id, (d.tags || '').split(',').filter(Boolean));
   _refreshDetailTags(d.id);
   _loadDetailDependsOn(d.id);
+  _loadDetailLifecycle(d.id);
 
   // Fetch live metrics for this host
   loadDetailMetrics(d.id);
@@ -105,18 +106,46 @@ function openHostDetail(card) {
   // Security score — hidden until we know the host has a summary.
   _loadDetailScore(d.id);
 
+  // Encryption (recovery-key escrow, esc.1b) — hidden for hosts whose
+  // agent never reported and for operators the API will not answer.
+  loadHostEncryption(d.id);
+
+  // AV / disk encryption / local admins — always shown; "not reported" is
+  // the honest answer for an agent too old to probe.
+  _loadDetailSecurity(d.id);
+
   // What Jackil links to this host — its own section, hidden until asked.
   loadJackilRelated('host', d.id);
 }
 
-/* ── "Related in Jackil" (the drawer) ─────────────────────────────────── */
+/** Opens a host by id, from a link or a page that holds no card of it.
+ *  @param {string} hostId @returns {Promise<void>} */
+async function openHostPage(hostId) {
+  let h;
+  try {
+    h = await apiJson(`/api/v1/hosts/${encodeURIComponent(hostId)}/`);
+  } catch (e) {
+    showToast(e.message, 'error');
+    return;
+  }
+  const flag = (value) => (value === undefined ? '' : (value ? '1' : '0'));
+  const modes = { monitor: t('Monitor'), managed: t('Managed'), full_control: t('Full Control') };
+  openHostDetail({ dataset: {
+    id: h.id, hostname: h.hostname, os: h.os || t('Unknown OS'), ip: h.ip_address || '—', kernel: h.kernel || '',
+    status: h.status, mode: h.mode, modeDisplay: modes[h.mode] || h.mode, lastCheckin: h.last_checkin || '',
+    agentVersion: h.agent_version || '', agentSupported: flag(h.agent_supported),
+    agentOutdated: flag(h.agent_outdated), tags: (h.tags || []).join(','),
+  } });
+}
+
+/* ── "Related in Jackil" (the host page) ─────────────────────────────────── */
 
 // A helpdesk outage, a missing key or an old Jackil are all normal states of
 // this section: the view shows the reason or gets out of the way, and never
 // fails because another server did.
 //
 // `stillCurrent()` is the caller's staleness check — it returns true while the
-// view still shows `id`, since in flight the drawer, the Monitor page or the
+// view still shows `id`, since in flight the host page, the Monitor page or the
 // run modal may have moved on to something else.
 async function renderJackilRelated(section, body, kind, id, stillCurrent) {
   if (!section || !body) return;
@@ -128,9 +157,9 @@ async function renderJackilRelated(section, body, kind, id, stillCurrent) {
   } catch { /* state-ok: no answer at all is the same as an unreachable Jackil — the section hides itself */ }
 
   if (!stillCurrent()) return;
-  if (!data || data.configured === false) { section.style.display = 'none'; return; }
+  if (!data || data.configured === false) { section.hidden = true; return; }
 
-  section.style.display = '';
+  section.hidden = false;
   if (!data.available) {
     body.innerHTML = `<div class="muted-span">${escHtml(data.message || '')}</div>`;
     return;
@@ -159,7 +188,7 @@ async function renderJackilRelated(section, body, kind, id, stillCurrent) {
   body.innerHTML = html;
 }
 
-// Two-line wrapper for the host drawer.
+// Two-line wrapper for the host page.
 function loadJackilRelated(kind, id) {
   renderJackilRelated(document.getElementById('detail-jackil-section'), document.getElementById('detail-jackil-body'),
     kind, id, () => panel.dataset.hostId === String(id));
@@ -181,6 +210,70 @@ function _jackilLink(url, label) {
   return url
     ? `<a class="jackil-link" href="${escAttr(url)}" target="_blank" rel="noopener">${text}</a>`
     : text;
+}
+
+/** The host's own page among those that show one host at a time.
+ *  @param {string} page @param {string} hostId */
+function goToHostOn(page, hostId) {
+  navigateTo(page);
+  if (page === 'monitor') selectMonitorHost(hostId); else selectContainersHost(hostId);
+}
+
+/** @param {{[k: string]: string | undefined}} d @returns {void} */
+function _renderDetailActions(d) {
+  const actions = /** @type {HTMLElement} */ (document.getElementById('detail-actions'));
+  if (!actions) return;
+  const id = escAttr(d.id);
+  const button = (label, act) => `<button type="button" class="btn btn-sm btn-outline" ${act}>${escHtml(label)}</button>`;
+  const runsTasks = d.mode !== 'monitor';
+  // A sleeping host cannot run any task yet, but it can be woken: the packet is
+  // sent by an online neighbour, so "offline" is exactly when Wake is offered.
+  actions.innerHTML = [
+    runsTasks ? '' : `<div class="detail-actions-note">${escHtml(t('This host is in monitor mode — no task execution.'))}</div>`,
+    d.status === 'offline' ? button(t('Wake'), 'id="detail-wake-btn"') : '',
+    button(t('Connect'), `data-act="openConnectMenu" data-a1="${id}" data-a2="${escAttr(d.hostname)}" data-a3="$el"`),
+    runsTasks ? button(t('Deploy'), `data-act="openDeployForHost" data-a1="${id}"`) : '',
+    button(t('Metrics'), `data-act="goToHostOn" data-a1="monitor" data-a2="${id}"`),
+    button(t('Containers'), `data-act="goToHostOn" data-a1="containers" data-a2="${id}"`),
+    button(t('Copy link'), 'id="detail-copy-link"'),
+    runsTasks ? button(t('Rebuild OS…'), 'id="detail-rebuild-btn"') : '',
+  ].join('');
+  const copyBtn = document.getElementById('detail-copy-link');
+  if (copyBtn) copyBtn.onclick = () => copyText(`${location.origin}${location.pathname}#open/host/${d.id}`);
+  // Rebuild is offered wherever tasks run. Whether this particular agent will
+  // accept it depends on allow_reprovision in its own agent.yml, and whether
+  // this user may ask depends on the reprovision capability — the server
+  // enforces both; this button only starts the conversation.
+  const rebuildBtn = document.getElementById('detail-rebuild-btn');
+  if (rebuildBtn) rebuildBtn.onclick = () => openRebuildModal(d.id, d.hostname);
+  const wakeBtn = document.getElementById('detail-wake-btn');
+  if (wakeBtn) wakeBtn.onclick = () => wakeHost(d.id);
+}
+
+/** @param {string} hostId @returns {Promise<void>} */
+async function wakeHost(hostId) {
+  const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById('detail-wake-btn'));
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch(`/api/v1/hosts/${hostId}/wake/`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+    if (body.status === 'sent') {
+      const hosts = (body.via || []).map(v => v.hostname).join(', ');
+      showToast(t('Wake sent via {hosts} — watch for check-in for {minutes} minutes.',
+        { hosts, minutes: body.watch_minutes ?? 10 }), 'success');
+    } else {
+      showToast(body.message || t('No agent could send the wake packet'), 'error');
+    }
+  } catch (e) {
+    showToast(t('Wake failed: {message}', { message: e.message }), 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function forceUpdateAgent() {
@@ -234,16 +327,376 @@ async function _getExpectedAgentVersion() {
   return _expectedAgentVersion;
 }
 
-async function _refreshDetailAgentVersion(hostId) {
+//: One host's detail row, and nothing else: the host page reads it for the agent
+//: version line and for the window pill beside the mode badge. `undefined` is
+//: the answer that says "stop" — no reply, or one for a host the host page has
+//: already left — so neither caller paints a stale verdict over the current one.
+async function _fetchDetailAgent(hostId) {
   try {
     const resp = await fetch(`/api/v1/hosts/${hostId}/`, { credentials: 'same-origin' });
-    if (!resp.ok) return;
+    if (!resp.ok) return undefined;
     const data = await resp.json();
-    // Guard against a drawer switch while this was in flight.
-    if (panel.dataset.hostId !== hostId) return;
+    return panel.dataset.hostId === hostId ? data : undefined;
+  } catch {
+    return undefined;                        // the pill keeps what the card painted
+  }
+}
+
+async function _refreshDetailAgentVersion(hostId) {
+  const data = await _fetchDetailAgent(hostId);
+  if (data === undefined) return;
+  try {
     _renderDetailAgentVersion(data.agent_version || '');
+    if (data.last_checkin) document.getElementById('detail-last-checkin').textContent = timeAgo(data.last_checkin);
+    // The pill too: an agent that self-updated while the host page was open stops
+    // being flagged without needing a reload, and the drift line's own compare
+    // waits on /about/, which this does not.
+    _renderDetailAgentSupport(data.agent_version || '', data.agent_supported,
+                              data.agent_outdated);
     _renderDetailAgentUpdate(data.agent_update || null);
+    _renderDetailLostMode(data.lost_mode || null, data.lost_device_permissions || null);
+    _renderDetailLostDevice(data.lost_mode || null, data);
+    _renderDetailAgentKey(data);
   } catch { /* state-ok: the version line keeps the value painted from card data */ }
+}
+
+/** The window's verdict, settled from the API (issue #67): an agent that just
+ *  self-updated reads supported again without a page reload, and a card whose
+ *  markup predates this state — its dataset carries no value — gets its pill
+ *  from here rather than staying silent. */
+async function _refreshDetailAgentSupport(hostId) {
+  const data = await _fetchDetailAgent(hostId);
+  if (data === undefined) return;
+  _renderDetailAgentSupport(data.agent_version || '', data.agent_supported,
+                            data.agent_outdated);
+}
+
+/** The lost-device banner (lock.1b): locked now, or a wipe waiting on a
+ * second admin. Nothing here is trusted markup — the skipped account names
+ * come out of agent output and are appended as text nodes only. */
+function _renderDetailLostMode(lost, perms) {
+  const el = document.getElementById('detail-lost-mode');
+  if (!el) return;
+  const locked = Boolean(lost && lost.locked);
+  const pending = !locked && Boolean(lost && lost.wipe_pending);
+  el.classList.toggle('detail-lost-mode--locked', locked);
+  el.classList.toggle('detail-lost-mode--pending', pending);
+  if (!locked && !pending) {
+    el.hidden = true;
+    el.replaceChildren();
+    return;
+  }
+  el.hidden = false;
+  el.replaceChildren();
+  const req = (lost && lost.wipe_request) || null;
+  const line = document.createElement('p');
+  line.className = 'detail-lost-mode-line';
+  line.textContent = locked
+    ? t('Lost mode — this device is locked.')
+    : (req
+      ? t('Wipe requested by {requester}, expires {expires} — waiting for a second admin to approve.',
+        { requester: String(req.requester || ''), expires: _lostExpiresText(req.expires_at) })
+      : t('Wipe requested — waiting for a second admin to approve.'));
+  el.appendChild(line);
+  const skipped = (lost && Array.isArray(lost.skipped_users)) ? lost.skipped_users : [];
+  if (locked && skipped.length) {
+    const note = document.createElement('p');
+    note.className = 'detail-lost-mode-note';
+    note.textContent = t('Accounts the lock could not disable:');
+    el.appendChild(note);
+    for (const name of skipped) {
+      const chip = document.createElement('span');
+      chip.className = 'detail-lost-mode-user';
+      chip.textContent = String(name);
+      el.appendChild(chip);
+    }
+  }
+  if (pending && req) {
+    // 4-eyes says the admin who asked must not be the one who approves;
+    // the server enforces the same, and the admin-only rule behind it.
+    // Who may press Approve is the server's call (admin of the host's site,
+    // not the requester); everyone else sees the banner line only.
+    if (String(req.requester || '') === _lostUsername()) {
+      const note = document.createElement('p');
+      note.className = 'detail-lost-mode-note';
+      note.textContent = t('Waiting for another admin to approve this wipe.');
+      el.appendChild(note);
+    } else if (perms && perms.approve) {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-rose btn-sm detail-lost-btn detail-lost-btn--approve';
+      btn.textContent = t('Approve wipe');
+      btn.onclick = () => lostDeviceWipeApprove(req.id);
+      el.appendChild(btn);
+    }
+  }
+}
+
+/* ── Lost-device controls (lock.1c) ─────────────────────────────────────── */
+
+function _lostUsername() {
+  return String((typeof window !== 'undefined' && window.VIGIL_CONFIG
+    && window.VIGIL_CONFIG.username) || '');
+}
+
+function _lostExpiresText(iso) {
+  const d = iso ? new Date(iso) : null;
+  return d && !isNaN(d.getTime()) ? d.toLocaleString() : '';
+}
+
+/** The host page's Lock / Unlock / Wipe controls (lock.1c), in their own
+ * section: only for a host whose agent can be driven at all (the check
+ * behind "Update"), and only as far as the agent's own check-in flags say
+ * it accepts the action. The server re-checks every precondition; a
+ * button shown anyway would only fail with the same sentence. */
+function _renderDetailLostDevice(lost, host) {
+  const section = document.getElementById('detail-lost-device-section');
+  const el = document.getElementById('detail-lost-device');
+  if (!el) return;
+  // Only for a user the server lets drive this agent (lock.1b's capability
+  // check), and only for a host that runs tasks at all.
+  const perms = (host && host.lost_device_permissions) || {};
+  const driveable = Boolean(host) && host.mode !== 'monitor' && Boolean(perms.drive);
+  if (section) section.hidden = !driveable;
+  el.replaceChildren();
+  if (!driveable) return;
+  const features = Array.isArray(host.agent_features) ? host.agent_features : [];
+  if (!features.includes('device_lock')) {
+    const p = document.createElement('p');
+    p.className = 'detail-lost-mode-note';
+    p.textContent = t('Device lock needs agent 2027.1 — this host\'s agent does not advertise device_lock.');
+    el.appendChild(p);
+    return;
+  }
+  if (!host.agent_allow_device_lock) {
+    const p = document.createElement('p');
+    p.className = 'detail-lost-mode-note';
+    p.textContent = t('The host owner must set allow_device_lock: true in agent.yml before the agent will accept a device action.');
+    el.appendChild(p);
+    return;
+  }
+  const locked = Boolean(lost && lost.locked);
+  const lockBtn = document.createElement('button');
+  lockBtn.className = 'btn btn-rose btn-sm detail-lost-btn detail-lost-btn--'
+    + (locked ? 'unlock' : 'lock');
+  lockBtn.textContent = locked ? t('Unlock device…') : t('Lock device…');
+  lockBtn.onclick = locked ? () => lostDeviceUnlock() : () => openLostLockModal();
+  el.appendChild(lockBtn);
+  if (String(host.os || '').toLowerCase().includes('windows')) {
+    if (!perms.wipe) {
+      // Wipes are admins only; a non-admin who may lock sees no wipe control.
+    } else if (lost && lost.wipe_pending) {
+      // One request at a time: the banner above carries the pending one.
+    } else if (host.agent_allow_device_wipe) {
+      const wipeBtn = document.createElement('button');
+      wipeBtn.className = 'btn btn-rose btn-sm detail-lost-btn detail-lost-btn--wipe';
+      wipeBtn.textContent = t('Wipe device…');
+      wipeBtn.onclick = () => openLostWipeModal();
+      el.appendChild(wipeBtn);
+    } else {
+      const p = document.createElement('p');
+      p.className = 'detail-lost-mode-note';
+      p.textContent = t('The agent on this host has not enabled allow_device_wipe in agent.yml — a wipe would be refused there.');
+      el.appendChild(p);
+    }
+  } else {
+    const p = document.createElement('p');
+    p.className = 'detail-lost-mode-note';
+    p.textContent = t('Remote wipe needs Windows. macOS and Linux devices can be locked, not wiped.');
+    el.appendChild(p);
+  }
+}
+
+/** This host's signing key (issue #66): which one the server holds, and what an
+ *  admin may do about it. */
+function _renderDetailAgentKey(host) {
+  const el = document.getElementById('detail-agent-key');
+  if (!el) return;
+  el.replaceChildren();
+  el.hidden = !host;
+  if (!host) return;
+  const line = (text, mono, title) => {
+    const span = document.createElement('span');
+    span.textContent = text;
+    if (mono) span.className = 'mono';
+    if (title) span.title = title;
+    el.appendChild(span);
+  };
+  const action = (label, run, extra) => {
+    if (!host.agent_key_manage) return;
+    const button = document.createElement('button');
+    button.className = `btn btn-ghost btn-sm detail-agent-btn${extra || ''}`;
+    button.textContent = label;
+    button.onclick = run;
+    el.appendChild(button);
+  };
+
+  line(t('Signing key:'));
+  if (host.agent_key_id) {
+    const since = host.agent_key_registered_at
+      ? t('Stored {when}', { when: new Date(host.agent_key_registered_at).toLocaleString() }) : '';
+    line(host.agent_key_id.slice(0, 8), true, [host.agent_key_id, since].filter(Boolean).join('\n'));
+    if (host.agent_key_rotation_due) line(t('waiting for the agent to replace it'));
+    else action(t('Replace key'), () => _agentKeyAction(host, 'renew'));
+    action(t('Revoke key'), () => _agentKeyAction(host, 'revoke'), ' detail-agent-btn--revoke');
+    return;
+  }
+  line(t('none, identified by its token alone'));
+  if (host.agent_key_enrol_open) line(t('(the next signed check-in stores one)'));
+  else action(t('Allow a new key'), () => _agentKeyAction(host, 'allow'));
+}
+
+async function _agentKeyAction(host, what) {
+  const [ask, done] = {
+    renew: [t('The agent makes a new signing key at its next check-in. Nothing is interrupted.'),
+      t('The agent replaces its key at its next check-ins')],
+    revoke: [t('Its signing key stops working at once and never works again. Live sessions close, and the host waits for approval. To bring it back, allow a new key and approve it.'),
+      t('Key revoked. The host is waiting for approval.')],
+    allow: [t('The next check-in that signs stores its key. Do this only if you know the machine is yours: whoever holds its token could answer first.'),
+      t('The next signed check-in stores its key')],
+  }[what];
+  const totp = await totpPrompt(ask);
+  if (!totp) return;
+  try {
+    const resp = await fetch(`/api/v1/hosts/${host.id}/agent-key/${what}/`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': _csrfToken() },
+      body: JSON.stringify({ totp }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+    showToast(done, 'success');
+    _refreshDetailAgentVersion(host.id);
+  } catch (e) {
+    showToast(t('Request failed: {message}', { message: e.message }), 'error');
+  }
+}
+
+async function _lostPost(hostId, suffix, payload, okMessage) {
+  let resp;
+  let body = {};
+  try {
+    resp = await fetch(`/api/v1/hosts/${hostId}/${suffix}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': _csrfToken() },
+      body: JSON.stringify(payload),
+    });
+    body = await resp.json().catch(() => ({}));
+  } catch (e) {
+    showToast(t('Request failed: {message}', { message: (e && e.message) || String(e) }), 'error');
+    return;
+  }
+  if (resp.status === 201) {
+    showToast(okMessage || t('Queued — the agent applies it on the next check-in'), 'success');
+    _refreshDetailAgentVersion(hostId);
+  } else if (resp.status === 409 && !body.error) {
+    // lock/unlock answer 409 with the live task rather than queue a second
+    // one; the server checked this before spending the code.
+    showToast(t('A task is already queued for this host'), 'info');
+    _refreshDetailAgentVersion(hostId);
+  } else {
+    // The one sentence every refusal carries — agent not opted in, expired
+    // approval, wrong code. Show it as the server wrote it, as text.
+    showToast(String(body.error || `HTTP ${resp.status}`), 'error');
+  }
+}
+
+async function lostDeviceUnlock() {
+  const hostId = panel.dataset.hostId;
+  if (!hostId) return;
+  const totp = await totpPrompt(t('Unlock this device and leave lost mode.'));
+  if (!totp) return;
+  await _lostPost(hostId, 'unlock/', { totp });
+}
+
+async function lostDeviceWipeApprove(approvalId) {
+  const hostId = panel.dataset.hostId;
+  if (!hostId || approvalId === undefined || approvalId === null) return;
+  const totp = await totpPrompt(t('Approve the pending wipe of this device. It cannot be undone.'));
+  if (!totp) return;
+  await _lostPost(hostId, `wipe/approve/${approvalId}/`, { totp });
+}
+
+function _lostModalShell(id, title, message, extraHtml, okText) {
+  const m = mountModal(id, { variant: 'm-pop' });
+  m.setBody(`
+    <div class="modal-title">
+      <span id="${id}-title"></span>
+      <button class="modal-close" id="${id}-x" aria-label="${escAttr(t('Close'))}">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="confirm-msg" id="${id}-msg"></div>
+    ${extraHtml}
+    <div class="confirm-actions">
+      <button class="btn btn-outline btn-sm" id="${id}-cancel">${escHtml(t('Cancel'))}</button>
+      <button class="btn btn-rose btn-sm" id="${id}-go"></button>
+    </div>`);
+  document.getElementById(`${id}-title`).textContent = title;
+  document.getElementById(`${id}-msg`).textContent = message;
+  document.getElementById(`${id}-go`).textContent = okText;
+  m.open();
+  const close = () => m.close();
+  document.getElementById(`${id}-cancel`).onclick = close;
+  document.getElementById(`${id}-x`).onclick = close;
+  return m;
+}
+
+async function openLostLockModal() {
+  const hostId = panel.dataset.hostId;
+  if (!hostId) return;
+  const m = _lostModalShell('lost-lock', t('Lock this device'),
+    t('The agent locks every session, shows this message on the locked device, and reboots it.'),
+    `<div class="form-group">
+       <label for="lost-lock-message">${escHtml(t('Message shown on the locked device'))}</label>
+       <textarea class="form-control" id="lost-lock-message" maxlength="500" rows="3"></textarea>
+     </div>`,
+    t('Lock device'));
+  const msg = /** @type {HTMLTextAreaElement} */ (document.getElementById('lost-lock-message'));
+  document.getElementById('lost-lock-go').onclick = async () => {
+    const message = String(msg.value || '').trim();
+    if (!message) {
+      showToast(t('A message is required — the agent shows it on the locked device.'), 'error');
+      return;
+    }
+    m.close();
+    // The code itself goes through the one shared prompt (vigil-utils.js) —
+    // no page grows its own code field.
+    const code = await totpPrompt(t('Confirm the lock of {hostname}.',
+      { hostname: panel.dataset.hostname || '' }));
+    if (!code) return;
+    await _lostPost(hostId, 'lock/', { message: message.slice(0, 500), totp: code });
+  };
+}
+
+async function openLostWipeModal() {
+  const hostId = panel.dataset.hostId;
+  const hostname = panel.dataset.hostname || '';
+  if (!hostId) return;
+  const m = _lostModalShell('lost-wipe', t('Request a wipe of this device'),
+    t('This destroys everything on the machine. Nothing runs until a second admin approves; until then the request stands for 24 hours.'),
+    `<div class="form-group">
+       <label for="lost-wipe-hostname">${escHtml(t('Type the hostname to confirm'))}</label>
+       <input type="text" class="form-control mono" id="lost-wipe-hostname" autocomplete="off">
+     </div>`,
+    t('Request wipe'));
+  // placeholder is a property, not interpolated markup: the hostname is
+  // agent-supplied and escHtml does not escape quotes.
+  const typedEl = /** @type {HTMLInputElement} */ (document.getElementById('lost-wipe-hostname'));
+  typedEl.placeholder = hostname;
+  document.getElementById('lost-wipe-go').onclick = async () => {
+    const typed = String(typedEl.value || '').trim();
+    if (typed !== hostname) {
+      showToast(t('Type the hostname to confirm the wipe.'), 'error');
+      return;
+    }
+    m.close();
+    const code = await totpPrompt(t('Confirm the wipe request for {hostname}.', { hostname }));
+    if (!code) return;
+    await _lostPost(hostId, 'wipe/request/', { confirm_hostname: typed, totp: code },
+      t('Wipe requested — waiting for another admin to approve'));
+  };
 }
 
 async function _renderDetailAgentVersion(reported) {
@@ -264,6 +717,68 @@ async function _renderDetailAgentVersion(reported) {
   } else {
     el.style.color = 'var(--text-1)';
   }
+}
+
+/* ── The agent-state pill on a host card (issue #67) ─────────────────── */
+// `_host_card.html` paints the pill out of the same fields this reads and says
+// the same three words, so a server-rendered card is right before any script
+// runs. This keeps that true while the page lives: it re-paints the pill from
+// what the card's data now says — adding one when the state appears, replacing
+// it when it changes (an agent self-updated while the page was open), and
+// dropping it when there is nothing left to show. A flag that outlives its
+// reason is worse than none.
+//
+// Only a card carrying `data-agent-supported` is touched: an absent attribute
+// means nobody gave a verdict — a build's edge case, an older API response — and
+// "unknown" must not become a warning the server cannot justify. An element that
+// borrows `.host-card` for its layout (a policy drill-down's rows do) carries no
+// card data at all and stays out.
+function _reconcileAgentSupportPills(root) {
+  (root || document).querySelectorAll('.host-card[data-id][data-agent-supported]')
+    .forEach((/** @type {HTMLElement} */ card) => {
+      const d = /** @type {HTMLElement & HostCardDataset} */ (card).dataset;
+      const row = card.querySelector('.host-card-id-row');
+      if (!row) return;
+      const state = agentSupportState(
+        d.agentSupported === '0' ? false : (d.agentSupported === '1' ? true : undefined),
+        d.agentVersion || '', d.agentOutdated === '1');
+      const pill = /** @type {HTMLElement | null} */ (row.querySelector('.agent-support-pill'));
+      if (!state) {
+        if (pill) pill.remove();
+        return;
+      }
+      if (pill && pill.textContent === state.text && pill.title === state.title) return;
+      const badge = document.createElement('span');
+      badge.className = 'chip agent-support-pill ' + state.chip;
+      badge.textContent = state.text;
+      badge.title = state.title;
+      if (pill) pill.remove();
+      row.appendChild(badge);
+    });
+}
+
+/** The host page's own copy of that state, in the mode badge's slot (issue #67).
+ *  Reuses `mode-badge` for the shape and picks its words with
+ *  agentSupportState(), which is what the cards use too — so a host cannot say
+ *  two different things depending on where you looked at it. Below the window an
+ *  agent keeps working; this only ever says so. The caller passes `undefined`
+ *  when nobody told it anything: that stays silent, and clears any pill the
+ *  previous host left behind rather than keeping its verdict for this one.
+ *  @param {string} reported @param {boolean|undefined} supported @param {boolean=} outdated */
+function _renderDetailAgentSupport(reported, supported, outdated) {
+  const row = (document.querySelector && document.querySelector('.detail-status-row')) || null;
+  if (!row) return;
+  const prev = document.getElementById('detail-agent-support-badge');
+  if (prev) prev.remove();
+  const state = agentSupportState(supported, reported, Boolean(outdated));
+  if (!state) return;
+  const badge = document.createElement('span');
+  badge.id = 'detail-agent-support-badge';
+  badge.className = 'mode-badge agent-support-'
+    + (state.text === t('version unknown') ? 'unknown' : 'update-required');
+  badge.textContent = state.text;
+  badge.title = state.title;
+  row.appendChild(badge);
 }
 
 /** How the agent's last self-update ended (sprint M8). Text only: every value
@@ -320,11 +835,11 @@ async function _loadDetailScore(hostId) {
   if (!section) return;
   try {
     const resp = await fetch(`/api/v1/vulns/?host=${hostId}`, { credentials: 'same-origin' });
-    if (!resp.ok) { section.style.display = 'none'; return; }
+    if (!resp.ok) { section.hidden = true; return; }
     const rows = await resp.json();
-    if (!rows.length) { section.style.display = 'none'; return; }
+    if (!rows.length) { section.hidden = true; return; }
     const s = rows[0];
-    section.style.display = '';
+    section.hidden = false;
     const scoreEl = document.getElementById('detail-score');
     const scanEl = document.getElementById('detail-last-scan');
     if (scoreEl) {
@@ -334,7 +849,7 @@ async function _loadDetailScore(hostId) {
     if (scanEl) scanEl.textContent = s.last_scan_at
       ? new Date(s.last_scan_at).toLocaleString()
       : 'never';
-  } catch { /* state-ok: a score is an optional extra on the drawer; with no answer it stays hidden */ }
+  } catch { /* state-ok: a score is an optional extra on the host page; with no answer it stays hidden */ }
 }
 
 // Shared with vigil-vulns.js — same color tiers as the SVG face.
@@ -344,6 +859,188 @@ function _scoreColor(score) {
   if (score <= 49) return 'var(--peach-ink)';
   if (score <= 69) return 'var(--lemon-ink)';
   return 'var(--mint-ink)';
+}
+
+/* ── Security posture (103.1) ─────────────────────────────────────────── */
+
+// AV, disk encryption and local admins, once per slow agent refresh. Two
+// silences read differently: a host whose agent has never reported a posture
+// shows "not reported" (never a pass or a fail), and a null inside a
+// reported snapshot shows "unknown" — an unanswered question, not a wrong
+// answer. Every value here is agent-supplied, so all of it goes in as text.
+async function _loadDetailSecurity(hostId) {
+  // The drawer is reused: until this host answers, it must not show the last one's.
+  _securityMessage('—');
+  _storageMessage('—');
+  let host = null;
+  try {
+    const resp = await fetch(`/api/v1/hosts/${hostId}/`, { credentials: 'same-origin' });
+    if (resp.ok) host = await resp.json();
+  } catch { /* state-ok: said below */ }
+  // Guard against a drawer switch while this was in flight.
+  if (panel.dataset.hostId !== String(hostId)) return;
+  if (host) {
+    _renderDetailSecurity(host);
+    _renderDetailStorage(host);
+  } else {
+    _securityMessage(t('Could not load'));
+    _storageMessage(t('Could not load'));
+  }
+}
+
+function _securityMessage(text) {
+  const body = document.getElementById('detail-security-body');
+  if (body) body.replaceChildren(_secLine(t('Security posture'), text));
+}
+
+function _renderDetailSecurity(host) {
+  const body = document.getElementById('detail-security-body');
+  if (!body) return;
+  body.replaceChildren();
+  const posture = host && host.security_posture;
+  if (!posture || typeof posture !== 'object') {
+    body.appendChild(_secLine(t('Security posture'), t('not reported')));
+    return;
+  }
+
+  const av = posture.av;
+  if (av && typeof av === 'object') {
+    const products = Array.isArray(av.products) ? av.products : null;
+    let state = t('unknown');
+    if (products) {
+      const on = products.filter((p) => p && p.enabled === true);
+      const unknown = products.filter((p) => p && p.enabled !== true && p.enabled !== false);
+      if (!products.length) state = t('none registered');
+      else if (on.length) state = t('on') + ' — ' + on.map((p) => String(p.name)).join(', ');
+      else if (unknown.length) state = t('unknown');
+      else state = t('off');
+    }
+    body.appendChild(_secLine(t('Antivirus'), state));
+    const defender = av.defender;
+    if (defender && typeof defender === 'object') {
+      const days = defender.signature_age_days;
+      body.appendChild(_secLine(t('Defender signatures'),
+        (typeof days === 'number' && days >= 0)
+          ? t('{days} d', { days: String(days) }) : t('unknown')));
+    }
+  } else {
+    body.appendChild(_secLine(t('Antivirus'), t('not reported')));
+  }
+
+  const enc = posture.encryption;
+  const volumes = (enc && typeof enc === 'object' && Array.isArray(enc.volumes))
+    ? enc.volumes : null;
+  if (!volumes) {
+    body.appendChild(_secLine(t('Disk encryption'), t('not reported')));
+  } else if (!volumes.length) {
+    body.appendChild(_secLine(t('Disk encryption'), t('no encrypted volumes found')));
+  } else {
+    volumes.forEach((entry) => {
+      const volume = entry || {};
+      const state = volume.protected === true ? t('protected')
+        : volume.protected === false ? t('not protected') : t('unknown');
+      const method = volume.method ? ' · ' + String(volume.method) : '';
+      body.appendChild(_secLine(t('Disk encryption'),
+        String(volume.mount || '?') + method + ' · ' + state));
+    });
+  }
+
+  const admins = posture.local_admins;
+  if (admins && typeof admins === 'object' && Array.isArray(admins.members)) {
+    body.appendChild(_secLine(t('Local admins'), String(Math.max(Number(admins.count) || 0, admins.members.length))));
+    if (admins.members.length) {
+      const details = document.createElement('details');
+      details.className = 'detail-sub-line';
+      const summary = document.createElement('summary');
+      summary.textContent = t('Names');
+      details.appendChild(summary);
+      const names = document.createElement('div');
+      names.className = 'detail-sub-line';
+      names.textContent = admins.members.map(String).join(', ');
+      details.appendChild(names);
+      body.appendChild(details);
+    }
+  } else {
+    body.appendChild(_secLine(t('Local admins'), t('not reported')));
+  }
+
+  if (host.security_posture_at) {
+    const at = new Date(host.security_posture_at);
+    body.appendChild(_secLine(t('Probed'),
+      Number.isNaN(at.getTime()) ? t('unknown') : at.toLocaleString()));
+  }
+}
+
+/* ── Disk health (102.1) ─────────────────────────────────────────────────
+   Unknown is never shown as healthy: a disk nobody could ask says so. */
+function _storageMessage(text) {
+  const body = document.getElementById('detail-storage-body');
+  if (body) body.replaceChildren(_secLine(t('Disks'), text));
+}
+
+function _renderDetailStorage(host) {
+  const body = document.getElementById('detail-storage-body');
+  if (!body) return;
+  const health = host.storage_health;
+  if (!health) { _storageMessage(t('not reported')); return; }
+  const lines = [];
+  for (const disk of health.devices) {
+    lines.push(_storageLine(disk.model ? `${disk.device} (${disk.model})` : disk.device, ..._diskState(disk)));
+  }
+  for (const array of health.arrays) {
+    lines.push(_storageLine(array.level ? `${array.name} (${array.level})` : array.name, ..._arrayState(array)));
+  }
+  if (health.smartctl_missing) {
+    lines.push(_secLine(t('Disks'), t('unknown: install smartmontools on this host to read them')));
+  } else if (health.scan_failed) {
+    lines.push(_secLine(t('Disks'), t('unknown: the last reading failed')));
+  } else if (!lines.length) {
+    lines.push(_secLine(t('Disks'), t('none found')));
+  }
+  if (host.storage_health_at) {
+    lines.push(_secLine(t('Read'), new Date(host.storage_health_at).toLocaleString()));
+  }
+  body.replaceChildren(...lines);
+}
+
+/** @returns {[string, string]} the words and their colour */
+function _diskState(disk) {
+  const lost = [
+    disk.reallocated ? tn('{n} sector replaced', '{n} sectors replaced', disk.reallocated) : '',
+    disk.pending ? tn('{n} sector unreadable', '{n} sectors unreadable', disk.pending) : '',
+    disk.uncorrectable ? tn('{n} sector lost', '{n} sectors lost', disk.uncorrectable) : '',
+  ].filter(Boolean).join(', ');
+  const heat = disk.temperature ? ` · ${disk.temperature} °C` : '';
+  if (disk.passed === false) return [[t('failing'), lost].filter(Boolean).join(', ') + heat, 'rose'];
+  if (lost) return [lost + heat, 'lemon'];
+  return disk.passed ? [t('healthy') + heat, 'mint'] : [t('unknown'), ''];
+}
+
+/** @returns {[string, string]} the words and their colour */
+function _arrayState(array) {
+  if (array.state === 'active') return [t('running'), 'mint'];
+  if (array.state === 'recovering') return [t('rebuilding'), 'lemon'];
+  if (array.state === 'inactive') return [t('not running'), 'lemon'];
+  return [t('degraded'), 'rose'];
+}
+
+function _storageLine(name, text, color) {
+  const line = _secLine(name, text);
+  if (color) /** @type {HTMLElement} */ (line.lastElementChild).style.color = `var(--${color}-ink)`;
+  return line;
+}
+
+function _secLine(label, value) {
+  const row = document.createElement('div');
+  row.className = 'detail-sub-line';
+  const l = document.createElement('span');
+  l.textContent = label + ': ';
+  const v = document.createElement('span');
+  v.className = 'mono';
+  v.textContent = value;
+  row.appendChild(l);
+  row.appendChild(v);
+  return row;
 }
 
 const _detailTagState = { hostId: null, tags: [] };
@@ -381,12 +1078,12 @@ async function _refreshDetailTags(hostId) {
   try {
     const host = await apiJson(`/api/v1/hosts/${hostId}/`);
     _renderDetailTags(hostId, host.tags || []);
-  } catch (e) { /* state-ok: the card's own tags are already drawn in the drawer */ }
+  } catch (e) { /* state-ok: the card's own tags are already drawn in the host page */ }
 }
 
-/* ── Depends on (the drawer) ──────────────────────────────────────────── */
+/* ── Depends on (the host page) ──────────────────────────────────────────── */
 
-// Which host the drawer is showing, so a slow answer for a host the user has
+// Which host the host page is showing, so a slow answer for a host the user has
 // already left is dropped instead of painted over the current one.
 const _detailDependsState = { hostId: null, value: '' };
 
@@ -462,6 +1159,121 @@ async function saveDetailDependsOn(select) {
   }
 }
 
+/* ── Lifecycle (the host page) ───────────────────────────────────────────── */
+
+// The record itself is not the agent's to report, so nothing about it arrives
+// with the card data: the host page asks for it, and the fields stay hidden until
+// the answer is in hand.
+const _detailLifecycleState = { hostId: null };
+
+/** Field name → the element holding it. */
+const _LIFECYCLE_FIELDS = {
+  state: 'detail-lifecycle-state',
+  purchase_date: 'detail-lifecycle-purchase',
+  warranty_end: 'detail-lifecycle-warranty',
+  warranty_provider: 'detail-lifecycle-provider',
+  assigned_user: 'detail-lifecycle-owner',
+  notes: 'detail-lifecycle-notes',
+};
+
+/** @param {string} id */
+function _lifecycleField(id) {
+  return /** @type {HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|null} */ (document.getElementById(id));
+}
+
+/** @param {Record<string, any>} data */
+function _renderDetailLifecycle(data) {
+  for (const [key, id] of Object.entries(_LIFECYCLE_FIELDS)) {
+    const el = _lifecycleField(id);
+    if (el) el.value = data[key] == null ? '' : String(data[key]);
+  }
+}
+
+/** The "Saved …" line under the button; blank when nothing is recorded yet. */
+function _renderDetailLifecycleUpdated(data) {
+  const stamp = document.getElementById('detail-lifecycle-updated');
+  if (!stamp) return;
+  stamp.textContent = data && data.updated_at
+    ? t('Updated {when}', { when: timeAgo(data.updated_at) })
+    : '';
+}
+
+/** The inventory's serial, labelled as such: the card cannot edit it, so an
+ *  operator who finds it blank is sent to the inventory rather than to this box. */
+function _renderDetailLifecycleSerial(text, missing = false) {
+  const el = document.getElementById('detail-lifecycle-serial');
+  if (!el) return;
+  if (!text) {
+    el.textContent = missing ? t('no serial in inventory') : '';
+    return;
+  }
+  el.innerHTML = `<span class="detail-lifecycle-serial-label">${escHtml(t('Serial (from inventory)'))}</span>`
+    + `<span class="detail-lifecycle-serial-value">${escHtml(text)}</span>`;
+}
+
+async function _loadDetailLifecycle(hostId) {
+  _detailLifecycleState.hostId = hostId;
+  const fields = document.getElementById('detail-lifecycle-fields');
+  const save = /** @type {HTMLButtonElement|null} */ (document.getElementById('detail-lifecycle-save'));
+  if (!fields) return;
+  // The previous host's serial and notes never stay on screen while this one
+  // loads, and a save cannot be aimed at the host the host page left.
+  _renderDetailLifecycleSerial('');
+  _renderDetailLifecycleUpdated(null);
+  fields.hidden = true;
+  if (save) save.disabled = true;
+  let data;
+  try {
+    data = await apiJson(`/api/v1/hosts/${hostId}/lifecycle/`);
+  } catch (e) {
+    if (_detailLifecycleState.hostId === hostId) {
+      const serial = document.getElementById('detail-lifecycle-serial');
+      if (serial) serial.textContent = t('Could not load the lifecycle record');
+    }
+    return;
+  }
+  if (_detailLifecycleState.hostId !== hostId) return;
+  // The serial is the inventory's, read-only here: an operator who finds it
+  // blank goes to the inventory, not to this card.
+  _renderDetailLifecycleSerial(data.serial ? String(data.serial) : '', !data.serial);
+  _renderDetailLifecycle(data);
+  _renderDetailLifecycleUpdated(data);
+  fields.hidden = false;
+  if (save) save.disabled = false;
+}
+
+async function saveDetailLifecycle() {
+  const hostId = _detailLifecycleState.hostId;
+  if (!hostId) return;
+  /** @type {Record<string, any>} */
+  const body = {};
+  for (const [key, id] of Object.entries(_LIFECYCLE_FIELDS)) {
+    const el = _lifecycleField(id);
+    if (!el) continue;
+    // An emptied date box means "not recorded", which the endpoint reads as
+    // null; an empty string there would be a date that is not one.
+    body[key] = (el.type === 'date' && el.value === '') ? null : el.value;
+  }
+  const save = /** @type {HTMLButtonElement|null} */ (document.getElementById('detail-lifecycle-save'));
+  if (save) save.disabled = true;
+  try {
+    const data = await apiJson(`/api/v1/hosts/${hostId}/lifecycle/`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+    showToast(t('Lifecycle saved'), 'success');
+    // The drawer may be showing another host by now; this answer is not its.
+    if (_detailLifecycleState.hostId !== hostId) return;
+    _renderDetailLifecycle(data);
+    _renderDetailLifecycleUpdated(data);
+  } catch (e) {
+    // What was typed stays in the boxes, so it can be put right and sent again.
+    showToast(t('Could not save: {message}', { message: e.message }), 'error');
+  } finally {
+    if (save && _detailLifecycleState.hostId === hostId) save.disabled = false;
+  }
+}
+
 async function _saveDetailTags(tags) {
   if (!_detailTagState.hostId) return;
   try {
@@ -481,7 +1293,7 @@ function _removeDetailTag(tag) {
   _saveDetailTags(next);
 }
 
-/** Add one tag to the open host and save (the drawer's tag combobox, vigil-tags.js). */
+/** Add one tag to the open host and save (the host page's tag combobox, vigil-tags.js). */
 async function addDetailTag(name) {
   const v = String(name || '').trim().toLowerCase();
   if (!v || _detailTagState.tags.includes(v)) return;
@@ -605,16 +1417,10 @@ async function loadDetailMetrics(hostId) {
 }
 
 function closeHostDetail() {
-  overlay.classList.remove('open');
-  panel.classList.remove('open');
+  if (panel.classList.contains('active')) navigateTo(_hostFrom);
   if (detailChartCpu) { detailChartCpu.destroy(); detailChartCpu = null; }
   if (detailChartNet) { detailChartNet.destroy(); detailChartNet = null; }
 }
-
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') closeHostDetail();
-});
-
 
 /* ── Approve / reject / delete actions ───────────────────────────────── */
 async function approveHost(hostId, btn) {
@@ -645,6 +1451,54 @@ async function rejectHost(hostId, btn) {
   } catch (e) {
     showToast(t('Failed: {message}', { message: e.message }), 'error');
     btn.disabled = false;
+  }
+}
+
+/* ── Bulk approval — checkbox selection, one TOTP for the whole batch ──── */
+/** @returns {HTMLInputElement[]} */
+function _enrollPicks() {
+  return [.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('.enroll-pick'))];
+}
+
+function syncEnrollBulkBar() {
+  const boxes = _enrollPicks();
+  const picked = boxes.filter((b) => b.checked);
+  const btn = /** @type {HTMLButtonElement} */ (document.getElementById('enroll-approve-selected'));
+  if (btn) btn.disabled = picked.length === 0;
+  const all = /** @type {HTMLInputElement} */ (document.getElementById('enroll-select-all'));
+  if (all) {
+    all.checked = picked.length > 0 && picked.length === boxes.length;
+    all.indeterminate = picked.length > 0 && picked.length < boxes.length;
+  }
+}
+
+function selectAllEnrollPicks(checked) {
+  _enrollPicks().forEach((b) => { b.checked = !!checked; });
+  syncEnrollBulkBar();
+}
+
+async function approveSelectedHosts(btn) {
+  const ids = _enrollPicks().filter((b) => b.checked).map((b) => b.dataset.hostId);
+  if (!ids.length) return;
+  const totp = await totpPrompt(t('Approve {count} hosts.', { count: String(ids.length) }));
+  if (!totp) return;
+  try {
+    btn.disabled = true;
+    const res = await apiJson('/api/v1/hosts/bulk-approve/', {
+      method: 'POST',
+      body: JSON.stringify({ host_ids: ids, totp_code: totp }),
+    });
+    const approved = (res.approved || []).length;
+    const skipped = (res.skipped || []).length;
+    showToast(skipped
+      ? t('Approved {approved}, skipped {skipped}.', { approved: String(approved), skipped: String(skipped) })
+      : t('Approved {approved} hosts.', { approved: String(approved) }),
+      skipped ? 'error' : 'success');
+    document.querySelectorAll('.enroll-card').forEach((c) => { /** @type {HTMLElement} */ (c).style.opacity = '0.4'; });
+    setTimeout(() => location.reload(), 800);
+  } catch (e) {
+    showToast(t('Failed: {message}', { message: e.message }), 'error');
+    btn.disabled = !_enrollPicks().some((b) => b.checked);
   }
 }
 
@@ -684,33 +1538,93 @@ async function deleteHost(hostId, hostname, btn) {
   }
 }
 
-/* ── Pinned hosts (localStorage) ─────────────────────────────────────── */
-const PIN_KEY = 'vigil-pinned-hosts';
+/* ── Pinned hosts (server-side, per user) ─────────────────────────────── */
+// Pins live on the server now (PUT/DELETE /api/v1/hosts/<id>/pin/, GitHub
+// #81), so they follow the operator to any other browser. _pins mirrors the
+// requester's pins in memory: the host-list `pinned` flag is the read path,
+// the toggle the write path.
+const PIN_KEY = 'vigil-pinned-hosts'; // the old per-browser store, import-only
 
-function getPins() {
-  try { return JSON.parse(localStorage.getItem(PIN_KEY)) || []; }
-  catch { return []; /* state-ok: a blocked storage area simply leaves nothing pinned */ }
-}
-
-function savePins(pins) {
-  localStorage.setItem(PIN_KEY, JSON.stringify(pins));
-}
+/** @type {Map<string, {id: string, hostname: string, status: string}>} */
+const _pins = new Map();
 
 function isPinned(hostId) {
-  return getPins().some(p => p.id === hostId);
+  return _pins.has(hostId);
 }
 
-function togglePin(hostId, hostname, status, btnEl) {
-  let pins = getPins();
-  const idx = pins.findIndex(p => p.id === hostId);
-  if (idx >= 0) {
-    pins.splice(idx, 1);
-    if (btnEl) btnEl.classList.remove('pinned');
-  } else {
-    pins.push({ id: hostId, hostname, status });
-    if (btnEl) btnEl.classList.add('pinned');
+/** The requester's pins, in the order they were added. vigil-monitor.js
+ *  (auto-select) and vigil-containers.js read the bar through this. */
+function getPins() {
+  return [..._pins.values()];
+}
+
+async function togglePin(hostId, hostname, status, btnEl) {
+  const pinning = !_pins.has(hostId);
+  try {
+    const resp = await fetch(`/api/v1/hosts/${hostId}/pin/`, {
+      method: pinning ? 'PUT' : 'DELETE',
+      headers: { 'X-CSRFToken': getCsrf() },
+      credentials: 'same-origin',
+    });
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || t('Request failed'));
+  } catch (e) {
+    // No optimistic flip: the button changes only once the server agrees, so
+    // a refused toggle cannot leave the bar claiming a pin that is not there.
+    showToast(t('Failed: {message}', { message: e.message }), 'error');
+    return;
   }
-  savePins(pins);
+  if (pinning) _pins.set(hostId, { id: hostId, hostname, status });
+  else _pins.delete(hostId);
+  if (btnEl) btnEl.classList.toggle('pinned', pinning);
+  renderPinBar();
+}
+
+/* One-time import of the old per-browser store: every still-visible id gets
+   one PUT, then the key goes away. The endpoint is idempotent, so retrying
+   the import after a hard failure (network, 5xx — the key stays put) never
+   double-pins what already landed. A 404 is not a failure: the host was
+   deleted or lives in a site this user cannot see, so that one entry is
+   simply left behind and the rest of the import goes on. */
+async function importLocalPins() {
+  let raw = null;
+  try { raw = localStorage.getItem(PIN_KEY); }
+  catch { return; /* state-ok: a blocked storage area simply has nothing to import */ }
+  if (raw === null) return;
+  let local = [];
+  try { local = JSON.parse(raw) || []; }
+  catch { /* state-ok: unreadable pins are not pins; the key still goes below */ }
+  let failed = false;
+  for (const pin of local) {
+    const id = pin && pin.id;
+    if (!id) continue;
+    try {
+      const resp = await fetch(`/api/v1/hosts/${id}/pin/`, {
+        method: 'PUT',
+        headers: { 'X-CSRFToken': getCsrf() },
+        credentials: 'same-origin',
+      });
+      if (resp.status === 404) continue;
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      _pins.set(id, { id, hostname: pin.hostname || '', status: pin.status || '' });
+    } catch { failed = true; break; }
+  }
+  if (!failed) {
+    try { localStorage.removeItem(PIN_KEY); }
+    catch { /* state-ok: the import itself landed; the stale key only retries harmlessly */ }
+  }
+}
+
+// The list is the read path for `pinned` (one payload for the whole bar).
+// A failed fetch says so rather than leaving the bar silently empty.
+async function loadPins() {
+  try {
+    const rows = await apiJson('/api/v1/hosts/');
+    for (const h of (Array.isArray(rows) ? rows : (rows.results || []))) {
+      if (h.pinned) _pins.set(h.id, { id: h.id, hostname: h.hostname, status: h.status });
+    }
+  } catch (e) {
+    showToast(t('Could not load pinned hosts: {message}', { message: e.message }), 'error');
+  }
   renderPinBar();
 }
 
@@ -720,7 +1634,7 @@ function togglePin(hostId, hostname, status, btnEl) {
    when it parses the attribute — so the autoescaping produced the injection
    rather than preventing it. The button now carries no handler at all and the
    values come from the dropdown item's existing data-* attributes, which is
-   the pattern base.html already uses for the detail-panel delete button. */
+   the pattern base.html already uses for the host page delete button. */
 document.addEventListener('click', (/** @type {MouseEvent} */ ev) => {
   const target = /** @type {HTMLElement} */ (ev.target);
   const btn = /** @type {HTMLElement} */ (target.closest && target.closest('.hdi-pin'));
@@ -917,6 +1831,10 @@ function _injectOsLogos(root) {
   });
 }
 _injectOsLogos();
+// One pass at load settles every card already in the page — including a card
+// whose markup predates this state, or one whose pill stopped being true while
+// nobody was looking. Widget renders reconcile themselves from their own data.
+_reconcileAgentSupportPills();
 
 // Refresh host cards on page load
 refreshHostCards();
@@ -960,8 +1878,13 @@ function downloadHostRdp(hostId, hostname) {
 let _termAssets = null;
 let _rdpAssets = null;
 
-// Initial render of pinned-hosts bar.
+// Initial render of pinned-hosts bar (empty), then any old per-browser pins
+// move up to the server and the real set renders behind _pinsReady.
 renderPinBar();
+const _pinsReady = (async () => {
+  await importLocalPins();
+  await loadPins();
+})().catch(() => { /* state-ok: the bar just stays as the empty render left it */ });
 
 /* ── The Connect menu (QA-58) ──────────────────────────────────────────────
    One button per host, and a server-side answer to "which of these can I
@@ -1080,6 +2003,10 @@ async function openConnectMenu(hostId, hostname, anchorEl) {
       .then(() => { if (typeof openRdpSession === 'function') openRdpSession(hostId); })
       .catch((err) => showToast(err.message, 'error'));
   });
+  // Only where RustDesk is turned on; the page has what the technician needs.
+  if (opts.rustdesk) {
+    addRow(t('Remote control (RustDesk)'), opts.rustdesk, () => { navigateTo('remote'); startRustdesk(hostId, opts.host); });
+  }
   if (opts.is_windows) {
     addRow(t('Download .rdp file'), always,
       () => downloadHostRdp(hostId, hostname || opts.host));
@@ -1126,12 +2053,11 @@ async function openConnectMenu(hostId, hostname, anchorEl) {
 }
 
 
-/* The detail-panel delete button used to reach into the DOM from inside its
+/* The host page's delete button used to reach into the DOM from inside its
    own onclick attribute. Named here so the attribute is just a name. */
 function deleteHostFromDetailPanel(btn) {
-  const panel = document.getElementById('detail-panel');
-  if (!panel) return;
   deleteHost(panel.dataset.hostId, panel.dataset.hostname, btn);
 }
 
 document.getElementById('detail-depends-on')?.addEventListener('change', (e) => saveDetailDependsOn(/** @type {HTMLSelectElement} */ (e.target)));
+document.getElementById('detail-lifecycle-save')?.addEventListener('click', () => saveDetailLifecycle());

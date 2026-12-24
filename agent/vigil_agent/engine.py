@@ -19,10 +19,12 @@ the old dialects and refuses anything under its floor with a 400.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import logging
 import os
+import select
 import socket
 from pathlib import Path
 from urllib.parse import urlencode
@@ -32,6 +34,11 @@ logger = logging.getLogger(__name__)
 #: The newest Engine API this agent is written against.
 MAX_API = "1.47"
 DEFAULT_TIMEOUT = 30
+
+#: How much of an error body is read back into an EngineError message. The
+#: engine's own faults are short; a large body behind an unexpected status is
+#: not something to hand to a log line.
+_MAX_ERROR = 512
 
 _ROOTFUL = ("/var/run/docker.sock", "/run/podman/podman.sock")
 #: The monitor-mode proxy's socket (engine_proxy.PROXY_SOCKET): read-only.
@@ -98,6 +105,46 @@ def discover_sockets(env=None, root: str = "/") -> list[dict]:
     return found
 
 
+class EngineStream:
+    """A reply the engine keeps writing to: events, a followed log.
+
+    Such a reply can be silent for hours and then say one short line, so
+    ``read`` gives what has arrived instead of waiting to fill a buffer, and
+    ``ready`` lets the reader look up now and then to see if it should stop.
+    """
+
+    def __init__(self, response, sock, timeout: float):
+        self._response = response
+        self._sock = sock
+        self._timeout = timeout
+
+    def ready(self, seconds: float) -> bool:
+        """Wait at most *seconds* until ``read`` has something, or the end, to give."""
+        while not self._response.isclosed():
+            here = self._buffered()
+            # The line break that ends a chunk stays behind when the chunk is
+            # read. Alone it is nothing to read yet.
+            if len(here) > (2 if self._response.chunk_left == 0 else 0):
+                return True
+            if not select.select([self._sock], [], [], seconds)[0]:
+                return False
+            if self._buffered() == here:
+                return True    # more came after the line break, or the end did
+        return True
+
+    def _buffered(self) -> bytes:
+        """What is already on this side of the socket, where select cannot see it."""
+        self._sock.setblocking(False)
+        try:
+            return self._response.fp.peek(1)
+        finally:
+            self._sock.settimeout(self._timeout)
+
+    def read(self, size: int) -> bytes:
+        """What has arrived, at most *size* bytes; empty at the end."""
+        return self._response.read1(size)
+
+
 class EngineClient:
     """A Docker Engine API client bound to one socket."""
 
@@ -153,6 +200,50 @@ class EngineClient:
     def get(self, path: str, **kw):
         return self.request("GET", path, **kw)
 
+    @contextlib.contextmanager
+    def stream(self, method: str, path: str, *, query: dict | None = None,
+               headers: dict | None = None, versioned: bool = True,
+               timeout: float | None = None):
+        """A request whose body is streamed rather than read whole — the
+        engine's follow endpoints (``/events``, ``/logs?follow``, a streaming
+        ``/stats``), which answer once and then keep writing.
+
+        ``with`` gives an ``EngineStream``. Its socket stays open inside the
+        block and is closed on the way out: leaving is how a cancelled stream
+        tells the engine to forget it. ``timeout`` bounds setup and a reply cut
+        off halfway, never the silence between two of them."""
+        if versioned:
+            path = f"/v{self.api_version()}{path}"
+        if query:
+            path = f"{path}?{urlencode({k: v for k, v in query.items() if v is not None})}"
+        conn = _UnixConnection(self.socket_path, timeout or self.timeout)
+        try:
+            conn.request(method, path, headers={"Host": "localhost", **(headers or {})})
+            sock = conn.sock    # getresponse() lets go of it when the engine will close
+            resp = conn.getresponse()
+        except OSError as exc:
+            conn.close()
+            raise EngineError(f"engine socket {self.socket_path}: {exc}") from exc
+        if resp.status < 200 or resp.status >= 300:
+            message = ""
+            try:
+                message = resp.read(_MAX_ERROR).decode("utf-8", "replace").strip()
+            except OSError as read_exc:
+                logger.debug("streaming %s error body unreadable: %s", path, read_exc)
+            conn.close()
+            raise EngineError(f"{method} {path.split('?')[0]}: {resp.status} {message}"[:500],
+                              resp.status)
+        try:
+            yield EngineStream(resp, sock, timeout or self.timeout)
+        finally:
+            # The engine keeps an upgraded log/event stream alive on the socket,
+            # so closing it is the only unsubscribe there is.
+            try:
+                resp.close()
+                conn.close()
+            except OSError as exc:
+                logger.debug("closing streamed %s: %s", path.split("?")[0], exc)
+
     def post(self, path: str, **kw):
         return self.request("POST", path, **kw)
 
@@ -200,19 +291,25 @@ class EngineClient:
                 **({"uid": self.uid} if self.uid is not None else {})}
 
 
-def clients(env=None, root: str = "/") -> list[EngineClient]:
-    """A client for every socket that answers /_ping."""
+def clients(env=None, root: str = "/", timeout: float | None = None) -> list[EngineClient]:
+    """A client for every socket that answers /_ping.
+
+    *timeout* bounds each probe rather than the engine's own request default: a
+    caller that cannot afford to wait (the check-in deciding what to advertise)
+    asks here."""
     out = []
     for sock in discover_sockets(env, root):
-        client = EngineClient(sock["path"], rootless=sock["rootless"], uid=sock["uid"])
+        client = EngineClient(sock["path"], rootless=sock["rootless"], uid=sock["uid"],
+                              timeout=timeout)
         if client.ping():
             out.append(client)
     return out
 
 
-def default_client(env=None, root: str = "/") -> EngineClient | None:
+def default_client(env=None, root: str = "/",
+                   timeout: float | None = None) -> EngineClient | None:
     """The first answering engine — rootful before rootless."""
-    found = clients(env, root)
+    found = clients(env, root, timeout)
     return found[0] if found else None
 
 

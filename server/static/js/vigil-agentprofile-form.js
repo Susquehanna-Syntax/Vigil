@@ -56,8 +56,8 @@ async function apfLoadContext() {
   ]);
   _apfActions = actions || [];
   const relays = (Array.isArray(relayBody) ? relayBody : (relayBody.relays || []))
-    .filter(r => r && r.kind === 'REMOTE' && r.enabled);
-  _apfCtx = { actions: _apfActions, relays };
+    .filter(r => r && r.kind === 'remote' && r.enabled && !r.over_limit);
+  _apfCtx = { actions: _apfActions, relays, enrollRelay: String((relayBody && relayBody.enroll_relay) || '') };
   return _apfCtx;
 }
 
@@ -114,7 +114,9 @@ function apfRender(container, values, ctx) {
     .map(r => `<option value="${escAttr(r.id)}"${r.id === v.primary_relay ? ' selected' : ''}>${escHtml(r.name)}</option>`)
     .join('');
 
+  // The parts are the steps of the profile editor (pageDialog); the enrolment wizard shows them all.
   container.innerHTML = `
+  <section data-form-step="${escAttr(t('What it may do'))}">
   <div class="apf-section">
     <div class="deploy-input-label">${escHtml(t('Agent mode'))}</div>
     <div class="tab-bar apf-mode-tabs">${modeTabs}</div>
@@ -131,6 +133,7 @@ function apfRender(container, values, ctx) {
   <div class="apf-actions">${_apfActionGroups(v.allowlist, ctx)}</div>
 </div>
 
+</section><section data-form-step="${escAttr(t('Connection'))}">
 <div class="apf-section">
   <div class="deploy-input-label">${escHtml(t('Connection'))}</div>
   <div class="apf-grid">
@@ -146,6 +149,7 @@ function apfRender(container, values, ctx) {
     <span>${escHtml(t('Fall back to this dashboard last'))}</span></label>
 </div>
 
+</section><section data-form-step="${escAttr(t('Live sessions'))}">
 <div class="apf-section">
   <div class="deploy-input-label">${escHtml(t('Live sessions'))}</div>
   <div class="confirm-hint apf-sessions-note apf-hint-tight">${
@@ -161,10 +165,10 @@ function apfRender(container, values, ctx) {
     <input type="number" class="form-control apf-rdp-port" min="1" max="65535" value="${escAttr(String(v.remote_desktop_port))}"${v.mode === 'monitor' ? ' disabled' : ''}></label>
 </div>
 
+</section><section data-form-step="${escAttr(t('Tags and more'))}">
 <div class="apf-section">
   <div class="deploy-input-label">${escHtml(t('Tags'))}</div>
   <input type="text" class="form-control apf-tags" placeholder="${escAttr(t('web, prod, rack-3'))}" value="${escAttr(v.tags.join(', '))}">
-  <div class="sa-chips apf-tag-chips">${_apfTagChips(v.tags)}</div>
 </div>
 
 <details class="apf-section apf-advanced">
@@ -181,7 +185,7 @@ function apfRender(container, values, ctx) {
     <input type="text" class="form-control apf-process-watch" placeholder="${escAttr(t('nginx, postgres'))}" value="${escAttr(v.process_watch)}"></label>
   <label class="apf-check apf-under-input-label"><input type="checkbox" class="apf-reprovision"${v.allow_reprovision ? ' checked' : ''}${v.mode === 'monitor' ? ' disabled' : ''}>
     <span>${escHtml(t('Allow remote rebuild of this machine'))}</span></label>
-</details>`;
+</details></section>`;
 
   _apfBind(container);
 }
@@ -233,11 +237,6 @@ function _apfFallbackRows(v, ctx) {
     </div>`).join('');
 }
 
-function _apfTagChips(tags) {
-  if (!tags.length) return '';
-  return tags.map(tag => `<span class="chip chip-muted">${escHtml(tag)}</span>`).join('');
-}
-
 /* ── wiring ────────────────────────────────────────────────────────────── */
 
 function _apfBind(container) {
@@ -268,10 +267,7 @@ function _apfBind(container) {
 
   const tags = container.querySelector('.apf-tags');
   if (tags) {
-    tags.addEventListener('input', () => {
-      const chips = container.querySelector('.apf-tag-chips');
-      if (chips) chips.innerHTML = _apfTagChips(_apfList(tags.value));
-    });
+    attachTagPicker(tags, { title: t('Tags the machine starts with') });
   }
 
   for (const sel of ['apf-primary-relay', 'apf-add-fallback']) {

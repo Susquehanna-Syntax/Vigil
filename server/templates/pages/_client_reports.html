@@ -1,0 +1,14 @@
+{% load i18n %}
+{# Client reports, a tab of the Reports page: a monthly health report per site, by email (issue #105). Business; admins only. #}
+{# Logic: static/js/vigil-client-reports.js | API: /api/v1/client-reports/ #}
+<div class="tab-content" id="reports-clients">
+  <div id="client-reports-all">
+    <p class="page-note">{% translate "A monthly report for the people whose computers you look after: uptime, problems, updates, security and backups. Vigil emails it on the day you choose." %}</p>
+    <div class="view-head">
+      <input type="search" class="form-control" id="client-reports-q" placeholder="{% translate "Search by name, site or address" %}" aria-label="{% translate "Search client reports" %}">
+      <button class="btn btn-accent btn-sm" type="button" data-act="addClientReport">{% translate "New client report" %}</button>
+    </div>
+    <div id="client-reports-list"></div>
+  </div>
+  <div id="client-reports-one" hidden></div>
+</div>

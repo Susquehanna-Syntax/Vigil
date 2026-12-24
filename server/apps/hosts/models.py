@@ -1,9 +1,12 @@
+import base64
+import binascii
 import hashlib
 import re
 import uuid
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from vigil.scoping import SiteScopedManager
 
@@ -22,12 +25,48 @@ def hash_agent_token(raw: str) -> str:
     return TOKEN_PREFIX + hashlib.sha256(str(raw).encode()).hexdigest()
 
 
+def agent_key_id(public_key_b64: str) -> str:
+    """The short id of an agent's Ed25519 public key (issue #66): first 16 hex
+    of SHA-256 over the raw 32 bytes, or "" when this is not a base64 32-byte
+    key.
+
+    Must match `agent/vigil_agent/agentkey.py:key_id` — an agent names the key
+    it signed with by this id, so a disagreement is an unverifiable request.
+    Empty rather than raised for anything that is not a key: the caller decides
+    what to do with one it cannot identify instead of storing a guess.
+    """
+    raw = parse_agent_pubkey(public_key_b64)
+    if raw is None:
+        return ""
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def parse_agent_pubkey(public_key_b64: str) -> bytes | None:
+    """The 32 raw key bytes behind a base64 agent public key, or None.
+
+    Registration carries this from an unauthenticated caller, so it is checked
+    on the way in: what the views store is always exactly 32 bytes' base64.
+    """
+    if not isinstance(public_key_b64, str):
+        return None
+    try:
+        raw = base64.b64decode(public_key_b64, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return raw if len(raw) == 32 else None
+
+
 class HostManager(SiteScopedManager):
     """Hosts, narrowed to the active site scope (vigil/scoping.py)."""
 
     def by_token(self, raw: str):
         """Hosts whose token is *raw* (the plaintext an agent presents)."""
         return self.filter(agent_token=hash_agent_token(raw))
+
+    def by_fingerprint(self, fingerprint: str):
+        """Hosts whose token has this SHA-256. A name, not a credential: the
+        caller must still check a signature."""
+        return self.filter(agent_token=TOKEN_PREFIX + fingerprint)
 
 
 class Host(models.Model):
@@ -90,15 +129,35 @@ class Host(models.Model):
     #: task needs — a pre-`relevant:` agent would ignore the block and run
     #: the fix on every host.
     agent_features = models.JSONField(default=list, blank=True)
+    #: Where the agent's log tails stopped, per source, as last reported at
+    #: log ingest (apps.logs): {"journald": "s=…:i=…", "syslog": "/var/log/x+n"}.
+    #: Server stores it verbatim and hands it back at check-in time, so a
+    #: restart resumes instead of re-reading.
+    log_cursors = models.JSONField(default=dict, blank=True)
+    #: The ship window the server last metered for this host (apps.logs):
+    #: {"minute": "YYYYMMDDTHHMM", "sent": n, "dropped": m}. Null until
+    #: the agent's first delivery.
+    log_ship_state = models.JSONField(null=True, blank=True)
     # The agent's mode allowlist as it last reported it (M7): None until an
     # agent new enough to report it checks in — unknown, which is not "refuses".
     agent_allowlist = models.JSONField(null=True, blank=True)
     agent_allow_reprovision = models.BooleanField(default=False)
+    # lock.1b: the same local opt-in for the lost-device actions. Written only
+    # by the agent's check-in, like every other allow_* flag.
+    agent_allow_device_lock = models.BooleanField(default=False)
+    agent_allow_device_wipe = models.BooleanField(default=False)
     # QA-56: what the agent opted into on its own machine. Only the agent's
     # check-in writes these, so the dashboard can never open a shell on a host
     # whose operator did not turn the feature on locally.
     agent_allow_remote_shell = models.BooleanField(default=False)
     agent_allow_remote_desktop = models.BooleanField(default=False)
+    # esc.1b: the same local opt-in for recovery-key escrow (agent.yml
+    # allow_recovery_escrow). Written only from the agent's check-in.
+    agent_allow_recovery_escrow = models.BooleanField(default=False)
+    #: agent.yml's allow_local_admin, written only from the agent's check-in.
+    agent_allow_local_admin = models.BooleanField(default=False)
+    #: agent.yml's allow_baseline_enforce, likewise.
+    agent_allow_baseline_enforce = models.BooleanField(default=False)
     # Whether the agent's process runs as root, as it last reported it (QA-08):
     # None until an agent new enough to report it checks in.
     agent_runs_as_root = models.BooleanField(null=True, blank=True)
@@ -119,6 +178,25 @@ class Host(models.Model):
     #: trusts. ``manage.py signing_key rotate`` waits until every recently
     #: seen approved host has acknowledged. Blank until it has one.
     signing_key_ack = models.CharField(max_length=64, blank=True, default="")
+    # ── Per-agent Ed25519 key (issue #66) ────────────────────────────────────
+    #: The host's own public key, standard base64 of the raw 32 bytes. Empty
+    #: for an agent too old to have one. Never in an API response: id and
+    #: registered-at are what an admin needs (66.7).
+    agent_pubkey = models.CharField(max_length=100, blank=True, default="")
+    #: Whether a check-in may still enrol this host's first key (issue #66).
+    #: The first accepted key shuts it. Revoking a key leaves it shut until an
+    #: admin opens it again (apps.hosts.agent_keys).
+    agent_key_enrol_open = models.BooleanField(default=True)
+    #: `agent_key_id(agent_pubkey)`, stored so a signature's kid can be looked
+    #: up without decoding the key on every request. Blank with no key.
+    agent_key_id = models.CharField(max_length=16, blank=True, default="", db_index=True)
+    #: When the key on file arrived. Null with no key.
+    agent_key_registered_at = models.DateTimeField(null=True, blank=True)
+    #: An admin asked for a new key: the agent is told at check-in, and only
+    #: while this is set may a signed check-in replace the key on file.
+    agent_key_rotation_due = models.BooleanField(default=False)
+    #: Ids of this host's revoked keys, which are never accepted again.
+    agent_keys_revoked = models.JSONField(default=list, blank=True)
     #: Which relay this host last checked in through (QA-52). Null means the
     #: dashboard itself — the built-in relay.
     last_relay = models.ForeignKey("relays.Relay", null=True, blank=True,
@@ -138,6 +216,19 @@ class Host(models.Model):
     #: Null until an agent reports; [] is never stored (no engine = absent key).
     container_engines = models.JSONField(null=True, blank=True)
     windows_updates_at = models.DateTimeField(null=True, blank=True)
+
+    #: Antivirus, disk encryption and local administrators as the agent last
+    #: probed them (103.1): {"av"?, "encryption"?, "local_admins"?}. Null
+    #: means never reported, which the UI shows as "not reported" — never as
+    #: compliant or failed. A section an agent omits keeps its previous value,
+    #: so a macOS host does not erase its last AV report by existing.
+    security_posture = models.JSONField(null=True, blank=True)
+    security_posture_at = models.DateTimeField(null=True, blank=True)
+
+    #: Disk health and RAID state as the agent last read them (102.1); the shape
+    #: is apps.hosts.storage_health's. Null = never reported, which is not healthy.
+    storage_health = models.JSONField(null=True, blank=True)
+    storage_health_at = models.DateTimeField(null=True, blank=True)
 
     #: When the agent last sent a docker_containers payload — including an
     #: empty one. Distinguishes "this host currently runs no containers" from
@@ -160,6 +251,16 @@ class Host(models.Model):
 
     def __str__(self):
         return f"{self.hostname} ({self.status})"
+
+    def agent_requests_pq(self) -> bool:
+        """Whether to sign this host's payloads with ML-DSA too (pq.3).
+
+        The answer is what the agent last said it understands, so a wake ticket —
+        minted away from any check-in view — can honour the same rule the lists
+        do. ``signed_v2`` is required alongside: a v1 payload has no dispatch time
+        or agent identity to sign twice, exactly as at check-in."""
+        features = self.agent_features or []
+        return "signed_pq" in features and "signed_v2" in features
 
 
 class ADConfig(models.Model):
@@ -222,6 +323,41 @@ class TransportAck(models.Model):
         return f"plaintext transport acknowledged: {self.acknowledged}"
 
 
+class HostAccount(models.Model):
+    """One local account as last reported by a host agent.
+
+    A report replaces the host's rows wholesale. ``uid`` is a string because
+    Linux reports numeric ids while Windows reports a SID. ``keys`` normally
+    holds a list of fingerprint/comment objects; an unreadable authorized_keys
+    file is represented by ``{"items": [], "unreadable": true}`` so that state
+    is not confused with an empty file.
+    """
+
+    objects = SiteScopedManager(path="host__", app="inventory")
+
+    host = models.ForeignKey(Host, on_delete=models.CASCADE, related_name="accounts")
+    name = models.CharField(max_length=255)
+    uid = models.CharField(max_length=128)
+    admin = models.BooleanField(default=False)
+    disabled = models.BooleanField(null=True, blank=True, default=None)
+    shell = models.CharField(max_length=255, blank=True)
+    last_login = models.DateTimeField(null=True, blank=True)
+    keys = models.JSONField(default=list, blank=True)
+    reported_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["host", "name"], name="host_account_once"),
+        ]
+        indexes = [
+            models.Index(fields=["name"]),
+            models.Index(fields=["admin"]),
+        ]
+
+    def __str__(self):
+        return f"{self.name} on {self.host.hostname}"
+
+
 class HostInventory(models.Model):
     """Hardware inventory snapshot for a host.
 
@@ -251,11 +387,63 @@ class HostInventory(models.Model):
     bios_date = models.CharField(max_length=50, blank=True)
     system_timezone = models.CharField(max_length=80, blank=True)
     disks = models.JSONField(default=list, blank=True)
+    #: [{name, mac, ipv4, prefix, broadcast}] — per-interface addressing for
+    #: Wake-on-LAN (2027.1 wol.1a): the server matches a sleeping host's last
+    #: known subnet against these rows to pick an online peer that can reach it.
+    interfaces = models.JSONField(default=list, blank=True)
     custom_columns = models.JSONField(default=dict, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return f"Inventory: {self.host.hostname}"
+
+
+class HostLifecycle(models.Model):
+    """What an operator knows about a host as an asset: bought, covered,
+    assigned, and where it stands in its life.
+
+    The agent cannot report any of this, so the row is made by the first save
+    and edited by hand from the host's Lifecycle card. The serial is
+    deliberately absent: the agent already reports it as
+    ``HostInventory.service_tag``, and a second copy is a second truth to keep
+    in step. ``warranty_status`` and ``warranty_checked_at`` are filled by the
+    vendor lookup (Business), which nothing writes yet.
+    """
+
+    objects = SiteScopedManager(path="host__", app="hosts")
+
+    class State(models.TextChoices):
+        IN_STOCK = "in_stock", "In Stock"
+        DEPLOYED = "deployed", "Deployed"
+        RETIRING = "retiring", "Retiring"
+        RETIRED = "retired", "Retired"
+
+    class Provider(models.TextChoices):
+        MANUAL = "manual", "Entered by hand"
+        DELL = "dell", "Dell"
+        LENOVO = "lenovo", "Lenovo"
+        HP = "hp", "HP"
+        APPLE = "apple", "Apple"
+        FRAMEWORK = "framework", "Framework"
+        MICROSOFT = "microsoft", "Microsoft"
+        OTHER = "other", "Other"
+
+    host = models.OneToOneField(Host, on_delete=models.CASCADE, related_name="lifecycle")
+    purchase_date = models.DateField(null=True, blank=True)
+    warranty_end = models.DateField(null=True, blank=True)
+    #: Who the warranty date came from: typed in, or which vendor's lookup
+    #: filled it (phase 2).
+    warranty_provider = models.CharField(max_length=40, choices=Provider.choices, blank=True)
+    assigned_user = models.CharField(max_length=200, blank=True,
+                                     help_text="A name or an email address.")
+    state = models.CharField(max_length=20, choices=State.choices, default=State.DEPLOYED)
+    notes = models.TextField(blank=True)
+    warranty_checked_at = models.DateTimeField(null=True, blank=True)
+    warranty_status = models.CharField(max_length=20, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Lifecycle: {self.host.hostname} ({self.state})"
 
 
 class DockerContainer(models.Model):
@@ -385,6 +573,7 @@ class HostDockerUsage(models.Model):
     volumes_reclaimable = models.BigIntegerField(default=0)
     build_cache_size = models.BigIntegerField(default=0)
     build_cache_reclaimable = models.BigIntegerField(default=0)
+    build_cache_count = models.PositiveIntegerField(default=0)
     #: {volume name: bytes or null}
     volume_sizes = models.JSONField(default=dict, blank=True)
     #: {image id: containers using it}
@@ -888,6 +1077,24 @@ class ContainerRollback(models.Model):
                                                name="uniq_container_rollback")]
 
 
+class HostPin(models.Model):
+    """One host one user pinned (GitHub #81). A pin is personal — it says what
+    *this* operator watches, nothing about the host — so it needs no site, no
+    role, and removing it is not a destructive host change. Deleting the user
+    or the host takes the pin with it."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="host_pins")
+    host = models.ForeignKey(Host, on_delete=models.CASCADE, related_name="pins")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [("user", "host")]
+
+    def __str__(self):
+        return f"{self.user} pinned {self.host_id}"
+
+
 class SigningKeyEpoch(models.Model):
     """One switch of the task-signing key (sprint M3 phase 3), kept forever.
 
@@ -909,3 +1116,71 @@ class SigningKeyEpoch(models.Model):
 
     def __str__(self):
         return f"{self.public_key[:12]}... from {self.effective_at:%Y-%m-%d %H:%M}"
+
+
+class DangerousActionApproval(models.Model):
+    """A request for an irreversible action that a second admin must confirm
+    (lock.1b) — today only ``device_wipe``.
+
+    A wipe destroys the machine, so one admin's 2FA is not enough: the request
+    stands until *another* admin approves it, and lapses unapproved after
+    ``expires_at`` (24 hours from the request). The requester approving their
+    own request is refused in the view, never by a constraint here, so the
+    refusal can explain itself.
+    """
+
+    requester = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                  related_name="dangerous_action_requests")
+    approver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                 null=True, blank=True, related_name="dangerous_action_approvals")
+    host = models.ForeignKey(Host, on_delete=models.CASCADE, related_name="dangerous_approvals")
+    action = models.CharField(max_length=50)
+    created_at = models.DateTimeField(auto_now_add=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.action} on {self.host_id} by {self.requester_id}"
+
+    @property
+    def pending(self) -> bool:
+        """Still waiting on a second admin: approved is over, and a passed
+        expiry can never be revived by approving it late."""
+        return self.approved_at is None and timezone.now() < self.expires_at
+
+
+class SecurityRequirement(models.Model):
+    """What compliance means for a site's hosts (103.2): the checks
+    ``alerts.evaluate_security_requirements`` runs against each reported
+    posture. A host violates at most one alert per check (av, encryption,
+    admins).
+
+    ``site_id`` references business_sites.Site as a plain UUID — Free never
+    joins a Business table (see apps/statuspage/models.py). Null = global:
+    it covers every site that has no row of its own; a site's row replaces
+    the global one wholesale, it does not extend it.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    site_id = models.UUIDField(null=True, blank=True, db_index=True)
+    #: AV required on, and its signatures at most *max_signature_age_days*
+    #: old. The age belongs to the AV check: with require_av off nothing
+    #: about antivirus is demanded.
+    require_av = models.BooleanField(default=False)
+    max_signature_age_days = models.IntegerField(default=7)
+    require_encryption = models.BooleanField(default=False)
+    #: None = no cap on local administrators. A host over the cap is one
+    #: alert; a host that never counted its admins is not.
+    max_local_admins = models.IntegerField(null=True, blank=True)
+    enabled = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        scope = "global" if self.site_id is None else str(self.site_id)
+        return f"security requirement ({scope})"

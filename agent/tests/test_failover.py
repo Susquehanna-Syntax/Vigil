@@ -18,6 +18,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import requests
 from nacl.signing import SigningKey
@@ -25,6 +26,7 @@ from nacl.signing import SigningKey
 import tests._safety_net  # noqa: F401 — the guard, even when this file is run or imported on its own
 
 # isort: split
+from vigil_agent import failover
 from vigil_agent.config import AgentConfig, load_config
 from vigil_agent.failover import QUEUED_LIMIT, Endpoints, checkin
 from vigil_agent.verify import agent_fingerprint
@@ -472,13 +474,22 @@ if __name__ == "__main__":
 
 
 class WiringTests(unittest.TestCase):
-    """run_agent is too big to drive here, so check it calls both halves."""
+    """The check-in loop goes through failover, and learns what the answer says."""
 
-    def test_run_agent_checks_in_through_failover_and_learns_the_list(self):
-        import inspect
+    def test_the_loop_checks_in_through_failover_and_learns_the_list(self):
+        from vigil_agent import __main__ as agent_main
 
-        from vigil_agent.__main__ import run_agent
-        source = inspect.getsource(run_agent)
-        self.assertIn("failover.Endpoints(config)", source)
-        self.assertIn("failover.checkin(", source)
-        self.assertIn("endpoints.learn(response, verify_key)", source)
+        answer = {"status": "ok", "tasks": []}
+        with tempfile.TemporaryDirectory() as folder:
+            loop = agent_main.CheckinLoop(AgentConfig(
+                server_url="http://s", agent_token="t", data_dir=Path(folder)))
+            self.assertIsInstance(loop.endpoints, failover.Endpoints)
+            loop.endpoints = mock.Mock()
+            loop.readings = mock.Mock()
+            loop.readings.gather.return_value = {"metrics": []}
+            with mock.patch.object(failover, "checkin", return_value=answer) as checkin, \
+                    mock.patch.object(agent_main, "_container_engines", return_value=None):
+                response = loop.check_in()
+                pq_key = loop.learn(response)
+        self.assertIs(checkin.call_args.args[0], loop.endpoints)
+        loop.endpoints.learn.assert_called_once_with(answer, loop.verify_key, pq_key)

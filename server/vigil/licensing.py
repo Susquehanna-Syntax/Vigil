@@ -73,10 +73,12 @@ BUSINESS_FEATURES = frozenset({
     "sso",              # external IdPs (SAML/OIDC) only — Civil SSO is free on both tiers
     "dashboard_sharing",  # read-only sharing of a dashboard; the flag lives in core
     "compliance_reports",  # per-site patch compliance, CSV export, branded report
+    "client_reports",      # scheduled client-facing health reports (apps_business.clientreports)
     "jackil",             # bundled ticketing; the Jackil side verifies this same blob
     "api_keys",           # scoped API keys on the general API (apps_business.apikeys)
     "webhooks",           # signed event webhooks (apps_business.webhooks)
     "config_backup",      # SSH config backup of network devices (apps_business.configbackup)
+    "warranty_lookup",    # vendor warranty status (apps.hosts.warranty)
 })
 
 #: Free-tier limits (soft — exceeded means a banner, never a block).
@@ -345,6 +347,11 @@ def refresh_license(*, force: bool = False) -> dict:
         return {"result": "error", "detail": "Refresh failed; see the logs."}
 
 
+def _url_safe(raw: bytes) -> str:
+    """Bytes as base64 text that can go into an address."""
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
 def _refresh_license(*, force: bool) -> dict:
     import requests
 
@@ -366,13 +373,12 @@ def _refresh_license(*, force: bool) -> dict:
     instance, ts = instance_id(), int(time.time())
     version, seats = str(getattr(settings, "VIGIL_VERSION", "")), str(seats_used())
     signer = row.signing_key()
-    b64 = lambda raw: base64.urlsafe_b64encode(raw).decode().rstrip("=")  # noqa: E731
     try:
         resp = requests.get(
             f"{settings.VIGIL_LICENSE_SERVER}/license",
             params={"instance": instance, "version": version, "seats": seats, "ts": ts,
-                    "key": b64(bytes(signer.verify_key)),
-                    "sig": b64(signer.sign(refresh_message(instance, ts, version, seats)).signature)},
+                    "key": _url_safe(bytes(signer.verify_key)),
+                    "sig": _url_safe(signer.sign(refresh_message(instance, ts, version, seats)).signature)},
             timeout=REFRESH_TIMEOUT,
         )
     except requests.RequestException as exc:

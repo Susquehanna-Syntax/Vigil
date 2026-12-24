@@ -6,7 +6,8 @@
 // Before runs were attached to these dispatches, an execution left only loose
 // Task rows identified by a step_label string, so there was nothing to show.
 
-const runHistoryState = { page: 1, pages: 1, source: 'automation,playbook' };
+/** @type {{page: number, pages: number, source: string, table: any}} */
+const runHistoryState = { page: 1, pages: 1, source: 'automation,playbook,baseline', table: null };
 
 const _RUN_STATE_ACCENT = {
   running: 'peach',
@@ -89,17 +90,6 @@ function _stepResultsHtml(resultData, output) {
  *  name_snapshot?: string, automation_name?: string, playbook_name?: string, host_count?: number,
  *  step_count?: number, [k: string]: any}} RunRow */
 
-/** @param {string} iso @returns {string} */
-function _runWhen(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  const secs = Math.round((Date.now() - d.getTime()) / 1000);
-  if (secs < 60) return 'just now';
-  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
-  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
-  return d.toLocaleDateString();
-}
-
 /** @param {RunRow} row @returns {string} */
 function _runDuration(row) {
   if (!row.finished_at) return '';
@@ -109,27 +99,26 @@ function _runDuration(row) {
   return `${Math.round(ms / 60000)}m`;
 }
 
-/** @param {RunRow} row @returns {HTMLElement} */
-function _buildRunRow(row) {
-  const el = document.createElement('div');
-  el.className = 'run-row';
-  const accent = _RUN_STATE_ACCENT[row.state] || 'lav';
-  const kind = row.source === 'playbook' ? 'playbook' : 'automation';
-  // name_snapshot is captured at dispatch, so history still reads correctly
-  // after the automation or playbook it came from is deleted.
-  const name = row.name_snapshot || row.automation_name || row.playbook_name || 'run';
-  const hosts = `${row.host_count} host${row.host_count === 1 ? '' : 's'}`;
-  const steps = `${row.step_count} step${row.step_count === 1 ? '' : 's'}`;
-  const dur = _runDuration(row);
+/** What a run's state is called, and the colour of its chip. @returns {Record<string, [string, string]>} */
+const _runStates = () => ({ running: [t('Running'), 'warn'], completed: [t('Completed'), 'ok'], partial: [t('Failed on some'), 'bad'], failed: [t('Failed'), 'bad'],
+  not_applicable: [t('Did not apply'), ''] });
 
-  el.innerHTML =
-    `<span class="run-kind run-kind-${kind}">${escHtml(kind)}</span>` +
-    `<span class="run-name">${escHtml(name)}</span>` +
-    `<span class="run-meta">${escHtml(hosts)} · ${escHtml(steps)}${dur ? ' · ' + escHtml(dur) : ''}</span>` +
-    `<span class="run-when">${escHtml(_runWhen(row.created_at))}</span>` +
-    `<span class="run-state t-${accent}">${escHtml(row.state)}</span>`;
-  el.addEventListener('click', () => _openRunDetail(row.id));
-  return el;
+/** @returns {TableColumn[]} */
+function runHistoryColumns() {
+  // name_snapshot is taken at dispatch, so history still reads correctly after the
+  // automation or playbook it came from is deleted.
+  const name = (/** @type {RunRow} */ r) => r.name_snapshot || r.automation_name || r.playbook_name || t('Run');
+  const kinds = { playbook: t('Playbook'), baseline: t('Baseline'), automation: t('Automation') };
+  const state = (/** @type {RunRow} */ r) => _runStates()[String(r.state)] || [String(r.state), ''];
+  return [
+    { key: 'name', label: t('Name'), sort: name, html: (r) => `<button class="name-link" type="button" data-run-open="${escAttr(r.id)}">${escHtml(name(r))}</button>
+        <div class="cell-sub">${escHtml(kinds[/** @type {'playbook'} */ (r.source)] || kinds.automation)}</div>` },
+    { key: 'hosts', label: t('Machines'), sort: (r) => r.host_count, html: (r) => escHtml(r.host_count) },
+    { key: 'steps', label: t('Steps'), sort: (r) => r.step_count, html: (r) => escHtml(r.step_count) },
+    { key: 'took', label: t('Took'), html: (r) => escHtml(_runDuration(r) || '—') },
+    { key: 'when', label: t('When'), sort: (r) => r.created_at, html: (r) => escHtml(timeAgo(r.created_at)) },
+    { key: 'state', label: t('State'), sort: (r) => state(r)[0], html: (r) => stateChip(...state(r)) },
+  ];
 }
 
 /** @param {any} runId @returns {Promise<void>} */
@@ -164,11 +153,13 @@ async function _openRunDetail(runId) {
     ${typeof runSummaryHtml === 'function' ? runSummaryHtml(run.summary) : ''}
     ${typeof flowRunHtml === 'function' ? flowRunHtml(run) : ''}
     <div class="run-task-list">${rows}</div>
-    <div class="confirm-actions">${huntBtn}<button class="btn btn-outline btn-sm" id="rd-close">${escHtml(t('Close'))}</button></div>`);
+    <div class="confirm-actions">${mayBuild() ? `<button class="btn btn-outline btn-sm" id="rd-build" type="button">${escHtml(t('Make a playbook from this'))}</button>` : ''}${huntBtn}<button class="btn btn-outline btn-sm" id="rd-close">${escHtml(t('Close'))}</button></div>`);
   const close = () => m.close();
   /** @type {HTMLElement} */ (m.modal.querySelector('#rd-x')).onclick = close;
   /** @type {HTMLElement} */ (m.modal.querySelector('#rd-close')).onclick = close;
   if (typeof wireRunSummary === 'function') wireRunSummary(m.modal, run.summary, run);
+  const build = /** @type {HTMLElement|null} */ (m.modal.querySelector('#rd-build'));
+  if (build) build.onclick = () => { m.close(); openBuilderFrom('run', [String(run.id)]); };
   // A playbook run draws its flow: give it the room the lanes need.
   if (run.flow_snapshot) m.modal.classList.add('modal-flow');
   const huntBtnEl = /** @type {HTMLElement} */ (m.modal.querySelector('#rd-hunt'));
@@ -200,15 +191,14 @@ async function loadRunHistory(page) {
   const list = document.getElementById('run-history-list');
   if (!list) return;
   const p = page || runHistoryState.page || 1;
-  // The panel starts empty, so "nothing on screen yet" is the loading test: a
-  // poll over rows already drawn keeps them, and a failed list's own retry
-  // redraws the failure rather than flashing Loading under it.
-  const fromScratch = !list.firstChild;
+  const q = /** @type {HTMLInputElement|null} */ (document.getElementById('hist-search'))?.value.trim() || '';
+  // Rows already drawn stay while the next ones load.
+  const fromScratch = !runHistoryState.table;
   if (fromScratch) showLoading(list);
   let body;
   try {
     body = await apiJson(
-      `/api/v1/tasks/runs/?page=${p}&source=${encodeURIComponent(runHistoryState.source)}`);
+      `/api/v1/tasks/runs/?page=${p}&source=${encodeURIComponent(runHistoryState.source)}&q=${encodeURIComponent(q)}`);
   } catch (e) {
     if (!fromScratch) return;   // a poll failure keeps the last good list on screen
     showLoadFailure(list, t('the run history'), e, () => loadRunHistory(p));
@@ -216,27 +206,14 @@ async function loadRunHistory(page) {
   }
   runHistoryState.page = body.page;
   runHistoryState.pages = body.pages;
-  list.replaceChildren();
-  if (!body.results.length) {
-    list.appendChild(_buildEmptyState(
-      'No runs yet',
-      'Playbook and automation dispatches will appear here with their results.'));
-  } else {
-    for (const row of body.results) list.appendChild(_buildRunRow(row));
-  }
+  runHistoryState.table ||= listTable(list, { columns: runHistoryColumns(), rowKey: (r) => r.id, sortBy: 'when', descending: true,
+    empty: t('No run matches, or none has happened yet.') });
+  runHistoryState.table.show(body.results);
   _renderRunPager();
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  // Client-side filter over the page already fetched. Deliberately not a
-  // server round-trip: history is paged, and re-querying on every keystroke
-  // would fight the pager.
-  document.getElementById('hist-search')?.addEventListener('input', (/** @type {Event} */ e) => {
-    const q = (/** @type {HTMLInputElement} */ (e.target).value || '').trim().toLowerCase();
-    document.querySelectorAll('#hist-list .bl-card, #hist-list tr').forEach((/** @type {HTMLElement} */ row) => {
-      row.style.display = !q || (row.textContent || '').toLowerCase().includes(q) ? '' : 'none';
-    });
-  });
+  document.getElementById('hist-search')?.addEventListener('input', debounce(() => loadRunHistory(1), 250));
 
   document.getElementById('hist-filters')?.addEventListener('click', (/** @type {MouseEvent} */ e) => {
     const b = /** @type {HTMLElement|null} */ (/** @type {HTMLElement} */ (e.target).closest('.sa-chip'));
@@ -253,3 +230,5 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 });
+
+delegateClick('[data-run-open]', (el) => _openRunDetail(el.dataset.runOpen));

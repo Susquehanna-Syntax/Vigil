@@ -1,0 +1,77 @@
+{% load i18n %}
+{# Files page: look through a host's folders, send files to hosts, fetch files back (issue #98). Admins only. #}
+{# Logic: static/js/vigil-files.js | API: /api/v1/files/, a "files" remote session #}
+    <section id="page-files" class="page">
+      <div class="page-header">
+        <div>
+          <div class="page-title">{% translate "Files" %}<span>.</span></div>
+          <div class="page-sub">{% translate "Look through a host's folders, send files to hosts and fetch files back" %}</div>
+        </div>
+      </div>
+
+      <div class="tab-bar" data-tab-group="files">
+        <div class="tab active" data-tab="files-browse">{% translate "Browse" %}</div>
+        <div class="tab" data-tab="files-transfers">{% translate "Transfers" %} <span id="files-waiting"></span></div>
+      </div>
+
+      <div class="tab-content active" id="files-browse">
+        <div class="empty-state" id="files-start">
+          <div class="empty-state-title">{% translate "Open a host" %}</div>
+          <div class="empty-state-desc">{% translate "Browsing only reads: nothing on the host changes. It needs your two-factor code." %}</div>
+          <button class="btn btn-accent files-start-btn" type="button" data-act="pickFilesHost">{% translate "Choose a host" %}</button>
+        </div>
+        <div id="files-open" hidden>
+          <div class="view-head">
+            <div>
+              <div class="files-host" id="files-host"></div>
+              <nav class="files-crumbs mono" id="files-crumbs" aria-label="{% translate "Folder" %}"></nav>
+            </div>
+            <div class="files-actions">
+              <button class="btn btn-sm btn-outline" type="button" data-act="pickFilesHost">{% translate "Other host" %}</button>
+              <button class="btn btn-sm btn-outline" type="button" data-act="closeFilesHost">{% translate "Close" %}</button>
+              <button class="btn btn-sm btn-accent" type="button" id="files-send-here" data-act="sendFileHere">{% translate "Send a file here" %}</button>
+            </div>
+          </div>
+          <p class="files-note" id="files-note" role="status" hidden></p>
+          <div class="table-wrap">
+            <table class="hunt-table table-roomy table-files">
+              <thead>
+                <tr>
+                  <th>{% translate "Name" %}</th>
+                  <th>{% translate "Size" %}</th>
+                  <th>{% translate "Changed" %}</th>
+                  <th>{% translate "Mode" %}</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="files-list"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-content" id="files-transfers">
+        <div class="view-head">
+          <p>{% translate "Files on their way to or from your hosts. A fetched file can be downloaded here for seven days." %}</p>
+          <div class="files-actions">
+            <button class="btn btn-sm btn-outline" type="button" data-act="openFetchFile">{% translate "Fetch a file" %}</button>
+            <button class="btn btn-sm btn-accent" type="button" data-act="openSendFile">{% translate "Send a file" %}</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="hunt-table table-roomy">
+            <thead>
+              <tr>
+                <th>{% translate "File" %}</th>
+                <th>{% translate "Host" %}</th>
+                <th>{% translate "Size" %}</th>
+                <th>{% translate "State" %}</th>
+                <th>{% translate "Started" %}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="files-transfer-list"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>

@@ -70,6 +70,7 @@ def fix_groups(user, *, q: str = "") -> list[dict]:
     detections = detection_tasks_by_cve(user)
     out = []
     for key, members in groups.items():
+        # The most severe finding speaks for its group.
         lead = max(members, key=lambda f: SEVERITY_RANK.get(f.severity, -1))
         hosts: dict = {}
         for f in members:
@@ -113,6 +114,8 @@ def fix_groups(user, *, q: str = "") -> list[dict]:
             "scanners": sorted({f.scanner for f in members}),
             "fix": {k: v for k, v in fix.items() if k not in ("params", "action")},
         })
+    # What to fix first: the most severe, then those attackers already use (KEV),
+    # then software that is running, then what is on the most hosts.
     out.sort(key=lambda g: (-SEVERITY_RANK.get(g["severity"], 0), not g["kev"], not g["running"],
                             -g["host_count"], g["package"]))
     return out
@@ -141,12 +144,14 @@ def fix_definition(user, fix_key: str):
     after. None when the group has no deterministic fix."""
     from apps.tasks.models import TaskDefinition
     from apps.tasks.spec import parse_and_validate
+    from vigil import scoping
 
-    lead = (VulnFinding.objects.filter(fix_key=fix_key, state=VulnFinding.State.OPEN)
-            .order_by("-cvss_score").first())
-    if lead is None:
+    members = list(scoping.filter_by_site(
+        VulnFinding.objects.filter(fix_key=fix_key, state=VulnFinding.State.OPEN),
+        user, path="host__").order_by("-cvss_score"))
+    if not members:
         return None, []
-    members = list(VulnFinding.objects.filter(fix_key=fix_key, state=VulnFinding.State.OPEN))
+    lead = members[0]
     detections = detection_tasks_by_cve(user)
     fix = _fix_for(lead, detections)
     if fix["kind"] == "none":

@@ -42,7 +42,7 @@
   {# Logic: static/js/vigil-search.js | Data: client-side fetch /api/v1/search/?q= #}
   {% include "pages/_search.html" %}
 
-  {# Playbooks page — sequence editor for auto-enroll task chains #}
+  {# Playbooks page — Deployments: playbooks, baselines, automations, waves, rollouts and history #}
   {# Logic: static/js/vigil-playbooks.js | Data: /api/v1/playbooks/ + /api/v1/tasks/definitions/ #}
   {% include "pages/_playbooks.html" %}
 
@@ -53,6 +53,7 @@
   {# Status pages — public status page manager with machine select + naming #}
   {# Logic: static/js/vigil-statuspages.js | Data: /api/v1/status-pages/ (+ /hosts/) #}
   {% include "pages/_statuspages.html" %}
+  {% include "pages/_siteswitch.html" %}
 
   {# Settings page — TOTP, AD import, enrollment queue, agent table, display prefs #}
   {# Logic: static/js/vigil-settings.js + vigil-inventory.js (AD config) + vigil-host-cards.js (approve/reject) #}
@@ -63,9 +64,33 @@
   {# Logic: static/js/vigil-vulns.js | Data: client-side fetch /api/v1/vulns/ #}
   {% include "pages/_vulns.html" %}
 
+  {# Compliance page — CIS benchmark scores, failed rules per host, exceptions #}
+  {# Logic: static/js/vigil-compliance.js | Data: /api/v1/compliance/ #}
+  {% include "pages/_compliance.html" %}
+
   {# Firewall page — host picker, rules, default policies #}
   {# Logic: static/js/vigil-firewall.js | Data: /api/v1/hosts/<id>/firewall/ #}
   {% include "pages/_firewall.html" %}
+
+  {# Local accounts are visible to every signed-in user; only their actions are admin-gated. #}
+  {% include "pages/_accounts.html" %}
+  {% include "pages/_host.html" %}
+
+  {% if is_admin %}
+  {# Credentials, Backups, Files and Baselines: admins only, as their APIs are #}
+  {% include "pages/_access.html" %}
+  {% include "pages/_backups.html" %}
+  {% include "pages/_files.html" %}
+  {% endif %}
+  {% if remote_control %}{% include "pages/_remote.html" %}{% endif %}
+
+  {# Logs page — shipped log lines, search, rules and retention #}
+  {# Logic: static/js/vigil-logs.js | Data: client-side fetch /api/v1/logs/ #}
+  {% include "pages/_logs.html" %}
+
+  {# Wizards page — the library of questions that make tasks, automations and rules #}
+  {# Logic: static/js/vigil-wizard-builder.js | Data: client-side fetch /api/v1/wizards/ #}
+  {% include "pages/_wizards.html" %}
 
   {# Reprovision page — OS image library, pull controls, install profiles, rebuild jobs #}
   {# Logic: static/js/vigil-reprovision.js | Data: /api/v1/reprovision/{images,catalog,profiles,jobs}/ #}

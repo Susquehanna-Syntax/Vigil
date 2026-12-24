@@ -56,7 +56,7 @@ def host_ecosystems(host) -> tuple[list[str], str]:
         return [f"Debian:{major}"], "deb"
     if "alpine" in name and version:
         short = ".".join(version.split(".")[:2])
-        return [f"Alpine:v{short}"], "generic"
+        return [f"Alpine:v{short}"], "apk"
     if "rocky" in name and major:
         return [f"Rocky Linux:{major}"], "rpm"
     if "alma" in name and major:

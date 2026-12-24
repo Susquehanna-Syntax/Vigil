@@ -141,7 +141,8 @@ def _query_ok(query: str) -> bool:
     return "#" not in query and "\\" not in query
 
 
-def forward_headers(frame_headers: dict, relay_id: str, ip: str) -> dict:
+def forward_headers(frame_headers: dict, relay_id: str, ip: str, *,
+                    replayed: bool = False) -> dict:
     """The headers to send upstream: the agent's, plus our attestation.
 
     The order is the security property — the copy loop drops every ``X-Vigil-*``
@@ -157,6 +158,8 @@ def forward_headers(frame_headers: dict, relay_id: str, ip: str) -> dict:
     out["X-Vigil-Link"] = link_token()
     out["X-Vigil-Relay"] = relay_id
     out["X-Vigil-Agent-IP"] = ip
+    if replayed:
+        out["X-Vigil-Replayed"] = "1"
     out["Host"] = HOST_HEADER
     return out
 
@@ -318,7 +321,8 @@ class Uplink:
                 str(frame.get("method", "GET")),
                 URL(self.upstream + path + (("?" + query) if query else ""), encoded=True),
                 headers=forward_headers(frame.get("headers") or {}, self.target.id,
-                                        str(frame.get("ip", ""))),
+                                        str(frame.get("ip", "")),
+                                        replayed=frame.get("replayed") is True),
                 data=_b64decode(frame.get("body")),
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),

@@ -31,6 +31,9 @@ logger = logging.getLogger("vigil.hooks")
 KNOWN_EVENTS = frozenset({
     "host_approved",     # payload: host, approved_by
     "host_rejected",     # payload: host, rejected_by
+    # An admin changed a host's signing key (#66). change is "renewal_requested",
+    # "revoked" or "enrolment_allowed"; key_id is the key it was about, or "".
+    "agent_key_changed",  # payload: host, user, change, key_id
     "insight_created",   # payload: insight
     # Emitted when Vigil *announces* an alert, not when one changes state.
     # An alert that re-fires inside the flap window is deliberately not
@@ -52,11 +55,32 @@ KNOWN_EVENTS = frozenset({
     # task_completed, which automations listen for and which is not emitted.
     "task_finished",     # payload: task, host
     # Managed stacks (M11). Business audit subscribes; Free has no listener.
+    "client_report_changed",  # payload: report, user (None = on its day), change, month
     "stack_saved",          # payload: stack, user, revision
     "git_credential_added", # payload: credential, user
     "stack_env_revealed",   # payload: stack, user
+    "stack_deleted",        # payload: stack, user (its row is already gone)
+    "container_history_forgotten",  # payload: host, user, container (a name)
     "stack_deployed",       # payload: stack, user, task
     "stack_revisions_pruned",  # payload: stack, user, numbers
+    # The managed edge proxy and its routes (dom.1). Audit subscribes.
+    "edge_enabled",         # payload: host, stack, user, task
+    "stack_domain_added",   # payload: stack, domain, user, task
+    "stack_domain_removed",  # payload: stack, domain, user
+    # DNS-01 credentials and route basic auth (dom.2). Audit subscribes; the
+    # payloads name rows, never secrets — a revealed token is not audited by
+    # value on purpose.
+    "dns_credential_added",    # payload: credential, user
+    "dns_credential_revealed",  # payload: credential, user
+    "stack_domain_auth_added",  # payload: stack, domain, username, user, task
+    "container_update_policy_saved",  # payload: policy, user, action
+    # Backups of folders and Docker volumes. Audit subscribes.
+    "volume_backup_policy_saved",    # payload: policy, user
+    "volume_backup_policy_deleted",  # payload: policy, label, stack (or None), policy_id, user, kept_files
+    "volume_backup_started",         # payload: policy, user, task
+    "volume_backup_downloaded",      # payload: backup, user
+    "volume_restore_started",        # payload: restore, user, task
+    "backup_store_changed",          # payload: store (its name), user, change
     # Reprovisioning (docs/reprovisioning.md §4.5). Audit subscribes to these
     # rather than reprovision importing apps_business.audits — reprovision is
     # Free, audits is Business, and the bus is the seam for exactly that.
@@ -76,6 +100,21 @@ KNOWN_EVENTS = frozenset({
     # digest matched, at the result's time. Business config backup keeps it;
     # on Free nothing listens and the text is dropped.
     "device_config_fetched",  # payload: check, time, output, sha256
+    # Recovery-key escrow (esc.1b). The reveal event names who unsealed a
+    # key and when — the plaintext itself never touches the bus.
+    "recovery_key_revealed",   # payload: host, user, key_id, volume
+    "recovery_keys_rotated",   # payload: host, user, task
+    # Local admin passwords: who looked at one, who changed one, who set the
+    # rules. Never a password.
+    "local_admin_revealed",      # payload: host, user, account, state
+    "local_admin_rotated",       # payload: host, user, task
+    "local_admin_policy_saved",  # payload: policy, user, change
+    "ssh_key_set_changed",       # payload: key_set, user, change
+    "backup_job_changed",        # payload: job, user, change
+    "baseline_changed",          # payload: baseline, user, change
+    "local_account_changed",     # payload: host, user, task, account, action
+    # A scheduled AI log review (logs.6) raised an alert.
+    "log_review_finding",      # payload: alert, review
 })
 
 _subscribers: dict[str, list[Callable]] = defaultdict(list)

@@ -96,6 +96,22 @@ GROUPS: tuple[tuple[str, str, str], ...] = (
         "how long any sign-in lasts at most. Background auto-refresh does not "
         "count as activity — only using the page does."
     )),
+    ("files", "File transfers", (
+        "Staging uploads to push to hosts (issue #98). Staged blobs live "
+        "under MEDIA_ROOT, so size the volume that mounts it."
+    )),
+    ("remote", "Remote control (RustDesk)", (
+        "Attended remote control of the logged-in user's screen through a "
+        "self-hosted RustDesk ID and relay server, started with "
+        "--profile rustdesk. Off until you turn it on; with it off, agents "
+        "are told nothing about RustDesk."
+    )),
+    ("warranty", "Vendor warranty lookup", (
+        "Fills a host's warranty end date from its vendor: Dell or Lenovo. "
+        "Off until a vendor's own keys are set; with no keys Vigil sends "
+        "nothing to anyone. Business only. HP, Apple, Microsoft and Framework "
+        "offer no warranty API Vigil can ask, so their hosts are never asked."
+    )),
 )
 
 KEYS: tuple[Key, ...] = (
@@ -181,6 +197,10 @@ KEYS: tuple[Key, ...] = (
     Key("VIGIL_BACKUP_PASSPHRASE", "backups", SECRET, "Encryption passphrase",
         "Each off-site copy is encrypted with this before it leaves the machine, and is never uploaded "
         "without it. Keep it somewhere other than this server: a restore needs it."),
+    Key("VIGIL_VOLUME_BACKUP_HELPER_IMAGE", "backups", STR,
+        "Volume backups: helper image, pinned by digest",
+        "Stack volumes are read and written through this image, which needs tar and sh. It must be "
+        "pinned as image@sha256:<digest>."),
 
     # ── Locale ───────────────────────────────────────────────────────────
     Key("VIGIL_TIMEZONE", "locale", TIMEZONE, "Server timezone",
@@ -194,6 +214,34 @@ KEYS: tuple[Key, ...] = (
         "5 to 720. Vigil warns two minutes before."),
     Key("VIGIL_SESSION_MAX_HOURS", "sessions", INT, "Longest sign-in (hours)",
         "1 to 168. Everyone signs in again at least this often, however active."),
+
+    # ── File transfers ───────────────────────────────────────────────────
+    Key("VIGIL_FILE_TRANSFER_MAX_BYTES", "files", INT, "Largest staged file (bytes)",
+        "An upload over this is refused outright. The default is 2 GiB; the "
+        "agent caps a single transfer at 2 GiB whatever is set here.",
+        "2147483648"),
+
+    # ── Remote control (RustDesk) ────────────────────────────────────────
+    Key("RUSTDESK_ENABLED", "remote", BOOL, "Offer RustDesk remote control",
+        "Off until you turn it on, even once the relay container runs."),
+    Key("RUSTDESK_RELAY_HOST", "remote", STR, "Relay host the agents dial",
+        "The public hostname or address of the rustdesk-server service, "
+        "reachable from every agent.", "rustdesk.example.com"),
+    Key("RUSTDESK_RELAY_KEY", "remote", SECRET, "Relay public key",
+        "The id_ed25519 public key hbbs prints on first start. Public "
+        "material, but stored like a secret so it stays out of API "
+        "responses and logs."),
+
+    # ── Vendor warranty lookup ───────────────────────────────────────────
+    Key("DELL_CLIENT_ID", "warranty", STR, "Dell client ID",
+        "From TechDirect (Services > APIs), approved for the Warranty API. "
+        "Lookups for a vendor stay off until its keys are set here.", "client_id"),
+    Key("DELL_CLIENT_SECRET", "warranty", SECRET, "Dell client secret"),
+    Key("VIGIL_WARRANTY_ALERT_DAYS", "warranty", INT, "Days before a warranty ends",
+        "Raises an info alert this many days ahead. 0 turns it off.", "60"),
+    Key("LENOVO_WARRANTY_API_KEY", "warranty", SECRET, "Lenovo ClientID",
+        "Lenovo's warranty API ClientID, from your Lenovo account "
+        "representative or the Lenovo Partner Program."),
 )
 
 BY_NAME: dict[str, Key] = {k.name: k for k in KEYS}

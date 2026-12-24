@@ -1,0 +1,3 @@
+/* ── Compliance (vigil-compliance.js) ─────────────────────────────────
+   The lists, facts and steps are the shared ones (21-steps.css). */
+.compl-actions { display: flex; gap: 8px; flex-wrap: wrap; }

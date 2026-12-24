@@ -240,6 +240,36 @@ function isOlderVersion(reported, expected) {
   return false;
 }
 
+// The supported-agent window's one card/drawer state (issue #67, phase 67.2).
+// Both inputs come from HostSerializer: `agent_supported` is this server
+// release's window (`VIGIL_AGENT_MIN_SUPPORTED`, the agent two minor releases
+// back), `agent_outdated` is plain drift against the build it ships. A host
+// reports one of three things, and never both at once — two pills on the same
+// card would disagree about the same agent:
+//   unsupported + known version → "Update required"  (below the window)
+//   unsupported + no version    → "version unknown"  (nothing to compare)
+//   supported but behind        → "Agent update"     (drift, as before)
+// `supported` arriving undefined — from an older API response or a card
+// rendered before this state existed — is not a verdict, so it flags nobody;
+// that case stays unknown rather than becoming a warning we cannot justify.
+// Inside the window and current gives null: the card shows no pill. Below the
+// window an agent keeps working — this flags it for the operator, it is not a
+// gate; the task gates name their own required versions.
+function agentSupportState(supported, version, outdated) {
+  if (supported === false) {
+    return version
+      ? { text: t('Update required'), chip: 'chip-peach',
+          title: t('Agent v{v} is below this server\'s supported window', { v: version }) }
+      : { text: t('version unknown'), chip: 'chip-muted',
+          title: t('This host has never reported its agent version') };
+  }
+  if (outdated) {
+    return { text: t('Agent update'), chip: 'chip-peach',
+             title: t('Agent v{v} is behind this server', { v: version || '' }) };
+  }
+  return null;
+}
+
 function escHtml(str) {
   const d = document.createElement('div');
   d.textContent = str;
@@ -388,7 +418,7 @@ function osLogo(name) {
    The app's modals are a SIBLING overlay + modal, both toggled `.open`
    (a nested modal only opening the overlay renders as a blank blur). This
    helper mounts that pair once per id and returns open/close/setBody. */
-const MODAL_BASE_Z = 200;
+const MODAL_BASE_Z = 210;  // the host drawer's z-index: a dialog it opens goes on top
 let _modalDepth = 0;
 
 /** @typedef {string} ModalId — a mountModal id, and `<id>-overlay` /
@@ -397,6 +427,12 @@ let _modalDepth = 0;
 /** @typedef {{overlay: HTMLElement, modal: HTMLElement, open: () => void, close: () => void, setBody: (html: string) => void}} MountedModal */
 /** Options the confirm / prompt / totp prompts read. */
 /** @typedef {{title?: string, html?: boolean, confirmText?: string, confirmLabel?: string, danger?: boolean, value?: string, placeholder?: string}} ModalOpts */
+
+/** *run* once typing has stopped for *ms*. @param {() => void} run @param {number} ms @returns {() => void} */
+function debounce(run, ms) {
+  let timer = 0;
+  return () => { clearTimeout(timer); timer = window.setTimeout(run, ms); };
+}
 
 /** @param {ModalId} id @param {{wide?: boolean, xwide?: boolean, variant?: string}} [opts] @returns {MountedModal} */
 function mountModal(id, opts) {
@@ -733,23 +769,24 @@ function yamlToHtml(src) {
   }).join('\n');
 }
 
-/* ── Theme (Dark / Paper / River / Ink, or System) ──────────────────────
+/* ── Theme (Dark / Light / Paper / River / Ink, or System) ──────────────
  *
- * The four themes of the SQSY design language. Paper is stored as "light",
- * so a browser that chose light before M12 lands on Paper. Two controls drive
- * the same preference: the sidebar icon, which steps through the four, and
- * the Appearance card in Settings, which also offers "System" — Dark or Paper
+ * The five themes of the SQSY design language. Paper is stored as "light",
+ * so a browser that chose light before M12 lands on Paper; Light is stored as
+ * "classic" and is the conventional white-on-grey option. Two controls drive
+ * the same preference: the sidebar icon, which steps through the five, and
+ * the Appearance card in Settings, which also offers "System" — Dark or Light
  * with the OS. "System" is stored as the word, not as the colour it resolved
  * to, so the page keeps tracking the OS afterwards.
  *
  * The identical resolution runs inline in base.html before first paint; a
  * mismatch between the two shows up as a flash of the wrong theme. */
-const THEMES = ['dark', 'light', 'river', 'ink'];
-const THEME_LABELS = { dark: t('Dark'), light: t('Paper'), river: t('River'), ink: t('Ink') };
+const THEMES = ['dark', 'classic', 'light', 'river', 'ink'];
+const THEME_LABELS = { dark: t('Dark'), classic: t('Light'), light: t('Paper'), river: t('River'), ink: t('Ink') };
 const _MQ_DARK = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
 function _systemTheme() {
-  return _MQ_DARK && _MQ_DARK.matches ? 'dark' : 'light';
+  return _MQ_DARK && _MQ_DARK.matches ? 'dark' : 'classic';
 }
 function _storedTheme() {
   try {
@@ -761,11 +798,16 @@ function _storedTheme() {
 function _applyThemeIcon(theme) {
   const sun = document.getElementById('theme-icon-sun');
   const moon = document.getElementById('theme-icon-moon');
-  if (sun) sun.style.display = theme === 'light' ? 'block' : 'none';
-  if (moon) moon.style.display = theme === 'light' ? 'none' : 'block';
+  /* Sun for the two light themes, moon for the three dark ones. */
+  if (sun) sun.style.display = (theme === 'light' || theme === 'classic') ? 'block' : 'none';
+  if (moon) moon.style.display = (theme === 'light' || theme === 'classic') ? 'none' : 'block';
   const toggle = document.getElementById('theme-toggle');
   // _sidebarLabels() shows the tip up to its colon, so the label reads "Theme".
-  if (toggle) toggle.dataset.tip = t('Theme: {name}', { name: THEME_LABELS[theme] || THEME_LABELS.dark });
+  if (toggle) {
+    const name = t('Theme: {name}', { name: THEME_LABELS[theme] || THEME_LABELS.dark });
+    toggle.dataset.tip = name;
+    toggle.setAttribute('aria-label', name);   // the icon has no text of its own
+  }
 }
 function _applyThemeButtons(pref) {
   ['system', ...THEMES].forEach((m) => {
@@ -844,12 +886,22 @@ function toggleSidebar() {
   const expanded = document.documentElement.getAttribute('data-sidebar') !== 'expanded';
   if (expanded) document.documentElement.setAttribute('data-sidebar', 'expanded');
   else document.documentElement.removeAttribute('data-sidebar');
+  // On a phone it always starts folded, and opening it there is not a choice for every screen.
+  if (window.matchMedia('(max-width: 760px)').matches) { _applySidebarToggle(expanded); return; }
   try { localStorage.setItem('vigil-sidebar', expanded ? 'expanded' : 'collapsed'); } catch (e) { /* state-ok: a preference write, no list behind it */ }
   _applySidebarToggle(expanded);
 }
 document.addEventListener('DOMContentLoaded', () => {
   _sidebarLabels();
   _applySidebarToggle(document.documentElement.getAttribute('data-sidebar') === 'expanded');
+  // A window made as narrow as a phone folds it too, and a wide one gets back what was chosen.
+  window.matchMedia('(max-width: 760px)').addEventListener('change', (ev) => {
+    let folded = ev.matches;
+    try { folded = folded || localStorage.getItem('vigil-sidebar') === 'collapsed'; } catch (e) { /* state-ok: a preference, no list behind it */ }
+    if (folded) document.documentElement.removeAttribute('data-sidebar');
+    else document.documentElement.setAttribute('data-sidebar', 'expanded');
+    _applySidebarToggle(!folded);
+  });
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.target && /** @type {HTMLElement} */ (ev.target).id === 'sidebar-toggle' && (ev.key === 'Enter' || ev.key === ' ')) {

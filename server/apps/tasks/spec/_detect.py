@@ -77,6 +77,11 @@ def _deploy_params(spec: dict, steps_payload: list[dict]) -> dict:
     ``relevant:`` tree when the definition declares one (phase 04 makes
     the agent evaluate it) and the branch flow tree when the definition
     branches (phase 06 makes the agent follow it)."""
+    from ..registry import SERVER_ONLY_ACTIONS, server_only_error
+
+    for step in steps_payload:
+        if isinstance(step, dict) and step.get("action") in SERVER_ONLY_ACTIONS:
+            raise SpecError(server_only_error(step["action"]))
     params = {"steps": steps_payload,
               "variables": spec.get("resolved_inputs") or {}}
     if spec.get("relevant"):
