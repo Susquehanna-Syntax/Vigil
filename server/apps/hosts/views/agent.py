@@ -528,50 +528,14 @@ def _stored_values(host) -> dict:
     return {f.name: getattr(host, f.attname) for f in host._meta.concrete_fields}
 
 
-@scoping.system_view(reason="agent API: the caller is a host, authenticated by its agent token")
-@extend_schema(methods=["POST"], request=HostsCheckinBodySerializer,
-               responses={200: HostsCheckinSerializer, 401: HostsErrorSerializer,
-                          403: HostsErrorSerializer})
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def checkin(request):
-    # A pending host checks in to reach the enrolment queue; rejected hosts
-    # are answered just below.
-    replayed = getattr(request, "vigil_replayed", False)
-    host, err = authenticate_agent(request, allow_unapproved=True, allow_late=replayed,
-                                   checkin=True)
-    if err:
-        return err
+# ── One check-in, step by step: checkin() below runs these in this order ──────
+#
+# A _take_* step changes `host` in memory, _save_host writes what changed, and the
+# _store_* steps after it write the rest. In all of them, a value the agent did
+# not send leaves the stored one alone.
 
-    if host.status == Host.Status.REJECTED:
-        return Response(
-            {"error": "Host enrollment has been rejected"},
-            status=status.HTTP_403_FORBIDDEN,
-        )
-
-    data = request.data
-
-    # A buffered check-in the relay is replaying after its uplink came back
-    # (issue-86). Its reply goes to nobody, so dispatching here would sign and
-    # expire tasks that never ran, and stamping last_checkin would call an
-    # offline host online on news from whenever it was recorded. The samples
-    # are still the host's own readings, so those are kept; nothing else about
-    # the host changes. Only RelayGateMiddleware can set this, and only for a
-    # request the dashboard's own link attested. `status` is "ok" rather than a
-    # word of its own because that is what HostsCheckinSerializer documents.
-    if replayed:
-        # A host still awaiting approval stores no metrics live, so none here.
-        if host.status == Host.Status.PENDING:
-            return Response({"status": "pending", "tasks": []})
-        if not request.vigil_limited:
-            _ingest_metrics(host, data)
-        return Response({"status": "ok", "tasks": []})
-
-    if request.vigil_limited:
-        return _limited_checkin(host, data)
-
-    stored = _stored_values(host)
-
+def _take_identity(request, host, data):
+    """Who and where the host is: its names, address and machine ID."""
     # Update host metadata from the payload
     host.last_checkin = now()
     host.last_relay_id = getattr(request, "vigil_relay_id", None)
@@ -593,14 +557,10 @@ def checkin(request):
         setattr(host, field, val)
     if val := str(data.get("machine_id") or "").strip()[:200]:
         host.machine_id = val
-    machine_changed = bool(stored["machine_id"]) and host.machine_id != stored["machine_id"]
-    if machine_changed and host.agent_pubkey and not request.vigil_signed_kid:
-        # Whoever holds a copy of the token must not be able to take a signing
-        # host out of service by claiming its machine changed.
-        return Response({"error": "This host signs its requests; an unsigned one "
-                                  "cannot change its machine ID"},
-                        status=status.HTTP_401_UNAUTHORIZED)
 
+
+def _take_mode(host, data):
+    """The mode the agent runs in, which only its own config decides."""
     # Sync mode from agent config so the server always reflects what the agent
     # will accept. This is the design and stays: CLAUDE.md is explicit that the
     # agent's mode is authoritative, and 07b of the M6 audit confirmed nothing
@@ -625,6 +585,26 @@ def checkin(request):
                 "host %s reported an unknown mode %r — keeping %s",
                 host.hostname, agent_mode, host.mode)
 
+
+#: What the agent.yml of a host allows, by the name in a check-in: the host field
+#: that keeps it. Written only from the agent's own check-in, never from the
+#: dashboard, so that nobody can switch one on for a machine from here.
+_LOCAL_SWITCHES = {
+    "allow_reprovision": "agent_allow_reprovision",
+    "allow_remote_shell": "agent_allow_remote_shell",
+    "allow_remote_desktop": "agent_allow_remote_desktop",
+    "allow_device_lock": "agent_allow_device_lock",
+    "allow_device_wipe": "agent_allow_device_wipe",
+    "allow_recovery_escrow": "agent_allow_recovery_escrow",
+    "allow_local_admin": "agent_allow_local_admin",
+    "allow_baseline_enforce": "agent_allow_baseline_enforce",
+    "runs_as_root": "agent_runs_as_root",   # absent on Windows
+    "poller": "agent_poller",               # polls devices that have no agent
+}
+
+
+def _take_agent_settings(host, data):
+    """The agent's version, next signing key, allowlist and local switches."""
     if agent_ver := data.get("vigil_version"):
         host.agent_version = str(agent_ver)[:50]
 
@@ -641,34 +621,14 @@ def checkin(request):
     if (isinstance(raw_allow, list) and len(raw_allow) <= 200
             and all(isinstance(a, str) and 0 < len(a) <= 60 for a in raw_allow)):
         host.agent_allowlist = sorted(set(raw_allow))
-    if isinstance(data.get("allow_reprovision"), bool):
-        host.agent_allow_reprovision = data["allow_reprovision"]
-    # QA-56: the same local opt-in for live sessions. Written only here, by the
-    # agent's own check-in — never by an admin pressing a button in the UI.
-    # Booleans only, as allow_reprovision: the string "false" is not consent.
-    if isinstance(data.get("allow_remote_shell"), bool):
-        host.agent_allow_remote_shell = data["allow_remote_shell"]
-    if isinstance(data.get("allow_remote_desktop"), bool):
-        host.agent_allow_remote_desktop = data["allow_remote_desktop"]
-    # lock.1b: the lost-device opt-ins, booleans only, same rule as above.
-    if isinstance(data.get("allow_device_lock"), bool):
-        host.agent_allow_device_lock = data["allow_device_lock"]
-    if isinstance(data.get("allow_device_wipe"), bool):
-        host.agent_allow_device_wipe = data["allow_device_wipe"]
-    if isinstance(data.get("allow_recovery_escrow"), bool):
-        host.agent_allow_recovery_escrow = data["allow_recovery_escrow"]
-    if isinstance(data.get("allow_local_admin"), bool):
-        host.agent_allow_local_admin = data["allow_local_admin"]
-    if isinstance(data.get("allow_baseline_enforce"), bool):
-        host.agent_allow_baseline_enforce = data["allow_baseline_enforce"]
-    # Absent means an agent too old to report it (or Windows) — keep what we knew.
-    if isinstance(data.get("runs_as_root"), bool):
-        host.agent_runs_as_root = data["runs_as_root"]
-    # S9: the agent's own agent.yml opt-in to polling agent-less devices. Written
-    # only here, never by the dashboard.
-    if isinstance(data.get("poller"), bool):
-        host.agent_poller = data["poller"]
+    for reported, field in _LOCAL_SWITCHES.items():
+        # Booleans only: the string "false" is not consent.
+        if isinstance(data.get(reported), bool):
+            setattr(host, field, data[reported])
 
+
+def _take_update_outcome(host, data):
+    """How the agent's last update of itself went, if it says."""
     if (outcome := _agent_update_outcome(data.get("agent_update"))) is not None:
         host.agent_update = outcome
         if outcome["state"] != "confirmed":
@@ -681,6 +641,9 @@ def checkin(request):
         if host.status not in (Host.Status.PENDING, Host.Status.REJECTED):
             _record_agent_update_outcome(host, outcome)
 
+
+def _take_features(host, data):
+    """What this agent understands, and whether the host needs a reboot."""
     if data.get("features") is not None:
         # A list of short strings the agent understands (task-language
         # features). Anything else is treated as absent: a corrupt payload
@@ -693,6 +656,10 @@ def checkin(request):
     if data.get("reboot_required") is not None:
         host.reboot_required = bool(data["reboot_required"])
 
+
+def _save_host(request, host, data, stored, machine_changed):
+    """Write what this check-in changed. Returns the answer to send instead when
+    somebody deleted, rejected or re-keyed the host in the meantime, else None."""
     # Only what this check-in changed is written, over a fresh look at the
     # fields others change too. The request read the host before doing all of
     # the above: saving the whole row from that copy would undo an approval or
@@ -761,6 +728,9 @@ def checkin(request):
     if reapprove:
         agent_keys.end_sessions(host, "the host needs approval again")
 
+
+def _store_polled(host, data):
+    """What a poller found on the devices and networks it was asked to look at."""
     # S9: results for the device checks this host polled. Stored after the save above
     # (which may have brought the host back online), so the assignment sees it as online.
     if host.status not in (Host.Status.PENDING, Host.Status.REJECTED):
@@ -769,68 +739,138 @@ def checkin(request):
         if host.agent_poller:
             store_scan_result(host, data.get("scan_result"))
 
-    # A rebuilt host's first check-in closes out its rebuild job: operator
-    # tag applied, maintenance window cleared, playbook dispatched. No-op for
-    # every other host. Never raises.
-    from apps.reprovision.completion import complete_if_rebuilding
 
-    complete_if_rebuilding(host)
+def _count_or_none(value):
+    """A number above zero that an agent reported, or None."""
+    try:
+        return int(value or 0) or None
+    except (TypeError, ValueError):
+        return None
 
-    # Inventory upsert — agent sends the snapshot on a slower cadence than
-    # metrics. Custom columns (populated by collector tasks) are preserved.
-    inv_payload = data.get("inventory")
-    if isinstance(inv_payload, dict):
-        inv, _ = HostInventory.objects.get_or_create(host=host)
-        inv.mac_addresses = inv_payload.get("mac_addresses") or {}
-        try:
-            inv.ram_total_bytes = int(inv_payload.get("ram_total_bytes") or 0) or None
-        except (TypeError, ValueError):
-            inv.ram_total_bytes = None
-        inv.cpu_model = (inv_payload.get("cpu_model") or "")[:255]
-        try:
-            inv.cpu_cores = int(inv_payload.get("cpu_cores") or 0) or None
-        except (TypeError, ValueError):
-            inv.cpu_cores = None
-        inv.service_tag = (inv_payload.get("service_tag") or "")[:120]
-        inv.manufacturer = (inv_payload.get("manufacturer") or "")[:120]
-        inv.model_name = (inv_payload.get("model") or inv_payload.get("model_name") or "")[:160]
-        inv.os_name = (inv_payload.get("os_name") or "")[:200]
-        inv.os_version = (inv_payload.get("os_version") or "")[:120]
-        inv.kernel_version = (inv_payload.get("kernel_version") or "")[:120]
-        inv.architecture = (inv_payload.get("architecture") or "")[:32]
-        try:
-            inv.uptime_seconds = int(inv_payload.get("uptime_seconds") or 0) or None
-        except (TypeError, ValueError):
-            inv.uptime_seconds = None
-        inv.last_logged_user = (inv_payload.get("last_logged_user") or "")[:120]
-        inv.bios_version = (inv_payload.get("bios_version") or "")[:120]
-        inv.bios_date = (inv_payload.get("bios_date") or "")[:50]
-        inv.system_timezone = (inv_payload.get("system_timezone") or "")[:80]
-        disks = inv_payload.get("disks") or []
-        inv.disks = disks if isinstance(disks, list) else []
-        runtime = inv_payload.get("runtime")
-        if isinstance(runtime, dict):
-            # mig.2: the agent's runtime block lives in the inventory's
-            # free-form JSON rather than a new column. The wizard reads it
-            # back; an agent too old to send it simply leaves the last value.
-            persistent = runtime.get("data_dir_persistent")
-            custom = dict(inv.custom_columns or {})
-            custom["runtime"] = {
-                "container": bool(runtime.get("container")),
-                "data_dir_persistent": persistent if isinstance(persistent, bool) else None,
-            }
-            inv.custom_columns = custom
-        # WOL peer picking (2027.1 wol.1a): per-interface MAC/IPv4/prefix/
-        # broadcast. Absent on an old agent → empty, so a host never keeps
-        # rows for interfaces it no longer has.
-        inv.interfaces = _wol_interfaces(inv_payload.get("interfaces"))
-        inv.save()
 
-        # Auto-classified tags — sync os:/os_family:/pkg:/arch: values
-        # into Host.tags so target_tags filters and conditional template
-        # branches have something to match. User-set tags are preserved;
-        # only the colon-prefixed namespace we manage gets refreshed.
-        _sync_host_auto_tags(host, inv_payload)
+def _store_inventory(host, inv_payload):
+    """Hardware and operating system. Sent now and then, not at every check-in.
+    Custom columns, filled by collector tasks, are kept."""
+    inv, _ = HostInventory.objects.get_or_create(host=host)
+    inv.mac_addresses = inv_payload.get("mac_addresses") or {}
+    inv.ram_total_bytes = _count_or_none(inv_payload.get("ram_total_bytes"))
+    inv.cpu_model = (inv_payload.get("cpu_model") or "")[:255]
+    inv.cpu_cores = _count_or_none(inv_payload.get("cpu_cores"))
+    inv.service_tag = (inv_payload.get("service_tag") or "")[:120]
+    inv.manufacturer = (inv_payload.get("manufacturer") or "")[:120]
+    inv.model_name = (inv_payload.get("model") or inv_payload.get("model_name") or "")[:160]
+    inv.os_name = (inv_payload.get("os_name") or "")[:200]
+    inv.os_version = (inv_payload.get("os_version") or "")[:120]
+    inv.kernel_version = (inv_payload.get("kernel_version") or "")[:120]
+    inv.architecture = (inv_payload.get("architecture") or "")[:32]
+    inv.uptime_seconds = _count_or_none(inv_payload.get("uptime_seconds"))
+    inv.last_logged_user = (inv_payload.get("last_logged_user") or "")[:120]
+    inv.bios_version = (inv_payload.get("bios_version") or "")[:120]
+    inv.bios_date = (inv_payload.get("bios_date") or "")[:50]
+    inv.system_timezone = (inv_payload.get("system_timezone") or "")[:80]
+    disks = inv_payload.get("disks") or []
+    inv.disks = disks if isinstance(disks, list) else []
+    runtime = inv_payload.get("runtime")
+    if isinstance(runtime, dict):
+        # mig.2: the agent's runtime block lives in the inventory's
+        # free-form JSON rather than a new column. The wizard reads it
+        # back; an agent too old to send it simply leaves the last value.
+        persistent = runtime.get("data_dir_persistent")
+        custom = dict(inv.custom_columns or {})
+        custom["runtime"] = {
+            "container": bool(runtime.get("container")),
+            "data_dir_persistent": persistent if isinstance(persistent, bool) else None,
+        }
+        inv.custom_columns = custom
+    # WOL peer picking (2027.1 wol.1a): per-interface MAC/IPv4/prefix/
+    # broadcast. Absent on an old agent → empty, so a host never keeps
+    # rows for interfaces it no longer has.
+    inv.interfaces = _wol_interfaces(inv_payload.get("interfaces"))
+    inv.save()
+
+    # Auto-classified tags — sync os:/os_family:/pkg:/arch: values
+    # into Host.tags so target_tags filters and conditional template
+    # branches have something to match. User-set tags are preserved;
+    # only the colon-prefixed namespace we manage gets refreshed.
+    _sync_host_auto_tags(host, inv_payload)
+
+
+def _store_windows_updates(host, win):
+    """How many Windows updates wait. A host that cannot count them does not say."""
+    host.windows_updates = {
+        key: int(win.get(key) or 0)
+        for key in ("pending", "critical", "important", "reboot_required")
+    }
+    host.windows_updates_at = now()
+    host.save(update_fields=["windows_updates", "windows_updates_at"])
+
+
+def _store_engines(host, engines):
+    """Which container engines run on the host."""
+    clean = []
+    for e in engines[:8]:
+        if isinstance(e, dict) and e.get("kind") in ("docker", "podman"):
+            clean.append({"kind": e["kind"], "version": str(e.get("version") or "")[:40],
+                          "api_version": str(e.get("api_version") or "")[:10],
+                          "rootless": bool(e.get("rootless")),
+                          **({"uid": e["uid"]} if isinstance(e.get("uid"), int) else {})})
+    host.container_engines = clean
+    host.save(update_fields=["container_engines"])
+
+
+def _store_containers(host, containers_payload):
+    """Replace the host's containers with this snapshot. An empty list means none
+    are left; a host without Docker does not send one."""
+    rows = []
+    for c in containers_payload:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "")[:200]
+        if not name:
+            continue
+        rows.append(DockerContainer(
+            host=host,
+            container_id=str(c.get("container_id") or c.get("id") or "")[:64],
+            name=name,
+            image=str(c.get("image") or "")[:255],
+            state=str(c.get("state") or "")[:20],
+            status=str(c.get("status") or "")[:120],
+            stack=str(c.get("stack") or "")[:200],
+            service=str(c.get("service") or "")[:200],
+            cpu_percent=_safe_float(c.get("cpu_percent")),
+            mem_usage_bytes=_safe_int(c.get("mem_usage_bytes")),
+            mem_limit_bytes=_safe_int(c.get("mem_limit_bytes")),
+            mem_percent=_safe_float(c.get("mem_percent")),
+            ports=c.get("ports") if isinstance(c.get("ports"), list) else [],
+            image_id=str(c.get("image_id") or "")[:80],
+            image_digest=str(c.get("image_digest") or "")[:300],
+            restart_policy=str(c.get("restart_policy") or "")[:40],
+            config_hash=str(c.get("config_hash") or "")[:80],
+            networks=_edge_list(c.get("networks"), 16),
+            mounts=_edge_list(c.get("mounts"), 32),
+        ))
+    if len(rows) > MAX_CONTAINERS_PER_CHECKIN:
+        logger.warning(
+            "host %s reported %d containers; keeping the first %d",
+            host.hostname, len(rows), MAX_CONTAINERS_PER_CHECKIN)
+        rows = rows[:MAX_CONTAINERS_PER_CHECKIN]
+    with transaction.atomic():
+        DockerContainer.objects.filter(host=host).delete()
+        if rows:
+            DockerContainer.objects.bulk_create(rows)
+        host.docker_snapshot_at = now()
+        host.save(update_fields=["docker_snapshot_at"])
+        _sync_container_stacks(host, containers_payload)
+
+
+def _store_reports(host, data):
+    """Everything a check-in says about the machine, apart from its metrics.
+
+    A kind the agent did not send keeps what is stored: the agent may be too
+    old for it, on another system, or on a slower clock for that kind.
+    """
+    if isinstance(data.get("inventory"), dict):
+        _store_inventory(host, data["inventory"])
 
     # Software list — replace-the-world per host, short-circuited by digest.
     # Never raises: a bad software list must not break a check-in.
@@ -839,17 +879,9 @@ def checkin(request):
         from apps.software.ingest import ingest_software
         ingest_software(host, software_payload)
 
-    # Absent means the agent cannot count (not Windows, too old, or the scan
-    # failed), so the stored value is left alone rather than being zeroed by a
-    # machine that does not know.
-    win = data.get("windows_updates")
-    if isinstance(win, dict):
-        host.windows_updates = {
-            key: int(win.get(key) or 0)
-            for key in ("pending", "critical", "important", "reboot_required")
-        }
-        host.windows_updates_at = now()
-        host.save(update_fields=["windows_updates", "windows_updates_at"])
+    if isinstance(data.get("windows_updates"), dict):
+        _store_windows_updates(host, data["windows_updates"])
+
     # Security posture (103.1): absent keeps the stored snapshot; a section
     # that is present replaces its previous value. Merge rules live in the
     # ingest module, which re-applies the caps to untrusted input.
@@ -866,83 +898,26 @@ def checkin(request):
     if "storage_health" in data:
         from apps.hosts.storage_health import ingest_storage_health
         ingest_storage_health(host, data["storage_health"])
-    engines = data.get("container_engines")
-    if isinstance(engines, list):
-        clean = []
-        for e in engines[:8]:
-            if isinstance(e, dict) and e.get("kind") in ("docker", "podman"):
-                clean.append({"kind": e["kind"], "version": str(e.get("version") or "")[:40],
-                              "api_version": str(e.get("api_version") or "")[:10],
-                              "rootless": bool(e.get("rootless")),
-                              **({"uid": e["uid"]} if isinstance(e.get("uid"), int) else {})})
-        host.container_engines = clean
-        host.save(update_fields=["container_engines"])
+
+    if isinstance(data.get("container_engines"), list):
+        _store_engines(host, data["container_engines"])
     # The per-update list comes only after a fresh scan; absent leaves the
     # stored rows alone (an old agent, or the cached summary).
     if "windows_update_list" in data:
         from apps.software.updates import ingest_windows_updates
         ingest_windows_updates(host, data.get("windows_update_list"))
 
-    # Docker container snapshot — replace the host's set wholesale. Absent key
-    # means the agent didn't report (old agent / no docker) and we leave the
-    # existing rows alone; an explicit empty list means "no containers now".
-    containers_payload = data.get("docker_containers")
-    if isinstance(containers_payload, list):
-        rows = []
-        for c in containers_payload:
-            if not isinstance(c, dict):
-                continue
-            name = str(c.get("name") or "")[:200]
-            if not name:
-                continue
-            rows.append(DockerContainer(
-                host=host,
-                container_id=str(c.get("container_id") or c.get("id") or "")[:64],
-                name=name,
-                image=str(c.get("image") or "")[:255],
-                state=str(c.get("state") or "")[:20],
-                status=str(c.get("status") or "")[:120],
-                stack=str(c.get("stack") or "")[:200],
-                service=str(c.get("service") or "")[:200],
-                cpu_percent=_safe_float(c.get("cpu_percent")),
-                mem_usage_bytes=_safe_int(c.get("mem_usage_bytes")),
-                mem_limit_bytes=_safe_int(c.get("mem_limit_bytes")),
-                mem_percent=_safe_float(c.get("mem_percent")),
-                ports=c.get("ports") if isinstance(c.get("ports"), list) else [],
-                image_id=str(c.get("image_id") or "")[:80],
-                image_digest=str(c.get("image_digest") or "")[:300],
-                restart_policy=str(c.get("restart_policy") or "")[:40],
-                config_hash=str(c.get("config_hash") or "")[:80],
-                networks=_edge_list(c.get("networks"), 16),
-                mounts=_edge_list(c.get("mounts"), 32),
-            ))
-        if len(rows) > MAX_CONTAINERS_PER_CHECKIN:
-            logger.warning(
-                "host %s reported %d containers; keeping the first %d",
-                host.hostname, len(rows), MAX_CONTAINERS_PER_CHECKIN)
-            rows = rows[:MAX_CONTAINERS_PER_CHECKIN]
-        with transaction.atomic():
-            DockerContainer.objects.filter(host=host).delete()
-            if rows:
-                DockerContainer.objects.bulk_create(rows)
-            host.docker_snapshot_at = now()
-            host.save(update_fields=["docker_snapshot_at"])
-            _sync_container_stacks(host, containers_payload)
-
+    if isinstance(data.get("docker_containers"), list):
+        _store_containers(host, data["docker_containers"])
     if isinstance(data.get("docker_resources"), dict):
         _ingest_docker_resources(host, data["docker_resources"])
 
     if isinstance(data.get("network"), dict):
         _ingest_network(host, data["network"])
 
-    # Pending hosts must wait for admin approval before receiving tasks
-    if host.status == Host.Status.PENDING:
-        return Response({"status": "pending", "tasks": [],
-                         **agent_keys.statement(host, signed_pq=_pq_binding(host) is not None)})
 
-    # Ingest metrics
-    _ingest_metrics(host, data)
-
+def _checkin_answer(host):
+    """The answer to an approved host: its tasks, and all it has to know, signed."""
     binding = _pq_binding(host)
     signed_pq = binding is not None
     tasks_payload = _hand_over_tasks(host, signed_pq=signed_pq)
@@ -1006,6 +981,86 @@ def checkin(request):
             **_ship_response_keys(host),
         }
     )
+
+
+@scoping.system_view(reason="agent API: the caller is a host, authenticated by its agent token")
+@extend_schema(methods=["POST"], request=HostsCheckinBodySerializer,
+               responses={200: HostsCheckinSerializer, 401: HostsErrorSerializer,
+                          403: HostsErrorSerializer})
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def checkin(request):
+    # A pending host checks in to reach the enrolment queue; rejected hosts
+    # are answered just below.
+    replayed = getattr(request, "vigil_replayed", False)
+    host, err = authenticate_agent(request, allow_unapproved=True, allow_late=replayed,
+                                   checkin=True)
+    if err:
+        return err
+
+    if host.status == Host.Status.REJECTED:
+        return Response(
+            {"error": "Host enrollment has been rejected"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    data = request.data
+
+    # A buffered check-in the relay is replaying after its uplink came back
+    # (issue-86). Its reply goes to nobody, so dispatching here would sign and
+    # expire tasks that never ran, and stamping last_checkin would call an
+    # offline host online on news from whenever it was recorded. The samples
+    # are still the host's own readings, so those are kept; nothing else about
+    # the host changes. Only RelayGateMiddleware can set this, and only for a
+    # request the dashboard's own link attested. `status` is "ok" rather than a
+    # word of its own because that is what HostsCheckinSerializer documents.
+    if replayed:
+        # A host still awaiting approval stores no metrics live, so none here.
+        if host.status == Host.Status.PENDING:
+            return Response({"status": "pending", "tasks": []})
+        if not request.vigil_limited:
+            _ingest_metrics(host, data)
+        return Response({"status": "ok", "tasks": []})
+
+    if request.vigil_limited:
+        return _limited_checkin(host, data)
+
+    stored = _stored_values(host)
+
+    _take_identity(request, host, data)
+    machine_changed = bool(stored["machine_id"]) and host.machine_id != stored["machine_id"]
+    if machine_changed and host.agent_pubkey and not request.vigil_signed_kid:
+        # Whoever holds a copy of the token must not be able to take a signing
+        # host out of service by claiming its machine changed.
+        return Response({"error": "This host signs its requests; an unsigned one "
+                                  "cannot change its machine ID"},
+                        status=status.HTTP_401_UNAUTHORIZED)
+
+    _take_mode(host, data)
+    _take_agent_settings(host, data)
+    _take_update_outcome(host, data)
+    _take_features(host, data)
+    if (refusal := _save_host(request, host, data, stored, machine_changed)) is not None:
+        return refusal
+
+    _store_polled(host, data)
+
+    # A rebuilt host's first check-in closes out its rebuild job: operator
+    # tag applied, maintenance window cleared, playbook dispatched. No-op for
+    # every other host. Never raises.
+    from apps.reprovision.completion import complete_if_rebuilding
+
+    complete_if_rebuilding(host)
+
+    _store_reports(host, data)
+
+    # Pending hosts must wait for admin approval before receiving tasks
+    if host.status == Host.Status.PENDING:
+        return Response({"status": "pending", "tasks": [],
+                         **agent_keys.statement(host, signed_pq=_pq_binding(host) is not None)})
+
+    _ingest_metrics(host, data)
+    return _checkin_answer(host)
 
 
 @extend_schema(methods=["GET"], responses=HostsTransportAckSerializer)

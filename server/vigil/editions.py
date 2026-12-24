@@ -78,6 +78,8 @@ def business_routes() -> list[str]:
         routes.append("api_keys")
     if getattr(settings, "BUSINESS_WEBHOOKS", False):
         routes.append("webhooks")
+    if getattr(settings, "BUSINESS_CLIENT_REPORTS", False):
+        routes.append("client_reports")
     return routes
 
 

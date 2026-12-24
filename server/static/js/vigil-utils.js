@@ -880,6 +880,8 @@ function toggleSidebar() {
   const expanded = document.documentElement.getAttribute('data-sidebar') !== 'expanded';
   if (expanded) document.documentElement.setAttribute('data-sidebar', 'expanded');
   else document.documentElement.removeAttribute('data-sidebar');
+  // On a phone it always starts folded, and opening it there is not a choice for every screen.
+  if (window.matchMedia('(max-width: 760px)').matches) { _applySidebarToggle(expanded); return; }
   try { localStorage.setItem('vigil-sidebar', expanded ? 'expanded' : 'collapsed'); } catch (e) { /* state-ok: a preference write, no list behind it */ }
   _applySidebarToggle(expanded);
 }

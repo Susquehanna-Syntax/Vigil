@@ -1,0 +1,51 @@
+name: Prune selected Docker resources
+description: |
+  Run the selected image, volume, network and build-cache prune steps. The
+  preview in the Containers page shows the same choices before this task is
+  deployed; each step reports its own reclaimed space.
+risk: high
+author: Vigil
+created: 2026-12-22
+inputs:
+  - id: image
+    type: choice
+    label: Images
+    choices:
+      - { value: none, label: Do not prune images }
+      - { value: dangling, label: Dangling images }
+      - { value: unused, label: Unused images }
+    default: none
+  - id: volumes
+    type: boolean
+    label: Prune unused volumes and their data
+    default: false
+  - id: networks
+    type: boolean
+    label: Prune unused networks
+    default: false
+  - id: build_cache
+    type: boolean
+    label: Prune unused build cache
+    default: false
+actions:
+  - id: prune-dangling-images
+    type: image_prune
+    when: inputs.image == "dangling"
+    params:
+      all: false
+  - id: prune-unused-images
+    type: image_prune
+    when: inputs.image == "unused"
+    params:
+      all: true
+  - id: prune-volumes
+    type: volume_prune
+    when: inputs.volumes
+    params:
+      all: true
+  - id: prune-networks
+    type: network_prune
+    when: inputs.networks
+  - id: prune-build-cache
+    type: build_cache_prune
+    when: inputs.build_cache

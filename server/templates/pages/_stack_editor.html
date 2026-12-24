@@ -1,5 +1,5 @@
 {% load i18n %}{# Stack editor page section — a full-screen compose editor: highlighted YAML with a line gutter, live validation, masked .env, revisions, plus a Domains tab for the host's edge proxy routes #}
-{# Logic: static/js/vigil-stacks.js (openStackEditor / saveStack / validateStack / deployStack / removeStack / loadEdgeStatus / renderDomains) | Styles: css/vigil/*.css .sted-* .sdom-* (+ .te-editor/.te-highlight/.te-yaml from the task editor) | Data: client-side fetch /api/v1/stacks/ (CRUD), /<id>/revisions/, /<id>/env/reveal/, /<id>/deploy/, /<id>/remove/ (TOTP), POST /api/v1/stacks/validate/, /api/v1/stacks/edge/<host_id>/ (GET status, POST enable TOTP), /api/v1/stacks/<id>/domains/ (GET list, POST add TOTP), /<id>/domains/<domain_id>/ (DELETE TOTP), /<id>/domains/<domain_id>/auth/ (POST add user TOTP), /<id>/domains/<domain_id>/auth/<username>/ (DELETE TOTP), /api/v1/stacks/dns-credentials/ (GET list) #}
+{# Logic: static/js/vigil-code-editor.js (the compose text) + static/js/vigil-stacks.js (openStackEditor / saveStack / validateStack / deployStack / removeStack / loadEdgeStatus / renderDomains) | Styles: css/vigil/*.css .sted-* .sdom-* (+ .te-editor/.te-highlight/.te-yaml from the task editor) | Data: client-side fetch /api/v1/stacks/ (CRUD), /<id>/revisions/, /<id>/env/reveal/, /<id>/deploy/, /<id>/remove/ (TOTP), POST /api/v1/stacks/validate/, /api/v1/stacks/edge/<host_id>/ (GET status, POST enable TOTP), /api/v1/stacks/<id>/domains/ (GET list, POST add TOTP), /<id>/domains/<domain_id>/ (DELETE TOTP), /<id>/domains/<domain_id>/auth/ (POST add user TOTP), /<id>/domains/<domain_id>/auth/<username>/ (DELETE TOTP), /api/v1/stacks/dns-credentials/ (GET list) #}
     <section id="page-stack-editor" class="page sted">
 
       <div class="sted-bar">
@@ -23,6 +23,8 @@
 
       <div class="tab-bar" data-tab-group="stack-editor">
         <div class="tab t-lav active" data-tab="sted-pane-compose">{% translate "compose.yaml" %}</div>
+        <div class="tab t-peach" data-tab="sted-pane-changes" id="sted-changes-tab" hidden>{% translate "Changes" %}</div>
+        <div class="tab t-sky" data-tab="sted-pane-deploy" id="sted-deploy-tab" hidden>{% translate "Deployment" %}</div>
         <div class="tab t-sky" data-tab="sted-pane-domains" id="sted-domains-tab" hidden>{% translate "Domains" %}</div>
         <div class="tab t-mint" data-tab="sted-pane-backups" id="sted-backups-tab" hidden>{% translate "Backups" %}</div>
       </div>
@@ -110,6 +112,20 @@
         </aside>
       </div>
       </div>
+
+      {# Logic: static/js/vigil-stack-review.js | Data: the revisions already loaded, GET /api/v1/tasks/<id>/, POST /api/v1/stacks/<id>/revisions/<n>/restore/ #}
+      <div class="tab-content" id="sted-pane-changes">
+        <div class="srev">
+          <div class="srev-bar">
+            <label class="sted-label" for="srev-against">{% translate "Compare with" %}</label>
+            <select class="form-control" id="srev-against"></select>
+            <button class="btn btn-ghost btn-sm" type="button" data-stack-load-rev hidden>{% translate "Load its compose file" %}</button>
+            <button class="btn btn-outline btn-sm" type="button" data-stack-rev-back hidden>{% translate "Go back to it…" %}</button>
+          </div>
+          <div class="srev-out" id="srev-out"></div>
+        </div>
+      </div>
+      <div class="tab-content" id="sted-pane-deploy"><div class="srev" id="sdep-out"></div></div>
 
       {# Logic: static/js/vigil-stack-backups.js | Data: client-side fetch /api/v1/stacks/<id>/backups/ and below (TOTP for every change) #}
       <div class="tab-content" id="sted-pane-backups"><div class="sbak-panel" id="sbak-root"></div></div>

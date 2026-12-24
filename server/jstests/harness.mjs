@@ -243,6 +243,7 @@ class StubElement {
     for (let node = this; node; node = node._parent) if (node._matches(sel)) return node;
     return null;
   }
+  contains(other) { for (let node = other; node; node = node._parent) if (node === this) return true; return false; }
   matchesSelector(sel) { return this._matches(sel); }
   matches(sel) { return this._matches(sel); }
 }

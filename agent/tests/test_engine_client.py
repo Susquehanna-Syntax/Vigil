@@ -1,5 +1,6 @@
 """M11 phase 01: the Engine API client — discovery, negotiation, identity."""
 import os
+import queue
 import sys
 import tempfile
 import unittest
@@ -48,6 +49,54 @@ class EngineClientTests(unittest.TestCase):
         self.assertFalse(dead.ping())
         with self.assertRaises(engine.EngineError):
             dead.get("/containers/json", versioned=False)
+
+
+class StreamTests(unittest.TestCase):
+    """Streams over a real socket, sent in chunks as the engine does."""
+
+    def setUp(self):
+        self.said = queue.Queue()    # what the engine says next; None ends its reply
+        self.fake = FakeEngine(routes={("GET", "/events"): lambda *_: (200, iter(self.said.get, None))})
+        self.addCleanup(self.fake.close)
+        self.addCleanup(self.said.put, None)
+        self.client = engine.EngineClient(self.fake.path)
+
+    def test_one_short_line_arrives_at_once(self):
+        with self.client.stream("GET", "/events") as stream:
+            self.said.put(b'{"n":1}\n')
+            self.assertTrue(stream.ready(3))
+            self.assertEqual(stream.read(4096), b'{"n":1}\n')
+
+    def test_silence_longer_than_the_timeout_does_not_end_it(self):
+        with self.client.stream("GET", "/events", timeout=0.1) as stream:
+            self.assertFalse(stream.ready(0.3))
+            self.said.put(b"late\n")
+            self.assertTrue(stream.ready(3))
+            self.assertEqual(stream.read(4096), b"late\n")
+
+    def test_it_is_not_ready_between_two_lines(self):
+        with self.client.stream("GET", "/events") as stream:
+            for line in (b"one\n", b"two\n"):
+                self.said.put(line)
+                self.assertTrue(stream.ready(3))
+                self.assertEqual(stream.read(4096), line)
+                self.assertFalse(stream.ready(0.1))
+
+    def test_two_lines_that_came_together_are_both_read(self):
+        with self.client.stream("GET", "/events") as stream:
+            self.said.put(b"one\n")
+            self.said.put(b"two\n")
+            self.said.put(None)
+            got = b""
+            while stream.ready(3) and (chunk := stream.read(4096)):
+                got += chunk
+            self.assertEqual(got, b"one\ntwo\n")
+            self.assertTrue(stream.ready(0), "the end counts as something to read")
+
+    def test_a_refusal_is_an_engine_error(self):
+        with self.assertRaises(engine.EngineError) as ctx, self.client.stream("GET", "/gone"):
+            pass
+        self.assertEqual(ctx.exception.status, 404)
 
 
 class ApiFloorTests(unittest.TestCase):

@@ -122,16 +122,16 @@ def to_yaml(playbook, *, author: str = "", created=None) -> str:
     return dump(fields)
 
 
-def parse(text: str) -> dict[str, Any]:
-    """Validate community playbook YAML into a plain dict.
+class _ParseState:
+    """Mutable state shared by the recursive step walk."""
 
-    Returns the parsed fields with ``steps`` as a list of
-    ``{"task": slug, "order": int, "params_override": dict}``. Resolving those
-    slugs against a library is :func:`resolve_steps`, kept separate so the
-    document can be validated without a database.
-    """
-    raw = load_mapping(text, _WHAT)
+    def __init__(self):
+        self.steps: list[dict[str, Any]] = []
+        self.seen_orders: set[int] = set()
+        self.has_branch = False
 
+
+def _parse_header(raw: dict[str, Any]) -> dict[str, Any]:
     uid = parse_uid(raw, _WHAT)
     name = require_str(raw, "name", _WHAT, max_len=120)
     description = require_str(raw, "description", _WHAT, max_len=2000,
@@ -145,7 +145,157 @@ def parse(text: str) -> dict[str, Any]:
     if not isinstance(allow_high_risk, bool):
         raise ContentYamlError(
             f"{_WHAT}: 'allow_high_risk' must be true or false.")
+    return {
+        "uid": uid,
+        "name": name,
+        "description": description,
+        "author": author,
+        "target_tags": target_tags,
+        "allow_high_risk": allow_high_risk,
+    }
 
+
+def _parse_step_identity(entry: dict, position: int, seen_orders: set[int]):
+    if "inputs" in entry and not isinstance(entry["inputs"], dict):
+        raise ContentYamlError(
+            f"{_WHAT}: step {position} has a non-mapping 'inputs'.")
+    slug = entry.get("task")
+    if not isinstance(slug, str) or not slug.strip():
+        raise ContentYamlError(
+            f"{_WHAT}: step {position} is missing 'task'.")
+    order = entry.get("order", position)
+    if not isinstance(order, int) or isinstance(order, bool) or order < 1:
+        raise ContentYamlError(
+            f"{_WHAT}: step {position} has a non-positive-integer 'order'.")
+    if order in seen_orders:
+        # Mirrors the server's unique constraint on (playbook, order).
+        # Catching it here gives a readable message instead of an
+        # IntegrityError from the save.
+        raise ContentYamlError(
+            f"{_WHAT}: two steps share order {order}; orders must be unique.")
+    seen_orders.add(order)
+    override = entry.get("params_override") or {}
+    if not isinstance(override, dict):
+        raise ContentYamlError(
+            f"{_WHAT}: step {position} has a non-mapping 'params_override'.")
+    return slug.strip(), order, override
+
+
+def _parse_step_options(entry: dict, position: int):
+    on_not_applicable = "stop"
+    if "on_not_applicable" in entry:
+        value = entry["on_not_applicable"]
+        if not isinstance(value, str) or value not in ("skip", "stop"):
+            raise ContentYamlError(
+                f"{_WHAT}: step {position} has an invalid "
+                "'on_not_applicable' (must be 'skip' or 'stop').")
+        on_not_applicable = value
+    on_failure = entry.get("on_failure", "stop")
+    if on_failure not in ("stop", "continue"):
+        raise ContentYamlError(
+            f"{_WHAT}: step {position} has an invalid 'on_failure' "
+            "(must be 'stop' or 'continue').")
+    color = entry.get("color", "") or ""
+    if color not in ("", "rose", "lavender", "mint", "peach", "sky", "lemon"):
+        raise ContentYamlError(
+            f"{_WHAT}: step {position} has an unknown 'color' {color!r} "
+            "(rose, lavender, mint, peach, sky or lemon).")
+    outcome = entry.get("outcome", "") or ""
+    if not isinstance(outcome, str) or len(outcome) > 40:
+        raise ContentYamlError(
+            f"{_WHAT}: step {position} has an invalid 'outcome' "
+            "(text, at most 40 characters).")
+    step_id = entry.get("id")
+    if step_id is not None and not isinstance(step_id, str):
+        # YAML reads a bare yes / no / on / off as true / false: quote it.
+        raise ContentYamlError(
+            f"{_WHAT}: step {position} has a non-text 'id' ({step_id!r}) — "
+            "quote it, e.g. id: \"yes\".")
+    return on_not_applicable, on_failure, color, outcome.strip(), step_id
+
+
+def _parse_step(entry: dict, position: int, seen_orders: set[int]) -> dict[str, Any]:
+    slug, order, override = _parse_step_identity(entry, position, seen_orders)
+    on_not_applicable, on_failure, color, outcome, step_id = _parse_step_options(
+        entry, position
+    )
+    return {
+        "task": slug,
+        "order": order,
+        "id": step_id,
+        "uid": parse_uid(entry, f"{_WHAT} step {position}"),
+        "params_override": override,
+        # The step's playbook-input mapping (task input id → text with
+        # playbook ``${{ inputs.x }}`` references), checked against the
+        # playbook's own declarations when the steps are saved.
+        "inputs": entry.get("inputs") or {},
+        "on_not_applicable": on_not_applicable,
+        "on_failure": on_failure,
+        "color": color,
+        "outcome": outcome,
+    }
+
+
+def _parse_branch(entry: dict, state: _ParseState) -> dict[str, Any]:
+    state.has_branch = True
+    then_items = entry.get("then")
+    if not isinstance(then_items, list) or not then_items:
+        raise ContentYamlError(
+            f"{_WHAT}: a branch's 'then' must list at least one step.")
+    elif_items = entry.get("elif") or []
+    if not isinstance(elif_items, list):
+        raise ContentYamlError(
+            f"{_WHAT}: a branch's 'elif' must be a list of if/then.")
+    for arm in elif_items:
+        if not isinstance(arm, dict) or "if" not in arm:
+            raise ContentYamlError(
+                f"{_WHAT}: each 'elif' needs an 'if' and a 'then' "
+                "that lists at least one step.")
+        arm_then = arm.get("then")
+        if not isinstance(arm_then, list) or not arm_then:
+            raise ContentYamlError(
+                f"{_WHAT}: each 'elif' needs an 'if' and a 'then' "
+                "that lists at least one step.")
+    else_items = entry.get("else") or []
+    if not isinstance(else_items, list):
+        raise ContentYamlError(f"{_WHAT}: a branch's 'else' must be a list.")
+
+    # Validate every arm's shape before descending into any of them.
+    branch: dict[str, Any] = {"if": entry["if"], "then": _walk(then_items, "then", state)}
+    if elif_items:
+        branch["elif"] = [
+            {"if": arm["if"], "then": _walk(arm["then"], "elif", state)}
+            for arm in elif_items
+        ]
+    branch["else"] = _walk(else_items, "else", state)
+    return branch
+
+
+def _walk(items: list, where: str, state: _ParseState) -> list:
+    """Return a tree of step indexes and branches, recording steps in state."""
+    nodes = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise ContentYamlError(
+                f"{_WHAT}: {where} entries must be a mapping with a 'task' "
+                "key, or an if/then/else.")
+        if "goto" in entry:
+            # Not a plain list of steps any more; build_flow (which the
+            # import runs) validates the target.
+            state.has_branch = True
+            nodes.append({"goto": entry.get("goto"), "max": entry.get("max")})
+            continue
+        if "if" in entry:
+            nodes.append(_parse_branch(entry, state))
+            continue
+        if len(state.steps) >= _MAX_STEPS:
+            raise ContentYamlError(f"{_WHAT}: at most {_MAX_STEPS} steps.")
+        state.steps.append(_parse_step(entry, len(state.steps) + 1, state.seen_orders))
+        nodes.append({"step": len(state.steps) - 1})
+    return nodes
+
+
+def _parse_steps(raw: dict[str, Any]):
     raw_steps = raw.get("steps")
     if not isinstance(raw_steps, list) or not raw_steps:
         raise ContentYamlError(
@@ -154,140 +304,32 @@ def parse(text: str) -> dict[str, Any]:
         raise ContentYamlError(
             f"{_WHAT}: at most {_MAX_STEPS} steps ({len(raw_steps)} given).")
 
-    steps: list[dict[str, Any]] = []
-    seen_orders: set[int] = set()
-    has_branch = False
-
-    def parse_step(entry: dict, position: int) -> dict[str, Any]:
-        if "inputs" in entry and not isinstance(entry["inputs"], dict):
-            raise ContentYamlError(
-                f"{_WHAT}: step {position} has a non-mapping 'inputs'.")
-        slug = entry.get("task")
-        if not isinstance(slug, str) or not slug.strip():
-            raise ContentYamlError(
-                f"{_WHAT}: step {position} is missing 'task'.")
-        order = entry.get("order", position)
-        if not isinstance(order, int) or isinstance(order, bool) or order < 1:
-            raise ContentYamlError(
-                f"{_WHAT}: step {position} has a non-positive-integer 'order'.")
-        if order in seen_orders:
-            # Mirrors the server's unique constraint on (playbook, order).
-            # Catching it here gives a readable message instead of an
-            # IntegrityError from the save.
-            raise ContentYamlError(
-                f"{_WHAT}: two steps share order {order}; orders must be unique.")
-        seen_orders.add(order)
-        override = entry.get("params_override") or {}
-        if not isinstance(override, dict):
-            raise ContentYamlError(
-                f"{_WHAT}: step {position} has a non-mapping 'params_override'.")
-        on_not_applicable = "stop"
-        if "on_not_applicable" in entry:
-            value = entry["on_not_applicable"]
-            if not isinstance(value, str) or value not in ("skip", "stop"):
-                raise ContentYamlError(
-                    f"{_WHAT}: step {position} has an invalid "
-                    "'on_not_applicable' (must be 'skip' or 'stop').")
-            on_not_applicable = value
-        on_failure = entry.get("on_failure", "stop")
-        if on_failure not in ("stop", "continue"):
-            raise ContentYamlError(
-                f"{_WHAT}: step {position} has an invalid 'on_failure' "
-                "(must be 'stop' or 'continue').")
-        color = entry.get("color", "") or ""
-        if color not in ("", "rose", "lavender", "mint", "peach", "sky", "lemon"):
-            raise ContentYamlError(
-                f"{_WHAT}: step {position} has an unknown 'color' {color!r} "
-                "(rose, lavender, mint, peach, sky or lemon).")
-        outcome = entry.get("outcome", "") or ""
-        if not isinstance(outcome, str) or len(outcome) > 40:
-            raise ContentYamlError(
-                f"{_WHAT}: step {position} has an invalid 'outcome' (text, at most 40 characters).")
-        step_id = entry.get("id")
-        if step_id is not None and not isinstance(step_id, str):
-            # YAML reads a bare yes / no / on / off as true / false: quote it.
-            raise ContentYamlError(
-                f"{_WHAT}: step {position} has a non-text 'id' ({step_id!r}) — "
-                "quote it, e.g. id: \"yes\".")
-        return {"task": slug.strip(), "order": order, "id": step_id,
-                "uid": parse_uid(entry, f"{_WHAT} step {position}"),
-                "params_override": override,
-                # The step's playbook-input mapping (task input id → text with
-                # playbook ``${{ inputs.x }}`` references), checked against the
-                # playbook's own declarations when the steps are saved.
-                "inputs": entry.get("inputs") or {},
-                "on_not_applicable": on_not_applicable,
-                "on_failure": on_failure,
-                "color": color,
-                "outcome": outcome.strip()}
-
-    def walk(items: list, where: str) -> list:
-        """The steps as a tree: each node an index into ``steps`` or a branch."""
-        nonlocal has_branch
-        nodes = []
-        for entry in items:
-            if not isinstance(entry, dict):
-                raise ContentYamlError(
-                    f"{_WHAT}: {where} entries must be a mapping with a 'task' "
-                    "key, or an if/then/else.")
-            if "goto" in entry:
-                # Not a plain list of steps any more; build_flow (which the
-                # import runs) validates the target.
-                has_branch = True
-                nodes.append({"goto": entry.get("goto"), "max": entry.get("max")})
-                continue
-            if "if" in entry:
-                has_branch = True
-                then_items = entry.get("then")
-                if not isinstance(then_items, list) or not then_items:
-                    raise ContentYamlError(
-                        f"{_WHAT}: a branch's 'then' must list at least one step.")
-                elif_items = entry.get("elif") or []
-                if not isinstance(elif_items, list):
-                    raise ContentYamlError(
-                        f"{_WHAT}: a branch's 'elif' must be a list of if/then.")
-                for arm in elif_items:
-                    if not isinstance(arm, dict) or "if" not in arm:
-                        raise ContentYamlError(
-                            f"{_WHAT}: each 'elif' needs an 'if' and a 'then' "
-                            "that lists at least one step.")
-                    arm_then = arm.get("then")
-                    if not isinstance(arm_then, list) or not arm_then:
-                        raise ContentYamlError(
-                            f"{_WHAT}: each 'elif' needs an 'if' and a 'then' "
-                            "that lists at least one step.")
-                else_items = entry.get("else") or []
-                if not isinstance(else_items, list):
-                    raise ContentYamlError(f"{_WHAT}: a branch's 'else' must be a list.")
-                branch: dict[str, Any] = {"if": entry["if"], "then": walk(then_items, "then")}
-                if elif_items:
-                    branch["elif"] = [{"if": arm["if"], "then": walk(arm["then"], "elif")}
-                                      for arm in elif_items]
-                branch["else"] = walk(else_items, "else")
-                nodes.append(branch)
-                continue
-            if len(steps) >= _MAX_STEPS:
-                raise ContentYamlError(f"{_WHAT}: at most {_MAX_STEPS} steps.")
-            steps.append(parse_step(entry, len(steps) + 1))
-            nodes.append({"step": len(steps) - 1})
-        return nodes
-
-    tree = walk(raw_steps, "steps")
+    state = _ParseState()
+    tree = _walk(raw_steps, "steps", state)
     inputs = raw.get("inputs")
     if inputs is not None and not isinstance(inputs, list):
         raise ContentYamlError(f"{_WHAT}: 'inputs' must be a list of input declarations.")
+    return state.steps, tree if state.has_branch else None, inputs or []
+
+
+def parse(text: str) -> dict[str, Any]:
+    """Validate community playbook YAML into a plain dict.
+
+    Returns the parsed fields with ``steps`` as a list of
+    ``{"task": slug, "order": int, "params_override": dict}``. Resolving those
+    slugs against a library is :func:`resolve_steps`, kept separate so the
+    document can be validated without a database.
+    """
+    raw = load_mapping(text, _WHAT)
+    header = _parse_header(raw)
+    steps, tree, inputs = _parse_steps(raw)
     return {
-        "uid": uid,
-        "name": name,
-        "description": description,
-        "author": author,
-        "target_tags": target_tags,
-        "allow_high_risk": allow_high_risk,
-        "inputs": inputs or [],
+        **header,
+        "inputs": inputs,
         "steps": steps,
         # The authored if/then/else tree over indexes into ``steps`` (M6 08b),
         # or None for a plain ordered playbook.
-        "tree": tree if has_branch else None,
+        "tree": tree,
     }
 
 

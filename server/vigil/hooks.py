@@ -55,6 +55,7 @@ KNOWN_EVENTS = frozenset({
     # task_completed, which automations listen for and which is not emitted.
     "task_finished",     # payload: task, host
     # Managed stacks (M11). Business audit subscribes; Free has no listener.
+    "client_report_changed",  # payload: report, user (None = on its day), change, month
     "stack_saved",          # payload: stack, user, revision
     "git_credential_added", # payload: credential, user
     "stack_env_revealed",   # payload: stack, user
@@ -109,6 +110,8 @@ KNOWN_EVENTS = frozenset({
     "local_admin_policy_saved",  # payload: policy, user, change
     "ssh_key_set_changed",       # payload: key_set, user, change
     "backup_job_changed",        # payload: job, user, change
+    "baseline_changed",          # payload: baseline, user, change
+    "local_account_changed",     # payload: host, user, task, account, action
     # A scheduled AI log review (logs.6) raised an alert.
     "log_review_finding",      # payload: alert, review
 })

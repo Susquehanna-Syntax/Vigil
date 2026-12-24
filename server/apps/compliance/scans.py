@@ -179,5 +179,6 @@ def score_rows(hosts):
             "scanned_at": (scan.finished_at.isoformat() if scan.finished_at else None),
             "top_rules": top_failed_rules(scan),
         })
+    # The worst score first; hosts without a score at the end.
     rows.sort(key=lambda r: (r["score"] is None, r["score"] or 0.0, r["hostname"]))
     return rows

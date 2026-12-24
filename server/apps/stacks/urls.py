@@ -25,6 +25,8 @@ urlpatterns = [
     path("<uuid:stack_id>/revisions/", views.stack_revisions, name="stack-revisions"),
     path("<uuid:stack_id>/revisions/prune/", views.stack_revisions_prune, name="stack-revisions-prune"),
     path("<uuid:stack_id>/revisions/<int:number>/", views.stack_revision_name, name="stack-revision-name"),
+    path("<uuid:stack_id>/revisions/<int:number>/restore/", views.stack_revision_restore,
+         name="stack-revision-restore"),
     path("<uuid:stack_id>/env/reveal/", views.stack_env_reveal, name="stack-env-reveal"),
     path("<uuid:stack_id>/deploy/", views.stack_deploy, name="stack-deploy"),
     path("<uuid:stack_id>/pull/", git_views.stack_pull, name="stack-pull"),

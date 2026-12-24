@@ -61,6 +61,7 @@ function selectContainersHost(hostId) {
     ctrState.docker = null;
     ctrState.canChange = undefined;
     ctrState.picked.clear();
+    ctrPickedResources.clear();
     _ctrCloseLive();
     _ctrPill('');
   }
@@ -390,11 +391,13 @@ function _ctrCells(hostId, c) {
   const pick = live ? `<input type="checkbox" class="ctr-pick" data-ctr-pick="${escAttr(c.name)}" aria-label="${escAttr(t('Select {name}', { name: c.name }))}">` : '';
   const doing = live && live.busy.get(c.name);
   const failed = live && live.failed.get(c.name);
+  const said = live && live.said.get(c.name);
   return {
     name: `${pick}<div class="ctr-name">${canOpen ? `<button type="button" class="ctr-open" data-ctr-open="${escAttr(c.name)}">${escHtml(c.name || '')}</button>` : escHtml(c.name || '')}</div>${svc}${pol}`,
     image: escHtml(c.image || ''),
     state: (doing ? `<span class="ctr-state partial">${escHtml(CTR_OPS[doing.op].doing())}</span>` : `${_ctrStateBadge(c)}${_ctrHealthBadge(c)}`)
       + (c.rolled_back ? ` <span class="chip apps-chip-warn" title="${escAttr(t('Pinned to {image} — the next update clears it', { image: c.rolled_back }))}">${t('rolled back')}</span>` : '')
+      + (said ? `<div class="ctr-svc">${escHtml(said)}</div>` : '')
       + (failed ? `<div class="ctr-failed">${escHtml(failed)}</div>` : ''),
     acts: _ctrActs(c, target, live),
   };
@@ -798,7 +801,9 @@ const CTR_LIST_MS = 1000;
  *  @type {{channel: any, up: boolean, rows: Map<string, any>|null, stats: Map<string, any>,
  *  listing: boolean, missed: boolean, listedAt: number, listTimer: any, lostTimer: any, frame: any, drawing: boolean,
  *  busy: Map<string, {op: string, answered: boolean}>, failed: Map<string, string>, asking: string,
- *  unlockedUntil: number, unlocking: Promise<boolean>|null, running: number}|null} */
+ *  unlockedUntil: number, unlocking: Promise<boolean>|null, running: number, said: Map<string, string>,
+ *  resources: Object<string, any[]>, resourcesFresh: boolean, resourcesReading: boolean, resourceTimer: any,
+ *  usage: any, measuring: boolean}|null} */
 let _ctrLive = null;
 
 /** Open the channel to the chosen host, unless it has none or one is open. */
@@ -815,11 +820,13 @@ async function _ctrGoLive() {
   if (ctrState.canChange !== answer.can_change) {
     ctrState.canChange = answer.can_change;
     _ctrRedraw();
+    if (ctrState.canChange === false && document.getElementById('ctr-tab-actions')) { _renderCtrChips(); _renderCtrPanel(); }
   }
   if (!answer.live) { _ctrPill('snapshot', _ctrWhyNot(answer.reason)); return; }
   const live = _ctrLive = { channel: connectDockerLive(hostId), up: false,
     busy: new Map(), failed: new Map(), asking: '', unlockedUntil: 0, unlocking: null, running: 0, rows: null, stats: new Map(),
-    listing: false, missed: false, listedAt: 0, listTimer: null, lostTimer: null, frame: null, drawing: false };
+    listing: false, missed: false, listedAt: 0, listTimer: null, lostTimer: null, frame: null, drawing: false,
+    said: new Map(), resources: {}, resourcesFresh: false, resourcesReading: false, resourceTimer: null, usage: null, measuring: false };
   // A late answer of a channel that is closed by now goes nowhere.
   const current = (fn) => (arg) => { if (_ctrLive === live) fn(arg); };
   live.channel.stream('events', {}, current((ev) => _ctrOnEvent(live, ev)), current(_ctrDropLive));
@@ -846,6 +853,7 @@ function _ctrCloseLive() {
   if (typeof closeContainerView === 'function') closeContainerView();
   clearTimeout(live.listTimer);
   clearTimeout(live.lostTimer);
+  clearTimeout(live.resourceTimer);
   live.channel.close();
 }
 
@@ -854,7 +862,9 @@ function _ctrCloseLive() {
 function _ctrDropLive(reason) {
   _ctrCloseLive();
   _ctrPill('snapshot', reason);
-  if (containersHostId) renderDockerContainers(containersHostId);
+  if (!containersHostId) return;
+  renderDockerContainers(containersHostId);
+  if (ctrState.tab !== 'containers') loadDockerResources(containersHostId);
 }
 
 function _ctrOnStatus(live, status) {
@@ -864,6 +874,7 @@ function _ctrOnStatus(live, status) {
     clearTimeout(live.lostTimer);
     live.lostTimer = null;
     _ctrList(live);
+    ctrResourcesChanged(live);   // whatever happened while it was away
   } else if (status === 'reconnecting') {
     if (live.rows) _ctrPill('reconnecting');
     live.lostTimer ||= setTimeout(() => _ctrDropLive(t('the live connection was lost')), CTR_LOST_MS);
@@ -899,6 +910,8 @@ function _ctrListSoon(live) {
 }
 
 function _ctrOnEvent(live, ev) {
+  // A container made or gone changes what is in use; starting one joins its networks.
+  if (ev.type !== 'container' || ev.action === 'create' || ev.action === 'destroy') ctrResourcesChanged(live);
   if (ev.type !== 'container') return;
   live.missed = true;   // a list on its way may have been read before this
   if (!live.rows) return;
@@ -990,6 +1003,22 @@ function _ctrUnlock(live) {
   return live.unlocking;
 }
 
+/** Send one change and return its answer. It waits when the host is sent too
+ *  many at once and asks for the code again when the socket has locked. */
+async function ctrChange(live, op, args) {
+  for (;;) {
+    try {
+      return await live.channel.request(op, args);
+    } catch (e) {
+      if (_ctrLive !== live || !live.up) throw e;
+      if (e.message === 'rate limited') { await new Promise(r => { setTimeout(r, CTR_RATE_WAIT_MS); }); continue; }
+      if (e.message !== 'locked') throw e;
+      live.unlockedUntil = 0;
+      if (!await _ctrUnlock(live)) throw e;
+    }
+  }
+}
+
 /** Do *op* to one container and return why it failed, or ''. The row shows it
  *  until the engine's event or, after the answer, the next list. */
 async function _ctrRun(live, op, name) {
@@ -997,24 +1026,15 @@ async function _ctrRun(live, op, name) {
   const doing = { op, answered: false };
   live.busy.set(name, doing);
   live.failed.delete(name);
+  live.said.delete(name);
   _ctrRedraw();
   let error = '';
-  for (;;) {
-    try {
-      await live.channel.request(op, { container_name: name });
-      break;
-    } catch (e) {
-      if (_ctrLive === live && live.up) {
-        if (e.message === 'rate limited') { await new Promise(r => { setTimeout(r, CTR_RATE_WAIT_MS); }); continue; }
-        if (e.message === 'locked') {
-          live.unlockedUntil = 0;
-          if (await _ctrUnlock(live)) continue;
-        }
-      }
-      error = e.message;
-      break;
-    }
-  }
+  try {
+    const answer = await ctrChange(live, op, { container_name: name });
+    // An update says what it did (already current, or old and new image).
+    const said = op === 'update' && answer && String(answer.output || '').trim().split('\n').pop();
+    if (said) live.said.set(name, said);
+  } catch (e) { error = e.message; }
   if (_ctrLive !== live) return error;
   // The event may have settled it already, and a newer change begun.
   if (error && live.busy.get(name) === doing) live.busy.delete(name);
@@ -1098,7 +1118,7 @@ delegateClick('#ctr-pick-all', () => {
 });
 delegateClick('#ctr-bulk-clear', () => {
   ctrState.picked.clear();
-  if (_ctrLive) _ctrLive.failed.clear();
+  if (_ctrLive) { _ctrLive.failed.clear(); _ctrLive.said.clear(); }
   _ctrRedraw();
 });
 delegateClick('[data-ctr-bulk]', (btn) => { if (_ctrCanAct()) _ctrBulk(btn.dataset.ctrBulk); });
@@ -1282,8 +1302,8 @@ function closeContainerLogs() {
 
 /* ── Images, volumes, networks (14.3) ────────────────────────────────── */
 // One fetch per host (and per refresh) feeds all three tabs. What uses each
-// object comes from the containers' own edges; removing anything goes
-// through the built-in tasks (signed, TOTP-confirmed), never straight here.
+// object comes from the containers' own edges. What the live channel adds and
+// everything that removes one is in vigil-container-resources.js.
 
 async function loadDockerResources(hostId) {
   let body = null;
@@ -1291,7 +1311,8 @@ async function loadDockerResources(hostId) {
     body = await apiJson(`/api/v1/hosts/${encodeURIComponent(hostId)}/docker/`);
   } catch (e) {
     if (hostId !== containersHostId) return;
-    ctrState.docker = null;
+    ctrState.docker = ctrWithLive(null);
+    if (ctrState.docker && ctrState.docker.images) { _renderCtrPanel(); return; }
     if (ctrState.tab === 'containers') { renderDockerContainers(hostId); return; }
     // The panel draws the loading state while the retry is out.
     _renderCtrPanel();
@@ -1300,10 +1321,16 @@ async function loadDockerResources(hostId) {
     return;
   }
   if (hostId !== containersHostId) return;
-  ctrState.docker = body;
+  ctrShowDocker(body);
+}
+
+/** Show *body*, with the live rows over it: the counts, and the open tab. */
+function ctrShowDocker(body) {
+  ctrState.docker = ctrWithLive(body);
   for (const kind of ['images', 'volumes', 'networks']) {
     const el = document.getElementById(`ctr-n-${kind}`);
-    if (el) el.textContent = body && body[kind].length ? body[kind].length : '';
+    const rows = ctrState.docker && ctrState.docker[kind];
+    if (el) el.textContent = rows && rows.length ? String(rows.length) : '';
   }
   if (ctrState.tab !== 'containers') _renderCtrPanel();
 }
@@ -1336,8 +1363,8 @@ function _renderStorageStrip() {
   strip.hidden = !show;
   if (!show) return;
   const u = ctrState.docker && ctrState.docker.usage;
-  // data-ctr-task names the built-in task the agent runs — not text a person reads.
-  const measure = `<button class="btn btn-outline btn-xs" type="button" data-ctr-task="Measure container storage">${escHtml(u ? t('Measure again') : t('Measure storage'))}</button>`;  // i18n-ignore: the data-ctr-task value
+  const measuring = !!(_ctrLive && _ctrLive.measuring);
+  const measure = `<button class="btn btn-outline btn-xs" type="button" data-ctr-measure${measuring ? ' disabled' : ''}>${escHtml(measuring ? t('Measuring…') : u ? t('Measure again') : t('Measure storage'))}</button>`;
   if (!u) {
     strip.innerHTML = `<span class="ctr-storage-note">${escHtml(t('Volume sizes and what pruning would free need a measurement: the engine walks every volume, so it runs when you ask.'))}</span>${measure}`;
     return;
@@ -1357,18 +1384,12 @@ function _renderCtrChips() {
   wrap.innerHTML = ctrChipChoices(ctrState.tab).map(([v, label]) => `<button type="button"
       class="chip ctr-chip${ctrState.chip === v ? ' is-on' : ' chip-muted'}" data-ctr-chip="${escAttr(v)}"
       aria-pressed="${ctrState.chip === v}">${escHtml(label)}</button>`).join('');
-  const imagesActs = `<button class="btn btn-outline btn-xs" type="button" data-ctr-task="Prune dangling images">${t('Prune dangling')}</button>`  // i18n-ignore
-    + `
-             <button class="btn btn-outline btn-xs" type="button" data-ctr-task="Prune unused images">${t('Prune unused')}</button>`;  // i18n-ignore
-  const acts = {
-    // The image prunes are what frees space after container churn, so the
-    // tab people land on carries them too.
-    containers: imagesActs,
-    images: imagesActs,
-    volumes: `<button class="btn btn-outline btn-xs ctr-danger" type="button" data-ctr-task="Prune unused volumes">${t('Prune unused…')}</button>`,  // i18n-ignore
-    networks: `<button class="btn btn-outline btn-xs" type="button" data-ctr-task="Prune unused networks">${t('Prune unused')}</button>`,  // i18n-ignore
-  };
-  document.getElementById('ctr-tab-actions').innerHTML = acts[ctrState.tab];
+  // Pruning images is what frees space after container churn, so the tab
+  // people land on offers it too.
+  const pull = `<button class="btn btn-outline btn-xs" type="button" data-ctr-pull>${t('Pull image…')}</button>`;
+  const prune = `<button class="btn btn-outline btn-xs" type="button" data-ctr-prune>${t('Prune…')}</button>`;
+  const acts = { containers: `${pull} ${prune}`, images: `${pull} ${prune}`, volumes: prune, networks: prune };
+  document.getElementById('ctr-tab-actions').innerHTML = ctrState.canChange === false ? '' : acts[ctrState.tab] || '';
   /** @type {HTMLInputElement} */ (document.getElementById('ctr-filter-q')).placeholder = {
     containers: t('Filter by name, image or stack…'), images: t('Filter by tag, id or container…'),
     volumes: t('Filter by name, stack or container…'), networks: t('Filter by name, subnet or container…'),
@@ -1413,52 +1434,50 @@ function ctrKindName(kind) {
 function _renderImages(items) {
   return `<table class="ctr-table ctr-res-table ctr-img-table"><thead><tr><th>${t('Image')}</th><th>${t('ID')}</th><th class="num">${t('Size')}</th>
       <th>${t('Created')}</th><th>${t('Used by')}</th><th></th></tr></thead><tbody>${items.map(i => `<tr>
-      <td>${i.tags.length ? i.tags.map(tag => `<div class="ctr-name">${escHtml(tag)}</div>`).join('') : `<span class="ctr-unused">${CTR_NONE} ${t('dangling')}</span>`}</td>
+      <td>${ctrResourcePick('images', i)}${i.tags.length ? i.tags.map(tag => `<div class="ctr-name">${escHtml(tag)}</div>`).join('') : `<span class="ctr-unused">${CTR_NONE} ${t('dangling')}</span>`}</td>
       <td class="ctr-image">${escHtml(i.short_id)}</td>
       <td class="ctr-stat">${_bytes(i.size)}</td>
       <td class="ctr-image">${escHtml(i.created ? timeAgo(i.created) : '')}</td>
       <td>${_usedBy(i.used_by)}</td>
-      <td class="ctr-fix">${i.used_by.length ? '' : `<button class="btn btn-xs btn-outline" type="button"
-          data-ctr-task="Remove image" data-ctr-input="image" data-ctr-value="${escAttr(i.tags[0] || i.id)}">${t('Remove')}</button>`}</td>
+      <td class="ctr-fix">${ctrResourceRemoveButton('images', i)}</td>
     </tr>`).join('')}</tbody></table>`;
 }
 
 function _renderVolumes(items) {
   return `<table class="ctr-table ctr-res-table ctr-vol-table"><thead><tr><th>${t('Volume')}</th><th>${t('Stack')}</th><th class="num">${t('Size')}</th>
       <th>${t('Mounted by')}</th><th>${t('Driver')}</th><th></th></tr></thead><tbody>${items.map(v => `<tr>
-      <td><div class="ctr-name">${escHtml(v.name)}</div><div class="ctr-svc">${escHtml(v.mountpoint)}</div></td>
+      <td>${ctrResourcePick('volumes', v)}<div class="ctr-name">${escHtml(v.name)}</div><div class="ctr-svc">${escHtml(v.mountpoint)}</div></td>
       <td>${escHtml(v.stack || '')}</td>
       <td class="ctr-stat">${_bytes(v.size)}</td>
       <td>${v.used_by.length ? v.used_by.map(u => `<span class="chip chip-muted" title="${escAttr(u.destination)}${u.rw ? '' : ' ' + escAttr(t('(read-only)'))}">${escHtml(u.container)}</span>`).join(' ') : `<span class="ctr-unused">${t('unused')}</span>`}</td>
       <td class="ctr-image">${escHtml(v.driver)}</td>
-      <td class="ctr-fix">${v.used_by.length ? '' : `<button class="btn btn-xs btn-outline ctr-danger" type="button"
-          data-ctr-task="Remove volume" data-ctr-input="volume" data-ctr-value="${escAttr(v.name)}">${t('Remove…')}</button>`}</td>
+      <td class="ctr-fix">${ctrResourceRemoveButton('volumes', v)}</td>
     </tr>`).join('')}</tbody></table>`;
 }
 
 function _renderNetworks(items) {
   return `<table class="ctr-table ctr-res-table ctr-net-table"><thead><tr><th>${t('Network')}</th><th>${t('Driver')}</th><th>${t('Subnet')}</th>
       <th>${t('Containers')}</th><th>${t('Stack')}</th><th></th></tr></thead><tbody>${items.map(n => `<tr>
-      <td><div class="ctr-name">${escHtml(n.name)}</div>${n.internal ? `<div class="ctr-svc">${t('internal')}</div>` : ''}</td>
+      <td>${ctrResourcePick('networks', n)}<div class="ctr-name">${escHtml(n.name)}</div>${n.internal ? `<div class="ctr-svc">${t('internal')}</div>` : ''}</td>
       <td class="ctr-image">${escHtml(n.driver)}${n.scope && n.scope !== 'local' ? ' · ' + escHtml(n.scope) : ''}</td>
       <td class="ctr-image ctr-subnets">${n.subnets.map(x => `<div title="${escAttr(x)}">${escHtml(x)}</div>`).join('')}</td>
       <td>${n.containers.length ? n.containers.map(c => `<span class="chip chip-muted">${escHtml(c.container)}${c.ip ? ' <span class="ctr-ip">' + escHtml(c.ip) + '</span>' : ''}</span>`).join(' ') : `<span class="ctr-unused">${t('none')}</span>`}</td>
       <td>${escHtml(n.stack || '')}</td>
-      <td class="ctr-fix">${n.containers.length || n.builtin ? (n.builtin ? `<span class="ctr-unused">${t('engine')}</span>` : '')
-        : `<button class="btn btn-xs btn-outline" type="button" data-ctr-task="Remove network" data-ctr-input="network"
-             data-ctr-value="${escAttr(n.name)}">${t('Remove')}</button>`}</td>
+      <td class="ctr-fix">${ctrResourceRemoveButton('networks', n)}</td>
     </tr>`).join('')}</tbody></table>`;
 }
 
 function _renderCtrPanel() {
   if (!containersHostId) return;   // nothing chosen yet: the empty state shows
   _renderStorageStrip();
+  ctrDrawResourceBulk();
+  if (_ctrLive && _ctrOnResourceTab()) ctrReadResources(_ctrLive);
   const kind = ctrState.tab;
   if (kind === 'containers') { renderDockerContainers(containersHostId, true); return; }
   if (kind === 'updates') { _renderUpdateHistory(); return; }
   const el = document.getElementById(`ctr-${kind}`);
   const body = ctrState.docker;
-  if (!body) { el.innerHTML = loadingHtml(); return; }
+  if (!body || !body[kind]) { el.innerHTML = loadingHtml(); return; }
   const all = body[kind];
   const items = all.filter(item => _ctrResourceMatches(kind, item));
   const countEl = document.getElementById('docker-count');

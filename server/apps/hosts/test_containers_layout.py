@@ -20,11 +20,17 @@ class ContainersLayoutTests(SimpleTestCase):
         for el in ('id="ctr-filter-q"', 'id="ctr-filter-chips"', 'id="ctr-storage"', 'id="containers-pins"'):
             self.assertIn(el, self.page)
 
-    def test_removals_are_built_in_tasks(self):
+    def test_every_change_has_a_built_in_task(self):
+        resources = (ROOT / "static/js/vigil-container-resources.js").read_text()
+        built_in = {path.read_text().splitlines()[0].removeprefix("name: ")
+                    for path in (ROOT / "apps/tasks/builtin_templates").glob("*.yaml")}
         for name in ("Measure container storage", "Remove image", "Prune dangling images",
                      "Prune unused images", "Remove volume", "Prune unused volumes", "Remove network",
-                     "Prune unused networks"):
-            self.assertIn(f'data-ctr-task="{name}"', self.js)
+                     "Prune unused networks", "Prune build cache", "Prune selected Docker resources",
+                     "Pull container image"):
+            with self.subTest(name=name):
+                self.assertIn(f"'{name}'", resources)
+                self.assertIn(name, built_in)
         self.assertIn("openBuiltinTask(el.dataset.ctrTask, containersHostId, inputs)", self.js)
         self.assertNotIn("/images/prune", self.js, "the page never calls the engine itself")
 

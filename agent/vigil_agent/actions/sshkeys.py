@@ -66,7 +66,11 @@ def _ssh_keys_apply(params: dict, _config: AgentConfig) -> str:
         if keys:
             raise ValueError(f"there is no user {name} on this host") from None
         return ex.ActionOutput(f"{name}: no such user, nothing to remove", {"user": name, "changed": False})
-    changed = _update(user, lambda text: _with_block(text, set_id, keys, exclusive), create=bool(keys))
+
+    def with_these_keys(text):
+        return _with_block(text, set_id, keys, exclusive)
+
+    changed = _update(user, with_these_keys, create=bool(keys))
     said = f"{len(keys)} key(s) in place" if keys else "keys removed"
     logger.info("ssh keys for %s: %s%s", name, said, "" if changed else " already")
     return ex.ActionOutput(f"{name}: {said}" + ("" if changed else ", nothing to change"),

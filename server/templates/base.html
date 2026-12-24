@@ -55,8 +55,9 @@
       if (localStorage.getItem('vigil-reduce-motion') === '1') {
         document.documentElement.classList.add('rm-sim');
       }
-      // Expanded unless the user folded it: the groups need their names.
-      if (localStorage.getItem('vigil-sidebar') !== 'collapsed') {
+      // Expanded unless the user folded it: the groups need their names. On a
+      // phone it would leave no room for the page, so there it starts folded.
+      if (localStorage.getItem('vigil-sidebar') !== 'collapsed' && !matchMedia('(max-width: 760px)').matches) {
         document.documentElement.setAttribute('data-sidebar', 'expanded');
       }
     } catch (e) {}
@@ -229,6 +230,14 @@
       <svg viewBox="0 0 24 24"><line x1="4" y1="20" x2="20" y2="20"/><rect x="5" y="12" width="3" height="6" rx="0.5"/><rect x="10.5" y="7" width="3" height="11" rx="0.5"/><rect x="16" y="10" width="3" height="8" rx="0.5"/></svg>
           </button>
         </div>
+        {% if is_admin and "client_reports" in vigil_business_routes %}
+        <div class="sb-item" data-sb-item="clientreports">
+          <button type="button" class="sidebar-icon" data-page="clientreports"
+            data-tip="{% translate "Client reports" %}" aria-label="{% translate "Client reports" %}">
+      <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+          </button>
+        </div>
+        {% endif %}
         <div class="sb-item" data-sb-item="topology">
           <button type="button" class="sidebar-icon" data-page="topology"
             data-tip="{% translate "Topology" %}" aria-label="{% translate "Topology" %}">
@@ -994,7 +1003,7 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 </div>
 
 {# Toast notifications — populated by vigil-utils.js showToast() #}
-<div class="toast-container" id="toast-container"></div>
+<div class="toast-container" id="toast-container" role="status" aria-live="polite"></div>
 
 {# Bridge: passes server-rendered config to JS. Source: vigil/urls.py dashboard() view. #}
 {# Security: only non-secret values that Django has already rendered to the page. #}
@@ -1099,8 +1108,14 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-policies.js' %}"></script>
 <!-- vigil-baselines.js — Baselines page: rules for a group of hosts, and which hosts drifted -->
 <script src="{% static 'js/vigil-baselines.js' %}"></script>
+<!-- vigil-code-editor.js — a code editor: colours, line numbers, find, indenting -->
+<script src="{% static 'js/vigil-code-editor.js' %}"></script>
 <!-- vigil-stacks.js — Vigil-managed compose stacks on a host: editor, masked .env, revisions, deploy (M11) -->
 <script src="{% static 'js/vigil-stacks.js' %}"></script>
+<!-- vigil-stack-review.js — The stack editor's Changes and Deployment tabs -->
+<script src="{% static 'js/vigil-stack-review.js' %}"></script>
+<!-- vigil-client-reports.js — The Client reports page: monthly reports by email (Business) -->
+<script src="{% static 'js/vigil-client-reports.js' %}"></script>
 <!-- vigil-stack-backups.js — The stack editor's Backups tab: policies, backups, restores, downloads (vbk) -->
 <script src="{% static 'js/vigil-stack-backups.js' %}"></script>
 <!-- vigil-search.js — Search everything: the sidebar page, Ctrl+K, one API over every kind (QA-25) -->
@@ -1113,8 +1128,12 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-docker-live.js' %}"></script>
 <!-- vigil-containers.js — Containers page: containers by stack, lifecycle buttons, live logs, host picker (wraps navigateTo) -->
 <script src="{% static 'js/vigil-containers.js' %}"></script>
+<!-- vigil-container-resources.js — Containers page: live images, volumes and networks; removing, pruning and pulling -->
+<script src="{% static 'js/vigil-container-resources.js' %}"></script>
 <!-- vigil-container-view.js — one container in full: settings, environment, logs, usage -->
 <script src="{% static 'js/vigil-container-view.js' %}"></script>
+<!-- vigil-container-keys.js — keyboard shortcuts of the Containers page -->
+<script src="{% static 'js/vigil-container-keys.js' %}"></script>
 <!-- vigil-topology.js — Topology page: sites, tag boxes, hosts with ports/firewalls/stacks, links and the Internet (QA-32) -->
 <script src="{% static 'js/vigil-topology.js' %}"></script>
 <!-- vigil-devices.js — unmanaged device registry on the Inventory page (wraps navigateTo) -->

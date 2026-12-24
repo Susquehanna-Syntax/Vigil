@@ -215,6 +215,7 @@ def _connections(conns, listening: list, processes: dict) -> list:
             "process": process, "count": count}
            for (proto, direction, remote, remote_port, local_port, process),
                count in counts.items()]
+    # The busiest first: the cap below drops the rest.
     out.sort(key=lambda r: (-r["count"], r["direction"], r["remote_ip"],
                             r["remote_port"], r["local_port"], r["proto"]))
     return out[:MAX_CONNECTIONS]

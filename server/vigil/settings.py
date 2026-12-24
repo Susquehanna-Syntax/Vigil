@@ -270,7 +270,8 @@ if _use_sqlite:
     }
 else:
     # Reuse each connection for CONN_MAX_AGE seconds instead of opening and
-    # closing one per request (issue #73). 60 s is short enough that a
+    # closing one per Celery task (issue #73). The web server does not: vigil/asgi.py
+    # sets it to 0 there and says why. 60 s is short enough that a
     # connection left open between requests is not tying up a Postgres backend
     # for long. CONN_HEALTH_CHECKS pings a connection before reuse, so one that
     # Postgres closed across a restart is silently replaced instead of
@@ -850,6 +851,9 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 3600.0,
     },
 }
+if BUSINESS_CLIENT_REPORTS:
+    # Hourly: the task sends what is due and has not been sent.
+    CELERY_BEAT_SCHEDULE["client-reports"] = {"task": "clientreports.send_due", "schedule": 3600.0}
 
 # How long past its own TTL a dispatched task may stay silent before the
 # expiry sweep marks it EXPIRED. Generous on purpose: TTL bounds when an
@@ -949,7 +953,7 @@ VIGIL_DB_SIZE_CRIT_GB = float(os.environ.get("VIGIL_DB_SIZE_CRIT_GB", "40"))
 # Server build version — surfaced on the About page and the /api/v1/about/
 # endpoint. Bump this on every release; the Git tag (v2026.2.3, etc.) and
 # this constant should stay in lockstep.
-VIGIL_VERSION = "2026.17.0"
+VIGIL_VERSION = "2027.1.0"
 #: The release number alone, whatever the build. VIGIL_VERSION below becomes
 #: the full build version when a tag build stamped one: CI writes the tag
 #: (2026.17.0-rc1, 2026.17.0-ex2) to vigil/BUILD_VERSION, so About, the
@@ -1049,7 +1053,7 @@ def _env_agent_min_supported(default: str) -> str:
 #: (`_REBOOT_GATE_MIN_AGENT_VERSION`, the feature gate) stay deliberately
 #: independent of this number. Bump one line per release alongside the agent;
 #: check-in reports it to every agent as `agent_support`.
-VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.15.0")
+VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.16.0")
 
 #: True when an operator still has VIGIL_AGENT_VERSION set. It is deliberately
 #: ignored now — honouring it is what let a stale compose default pin the whole

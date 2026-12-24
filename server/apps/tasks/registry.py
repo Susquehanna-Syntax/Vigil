@@ -264,6 +264,13 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "optional": [],
         "outputs": {"removed": "int", "space_reclaimed": "int"},
     },
+    "build_cache_prune": {
+        "label": "Prune unused build cache",
+        "risk": "standard",
+        "required": [],
+        "optional": [],
+        "outputs": {"removed": "int", "space_reclaimed": "int"},
+    },
     "clear_docker_logs": {
         "label": "Truncate Docker logs",
         "risk": "low",

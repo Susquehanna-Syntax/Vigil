@@ -533,6 +533,15 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
   font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--text-3);
   border-right: 1px solid var(--border); }
 .sted-gutter .sted-ln.is-error { color: var(--rose-ink); font-weight: 700; }
+.sted-gutter .sted-ln.is-warning { color: var(--peach-ink); font-weight: 700; }
+.ce-line { min-height: 1.6em; }
+.ce-line.is-hit { background: rgba(var(--rgb-sky), 0.16); }
+.ce-find { position: absolute; top: 10px; right: 18px; z-index: 4; display: flex; align-items: center; gap: 6px;
+  max-width: calc(100% - 28px); padding: 8px; background: var(--s1); border: 1px solid var(--border);
+  border-radius: var(--r-md); box-shadow: 0 8px 24px var(--shadow-pop); }
+.ce-find[hidden] { display: none; }
+.ce-find .form-control { width: 200px; min-width: 0; padding: 6px 10px; }
+.ce-find-count { font-size: 12px; color: var(--text-3); white-space: nowrap; min-width: 64px; }
 .sted-editor .te-highlight, .sted-editor .te-yaml { padding-left: 66px; }
 /* Scrolling past the end stays in the editor instead of moving the page
    under the cursor; and the layers that follow the textarea's scroll get
@@ -547,11 +556,44 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 .sted-check { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
 .sted-check-ok { color: var(--mint-ink); font-weight: 600; }
 .sted-check-bad { color: var(--rose-ink); font-family: var(--font-mono); word-break: break-word; }
-.sted-check-line { color: var(--text-3); margin-left: 8px; }
+.sted-check-line { background: none; border: 0; padding: 0; margin-left: 8px; cursor: pointer; font: inherit;
+  color: var(--sky-ink); text-decoration: underline; }
+.sted-problems { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sted-problem { color: var(--text-2); word-break: break-word; }
+.sted-problem.is-error { color: var(--rose-ink); font-family: var(--font-mono); }
+.sted-problem.is-warning > :first-child { color: var(--peach-ink); font-weight: 700; }
 .sted-services { display: flex; flex-wrap: wrap; gap: 6px; }
 .sted-service { gap: 7px; }
 .sted-service-img { color: var(--text-3); font-family: var(--font-mono); font-weight: 400; }
-.sted-missing { color: var(--text-2); display: flex; align-items: center; gap: 8px; }
+
+/* The Changes and Deployment tabs */
+.srev { display: flex; flex-direction: column; gap: 18px; }
+.srev-out { display: flex; flex-direction: column; gap: 14px; }
+.srev-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.srev-bar .form-control { width: auto; min-width: 220px; max-width: 100%; }
+.srev-diff { overflow: auto; max-height: 65vh; border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--s2); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.7; }
+.srev-head { position: sticky; top: 0; display: grid; grid-template-columns: 1fr 1fr; min-width: 640px;
+  background: var(--s3); color: var(--text-2); font-weight: 600; }
+.srev-head span { padding: 8px 14px; }
+.srev-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px minmax(0, 1fr); min-width: 640px; }
+.srev-n { padding: 0 10px; text-align: right; color: var(--text-3); user-select: none; }
+.srev-text { padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-1); }
+.srev-text.is-old { background: rgba(var(--rgb-rose), 0.16); }
+.srev-text.is-new { background: rgba(var(--rgb-mint), 0.16); }
+.srev-text.is-none { background: var(--s3); }
+.srev-gap { padding: 6px 14px; min-width: 640px; color: var(--text-3); background: var(--s1); }
+.srev-env, .sdep-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.srev-added, .sdep-state { color: var(--mint-ink); }
+.srev-changed { color: var(--peach-ink); }
+.srev-removed, .sdep-bad { color: var(--rose-ink); }
+.sdep-head { display: flex; align-items: center; margin-bottom: 14px; }
+.sdep-head .sted-card-title { margin-bottom: 0; }
+.sdep-list li { display: grid; grid-template-columns: 90px minmax(0, 1fr) auto; gap: 12px; }
+.sdep-kind { color: var(--text-3); }
+.sdep-name { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.sdep-output { margin: 0; padding: 14px; max-height: 50vh; overflow: auto; background: var(--s2); border: 1px solid var(--border);
+  border-radius: var(--r-md); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .sted-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .sted-card { background: var(--s1); border-radius: var(--r-lg); padding: 16px; }
@@ -561,6 +603,11 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 
 @media (max-width: 980px) {
   .sted-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .sted-bar { flex-wrap: wrap; row-gap: 10px; }
+  .sted-actions { width: 100%; }
+  .sted-actions .sted-close { margin-left: auto; }
 }
 
 /* ── Parallel wave groups (QA-22) ─────────────────────────────────────── */

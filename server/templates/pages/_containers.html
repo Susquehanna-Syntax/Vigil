@@ -1,5 +1,5 @@
 {% load i18n %}{# Containers page section — a host's containers by compose stack, Vigil-managed stacks, live logs, and (14.3) its images, volumes and networks in sub-tabs #}
-{# Logic: static/js/vigil-containers.js (containers, logs, host picker) + vigil-stacks.js (managed stacks) | Styles: css/vigil/*.css .docker-*, .managed-stack*, .ctr-logs | Data: client-side fetch /api/v1/hosts/{id}/containers/, /api/v1/hosts/{id}/stacks/, /api/v1/hosts/{id}/docker/, /api/v1/hosts/docker-summary/, /api/v1/stacks/ #}
+{# Logic: static/js/vigil-containers.js (containers, logs, host picker) + vigil-container-resources.js (images, volumes, networks) + vigil-container-keys.js (shortcuts) + vigil-stacks.js (managed stacks) | Styles: css/vigil/*.css .docker-*, .managed-stack*, .ctr-logs | Data: client-side fetch /api/v1/hosts/{id}/containers/, /api/v1/hosts/{id}/stacks/, /api/v1/hosts/{id}/docker/, /api/v1/hosts/docker-summary/, /api/v1/stacks/ #}
     <section id="page-containers" class="page">
 
       <div class="page-header">
@@ -52,6 +52,11 @@
         </div>
 
         <div class="ctr-storage" id="ctr-storage" hidden></div>
+        <div class="ctr-bulk" id="ctr-res-bulk" role="region" aria-label="{% translate "Selected rows" %}" hidden>
+          <span id="ctr-res-bulk-count" role="status"></span>
+          <button class="btn btn-xs btn-outline ctr-danger" type="button" id="ctr-res-bulk-remove">{% translate "Remove" %}</button>
+          <button class="btn btn-xs btn-outline" type="button" id="ctr-res-bulk-clear">{% translate "Clear" %}</button>
+        </div>
 
         <div data-ctr-panel="containers">
           <div class="ctr-viewbar">
@@ -64,6 +69,7 @@
             </select>
             <button class="chip ctr-chip is-on" id="ctr-group-btn" type="button" aria-pressed="true">{% translate "Group by stack" %}</button>
             <button class="chip ctr-chip" id="ctr-pick-all" type="button" hidden>{% translate "Select all shown" %}</button>
+            <button class="btn btn-xs btn-outline ctr-keys-btn" id="ctr-keys-btn" type="button">{% translate "Keyboard shortcuts" %}</button>
           </div>
           <div class="ctr-bulk" id="ctr-bulk" role="region" aria-label="{% translate "Selected containers" %}" hidden>
             <span id="ctr-bulk-count" role="status"></span>

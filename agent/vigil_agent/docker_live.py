@@ -37,6 +37,7 @@ answers with its ``stream`` id and then pushes ``{"stream", "event"}`` until
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import logging
 import queue
@@ -44,6 +45,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from nacl.exceptions import BadSignatureError
 
@@ -91,10 +93,9 @@ KINDS = ("container", "image", "volume", "network")
 #: past it on its own; more than this belongs in a file, not a browser tab.
 MAX_TAIL = 5000
 
-#: How long a follow loop blocks waiting for the engine to write something — as
-#: opposed to how often it checks whether it should have stopped, which is
-#: ``DockerLive.poll_seconds``. A quiet container is normal and must not look
-#: like an ended stream, so this is a socket timeout and not a decision.
+#: How long the engine may take to answer, or to finish something it began to
+#: write. A quiet container is normal and has no limit: a follow loop only looks
+#: up every ``DockerLive.poll_seconds`` to see whether it should have stopped.
 READ_TIMEOUT = 30.0
 
 #: An engine name or id. It reaches the engine as a URL path segment, so it may
@@ -168,7 +169,7 @@ _VERB_ONLY = {"kill": "kill", "pause": "pause", "unpause": "unpause"}
 
 #: ``prune`` says what to prune the way the page names it; the actions are per-kind.
 _PRUNE_ACTION = {"images": "image_prune", "volumes": "volume_prune",
-                 "networks": "network_prune"}
+                 "networks": "network_prune", "build_cache": "build_cache_prune"}
 
 
 def _action_for(op: str, args: dict) -> str:
@@ -336,24 +337,234 @@ def _tail(value) -> int:
     return tail
 
 
-def _network_rows(eng, rows) -> list[dict]:
-    """The network list plus which containers are on each. Only the per-network
-    inspect names them, and the page's "used by" column is the reason to pay for
-    one inspect per row instead of showing a list nobody can act on."""
+_BUILTIN_NETWORKS = frozenset({"bridge", "host", "none", "podman"})
+
+
+def _container_name(row: dict) -> str:
+    names = row.get("Names") or []
+    if names:
+        return str(names[0]).lstrip("/")
+    return str(row.get("Name") or "").lstrip("/") or str(row.get("Id") or "")[:12]
+
+
+def _created(value):
+    """Docker's unix timestamp as the ISO value the dashboard's timeAgo expects."""
+    if value in (None, ""):
+        return None
+    try:
+        return datetime.fromtimestamp(int(value), timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return str(value)
+
+
+def _image_keys(value) -> set[str]:
+    """The forms in which a container can name an image."""
+    text = str(value or "")
+    if not text:
+        return set()
+    keys = {text}
+    if text.startswith("sha256:"):
+        hex_id = text[7:]
+        keys.update((hex_id, hex_id[:12]))
+    return keys
+
+
+def _add_usage(mapping: dict, key: str, value) -> None:
+    if key:
+        mapping.setdefault(key, []).append(value)
+
+
+def _container_usage(eng) -> dict:
+    """Container edges used by all three resource tables.
+
+    The list endpoint normally carries ImageID, Mounts and NetworkSettings, so
+    this is one call. Older/minimal engine replies may omit those fields; an
+    inspect fills only that gap, and a vanished container simply contributes no
+    edge rather than making the whole resource read fail.
+    """
+    rows = eng.get("/containers/json", query={"all": "1"}) or []
+    if not isinstance(rows, list):
+        raise RuntimeError("the engine did not answer the container list")
+    usage = {"images": {}, "volumes": {}, "networks": {}, "network_states": {}}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = _container_name(row)
+        if not name:
+            continue
+        detail = row
+        if not row.get("ImageID") or "Mounts" not in row or "NetworkSettings" not in row:
+            try:
+                inspected = eng.get(f"/containers/{_ref(name, 'container name')}/json") or {}
+                if isinstance(inspected, dict):
+                    detail = {**row, **inspected}
+            except Exception as exc:  # noqa: BLE001 — one vanished container is not no containers
+                logger.debug("live inspect of container %s failed: %s", name, exc)
+        state = detail.get("State") or row.get("State") or ""
+        if isinstance(state, dict):
+            state = state.get("Status") or state.get("Running") or ""
+        state = str(state or "").lower()
+        config = detail.get("Config") or {}
+        # The id says which image it runs. The name only stands in for a missing
+        # id: a tag may have moved to a newer image since the container started.
+        refs = [ref for ref in (row.get("ImageID"), detail.get("ImageID")) if ref] or (
+            row.get("Image"), detail.get("Image"),
+            config.get("Image") if isinstance(config, dict) else None)
+        for ref in refs:
+            for key in _image_keys(ref):
+                _add_usage(usage["images"], key, name)
+        mounts = detail.get("Mounts")
+        if mounts is None:
+            mounts = row.get("Mounts") or []
+        for mount in mounts if isinstance(mounts, list) else []:
+            if not isinstance(mount, dict):
+                continue
+            # Named volumes have a Name; older replies may omit Type.
+            if str(mount.get("Type") or "").lower() != "volume" and not mount.get("Name"):
+                continue
+            volume = str(mount.get("Name") or "")
+            if volume:
+                _add_usage(usage["volumes"], volume, {
+                    "container": name,
+                    "destination": str(mount.get("Destination") or ""),
+                    "rw": bool(mount.get("RW", True)),
+                })
+        network_settings = detail.get("NetworkSettings") or {}
+        networks = ((network_settings.get("Networks") or {})
+                    if isinstance(network_settings, dict) else {})
+        usage["network_states"][name] = state
+        for network, settings in networks.items() if isinstance(networks, dict) else []:
+            settings = settings if isinstance(settings, dict) else {}
+            ip = str(settings.get("IPAddress") or settings.get("IPv4Address") or "").split("/")[0]
+            _add_usage(usage["networks"], str(network), {
+                "container": name, "ip": ip, "state": state,
+            })
+    # A container can have the same image under several names; do not show it
+    # more than once in an image's used-by column.
+    for key, names in usage["images"].items():
+        usage["images"][key] = list(dict.fromkeys(names))
+    return usage
+
+
+def _image_rows(eng, rows, usage: dict | None = None) -> list[dict]:
+    """Images in the same shape as the task-path snapshot's image rows."""
+    usage = usage if usage is not None else _container_usage(eng)
     out = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
-        net = dict(row)
+        image_id = str(row.get("Id") or "")
+        tags = [str(tag)[:255] for tag in (row.get("RepoTags") or [])
+                if tag and tag != "<none>:<none>"][:16]
+        digests = [str(digest)[:300] for digest in (row.get("RepoDigests") or [])][:4]
+        keys = _image_keys(image_id)
+        for value in (*tags, *digests):
+            keys.update(_image_keys(value))
+        used_by = []
+        for key in keys:
+            for name in usage["images"].get(key, []):
+                if name not in used_by:
+                    used_by.append(name)
+        used_by.sort()
+        out.append({
+            "id": image_id[:80],
+            "short_id": image_id.split(":", 1)[-1][:12],
+            "tags": tags,
+            "digests": digests,
+            "size": int(row.get("Size") or 0),
+            "shared_size": max(0, int(row.get("SharedSize") or 0)),
+            "created": _created(row.get("Created")),
+            "used_by": used_by,
+            "dangling": not tags,
+        })
+        if len(out) >= 2000:
+            break
+    return out
+
+
+def _volume_rows(eng, rows, usage: dict | None = None) -> list[dict]:
+    """Volumes with mount destinations and read/write flags for the dashboard."""
+    usage = usage if usage is not None else _container_usage(eng)
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("Name") or "")[:255]
+        labels = row.get("Labels") or {}
+        usage_data = row.get("UsageData") or {}
+        size = usage_data.get("Size") if isinstance(usage_data, dict) else None
+        out.append({
+            "name": name,
+            "driver": str(row.get("Driver") or "")[:64],
+            "stack": str(labels.get(_COMPOSE_PROJECT_LABEL, ""))[:200]
+                     if isinstance(labels, dict) else "",
+            "mountpoint": str(row.get("Mountpoint") or "")[:500],
+            "created": str(row.get("CreatedAt") or "")[:40],
+            "size": size if isinstance(size, int) and size >= 0 else None,
+            "used_by": usage["volumes"].get(name, []),
+        })
+        if len(out) >= 2000:
+            break
+    return out
+
+
+def _network_rows(eng, rows, usage: dict | None = None) -> list[dict]:
+    """Networks with their attached containers and dashboard metadata.
+
+    The per-network inspect remains the authority for attachment details; the
+    container list supplies state and covers engines whose inspect omits an
+    attachment that the list already showed.
+    """
+    usage = usage if usage is not None else _container_usage(eng)
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
         name = str(row.get("Name") or "")
         detail = {}
         try:
             detail = eng.get(f"/networks/{_ref(name, 'network name')}") or {}
         except Exception as exc:  # noqa: BLE001 — one vanished network is not no networks
             logger.debug("live inspect of network %s failed: %s", name, exc)
-        net["used_by"] = [{"id": str(cid)[:64], "name": str((c or {}).get("Name") or "")}
-                          for cid, c in (detail.get("Containers") or {}).items()]
-        out.append(net)
+        attached = ((detail.get("Containers") or {})
+                    if isinstance(detail, dict) else {})
+        containers = []
+        ids = {}
+        seen = set()
+        if isinstance(attached, dict):
+            for cid, container in attached.items():
+                container = container if isinstance(container, dict) else {}
+                container_name = str(container.get("Name") or "").lstrip("/") or str(cid)[:12]
+                ip = str(container.get("IPv4Address") or container.get("IPAddress") or "").split("/")[0]
+                state = str(container.get("State") or usage["network_states"].get(container_name) or "").lower()
+                containers.append({"container": container_name, "ip": ip, "state": state})
+                ids[container_name] = str(cid)[:64]
+                seen.add(container_name)
+        for entry in usage["networks"].get(name, []):
+            if entry["container"] not in seen:
+                containers.append({key: entry[key] for key in ("container", "ip", "state")})
+                seen.add(entry["container"])
+        labels = row.get("Labels") or {}
+        subnets = [str(config.get("Subnet") or "")[:64]
+                   for config in ((row.get("IPAM") or {}).get("Config") or [])
+                   if isinstance(config, dict)][:8]
+        out.append({
+            "id": str(row.get("Id") or "")[:64],
+            "name": name[:255],
+            "driver": str(row.get("Driver") or "")[:64],
+            "scope": str(row.get("Scope") or "")[:16],
+            "internal": bool(row.get("Internal")),
+            "subnets": subnets,
+            "stack": str(labels.get(_COMPOSE_PROJECT_LABEL, ""))[:200]
+                     if isinstance(labels, dict) else "",
+            "builtin": name in _BUILTIN_NETWORKS,
+            "containers": containers,
+            # Keep the original live-channel field for callers from dx.1.
+            "used_by": [{"id": ids.get(entry["container"], ""), "name": entry["container"]}
+                        for entry in containers],
+        })
+        if len(out) >= 500:
+            break
     return out
 
 
@@ -595,19 +806,15 @@ class DockerLive:
     re-discovering it per request would put a ``/_ping`` in front of every panel."""
 
     def __init__(self, config: AgentConfig, ticket: dict, ws, *, get_verify_key,
-                 engine=None, poll_seconds: float = 0.5, idle_rounds: int | None = 2,
+                 engine=None, poll_seconds: float = 0.5,
                  stats_seconds: float = 2.0, read_timeout: float = READ_TIMEOUT):
         self.config = config
         self.sid = str(ticket.get("sid") or "")
         self._ws = ws
         self._get_verify_key = get_verify_key
-        #: How often a follow loop looks at its cancel event. The engine's socket
-        #: is what does the real waiting, so this only bounds how long a stream
-        #: that should be dead lingers before it notices.
+        #: How often a follow loop looks at its cancel event while the engine is
+        #: silent: this bounds how long a stream that should be dead lingers.
         self.poll_seconds = poll_seconds
-        #: Consecutive empty reads that mean a stream ended rather than went
-        #: quiet. None means "never": follow it until it is cancelled.
-        self.idle_rounds = idle_rounds
         #: The conventions' sampling interval for ``stats``, kept where a reader
         # (and a test) can point at it rather than have to infer it.
         self.stats_seconds = stats_seconds
@@ -720,15 +927,22 @@ class DockerLive:
             self._logs(request_id, request)
             return
         if op == "images":
-            self._reply(request_id, self._client().get("/images/json") or [])
+            eng = self._client()
+            self._reply(request_id, _image_rows(eng, eng.get("/images/json") or []))
             return
         if op == "volumes":
-            payload = self._client().get("/volumes") or {}
-            self._reply(request_id, payload.get("Volumes") or [])
+            eng = self._client()
+            payload = eng.get("/volumes") or {}
+            if not isinstance(payload, dict):
+                raise RuntimeError("the engine did not answer the volume list")
+            # Sizes come from ``df``, which walks every volume, so a list never
+            # waits for them: the page asks for that when somebody wants it.
+            self._reply(request_id, _volume_rows(eng, payload.get("Volumes") or []))
             return
         if op == "networks":
             eng = self._client()
-            self._reply(request_id, _network_rows(eng, eng.get("/networks")))
+            usage = _container_usage(eng)
+            self._reply(request_id, _network_rows(eng, eng.get("/networks"), usage))
             return
         if op == "df":
             self._require_task_action("docker_disk_usage")
@@ -787,7 +1001,7 @@ class DockerLive:
             # The reader, not its events: the engine call belongs to the thread
             # that will read it, so nothing is opened until that thread asks.
             self._open_stream(request_id, lambda stop: self._follow_logs(
-                target, tail, since, timestamps))
+                target, tail, since, timestamps, stop))
             return
         from .actions.logs import fetch
 
@@ -858,8 +1072,9 @@ class DockerLive:
 
     def _start_stream(self, request_id: int, op: str, request: dict) -> None:
         if op == "events":
+            # As above: opened by the thread that reads it.
             self._open_stream(request_id, lambda stop: self._follow_events(
-                request.get("since"), request.get("kinds")))
+                request.get("since"), request.get("kinds"), stop))
             return
         target = request.get("target") or request.get("container")
         if not target:
@@ -869,7 +1084,8 @@ class DockerLive:
             self._open_stream(request_id, self._follow_stats_fleet)
             return
         target = _ref(target, "container name")
-        self._open_stream(request_id, lambda stop: self._follow_stats(target))
+        # As above: opened by the thread that reads it.
+        self._open_stream(request_id, lambda stop: self._follow_stats(target, stop))
 
     def _open_stream(self, request_id: int, reader) -> None:
         """Hand the caller a stream id and start pushing events against it.
@@ -903,9 +1119,8 @@ class DockerLive:
         is also what makes it cancellable, since closing the generator below is
         what closes the socket and tells the daemon this reader has gone.
 
-        Nothing here waits between one event and the next: the socket read does
-        all the waiting, so a cancel lands as soon as the engine has something to
-        say."""
+        Nothing here waits between one event and the next: ``_chunks`` does all
+        the waiting, and a cancel lands within ``poll_seconds``."""
         try:
             for event in reader(stop):
                 if stop.is_set() or self.stop.is_set():
@@ -924,15 +1139,22 @@ class DockerLive:
         return self._client().stream("GET", path, query=query,
                                      timeout=self.read_timeout)
 
-    def _lines(self, resp):
+    def _chunks(self, resp, stop: threading.Event):
+        """What the engine writes, as it writes it, until it ends or *stop* is set."""
+        while not (stop.is_set() or self.stop.is_set()):
+            if not resp.ready(self.poll_seconds):
+                continue
+            chunk = resp.read(STREAM_CHUNK)
+            if not chunk:
+                return
+            yield chunk
+
+    def _lines(self, resp, stop: threading.Event):
         """The newline-delimited JSON of ``/events`` and of a streaming
         ``/stats``, one object at a time. Both are plain line streams — unlike a
         log, the engine does not frame them."""
         pending = bytearray()
-        while True:
-            chunk = resp.read(STREAM_CHUNK)
-            if not chunk:
-                return
+        for chunk in self._chunks(resp, stop):
             pending += chunk
             while b"\n" in pending:
                 index = pending.index(b"\n")
@@ -941,20 +1163,20 @@ class DockerLive:
                 if text:
                     yield text
 
-    def _follow_events(self, since, kinds):
+    def _follow_events(self, since, kinds, stop: threading.Event):
         with self._follow("/events", _events_query(since, kinds)) as resp:
-            for line in self._lines(resp):
+            for line in self._lines(resp, stop):
                 event = _event_row(line)
                 if event is not None:
                     yield event
 
-    def _follow_stats(self, target: str):
+    def _follow_stats(self, target: str, stop: threading.Event):
         # One inspect per stream, not per sample: the card wants the container's
         # id and a name it can key its DOM on, and neither changes while we watch.
         spec = self._client().get(f"/containers/{target}/json") or {}
         container_id = str(spec.get("Id") or "")[:64]
         with self._follow(f"/containers/{target}/stats", {}) as resp:
-            for line in self._lines(resp):
+            for line in self._lines(resp, stop):
                 row = _stats_row(line, target, container_id)
                 if row is not None:
                     yield row
@@ -1044,7 +1266,8 @@ class DockerLive:
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
-    def _follow_logs(self, target: str, tail: int, since, timestamps: bool):
+    def _follow_logs(self, target: str, tail: int, since, timestamps: bool,
+                     stop: threading.Event):
         """Follow a container's log, capped at ``LOG_BYTES_PER_SECOND``.
 
         The cap drops lines rather than slowing the reader down; see
@@ -1055,12 +1278,9 @@ class DockerLive:
         query = {"stdout": "1", "stderr": "1", "tail": str(tail), "since": since,
                  "timestamps": "1" if timestamps else None, "follow": "1"}
         with self._follow(f"/containers/{target}/logs", query) as resp:
-            while True:
-                chunk = resp.read(STREAM_CHUNK)
-                lines = log.take(chunk) if chunk else log.finish()
-                if not chunk and not lines:
-                    return
-                for text in lines:
+            # The empty chunk at the end asks for a last line without a newline.
+            for chunk in itertools.chain(self._chunks(resp, stop), (b"",)):
+                for text in log.take(chunk) if chunk else log.finish():
                     # Counted as it goes out, at the length it will have on the
                     # wire: the cap bounds what this session costs whoever reads
                     # it, and a JSON quote is part of that cost.

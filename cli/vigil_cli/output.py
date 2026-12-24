@@ -15,8 +15,13 @@ def safe(text: str) -> str:
     """*text* with every control character made visible. Host names, alert
     messages and task output come from agents: a compromised host must not be
     able to move the cursor, recolour or rewrite an operator's terminal."""
-    return _CONTROL.sub(lambda m: "\\x%02x" % ord(m.group()) if ord(m.group()) < 0x100
-                        else "\\u%04x" % ord(m.group()), text)
+    return _CONTROL.sub(_spelled_out, text)
+
+
+def _spelled_out(match) -> str:
+    """A control character as the text a programmer would type for it: \\x1b."""
+    code = ord(match.group())
+    return "\\x%02x" % code if code < 0x100 else "\\u%04x" % code
 
 
 def table(headers: list[str], rows: list[list], *, empty: str = "Nothing to show.") -> str:

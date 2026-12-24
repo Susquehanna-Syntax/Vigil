@@ -19,11 +19,12 @@ import shutil
 import tempfile
 import time
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest import mock
 
 from nacl.signing import SigningKey
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
 from django.db import transaction
@@ -133,6 +134,8 @@ FILLERS = {
     # requests are then identical, so the body can differ only if a site-B row leaks.
     "name_key": "shared-app",
     "pk": lambda o: o["webhook"].pk,
+    "client_report_id": lambda o: o["client_report"].pk,
+    "issue_id": lambda o: o["report_issue"].pk,
     # A container, a file, a package: filler with no site marker in it, so the
     # only difference between the two requests is the object id.
     "name": "nginx",
@@ -808,6 +811,13 @@ class SiteIsolationTests(TestCase):
                 name=f"{tag}-hook", url=f"https://hooks.example.com/{tag}",
                 events=["alert.sent"], created_by=member)
             o["webhook"].sites.set([site])
+            if settings.BUSINESS_CLIENT_REPORTS:  # not in Business before 2027.1.0
+                from apps_business.clientreports.delivery import issue_for
+                from apps_business.clientreports.models import ClientReport
+
+                o["client_report"] = ClientReport.objects.create(
+                    name=f"{tag}-client-report", site=site, recipients=[f"owner@{tag}.test"])
+                o["report_issue"] = issue_for(o["client_report"], date(2026, 11, 1))
 
             # A pulled file: the download route names the upload, and its
             # site is its host's.

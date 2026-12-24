@@ -105,12 +105,27 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - Environment values stay hidden until an admin shows them with a 2FA code. Reading a live log also takes an admin and a code,
   as it does everywhere else. Both are in the audit log.
 
+**Client reports** (Business, issue #105)
+- The new Client reports page makes a monthly report for the people whose computers you look after. Choose a site, a title,
+  the email addresses and a day of the month. Vigil then sends last month's uptime, problems, updates, security problems and
+  backups, with your logo and color. Email must be set up in Settings.
+- You can look at any month first, send it by hand, and open every month exactly as it was sent. The page has a button to
+  print it or save it as a PDF.
+- Admins of one site make reports for that site only. Every report made, changed, sent or deleted is in the audit log.
+
 **Files page** (issue #98)
 - Look through the folders of a Linux or macOS host, send a file to one or many hosts, and fetch one back. Admins only, and
   each takes a 2FA code. Browsing changes nothing on the host. It needs the 2027.1 agent, and `allow_remote_shell: true` in the
   host's `agent.yml` for browsing.
 - The Transfers tab lists what is on its way, what arrived and what failed, and why. A fetched file can be downloaded for seven
   days.
+
+**Fixed: waiting for a shell, a file or live containers**
+- An agent waiting for a session was cut off after five seconds with a server error, over and over, so a session could
+  take longer to open than it should. It now waits its full 25 seconds.
+
+**Fixed: choosing an agent profile for a rebuild** (Business with sites)
+- An install profile refused every agent profile you picked. It accepts the ones of your sites again.
 
 **Fixed: getting a file back from a host through a relay**
 - The agent sent the file in a way relays refuse. Hosts behind a relay need the 2027.1 agent for this.
@@ -142,6 +157,13 @@ patch release fixes things. Business-only items say so; everything else is in ev
 
 **Containers**
 - Container pages update live from Docker on hosts with agent 2027.1 (`allow_live_docker`, on by default).
+- Keyboard shortcuts: `j` and `k` move through the containers, `?` lists the rest. Notices are read out by screen readers.
+- The Images, Volumes and Networks tabs are live too. Tick several to remove them at once; what is in use cannot be ticked.
+- **Prune…** shows what would go and how much space that frees before you confirm, and can clear the build cache.
+- **Pull image…** fetches an image. Removing or pruning volumes stays a task with its own 2FA code and one-minute wait.
+
+**On a phone**
+- The sidebar starts folded, so pages have room.
 
 **Schedules and alerts**
 - Automations, playbooks and policies keep a task's schedule window and retries (#112).
@@ -242,6 +264,12 @@ patch release fixes things. Business-only items say so; everything else is in ev
   check-in.
 
 **Stack editor**
+- Problems are marked on their line, with a list below the file that takes you there. It also says which `.env` variables
+  nothing uses.
+- Ctrl+F finds text in the compose file, Tab moves the picked lines in or out, and long files stay quick to type in.
+- **Changes** compares the files with any saved revision side by side. For the `.env` it names what differs, never a
+  value. **Go back to it…** saves that revision's compose file and `.env` as the next one.
+- **Deployment** follows a deploy until it ends, with the state of each container.
 - The `.env` variables sit under the compose file, at full width, and **Import .env file** fills them in from a file. A
   name already listed gets the file's value, the rest stay as they are, and nothing is stored until you save.
 
@@ -253,9 +281,65 @@ patch release fixes things. Business-only items say so; everything else is in ev
   from an unpack folder it cannot write or execute logs one warning at start-up. Windows and macOS are unchanged.
 
 **Upgrades**
+- The oldest supported agent is now 2026.16.0. Older ones are marked and raise an alert, and keep working.
 - Fresh installs run 16 squashed migrations in place of 154 for tasks, hosts, playbooks, vulnerabilities, automations
   and alerts. Existing installs upgrade as before. The replaced migration files stay in 2027.1 and are removed in
   2027.2, so upgrade to 2027.1 before 2027.2.
+
+## 2026.17.0
+
+The depth and polish release: no new product areas, but nine milestones that make what Vigil already does work for more
+networks, at more scale, and more safely.
+
+**Agentless monitoring**
+- An agent whose own `agent.yml` says `poller: true` becomes a **poller** for its site. Unmanaged devices get **checks**
+  (ping, TCP port, HTTP(S) with certificate expiry, DNS) that the poller runs, signed, from inside the network: an
+  up/down dot, a latency chart, and an alert after two failures in a row that clears itself.
+- **SNMP** v2c and v3 (SHA or SHA-256 authentication, AES-128 privacy) as a check kind: uptime, system name and any OIDs
+  you label, plus the **interface table** with traffic graphs per interface. Communities and passwords are stored
+  encrypted and handed only to the poller.
+- **Discovery** on the Inventory page: a poller sweeps one private subnet and offers what answered, to add as devices.
+- Polled devices appear on the **Topology** page with their state and a line to their poller, and on **status pages**
+  beside hosts.
+- **SSH config backup** (Business): a device check that logs in with a key Vigil makes, runs one command (`show
+  running-config`, `cat /conf/config.xml`, `/export`) and keeps every changed configuration, encrypted, to view,
+  download or compare. The device's host key is pinned on first sight.
+
+**Alerting**
+- New **notification channels**: Slack (with an Acknowledge button), Microsoft Teams, Discord, ntfy, Gotify, Pushover,
+  email, and a ticket webhook with your own JSON body. Each channel shows whether its last message got through.
+- **Maintenance windows**, one-off or weekly: their hosts raise no alerts and send no notifications, and status pages
+  show the window to visitors.
+- A host can **depend on** another (a switch, firewall or hypervisor): while the parent is offline, the hosts behind it
+  stay quiet and the parent's alert is the one that goes out.
+- Many hosts going offline at once arrive as **one grouped notice** instead of one message each.
+
+**Sites** (Business)
+- Sites are full tenants: every list, search, report and background job is scoped to the sites a user may see, site
+  admins manage their own site, and company-wide module grants say who may use what.
+
+**Agents**
+- A self-update that fails to start **rolls back** to the previous build on Linux and macOS, and the outcome shows on
+  the host and under Settings → Agent Binary as **fleet versions**.
+- The Linux agent starts on glibc 2.34 again (RHEL and Rocky 9, Debian 12, Ubuntu 22.04 and newer). 2026.16 builds
+  needed glibc 2.38.
+- FreeBSD installs as an rc.d service. `vigil-agent measure` reports what the agent costs the host it runs on.
+
+**Install and operations**
+- `docker compose up` with no `.env` gives a working, secure instance: it generates every secret on first boot and keeps
+  them.
+- **Nightly backups**, optionally copied encrypted to any S3-compatible store, and a documented restore.
+- Request ids on every log line, JSON logs, a Prometheus `/metrics` endpoint behind a token, and instance health on the
+  About page.
+- Long chart ranges read hourly and daily rollups with min-max bands, and a 30-day range: a 90-day chart loads in about
+  115 ms. Measured at 5,000 and 10,000 hosts. Apache-licensed TimescaleDB is supported.
+
+**The dashboard**
+- Every list shows the same loading, empty and failed states; a failed load is never shown as an empty list, and offers
+  Try again.
+- Pages use the width of a wide screen: settings forms put short fields side by side, search results sit in columns.
+- Every string is ready for translation, and the page runs under a strict content security policy with no inline styles.
+- `vigil`, a command line for hosts, alerts, tasks and deploys, and an OpenAPI schema that documents every endpoint.
 
 ## 2026.16.0
 

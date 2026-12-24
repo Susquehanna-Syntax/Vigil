@@ -49,8 +49,6 @@ TYPE_CONFIG: dict[str, frozenset[str]] = {
     "schedule": frozenset({"default"}),
 }
 
-CHOICE_TYPES = frozenset({"choice", "multi_choice"})
-NUMBER_TYPES = frozenset({"number", "duration"})
 
 FIELD_ID = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 CONDITION_KEYS = frozenset({"field", "equals", "in", "not_empty"})
@@ -154,13 +152,8 @@ def _validate_field(field: Any, known_field_ids: set[str], path: str) -> str:
     if "required" in field and not isinstance(field["required"], bool):
         _fail(f"{path}.required", "must be true or false")
 
-    if field_type == "text":
-        _validate_text(field, path)
-    elif field_type in NUMBER_TYPES:
-        _validate_number(field, field_type, path)
-    elif field_type in CHOICE_TYPES:
-        _validate_options(field, f"{path}.options")
-        _validate_labels(field, f"{path}.labels")
+    if checker := _FIELD_TYPE_CHECKERS.get(field_type):
+        checker(field, path)
 
     if "default" in field:
         # The rules an answer meets, so a default can never be refused later.
@@ -250,6 +243,25 @@ def _validate_labels(field: dict, path: str) -> None:
             _fail(path, f"{option!r} is not one of the options")
         if not isinstance(label, str) or not label or len(label) > MAX_LABEL:
             _fail(path, f"each must be text of at most {MAX_LABEL} characters")
+
+
+def _validate_number_field(field: dict, path: str) -> None:
+    _validate_number(field, field["type"], path)
+
+
+def _validate_choice_field(field: dict, path: str) -> None:
+    _validate_options(field, f"{path}.options")
+    _validate_labels(field, f"{path}.labels")
+
+
+# The settings to check for each type of field; the types not here have none.
+_FIELD_TYPE_CHECKERS = {
+    "text": _validate_text,
+    "number": _validate_number_field,
+    "duration": _validate_number_field,
+    "choice": _validate_choice_field,
+    "multi_choice": _validate_choice_field,
+}
 
 
 def _validate_condition(condition: Any, path: str, known_field_ids: set[str]) -> None:

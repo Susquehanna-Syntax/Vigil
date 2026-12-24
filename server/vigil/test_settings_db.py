@@ -73,6 +73,12 @@ class PostgresConnectionSettingsTests(SimpleTestCase):
                               VIGIL_DB_CONN_MAX_AGE="300")
         self.assertIs(db["CONN_HEALTH_CHECKS"], True)
 
+    def test_the_web_server_closes_its_connection_after_each_request(self):
+        # Its requests each get a new thread, so a kept connection is a lost one.
+        with patch.dict(connections.settings["default"], {"CONN_MAX_AGE": 60}):
+            importlib.reload(importlib.import_module("vigil.asgi"))
+            self.assertEqual(connections.settings["default"]["CONN_MAX_AGE"], 0)
+
     def test_sqlite_opens_a_connection_per_request_as_before(self):
         db = _reload_database(USE_SQLITE="1")
         self.assertEqual(db["ENGINE"], "django.db.backends.sqlite3")

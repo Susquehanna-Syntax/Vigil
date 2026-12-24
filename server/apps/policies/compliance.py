@@ -49,17 +49,19 @@ def _hosts(user=None):
     return list(qs.order_by("hostname"))
 
 
-def compliance(user=None, at=None) -> dict:
-    """The fleet's patch compliance, scoped to what *user* may see.
+def compliance(user=None, at=None, hosts=None) -> dict:
+    """The fleet's patch compliance, scoped to what *user* may see, or of
+    just these *hosts*. Hosts in monitor mode are never counted: Vigil may not patch them.
 
     ``hosts`` is per-host detail; ``sites`` groups it (one Global row when
     sites are not in use).
     """
+    from apps.hosts.models import Host
     from apps.vulns.models import RemediationPolicy
 
     at = at or now()
     sla = RemediationPolicy.get_active()
-    hosts = _hosts(user)
+    hosts = _hosts(user) if hosts is None else [h for h in hosts if h.mode != Host.Mode.MONITOR]
     declined = {(d.kind, d.key) for d in UpdateDecision.objects.filter(
         decision=UpdateDecision.Decision.DECLINED)}
     per_host = {h.pk: {"host_id": str(h.pk), "hostname": h.hostname, "pending": 0,
@@ -108,6 +110,7 @@ def _by_site(hosts, per_host) -> list[dict]:
         g["hosts"] += 1
         if per_host[host.pk]["overdue"]:
             g["overdue_hosts"] += 1
+    # Hosts without a site ("Global") first, then the sites by name.
     out = sorted(grouped.values(), key=lambda g: (g["site"] != "Global", g["site"]))
     for g in out:
         g["pass"] = g["overdue_hosts"] == 0

@@ -340,6 +340,7 @@ def _failures_by_step(ctx):
         counts[key] = counts.get(key, 0) + 1
     rows = [{"source": source, "step": step, "failed": n}
             for (source, step), n in counts.items()]
+    # The step that failed most often first.
     rows.sort(key=lambda r: (-r["failed"], r["step"], r["source"]))
     return {"rows": rows[:15]}
 

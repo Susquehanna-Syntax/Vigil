@@ -994,6 +994,7 @@ def run_profile(platform: str, params: dict, config: AgentConfig) -> ActionOutpu
     finally:
         sources.cleanup()
 
+    # Failures first, the severe ones on top.
     ordered = sorted(
         entries,
         key=lambda e: (

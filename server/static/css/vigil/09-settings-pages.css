@@ -231,7 +231,9 @@ code.code-tight-sm {
 /* YAML syntax coloring (display-only, in code blocks) */
 .y-key { color: var(--sky-ink); }
 .y-str { color: var(--mint-ink); }
-.y-num { color: var(--peach-ink); }
+.y-num, .y-bool { color: var(--peach-ink); }
+.y-anchor { color: var(--lavender-ink); }
+.y-var { color: var(--lavender-ink); font-weight: 600; }
 .y-dash, .y-punc { color: var(--text-3); }
 .y-comment { color: var(--text-3); font-style: italic; }
 .ai-sug-yaml, .bl-call pre { color: var(--text-1); }
@@ -717,6 +719,11 @@ td.agent-hostname { font-weight: 600; }
 /* ── Upgrade to 2027.1 (mig.3) ────────────────────────────────────────
    The stepper, its check cards, the wave dialog's field errors, the live
    progress rows, and the every-page banner. Logic: static/js/upgrade-wizard.js. */
+
+/* A licence that is running out, or monitoring that missed something. */
+.license-banner { margin: 0 0 14px; padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
+  background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); }
+.license-banner--critical { background: rgba(var(--rgb-coral), var(--tint-a)); color: var(--coral-ink); }
 
 .upgrade-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   margin: 0 0 14px; padding: 9px 14px; border-radius: 10px;

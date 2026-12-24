@@ -1022,6 +1022,7 @@ def collect_windows() -> dict:
                                  "the agent as LocalSystem")
     for name, collect in _WINDOWS_SOURCES:
         if _which(_SOURCE_BINARIES[name]):
+            # collect=collect keeps this round's function, not the last one's.
             _run_source(name, lambda collect=collect: collect(errors), items,
                         errors)
 
@@ -1090,3 +1091,11 @@ def take_pending() -> dict | None:
         payload = _pending
         _pending = None
     return payload
+
+
+def put_back(payload: dict | None) -> None:
+    """A payload taken but never delivered waits again, unless a newer one does."""
+    global _pending
+    with _pending_lock:
+        if payload is not None and _pending is None:
+            _pending = payload

@@ -709,7 +709,7 @@ def _maybe_ingest_docker_usage(task: Task, output: str) -> None:
             "read_at": _now(), "images_size": n("images_size"), "images_reclaimable": n("images_reclaimable"),
             "containers_size": n("containers_size"), "volumes_size": n("volumes_size"),
             "volumes_reclaimable": n("volumes_reclaimable"), "build_cache_size": n("build_cache_size"),
-            "build_cache_reclaimable": n("build_cache_reclaimable"),
+            "build_cache_reclaimable": n("build_cache_reclaimable"), "build_cache_count": n("build_cache_count"),
             "volume_sizes": volume_sizes, "image_containers": image_containers,
         })
     except Exception:  # noqa: BLE001

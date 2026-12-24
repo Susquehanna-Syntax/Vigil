@@ -239,6 +239,8 @@ class Shipper:
         if allowed < len(matched):
             self._warn_once("rate", "More log lines match than the rules allow in a minute; "
                                     "the least severe are not sent")
+            # The positions of the most severe lines (0 is the worst), so that those kept
+            # stay in the order they were logged.
             keep = set(sorted(range(len(matched)), key=lambda i: matched[i]["severity"])[:allowed])
             matched = [e for i, e in enumerate(matched) if i in keep]
         return matched

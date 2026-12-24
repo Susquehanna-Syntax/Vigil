@@ -825,6 +825,7 @@ class HostsDockerUsageSerializer(serializers.Serializer):
     volumes_reclaimable = serializers.IntegerField()
     build_cache_size = serializers.IntegerField()
     build_cache_reclaimable = serializers.IntegerField()
+    build_cache_count = serializers.IntegerField()
     read_at = serializers.DateTimeField()
 
 

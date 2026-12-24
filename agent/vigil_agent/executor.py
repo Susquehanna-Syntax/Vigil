@@ -538,6 +538,7 @@ from .actions.containers import (  # noqa: E402,F401
     registry_of,
 )
 from .actions.docker_resources import (  # noqa: E402,F401
+    _build_cache_prune,
     _docker_disk_usage,
     _image_prune,
     _image_remove,
@@ -730,6 +731,7 @@ _HANDLERS: dict[str, callable] = {
     "volume_prune": _volume_prune,
     "network_remove": _network_remove,
     "network_prune": _network_prune,
+    "build_cache_prune": _build_cache_prune,
     "clear_docker_logs": _clear_docker_logs,
     # File / directory operations
     "write_file": _write_file,

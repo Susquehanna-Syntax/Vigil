@@ -420,6 +420,7 @@ def parse_arf(text: str) -> "ScanResult":
                 "severity": _severity(el, fallback=_severity(rule)),
                 "result": status,
             })
+    # Failures first, the severe ones on top: fit() below cuts off the end.
     ordered = sorted(out, key=lambda e: (
         RESULT_ORDER.get(e["result"], len(RESULT_ORDER)),
         SEVERITY_ORDER.get(e["severity"], len(SEVERITY_ORDER)),

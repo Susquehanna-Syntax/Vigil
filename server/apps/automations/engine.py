@@ -348,6 +348,8 @@ def _apply_operator(mode, needle: str, haystacks: list, choices) -> bool:
         found = any(pattern.search(h) for h in haystacks)
         return not found if mode == choices.NOT_REGEX else found
 
+    # h is the text a rule looks at. The two "not" operators use the same test as
+    # their opposite; the answer is turned round below.
     tests = {
         choices.CONTAINS: lambda h: needle in h,
         choices.NOT_CONTAINS: lambda h: needle in h,

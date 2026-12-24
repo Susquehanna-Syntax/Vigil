@@ -139,6 +139,7 @@ def app_list(request):
     if request.query_params.get("unmanaged") == "1":
         rows = [r for r in rows if r["unmanaged"] > 0]
 
+    # On the most hosts first, then by name.
     rows.sort(key=lambda r: (-r["hosts"], r["name_key"]))
 
     try:

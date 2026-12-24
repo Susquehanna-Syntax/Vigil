@@ -8,7 +8,7 @@
 // HTML: #managed-stacks in templates/pages/_containers.html;
 //   #page-stack-editor in templates/pages/_stack_editor.html.
 // Depends on: vigil-utils.js (escHtml, escAttr, apiJson, showToast, getCsrf,
-//   confirmModal, totpPrompt, yamlToHtml, timeAgo, mountModal), vigil-nav.js
+//   confirmModal, totpPrompt, timeAgo, mountModal), vigil-nav.js
 //   (navigateTo — wrapped below, and it needs every .page section to exist, so
 //   this file loads after base.html's content block is parsed).
 // API: /api/v1/stacks/ (CRUD), /validate/, /<id>/revisions/, /<id>/env/reveal/
@@ -205,7 +205,7 @@ async function importStackEnv(input) {
 /** @param {string} id @returns {HTMLElement} */
 function _stedEl(id) { return /** @type {HTMLElement} */ (document.getElementById(id)); }
 
-/** @typedef {{key: string, value?: string, stored?: boolean, revealed?: boolean}} StackEnvRow */
+/** @typedef {{key: string, value?: string, original?: string, stored?: boolean, revealed?: boolean}} StackEnvRow */
 /** The Git settings a save sends, and the `git` block of an API stack row. */
 /** @typedef {{url?: string, branch?: string, pin?: string, path?: string, credential_id?: string|null}} StackGitFields */
 /* One saved-stack request body: POSTed to create, PUT to change. Only
@@ -222,31 +222,22 @@ function _stedHostLabel(stack) {
   return '';
 }
 
-function _stedGutter(lines) {
-  let out = '';
-  for (let i = 1; i <= lines; i += 1) {
-    out += `<div class="sted-ln${i === stackEd.errorLine ? ' is-error' : ''}">${i}</div>`;
-  }
-  return out;
+/** @type {ReturnType<typeof createCodeEditor>|null} */
+let _stackEditor = null;
+
+/** The compose file's editor, wired up the first time it is wanted. */
+function stackEditor() {
+  _stackEditor = _stackEditor || createCodeEditor({
+    text: /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose')),
+    colours: _stedEl('sted-hl'),
+    gutter: _stedEl('sted-gutter'),
+    onSave: () => saveStack(),
+  });
+  return _stackEditor;
 }
 
-function _syncStackEditor() {
-  const ta = /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose'));
-  const hl = _stedEl('sted-hl');
-  const gutter = _stedEl('sted-gutter');
-  if (!ta || !hl || !gutter) return;
-  hl.innerHTML = yamlToHtml(ta.value) + '\n';   // trailing NL keeps last line visible
-  gutter.innerHTML = _stedGutter(ta.value.split('\n').length);
-  _mirrorStackScroll();
-}
-
-function _mirrorStackScroll() {
-  const ta = /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose'));
-  const hl = _stedEl('sted-hl');
-  const gutter = _stedEl('sted-gutter');
-  if (!ta || !hl || !gutter) return;
-  hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft;
-  gutter.scrollTop = ta.scrollTop;
+function _stackEditorShown() {
+  return !!document.getElementById('page-stack-editor')?.classList.contains('active');
 }
 
 const STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;   // apps/stacks/validation.py NAME_RE
@@ -323,7 +314,6 @@ async function openStackEditor(stackId) {
   stackEd.env = stack ? stack.env.map(e => ({ key: e.key, value: '', stored: true })) : [];
   stackEd.revisions = [];
   stackEd.gitSnapshot = null;
-  stackEd.errorLine = null;
   stackEd.source = (stack && stack.git) ? 'git' : 'editor';
   _clearStackDirty();
   _stedEl('sted-host').textContent = _stedHostLabel(stack);
@@ -350,7 +340,9 @@ async function openStackEditor(stackId) {
   }
   _renderStackEnv();
   _stedButtons();
-  _syncStackEditor();
+  stackEditor().closeFind(false);
+  stackEditor().refresh();
+  stackEditor().mark([]);
   _setStackStatus(null);
   navigateTo('stack-editor');
   (stack ? /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose')) : name).focus();
@@ -396,31 +388,41 @@ function _setStackStatus(problems) {
   pill.textContent = problems ? tn('{n} problem', '{n} problems', problems) : t('valid');
 }
 
+/** One problem: its line is a button that goes there. */
+function _problemHtml(p) {
+  const mark = { error: '✕', warning: '!', info: 'i' }[p.severity];
+  return `<li class="sted-problem is-${escAttr(p.severity)}"><span aria-hidden="true">${mark}</span> <span>${escHtml(p.message)}</span>`
+    + (p.line ? ` <button class="sted-check-line" type="button" data-sted-line="${escAttr(p.line)}">${escHtml(t('line {line}', { line: p.line }))}</button>` : '')
+    + (p.add ? ` <button class="btn btn-ghost btn-xs" type="button" data-sted-add-env="${escAttr(p.add)}"`
+      + ` aria-label="${escAttr(t('Add {var} to the .env', { var: p.add }))}">${escHtml(t('Add {var}', { var: p.add }))}</button>` : '')
+    + '</li>';
+}
+
+/** The server's problems in the reader's language, with what fixes each. */
+function _stackProblems(r) {
+  const places = (r.problems || []).filter(p => p.severity === 'warning');
+  return [
+    ...(r.problems || []).filter(p => p.severity === 'error'),
+    ...(r.missing_env || []).map((v, i) => ({ ...places[i], severity: 'warning', message: t('{var} is used but not set', { var: v }), add: v })),
+    ...(r.unused_env || []).map(v => ({ severity: 'info', message: t('{var} is set but nothing in the file uses it', { var: v }) })),
+  ];
+}
+
 function _renderStackCheck(r) {
-  const wrap = _stedEl('sted-check');
-  if (!wrap) return;
-  const problems = (r.ok ? 0 : 1) + (r.missing_env || []).length;
+  const services = r.services || [];
+  const problems = _stackProblems(r);
   let html = '';
   if (r.ok) {
-    const services = r.services || [];
     html += `<div class="sted-check-ok">✓ ${escHtml(t('valid'))} · ${escHtml(tn('{n} service', '{n} services', services.length))}</div>`;
     if (services.length) {
       html += `<div class="sted-services">${services.map(s => `<span class="chip chip-muted sted-service">${escHtml(s.name)}`
         + `<span class="sted-service-img">${escHtml(s.build ? 'build' : (s.image || ''))}</span></span>`).join('')}</div>`;
     }
-  } else {
-    html += `<div class="sted-check-bad">✕ ${escHtml(r.error || t('This file does not validate.'))}`
-      + (r.line ? `<span class="sted-check-line">${escHtml(t('line {line}', { line: r.line }))}</span>` : '') + '</div>';
   }
-  (r.missing_env || []).forEach((v) => {
-    html += `<div class="sted-missing">${escHtml(t('{var} is used but not set', { var: v }))}`
-      + `<button class="btn btn-ghost btn-xs" type="button" data-sted-add-env="${escAttr(v)}"`
-      + ` aria-label="${escAttr(t('Add {var} to the .env', { var: v }))}">${escHtml(t('Add {var}', { var: v }))}</button></div>`;
-  });
-  wrap.innerHTML = html;
-  stackEd.errorLine = r.ok ? null : (r.line || null);
-  _syncStackEditor();
-  _setStackStatus(problems);
+  if (problems.length) html += `<ul class="sted-problems">${problems.map(_problemHtml).join('')}</ul>`;
+  _stedEl('sted-check').innerHTML = html;
+  stackEditor().mark(problems);
+  _setStackStatus(problems.filter(p => p.severity !== 'info').length);
 }
 
 async function _validateStack() {
@@ -452,14 +454,13 @@ async function _loadStackRevisions() {
   if (!stackEd.stack) { wrap.innerHTML = ''; return; }   // saved-and-closed beats the in-flight fetch
   try {
     const revs = (await apiJson(`/api/v1/stacks/${stackEd.stack.id}/revisions/`)).results || [];
-    const isGit = !!stackEd.stack.git;
     wrap.innerHTML = revs.map(r => `<div class="apps-detail-item sted-rev">
         <span class="apps-name">r${r.number}${r.name ? ` <span class="sted-rev-name">${escHtml(r.name)}</span>` : ''}${r.git_commit ? ` <code class="sted-git-chip">${escHtml(r.git_commit.slice(0, 12))}</code>` : ''}</span><span class="apps-detail-scope">${escHtml(r.note || '')} · ${escHtml(r.created_by || '')} · ${escHtml(timeAgo(r.created_at) || '')}</span>
         <span class="sted-rev-acts">
           ${r.current ? `<span class="chip chip-mint">${escHtml(t('current'))}</span>` : ''}
           ${r.deployed ? `<span class="chip chip-muted">${escHtml(t('deployed'))}</span>` : ''}
           <button class="btn btn-ghost btn-xs" type="button" data-stack-rev-name="${r.number}">${r.name ? escHtml(t('Rename')) : escHtml(t('Name'))}</button>
-          ${r.current || isGit ? '' : `<button class="btn btn-ghost btn-xs" type="button" data-stack-load-rev="${r.number}">${escHtml(t('Load this file'))}</button>`}
+          <button class="btn btn-ghost btn-xs" type="button" data-stack-rev-review="${r.number}">${escHtml(t('Compare'))}</button>
         </span>
       </div>`).join('');
     stackEd.revisions = revs;
@@ -796,7 +797,7 @@ async function saveStack() {
     // Reopen the saved row — but only if the editor is still on screen. An
     // async Ctrl+S can land after the operator has moved on, and dragging
     // them back to the page they left would be worse than a stale view.
-    if (document.getElementById('page-stack-editor')?.classList.contains('active')) openStackEditor(saved.id);
+    if (_stackEditorShown()) openStackEditor(saved.id);
   } catch (e) { _stackError(e.message); }
 }
 
@@ -828,15 +829,20 @@ async function revealStackEnv() {
     return;
   }
   const values = Object.fromEntries(body.env.map(e => [e.key, e.value]));
-  stackEd.env = stackEd.env.map(e => (e.stored && e.key in values) ? { ...e, value: values[e.key], revealed: true } : e);
+  stackEd.env = stackEd.env.map(e => (e.stored && e.key in values) ? { ...e, value: values[e.key], original: values[e.key], revealed: true } : e);
   _renderStackEnv();
   const shown = stackEd.env.filter(e => e.revealed).length;
   showToast(shown ? tn('Showing {n} value', 'Showing {n} values', shown) : t('No saved values matched these variables'), shown ? 'success' : 'info');
 }
 
 async function deployStack() {
-  const body = await _stackTotpAction(`/api/v1/stacks/${stackEd.stack.id}/deploy/`, {});
-  if (body) _deployedToast(stackEd.stack.name, body);
+  const stack = stackEd.stack;
+  const body = await _stackTotpAction(`/api/v1/stacks/${stack.id}/deploy/`, {});
+  if (!body) return;
+  _deployedToast(stack.name, body);
+  if (stackEd.stack !== stack || !_stackEditorShown()) return;
+  followDeploy(stack, body.task);
+  showStackTab('sted-pane-deploy');
 }
 
 // rebuilds is false only for a Git stack on an agent too old to run up --build:
@@ -1222,6 +1228,7 @@ function _sdomReset(editing) {
     /** @type {HTMLElement} */ (document.querySelector('.sted [data-tab="sted-pane-compose"]')).click();
   }
   sbakReset(editing);
+  resetReview();
 }
 
 /* ── Wiring ──────────────────────────────────────────────────────────── */
@@ -1267,9 +1274,10 @@ delegateClick('[data-stack-load-rev]', (el) => {
   const rev = (stackEd.revisions || []).find(r => r.number === parseInt(el.dataset.stackLoadRev, 10));
   if (!rev) return;
   /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose')).value = rev.compose_yaml;
-  _syncStackEditor();
+  stackEditor().refresh();
   _markStackDirty();
   _scheduleStackCheck();
+  showStackTab('sted-pane-compose');
   showToast(t('Loaded r{number}\'s compose file — Save makes it the next revision', { number: rev.number }), 'success');
 });
 document.addEventListener('input', (ev) => {
@@ -1283,7 +1291,7 @@ document.addEventListener('input', (ev) => {
     return;
   }
   if (/** @type {HTMLElement} */ (ev.target).id === 'stack-compose') {
-    _syncStackEditor();
+    stackEditor().refresh();
     _markStackDirty();
     _scheduleStackCheck();
   } else if (/** @type {HTMLElement} */ (ev.target).id === 'stack-name') {
@@ -1292,40 +1300,9 @@ document.addEventListener('input', (ev) => {
     _markStackDirty();
   }
 });
-document.addEventListener('scroll', (ev) => {
-  if (ev.target && /** @type {HTMLElement} */ (ev.target).id === 'stack-compose') _mirrorStackScroll();
-}, true);
+delegateClick('[data-sted-line]', (el) => stackEditor().goTo(Number(el.dataset.stedLine)));
 document.addEventListener('keydown', (ev) => {
-  const ta = /** @type {HTMLTextAreaElement} */ (_stedEl('stack-compose'));
-  const inEditor = ev.target === ta;
-  if ((ev.metaKey || ev.ctrlKey) && inEditor && ev.key.toLowerCase() === 's') {
-    ev.preventDefault();
-    saveStack();
-    return;
-  }
-  if (inEditor && ev.key === 'Tab') {
-    // Two-space soft tab, and Shift+Tab takes up to two back — the editor is
-    // the page's only place to type YAML, so the Tab key must not leave it.
-    ev.preventDefault();
-    const start = ta.selectionStart, end = ta.selectionEnd;
-    if (ev.shiftKey) {
-      const lineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
-      let cut = 0;
-      while (cut < 2 && ta.value[lineStart + cut] === ' ') cut += 1;
-      if (cut) {
-        ta.value = ta.value.slice(0, lineStart) + ta.value.slice(lineStart + cut);
-        ta.selectionStart = ta.selectionEnd = Math.max(lineStart, start - cut);
-      }
-    } else {
-      ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
-      ta.selectionStart = ta.selectionEnd = start + 2;
-    }
-    _syncStackEditor();
-    _markStackDirty();
-    _scheduleStackCheck();
-    return;
-  }
-  if (ev.key === 'Escape' && document.getElementById('page-stack-editor')?.classList.contains('active')) {
+  if (ev.key === 'Escape' && _stackEditorShown()) {
     // vigil-modal.js stops the event while a dialog is open, so Escape
     // reaching here means the editor is the topmost thing on screen.
     closeStackEditor();

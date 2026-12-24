@@ -7,6 +7,7 @@ secrets it is not changing.
 """
 
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -15,7 +16,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdmin, not_admin_of
+from apps.accounts.permissions import IsAdmin, is_admin_of, not_admin_of
 from apps.hosts.crypto import decrypt_secret, encrypt_secret
 from apps.hosts.models import Host
 from vigil import hooks, scoping
@@ -198,7 +199,11 @@ def stack_index(request):
                     {"detail": "host must be a host id"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-        return Response({"results": [_row(s) for s in qs]})
+        # A compose file is for the admins of its host's site, as each stack's
+        # own page is: seeing the host is not enough.
+        stacks = list(qs)
+        scoping.prime_site_ids([s.host for s in stacks])
+        return Response({"results": [_row(s) for s in stacks if is_admin_of(request.user, s.host)]})
     host, denied = scoping.host_or_404(request, request.data.get("host_id"))
     if denied:
         return denied
@@ -384,6 +389,7 @@ def stack_revisions(request, stack_id):
     stack = _stack_or_404(request, stack_id)
     if stack is None:
         return Response(status=status.HTTP_404_NOT_FOUND)
+    current_env = dict(_env_pairs(stack))
     return Response(
         {
             "results": [
@@ -395,11 +401,13 @@ def stack_revisions(request, stack_id):
                     "git_commit": r.git_commit,
                     "current": r.number == stack.revision,
                     "deployed": r.number == stack.deployed_revision,
-                    "env_keys": [k for k, _v in _env_pairs(r)],
+                    "env_keys": list(env),
+                    # Names only: what changed, never what it was or is.
+                    "env_changed": [k for k, v in env.items() if k in current_env and current_env[k] != v],
                     "created_by": r.created_by.username if r.created_by else None,
                     "created_at": r.created_at.isoformat(),
                 }
-                for r in stack.revisions.all()[:50]
+                for r, env in ((r, dict(_env_pairs(r))) for r in stack.revisions.all()[:50])
             ]
         }
     )
@@ -428,6 +436,30 @@ def stack_revision_name(request, stack_id, number):
     rev.name = " ".join(name.split())
     rev.save(update_fields=["name"])
     return Response({"number": rev.number, "name": rev.name})
+
+
+@extend_schema(request=None, responses={201: StacksStackSerializer, 400: StacksErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def stack_revision_restore(request, stack_id, number):
+    """Go back to a revision: its compose file and .env become the next one.
+
+    Its .env never passes through the browser. The file is checked again,
+    since what a stack may contain can have tightened since it was saved."""
+    stack = _stack_or_404(request, stack_id)
+    if stack is None:
+        return Response(status=status.HTTP_404_NOT_FOUND)
+    rev = stack.revisions.filter(number=number).first()
+    if rev is None:
+        return Response(status=status.HTTP_404_NOT_FOUND)
+    if error := _save(
+        request,
+        stack,
+        {"compose_yaml": rev.compose_yaml, "env_text": render_env(_env_pairs(rev))},
+        note=f"back to r{rev.number}",
+    ):
+        return error
+    return Response(_row(stack), status=status.HTTP_201_CREATED)
 
 
 @extend_schema(
@@ -885,6 +917,14 @@ def agent_stack_adopt(request, ticket_id):
 # ── container auto-update policies (upd.1) ─────────────────────────────────
 
 
+def _visible_policies(user):
+    """The update policies *user* may read: those for a host they can see, and
+    those for a tag, which name no host."""
+    hosts = scoping.filter_by_site(Host.objects.all(), user)
+    return ContainerUpdatePolicy.objects.filter(
+        Q(host__in=hosts) | Q(stack__host__in=hosts) | Q(host=None, stack=None))
+
+
 def _policy_payload(p) -> dict:
     return {
         "id": str(p.pk),
@@ -942,7 +982,7 @@ def update_policies(request):
     if request.method == "GET":
         return Response(
             {"policies": [_policy_payload(p)
-                          for p in ContainerUpdatePolicy.objects.all()]}
+                          for p in _visible_policies(request.user)]}
         )
     if not scoping.is_instance_admin(request.user):
         # A policy can target any site's hosts: install admins only.
@@ -994,7 +1034,7 @@ def update_policies(request):
 @api_view(["GET", "PATCH", "DELETE"])
 @permission_classes([IsAuthenticated])
 def update_policy_detail(request, policy_id):
-    policy = ContainerUpdatePolicy.objects.filter(pk=policy_id).first()
+    policy = _visible_policies(request.user).filter(pk=policy_id).first()
     if policy is None:
         return Response(status=status.HTTP_404_NOT_FOUND)
     if request.method == "GET":
