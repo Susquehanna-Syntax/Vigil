@@ -3,7 +3,7 @@
 # linked against or newer, and Rocky 9's 2.34 is the oldest of the hosts the
 # agent supports (RHEL/Rocky 9, Debian 12, Ubuntu 22.04 on). See build-agent in
 # .github/workflows/docker-publish.yml.
-FROM rockylinux:9 AS agent-builder
+FROM rockylinux:10 AS agent-builder
 
 RUN dnf install -y -q python3.12 python3.12-pip binutils && dnf clean all
 
