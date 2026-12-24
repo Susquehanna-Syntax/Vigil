@@ -42,6 +42,12 @@ class TrustedKeyTests(SimpleTestCase):
                                          environ={"VIGIL_LICENSE_PUBLIC_KEY": ATTACKER_KEY})
                 self.assertEqual(key, PRODUCTION_PUBLIC_KEY)
 
+    def test_a_release_build_has_a_real_key_of_its_own(self):
+        # Empty would make every paid license invalid; the dev key would accept
+        # licenses anyone with the dev seed can sign.
+        self.assertEqual(len(base64.b64decode(PRODUCTION_PUBLIC_KEY, validate=True)), 32)
+        self.assertNotEqual(PRODUCTION_PUBLIC_KEY, DEV_PUBLIC_KEY)
+
     def test_a_release_build_can_only_switch_to_the_built_in_dev_key(self):
         self._release()
         key = trusted_public_key(self.dir, debug=False, environ={
