@@ -98,7 +98,7 @@ services:
         condition: service_completed_successfully
 
   db:
-    image: timescale/timescaledb:2.31.0-pg16
+    image: timescale/timescaledb:2.32.3-pg16
     restart: unless-stopped
     # Generous enough that no ordinary install notices them; each is settable
     # in .env (issue #69). TimescaleDB does its own tuning inside the box it is
