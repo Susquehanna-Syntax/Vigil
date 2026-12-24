@@ -70,6 +70,26 @@ def _check_in(host: Host, *, new_version: str = "2027.1.0") -> None:
     host.save(update_fields=["agent_version", "last_checkin"])
 
 
+class GuideLinkTests(TestCase):
+    def test_every_guide_vigil_links_to_is_in_the_repository(self):
+        import re
+        from pathlib import Path
+
+        from django.conf import settings
+
+        server = Path(settings.BASE_DIR)
+        docs = server.parent / "docs"
+        if not docs.is_dir():
+            self.skipTest("the image carries no docs folder")
+        linked = set()
+        for folder, pattern in (("templates", "*.html"), ("static/js", "*.js")):
+            for page in (server / folder).rglob(pattern):
+                linked.update(re.findall(r"Vigil/blob/main/docs/([\w./-]+\.md)",
+                                         page.read_text(encoding="utf-8")))
+        self.assertIn("upgrading-to-2027.1.md", linked)
+        self.assertEqual([name for name in sorted(linked) if not (docs / name).is_file()], [])
+
+
 class WizardPageTests(TestCase):
     """``/settings/upgrade/`` exists as a real URL and is admin only."""
 

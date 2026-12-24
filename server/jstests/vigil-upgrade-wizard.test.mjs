@@ -166,3 +166,23 @@ test('an agent check opens the upgrade dialog for its hosts; other fixes are app
   assert.deepEqual(opened, [['a', 'b']]);
   assert.deepEqual(applied, ['keep_utc_times']);
 });
+
+test('/settings/upgrade/ shows the Settings page, not only its pane', () => {
+  const page = load('vigil-utils.js', 'vigil-stepper.js', 'vigil-upgrade-wizard.js');
+  const seen = [];
+  page.navigateTo = (/** @type {string} */ name) => seen.push(name);
+  page.document.querySelector = () => ({ click: () => seen.push('pane') });
+  page._uwOpenFromAddress();
+  assert.deepEqual(seen, [], 'any other page stays where it is');
+  page.document.body.dataset.openPane = 'upgrade';
+  page._uwOpenFromAddress();
+  assert.deepEqual(seen, ['settings', 'pane']);
+});
+
+test('a check about machines names them, and a long list is cut', () => {
+  const host = (/** @type {number} */ n) => ({ host_id: `id-${n}`, name: `pc-${n}`, agent_version: '2026.17.0' });
+  assert.equal(w._uwMachinesText({ items: [host(1), { host_id: 'x', name: 'old', agent_version: '' }] }), 'pc-1 (2026.17.0), old');
+  assert.equal(w._uwMachinesText({ items: [{ path: '/app/media' }] }), '');
+  const many = Array.from({ length: 12 }, (_, i) => host(i));
+  assert.match(w._uwMachinesText({ items: many, count: 300 }), /pc-9 \(2026\.17\.0\) and 290 more$/);
+});
