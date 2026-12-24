@@ -6,7 +6,7 @@
 //   but imports Hosts so it's a Hosts/Inventory concern).
 // HTML: templates/pages/_inventory.html, AD section in templates/pages/_settings.html
 // Depends on: vigil-utils.js (apiJson, showToast),
-//   vigil-host-cards.js (openHostDetail invoked from inventory row click).
+//   vigil-host-cards.js (openHostPage invoked from inventory row click).
 // API: GET /api/v1/hosts/inventory/, GET/POST /api/v1/hosts/ad/{,sync/}
 
 /** @typedef {{id: string, label: string, dv: boolean, fn: (row: any) => HTMLElement, val: (row: any) => string}} InvColumn */
@@ -460,20 +460,7 @@ function exportInventoryCsv() {
 
 /** @param {any} row @returns {void} */
 function openInventoryDetail(row) {
-  // Reuse the existing host detail panel by synthesizing a card-like dataset.
-  const fakeCard = { dataset: {
-    id: row.host_id,
-    hostname: row.hostname || '',
-    os: row.os || t('Unknown OS'),
-    ip: row.ip_address || '—',
-    status: row.status || '',
-    mode: row.mode || '',
-    modeDisplay: row.mode || '',
-    lastCheckin: row.last_checkin || '',
-    kernel: '',
-    tags: (row.tags || []).join(','),
-  }};
-  openHostDetail(fakeCard);
+  openHostPage(row.host_id);
 }
 
 // Auto-load inventory the first time the page is shown

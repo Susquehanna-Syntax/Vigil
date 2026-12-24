@@ -883,7 +883,9 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
 #: They stay out of ACTION_REGISTRY, and the spec parser and the step signer
 #: refuse them by name, so no task, playbook, automation, policy or rollout an
 #: operator builds can carry one.
-SERVER_ONLY_ACTIONS = frozenset({"recovery_keys_collect", "volume_backup", "volume_restore"})
+SERVER_ONLY_ACTIONS = frozenset({"recovery_keys_collect", "local_admin_rotate", "ssh_keys_apply",
+                                 "set_user_disabled", "volume_backup", "volume_restore",
+                                 "baseline_check", "baseline_apply"})
 
 
 def action_outputs(action_type: str) -> dict[str, str]:

@@ -32,7 +32,7 @@ from drf_spectacular.generators import SchemaGenerator
 #: build documents its views (business_typed).
 TYPED: set[str] = {
     "accounts", "agent_dist", "agentprofiles", "aisuggest", "alerts",
-    "automations", "catalog", "dashboards", "escrow", "filetransfer", "hosts", "instance", "jackil",
+    "automations", "backups", "baselines", "catalog", "dashboards", "escrow", "filetransfer", "hosts", "instance", "jackil", "localadmin", "sshkeys",
     "licensing", "logs", "metrics", "playbooks", "policies", "relays", "remote",
     "reports", "reprovision", "software", "stacks", "statuspage", "tasks",
     "vigil", "vulns",

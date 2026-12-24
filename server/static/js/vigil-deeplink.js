@@ -7,7 +7,7 @@
 // clicking through the page would fail, with that page's own error.
 // HTML: none — it runs over whatever the SPA already has mounted.
 // Depends on: vigil-utils.js (showToast), and the page modules' globals
-// (navigateTo, selectMonitorHost, openDefinitionEditor, _startEdit,
+// (navigateTo, openHostPage, openDefinitionEditor, _startEdit,
 // openTaskDetail, loadAutomations, _openAutoEditor), each guarded with a
 // typeof test because script order in base.html is not a contract.
 
@@ -24,8 +24,7 @@ function parseDeepLink(hash) {
 async function openVigilItem(type, id) {
   switch (type) {
     case 'host':
-      if (typeof navigateTo === 'function') navigateTo('monitor');
-      if (typeof selectMonitorHost === 'function') selectMonitorHost(id);
+      if (typeof openHostPage === 'function') await openHostPage(id);
       break;
     case 'device': {
       // The Inventory page's device modal holds a whole row, and finds the

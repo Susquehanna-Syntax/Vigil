@@ -66,6 +66,16 @@ class LogTailTests(TestCase):
         self.client_api.delete(f"/api/v1/hosts/log-tails/{session}/")
         self.assertFalse(self._agent(session, []).json()["continue"], "closed")
 
+    def test_only_an_admin_of_the_hosts_site_reads_or_closes_it(self):
+        session = self._open().json()["session"]
+        self._agent(session, ["a secret"])
+        with mock.patch("apps.accounts.permissions.is_admin_of", return_value=False):
+            for method in ("get", "delete"):
+                answer = getattr(self.client_api, method)(f"/api/v1/hosts/log-tails/{session}/")
+                self.assertEqual(answer.status_code, 403, method)
+                self.assertNotContains(answer, "a secret", status_code=403)
+        self.assertFalse(LogTailSession.objects.get(pk=session).closed)
+
     def test_another_hosts_agent_cannot_feed_it(self):
         session = self._open().json()["session"]
         Host.objects.create(hostname="other", agent_token="othertok", status=Host.Status.ONLINE)

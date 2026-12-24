@@ -168,8 +168,10 @@ class StartTests(Base):
         self.assertEqual(self.opened(wanted["key"]), key)
         self.assertEqual(len(base64.b64decode(key)), 32)
         self.assertNotIn(key, str(params))
-        self.assertNotIn("http", str(params))
-        self.assertNotIn("SK", str(params))
+        # Without the encrypted key: random text can spell anything.
+        others = str(params).replace(wanted["key"], "")
+        self.assertNotIn("http", others)
+        self.assertNotIn("SK", others)
         self.assertEqual((params["project"], params["helper_image"], params["pre_hook"]),
                          ("web", IMAGE, self.policy.pre_hook))
         self.assertEqual((row.state, row.volume), (State.PENDING, "data"))

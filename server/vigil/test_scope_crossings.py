@@ -15,12 +15,15 @@ SERVER = Path(__file__).resolve().parent.parent
 
 #: "relative/path.py" -> sorted reasons of the crossings in that file.
 CROSSINGS: dict[str, list[str]] = {
+    'apps/baselines/tasks.py': ['background job: configuration baselines are checked, and drift fixed, on their own schedules'],
+    'apps/backups/views.py': ["backup report: the job's own token is the access control"],
     'apps/agentprofiles/redeem_views.py': ['agent install: a one-time profile token is the access control'],
     'apps/agentprofiles/views.py': ['agent profile names are unique across the install'],
     'apps/alerts/device_alerts.py': ["device alert evaluation: every site's devices are polled by their own site's pollers"],
     'apps/alerts/tasks.py': ['background job: acknowledgements expire on every site',
                              "background job: agent versions are checked for every site's hosts",
                              "background job: alert rules are evaluated for every site's hosts",
+                             "background job: backup jobs are checked for every site's hosts",
                              "background job: device alerts are evaluated for every site's devices",
                              "background job: disk health is checked for every site's hosts",
                              'background job: escalation steps run for every site\'s alerts',
@@ -41,6 +44,8 @@ CROSSINGS: dict[str, list[str]] = {
     'apps/catalog/tasks.py': ['background job: the package catalog is install-wide'],
     'apps/compliance/tasks.py': ["background job: the weekly CIS benchmark scan covers every site's hosts"],
     'apps/escrow/tasks.py': ['background job: recovery-key collection runs across every site'],
+    'apps/sshkeys/tasks.py': ["background job: SSH key sets are applied to every site's hosts"],
+    'apps/localadmin/tasks.py': ["background job: local admin passwords are changed for every site's hosts"],
     'apps/instance/config.py': ['setting change: beat re-syncs on every site'],
     'apps/instance/tasks.py': ['background job: a backup covers the whole install',
                                'background job: an upgrade wave covers the whole install'],

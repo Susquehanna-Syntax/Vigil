@@ -1,10 +1,9 @@
 """Log watch rules pushed down to agents (issue #100).
 
-The rules live here; `checkin` hands every enabled `eventlog` rule that
-targets a host advertising the `event_watch` feature to it. The agent
-re-validates what it is handed (agent/vigil_agent/collector/eventlog.py), so
-the delivered list stays inside the same cap and every params dict holds the
-shape that validator accepts (apps/alerts/serializers.py produces it).
+Each kind has its own feature gate: Windows Event Log rules go only to
+``event_watch`` hosts, and journald/syslog rules only to ``log_watch`` hosts.
+The agent re-validates what it is handed, so the delivered list stays inside
+the same cap and every params dict holds the shape that validator accepts.
 """
 from vigil import scoping
 
@@ -15,8 +14,27 @@ from .models import LogWatchRule
 MAX_PUSHED_RULES = 20
 
 
+_KIND_FEATURES = {
+    LogWatchRule.Kind.EVENTLOG: "event_watch",
+    LogWatchRule.Kind.LOGWATCH: "log_watch",
+}
+
+
 def has_event_watch(host) -> bool:
     return "event_watch" in set(host.agent_features or [])
+
+
+def has_log_watch(host) -> bool:
+    return "log_watch" in set(host.agent_features or [])
+
+
+def feature_for_kind(kind):
+    return _KIND_FEATURES.get(kind)
+
+
+def has_rule_feature(host, kind) -> bool:
+    feature = feature_for_kind(kind)
+    return feature is not None and feature in set(host.agent_features or [])
 
 
 def matches_host(rule, host) -> bool:
@@ -32,16 +50,16 @@ def matches_host(rule, host) -> bool:
 
 
 def rules_for_host(host) -> list[dict]:
-    """The `log_watch_rules` entry for *host*: enabled eventlog rules that
-    target it, newest first, capped at what the agent accepts. Called from
-    the check-in view, which already reads this host under the system
-    scope; no site filtering here — the rule rows carry their own site_id
-    and match the host directly."""
+    """The enabled rules for *host*, newest first, capped for the agent.
+
+    A rule is included only when the host advertises the feature required by
+    its kind.  Site and tag targeting are applied independently of that gate.
+    """
     out = []
     names = set()
     for rule in (LogWatchRule.objects.filter(enabled=True)
                  .order_by("-created_at", "name")):
-        if rule.kind != LogWatchRule.Kind.EVENTLOG:
+        if not has_rule_feature(host, rule.kind):
             continue
         if not matches_host(rule, host):
             continue

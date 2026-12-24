@@ -5,7 +5,7 @@ from rest_framework import serializers
 from .models import Alert, AlertRule, LogWatchRule
 
 # Same bounds the agent re-checks every pushed rule against
-# (agent/vigil_agent/collector/eventlog.py).
+# (agent/vigil_agent/collector/eventlog.py and collector/logwatch.py).
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _CHANNEL_RE = re.compile(r"^[A-Za-z0-9 _./-]{1,120}$")
 #: An event provider's name; the agent's _PROVIDER_RE, character for character.
@@ -17,6 +17,9 @@ _KNOWN_LOGS = ("System", "Application", "Security")
 MAX_RULES_PER_SCOPE = 20
 
 _EVENTLOG_KEYS = {"log", "levels", "event_ids", "provider", "window_minutes"}
+_LOGWATCH_KEYS = {"unit", "pattern", "window_minutes"}
+_UNIT_RE = re.compile(r"^[A-Za-z0-9_.@-]+$")
+_MAX_LOGWATCH_PATTERN = 200
 
 
 def _canonical_log(log):
@@ -36,12 +39,36 @@ def _plain_int(value, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
+def _validate_logwatch_params(raw):
+    if unknown := set(raw) - _LOGWATCH_KEYS:
+        raise serializers.ValidationError(
+            f"Unknown logwatch params: {', '.join(sorted(unknown))}.")
+    unit = raw.get("unit")
+    if unit is not None and not (
+            isinstance(unit, str) and _UNIT_RE.fullmatch(unit)):
+        raise serializers.ValidationError(
+            "unit must contain only letters, digits, dot, underscore, @ and dash, or be omitted.")
+    pattern = raw.get("pattern")
+    if not isinstance(pattern, str) or len(pattern) > _MAX_LOGWATCH_PATTERN:
+        raise serializers.ValidationError(
+            f"pattern must be a string of at most {_MAX_LOGWATCH_PATTERN} characters.")
+    try:
+        re.compile(pattern)
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise serializers.ValidationError(f"pattern is not a valid Python regex: {exc}") from exc
+    window = raw.get("window_minutes", 10)
+    if not _plain_int(window, 1, 1440):
+        raise serializers.ValidationError(
+            "window_minutes must be a whole number from 1 to 1440.")
+    return {"unit": unit, "pattern": pattern, "window_minutes": window}
+
+
 class LogWatchRuleSerializer(serializers.Serializer):
     """Create/update payload for a LogWatchRule (issue #100). `site_id` is
     not a field here: the view resolves it through scoping.site_for_write.
-    `params` comes back normalized to the full eventlog shape the agent
-    validates, so what the check-in hands out never depends on what a
-    browser happened to omit."""
+    `params` comes back normalized to the full shape for the selected kind
+    that the agent validates, so what the check-in hands out never depends on
+    what a browser happened to omit."""
 
     name = serializers.CharField(max_length=60)
     kind = serializers.CharField(max_length=20)
@@ -58,9 +85,9 @@ class LogWatchRuleSerializer(serializers.Serializer):
         return name
 
     def validate_kind(self, value):
-        if value != LogWatchRule.Kind.EVENTLOG:
+        if value not in (LogWatchRule.Kind.EVENTLOG, LogWatchRule.Kind.LOGWATCH):
             raise serializers.ValidationError(
-                "kind is 'eventlog' for now; 'logwatch' rules arrive in a later phase.")
+                "kind must be 'eventlog' or 'logwatch'.")
         return value
 
     def validate_target_tags(self, value):
@@ -74,6 +101,8 @@ class LogWatchRuleSerializer(serializers.Serializer):
             raw = {}
         if not isinstance(raw, dict):
             raise serializers.ValidationError("params must be an object.")
+        if self.initial_data.get("kind") == LogWatchRule.Kind.LOGWATCH:
+            return _validate_logwatch_params(raw)
         if unknown := set(raw) - _EVENTLOG_KEYS:
             raise serializers.ValidationError(
                 f"Unknown eventlog params: {', '.join(sorted(unknown))}.")
@@ -111,6 +140,11 @@ class LogWatchRuleSerializer(serializers.Serializer):
 
         return {"log": log, "levels": list(levels), "event_ids": event_ids,
                 "provider": provider, "window_minutes": window}
+
+    def validate(self, attrs):
+        if attrs.get("kind") == LogWatchRule.Kind.LOGWATCH and "params" not in attrs:
+            raise serializers.ValidationError({"params": "pattern is required."})
+        return attrs
 
 
 class AlertRuleSerializer(serializers.ModelSerializer):

@@ -5,7 +5,7 @@
 //   what they reach outside the fleet, plus a detail panel for the selected card.
 // HTML: #page-topology in templates/pages/_topology.html.
 // Depends on: vigil-utils.js (apiJson, escHtml, escAttr, delegateClick, timeAgo, showToast),
-//   vigil-nav.js (navigateTo — wrapped below), vigil-host-cards.js (openHostDetail),
+//   vigil-nav.js (navigateTo — wrapped below), vigil-host-cards.js (openHostPage),
 //   vigil-containers.js (selectContainersHost).
 // API: GET /api/v1/hosts/topology/ (apps/hosts/topology.py) — the page's only request.
 //
@@ -1262,10 +1262,7 @@ delegateClick('[data-topo-goto]', (el) => {
 });
 
 delegateClick('[data-topo-open]', (el) => {
-  const id = el.dataset.topoOpen;
-  const real = /** @type {HTMLElement|null} */ (document.querySelector(`.host-card[data-id="${CSS.escape(id)}"]`));
-  if (real && typeof openHostDetail === 'function') { openHostDetail(real); return; }
-  showToast(t('That host has no card on the dashboard right now'), 'error');
+  openHostPage(el.dataset.topoOpen);
 });
 
 delegateClick('[data-topo-containers]', (el) => {

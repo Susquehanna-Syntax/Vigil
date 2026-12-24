@@ -11,7 +11,10 @@ export const REPORTED = [
 ];
 export const row = (id, more) => ({ id, name: id, image: 'img', state: 'running', status: 'Up', health: '', stack: '', service: '', ...more });
 export const LIST = [row('web', { image: 'sha256:abc', stack: 'shop' }), row('db', { stack: 'shop' }), row('solo')];
-export const tick = (ms = 5) => new Promise((r) => { setTimeout(r, ms); });
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+/** Let the page finish what it is doing. Several short waits, not one: on a busy
+ *  machine a single timer can fire before the page's own, which were set later. */
+export async function tick(ms = 5) { for (let i = 0; i < 6; i += 1) await sleep(ms); }
 
 /** The page on host h1, with a channel the test drives. */
 export async function open({ probe = { live: true, reason: '', can_change: true }, list = LIST, saved = null, stacks = [] } = {}) {
@@ -36,7 +39,7 @@ export async function open({ probe = { live: true, reason: '', can_change: true 
       return this.change(op, args);
     },
     change: async (op) => (op === 'unlock' ? { seconds: 900 } : {}),
-    stream(op, _args, onEvent, onEnd) { this.streams[op] = { onEvent, onEnd }; },
+    stream(op, _args, onEvent, onEnd) { this.streams[op] = { onEvent, onEnd }; return () => {}; },
     onStatus(cb) { this.status = cb; cb('connecting'); },
     close() { this.closed += 1; } };
   const page = { ctx, channel, opened: 0, probe, reported: REPORTED };
@@ -52,7 +55,7 @@ export async function open({ probe = { live: true, reason: '', can_change: true 
   vm.runInContext(source, ctx);
   ctx.$('_ctrLoadView()');
   page.rows = () => ctx.document.querySelectorAll('.ctr-row');
-  page.names = () => page.rows().map((r) => r.children[0].innerHTML.match(/ctr-name">([^<]*)/)[1]);
+  page.names = () => page.rows().map((r) => r.children[0].innerHTML.match(/ctr-name">(?:<button[^>]*>)?([^<]*)/)[1]);
   page.row = (name) => page.rows()[page.names().indexOf(name)];
   page.pill = () => ctx.document.getElementById('ctr-live-pill').textContent;
   page.stat = (name, cell) => page.row(name).children[cell].children[0].textContent;

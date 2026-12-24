@@ -209,18 +209,20 @@ class LogWatchRuleWriteSerializer(serializers.Serializer):
     by scoping, not by the fields below."""
 
     name = serializers.CharField(max_length=60)
-    kind = serializers.ChoiceField(choices=["eventlog"])
+    kind = serializers.ChoiceField(choices=["eventlog", "logwatch"])
     target_tags = serializers.ListField(child=serializers.CharField(), required=False)
     site_id = serializers.CharField(required=False, allow_null=True)
     enabled = serializers.BooleanField(required=False)
     params = serializers.DictField(
         child=serializers.JSONField(),
         help_text="eventlog: log, levels (1-5, default [1,2]), event_ids, "
-                  "provider, window_minutes (1-1440, default 60).")
+                  "provider, window_minutes (default 60). logwatch: unit, "
+                  "pattern (Python regex, at most 200 characters), "
+                  "window_minutes (1-1440, default 10).")
 
 
 class LogWatchWatchersSerializer(serializers.Serializer):
-    """Hosts an eventlog rule could reach that advertise event_watch."""
+    """Hosts that can run the requested rule kind and advertise its feature."""
 
     hosts = serializers.ListField(child=serializers.CharField())
     count = serializers.IntegerField()

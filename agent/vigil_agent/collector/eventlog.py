@@ -98,15 +98,21 @@ def _clean_rule(entry) -> dict | None:
                        "provider": provider, "window_minutes": window}}
 
 
-def validate_log_watch_rules(raw) -> list[dict]:
-    """Server-pushed rules are a threat surface: keep the entries that pass the
-    server's own validation, drop each bad one with a log line, and cap the
-    list. Used on the check-in response and re-applied here as a second pass;
-    the accepted shape is what ``collect_event_log`` consumes."""
+def _validate_rules(raw, kinds: set[str]) -> list[dict]:
+    """Validate the requested kinds with one shared cap and name dedupe."""
     kept = []
     names = set()
     for entry in raw or []:
-        rule = _clean_rule(entry)
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        # A kind-specific collector must not let the other collector's rules
+        # consume its cap.  Invalid entries still go through the normal warning.
+        if kind in ("eventlog", "logwatch") and kind not in kinds:
+            continue
+        if kind == "logwatch":
+            from .logwatch import _clean_rule as clean_logwatch
+            rule = clean_logwatch(entry)
+        else:
+            rule = _clean_rule(entry)
         if rule is None:
             name = entry.get("name") if isinstance(entry, dict) else entry
             logger.warning("Ignoring invalid log watch rule %r", name)
@@ -124,6 +130,14 @@ def validate_log_watch_rules(raw) -> list[dict]:
             continue
         kept.append(rule)
     return kept
+
+
+def validate_log_watch_rules(raw) -> list[dict]:
+    """Validate both kinds of server-pushed rule for the check-in response.
+
+    Each collector applies the same second pass to its own kind before use.
+    """
+    return _validate_rules(raw, {"eventlog", "logwatch"})
 
 
 def _count(rule: dict) -> int | None:
@@ -158,7 +172,9 @@ def collect_event_log(rules, allow_security_log: bool = False) -> list[dict]:
     if not _windows():
         return []
     points = []
-    for rule in validate_log_watch_rules(rules):
+    event_rules = [entry for entry in rules or []
+                   if isinstance(entry, dict) and entry.get("kind") == "eventlog"]
+    for rule in validate_log_watch_rules(event_rules):
         if canonical_log(rule["params"]["log"]) == "Security" and not allow_security_log:
             _warn_once(f"eventlog rule {rule['name']!r} reading the Security log "
                        "(allow_security_log: true in agent.yml is required)",

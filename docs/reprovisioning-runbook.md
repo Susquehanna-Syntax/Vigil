@@ -107,7 +107,7 @@ to the rendered answer file, after everything Vigil generated.
 
 ## Running a rebuild
 
-From the host's detail drawer, **Rebuild OS…**.
+From the host's page, **Rebuild OS…**.
 
 1. **Check the summary.** Target disk and image checksum are shown above the
    confirmation fields, and the readiness probe lists *every* disk it found

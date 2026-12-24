@@ -37,7 +37,9 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from apps.accounts.models import Role
+from apps.baselines.models import Baseline
 from apps.agentprofiles.models import AgentProfile, EnrollmentKey
+from apps.backups.models import BackupJob
 from apps.alerts.models import (Alert, AlertRule, DeviceAlert, LogWatchRule,
                                 MaintenanceWindow, NotificationChannel)
 from apps.automations.models import Automation
@@ -45,7 +47,7 @@ from apps.compliance.models import ComplianceException
 from apps.dashboards.models import Dashboard
 from apps.filetransfer.models import FileUpload
 from apps.hosts.models import (DeviceCheck, DiscoveredHost, DiscoveryScan, Host,
-                               LogTailSession, SecurityRequirement, Tag, UnmanagedDevice)
+                               HostAccount, LogTailSession, SecurityRequirement, Tag, UnmanagedDevice)
 from apps.jackil.models import IntegrationKey
 from apps.metrics.models import MetricPoint
 from apps.playbooks.models import Playbook
@@ -111,6 +113,7 @@ FILLERS = {
     "site_id": lambda o: o["site"].id,
     "role_id": lambda o: o["role"].id,
     "policy_id": lambda o: o["policy"].id,
+    "baseline_id": lambda o: o["baseline"].id,
     "requirement_id": lambda o: o["requirement"].id,
     "playbook_id": lambda o: o["playbook"].id,
     "channel_id": lambda o: o["channel"].id,
@@ -143,6 +146,7 @@ FILLERS = {
     "category": "cpu",
     "metric_name": "cpu_pct",
     "filename": "task.yaml",
+    "username": "ops",
 }
 
 #: Routes deliberately not probed, each with a one-line reason.
@@ -150,6 +154,8 @@ WIZARDS = ("one library for the whole install; a wizard holds no site's data, an
            "target editor decides where its runner may create")
 
 ALLOWLIST = {
+    "api/v1/backups/<uuid:job_id>/report": "a backup tool reporting in; the job's own token is the access control",
+    "api/v1/ssh-keys/<uuid:set_id>/": "a key set reaches hosts by tag on every site; install admins only",
     "api/v1/health/": "unauthenticated liveness probe; carries no rows",
     "api/v1/playbooks/library/<str:template_id>/use/": "a bundled template, identical for every site",
     "api/v1/sites/grants/<int:grant_id>/": "instance admins only; a module grant belongs to no site",
@@ -345,6 +351,8 @@ ROUTE_FILLERS = {
     # honest (404 vs 404 for a site-scoped detail that never existed here).
     "api/v1/logs/rules/<uuid:rule_id>/": {"rule_id": uuid.UUID(int=0)},
     "api/v1/alerts/log-watch/<uuid:rule_id>/": {"rule_id": lambda o: o["logwatch"].id},
+    "api/v1/backups/jobs/<uuid:job_id>/": {"job_id": lambda o: o["backup_job"].id},
+    "api/v1/backups/jobs/<uuid:job_id>/rotate/": {"job_id": lambda o: o["backup_job"].id},
     "api/v1/logs/<uuid:entry_id>/context/": {"entry_id": uuid.UUID(int=0)},
     "api/v1/logs/reviews/<uuid:review_id>/": {"review_id": uuid.UUID(int=0)},
     "api/v1/logs/reviews/<uuid:review_id>/run/": {"review_id": uuid.UUID(int=0)},
@@ -717,6 +725,7 @@ class SiteIsolationTests(TestCase):
                 name=f"{tag}-logwatch", kind="eventlog", site_id=site.pk,
                 params={"log": "System", "levels": [1, 2], "event_ids": None,
                         "provider": None, "window_minutes": 60})
+            o["backup_job"] = BackupJob.objects.create(name=f"{tag}-backup", host=o["host"], token_hash="x")
             o["window"] = MaintenanceWindow.objects.create(
                 name=f"{tag}-window", site_id=site.pk, kind="once",
                 starts_at=timezone.now(), ends_at=timezone.now() + timedelta(hours=1))
@@ -732,6 +741,7 @@ class SiteIsolationTests(TestCase):
             policy = UpdatePolicy.objects.create(name=f"{tag}-policy", site_id=site.pk)
             policy.save()
             o["policy"] = policy
+            o["baseline"] = Baseline.objects.create(name=f"{tag}-baseline", site_id=site.pk)
             # #101 service requirements: site-scoped like a policy, and tagged
             # for this site's host so the admin view's per-host rows resolve.
             o["requirement"] = ServiceRequirement.objects.create(
@@ -778,6 +788,10 @@ class SiteIsolationTests(TestCase):
                 name_key="shared-app",
                 version="1.0",
                 first_seen=timezone.now(),
+            )
+            HostAccount.objects.create(
+                host=o["host"], name="ops", uid="1000", admin=True,
+                shell="/bin/bash", keys=[],
             )
 
             o["tag"] = Tag.objects.create(name=f"{tag}-tag", site_id=site.pk)

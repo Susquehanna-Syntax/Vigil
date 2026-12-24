@@ -24,6 +24,7 @@ from apps.hosts.enrollment import replacement_candidate
 from apps.hosts.logtail import agent_log_lines
 from apps.compliance.page_views import compliance_page
 from apps.filetransfer.views import (
+    files_overview,
     agent_file_ticket,
     agent_file_upload,
     download_upload,
@@ -129,7 +130,7 @@ def dashboard(request, open_pane=""):
     for _h in pending_hosts:
         _h.replaces = replacement_candidate(_h)
 
-    from apps.accounts.permissions import can
+    from apps.accounts.permissions import OWNER, Role, can, role_of
     from apps.relays.models import enroll_relay
     from apps.wizards.views import can_manage_wizards
     from vigil.editions import active_edition, business_routes, enabled_features
@@ -193,6 +194,9 @@ def dashboard(request, open_pane=""):
         # builder only to whoever may change them; the API refuses the rest.
         "wizards_can_view": can(request.user, None, "wizards", "view"),
         "wizards_can_manage": can_manage_wizards(request.user),
+        "is_admin": role_of(request.user) in (Role.ADMIN, OWNER),
+        "remote_control": bool(setting("RUSTDESK_ENABLED")) and can(request.user, None, "hosts", "shell"),
+        "is_instance_admin": scoping.is_instance_admin(request.user),
         "wizards_can_run": can(request.user, None, "wizards", "run"),
     })
 
@@ -295,6 +299,8 @@ urlpatterns = [
     path("api/v1/search/", hosts_search.search, name="search"),
     path("api/v1/catalog/", include("apps.catalog.urls")),
     path("api/v1/dashboards/", include("apps.dashboards.urls")),
+    # Not /baselines/: that is still the old address of playbooks, below.
+    path("api/v1/config-baselines/", include("apps.baselines.urls")),
     # Playbooks were called baselines until 2026.11.0. Anything an operator
     # already scripted against the old path keeps working; nothing in Vigil
     # emits it any more.
@@ -312,8 +318,12 @@ urlpatterns = [
     path("api/v1/enrollment-keys/", include("apps.agentprofiles.enrollment_urls")),
     path("api/v1/reprovision/", include("apps.reprovision.urls")),
     path("api/v1/escrow/", include("apps.escrow.urls")),
+    path("api/v1/local-admin/", include("apps.localadmin.urls")),
+    path("api/v1/ssh-keys/", include("apps.sshkeys.urls")),
+    path("api/v1/backups/", include("apps.backups.urls")),
     # Staged file transfer (issue #98 phase 1): upload once, push the same
     # bytes to many hosts through per-host tickets.
+    path("api/v1/files/", files_overview, name="files-overview"),
     path("api/v1/files/staged/", stage_file, name="stage-file"),
     path("api/v1/files/push/", push_files, name="push-files"),
     path("api/v1/wizards/", include("apps.wizards.urls")),

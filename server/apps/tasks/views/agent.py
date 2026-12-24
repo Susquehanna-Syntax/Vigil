@@ -87,6 +87,8 @@ def task_result(request):
         task.result_data = _clean_step_results(steps)
         task.completed_at = now()
         task.save()
+        from apps.baselines.results import record_baseline_results
+        record_baseline_results(task)
         _ingest_hunt_matches(task, steps)
         if new_state in (
             Task.State.COMPLETED,

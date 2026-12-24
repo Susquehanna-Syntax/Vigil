@@ -35,7 +35,7 @@ async function loadHostEncryption(hostId) {
     // an operator who cannot administer escrow simply gets no card.
     return;
   }
-  const panel = document.getElementById('detail-panel');
+  const panel = document.getElementById('page-host');
   if (panel && panel.dataset.hostId !== String(hostId)) return;  // drawer moved on
   if (body) body.innerHTML = escrowCardHtml(data);
   section.hidden = false;

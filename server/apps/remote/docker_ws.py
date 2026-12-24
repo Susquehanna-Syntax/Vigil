@@ -3,7 +3,8 @@
 ``/ws/docker/<host_id>/`` reuses everything the shell sockets established — the
 same origin and cookie rules (imported from ``ws``, not copied), the same
 bus keys, the same agent attach path. What is specific to docker is decided
-per frame: a read goes through on visibility alone, a mutation needs the
+per frame: a read goes through on visibility alone, except logs, which need an
+admin of the host on an unlocked socket, a mutation needs the
 task-run permission and a socket its user has unlocked with a second factor,
 and carries a fresh server signature, and an environment
 reveal needs an admin with a TOTP confirmation that never leaves the server.
@@ -634,6 +635,8 @@ async def _browser_reader(hub, browser, receive):
             await _process_mutation(hub, browser, frame, frame_id)
         elif op == "inspect" and frame.get("reveal_env"):
             await _process_reveal(hub, browser, frame, frame_id, totp)
+        elif op == "logs":
+            await _process_logs(hub, browser, frame, frame_id)
         elif op == "cancel":
             await _process_cancel(hub, browser, frame, frame_id)
         else:
@@ -651,6 +654,8 @@ def _audited_op(frame):
     if frame["op"] == "inspect" and frame.get("reveal_env"):
         return "reveal_env", {"kind": frame.get("kind") or "container",
                               "ref": frame.get("ref")}
+    if frame["op"] == "logs":
+        return "logs", {key: frame[key] for key in ("target", "container", "tail", "follow") if key in frame}
     return frame["op"], frame.get("args") or {}
 
 
@@ -737,6 +742,32 @@ async def _process_reveal(hub, browser, frame, frame_id, totp) -> None:
         hub.session, op, args)
     await hub.audit_op(browser.user, op, args)
     await hub.forward(browser, frame, privileged=(browser.user, op))
+
+
+async def _process_logs(hub, browser, frame, frame_id) -> None:
+    """Logs hold whatever a container printed, so they ask for what the task
+    path asks (apps/hosts/logtail.py): an admin of the host and a code."""
+    if not await _within_rate(hub, browser, frame, frame_id):
+        return
+    error = await sync_to_async(_logs_refusal, thread_sensitive=True)(browser, hub.host)
+    if error is not None:
+        await _refuse(hub, browser, frame, frame_id, error)
+        return
+    op, args = _audited_op(frame)
+    await hub.audit_op(browser.user, op, args)
+    await hub.forward(browser, frame, privileged=(browser.user, op))
+
+
+def _logs_refusal(browser, host) -> str | None:
+    from apps.accounts.permissions import is_admin_of
+
+    try:
+        user, host = _access_now(browser, host)
+    except Closed:
+        return "forbidden"
+    if not is_admin_of(user, host):
+        return "forbidden"
+    return None if time.monotonic() < browser.unlocked_until else "locked"
 
 
 async def _process_cancel(hub, browser, frame, frame_id) -> None:

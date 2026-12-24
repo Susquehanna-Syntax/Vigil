@@ -81,7 +81,8 @@ Pick the variant by use:
 | Confirm, prompt, small quick decisions | Pop — `.m-pop` |
 | A picker; a long list on a phone | `.m-pop .m-sheet-sm` (pops on a desktop, becomes a bottom sheet under 600px) |
 | Destructive type-to-confirm | `shakeEl(input)` when the typed text does not match |
-| Host detail kept beside the list | `.detail-panel` (drawer) |
+| One host | Its own page (`#page-host`), never a drawer |
+| A log line kept beside the list | `.detail-panel` (drawer) |
 
 Motion timing comes from `--m-dur` (300ms), `--m-ease` and `--m-blur`.
 Leaving is 0.7× as long as arriving.

@@ -1,0 +1,31 @@
+{% load i18n %}
+{# Fleet local accounts: one row per account name, with its visible hosts and SSH fingerprints. #}
+{# Logic: static/js/vigil-accounts.js | API: /api/v1/accounts/local/ #}
+<section id="page-accounts" class="page">
+  <div class="page-header">
+    <div>
+      <div class="page-title">{% translate "Accounts" %}<span>.</span></div>
+      <div class="page-sub">{% translate "Who has a local account on your hosts, who is an admin there, and which SSH keys let them in" %}</div>
+    </div>
+  </div>
+
+  <div class="view-head">
+    <p>{% translate "Open an account to see its hosts and SSH keys, and to disable it. Hosts report their accounts once an hour." %}</p>
+    <label class="apps-filter"><input type="checkbox" id="accounts-admins"> {% translate "Admins only" %}</label>
+    <input type="search" class="form-control" id="accounts-q" placeholder="{% translate "Search accounts or hosts" %}" aria-label="{% translate "Search accounts or hosts" %}" autocomplete="off">
+  </div>
+
+  <div class="table-wrap">
+    <table class="hunt-table table-roomy" id="accounts-table">
+      <thead>
+        <tr>
+          <th>{% translate "Account" %}</th>
+          <th>{% translate "Admin" %}</th>
+          <th>{% translate "Hosts" %}</th>
+          <th>{% translate "SSH keys" %}</th>
+        </tr>
+      </thead>
+      <tbody id="accounts-rows"></tbody>
+    </table>
+  </div>
+</section>

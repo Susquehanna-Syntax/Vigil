@@ -50,7 +50,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import can
+from apps.accounts.permissions import can, is_admin_of
 from apps.accounts.totp import require_totp_confirmation
 from apps.hosts.agent_keys import seal_for
 from apps.hosts.authentication import authenticate_agent
@@ -62,6 +62,7 @@ from . import bus
 from .api_schema import (
     RemoteSessionErrorSerializer,
     RustdeskAgentStateSerializer,
+    RustdeskOverviewSerializer,
     RustdeskSessionCreatedSerializer,
     RustdeskSessionStartSerializer,
     RustdeskSessionStatusSerializer,
@@ -144,6 +145,8 @@ SILENT_AFTER = timedelta(minutes=3)
 #: The agent's words for what happened, and the state each one means here.
 AGENT_STATES = {"consented": S.CONSENTED, "refused": S.REFUSED,
                 "connected": S.CONNECTED, "ended": S.ENDED, "failed": S.FAILED}
+#: How many sessions the page lists.
+LISTED = 100
 #: The feature token an agent has to advertise before a session is offered on it.
 FEATURE = "rustdesk"
 
@@ -188,6 +191,7 @@ def _row(session: RustdeskSession) -> dict:
     return {
         "id": str(session.id),
         "host": str(session.host_id),
+        "hostname": session.host.hostname,
         "username": getattr(session.requested_by, "username", ""),
         "state": session.state,
         "session_id": session.session_id,
@@ -268,6 +272,65 @@ def end_for_host(host, reason: str) -> None:
         _apply(session, S.ENDED, reason=reason, actor="server")
 
 
+def _not_ready() -> tuple[int, str, str] | None:
+    """Why this install offers no session at all: (status, for the audit, for a person)."""
+    if not setting("RUSTDESK_ENABLED"):
+        return (409, "rustdesk is not enabled on this instance",
+                "RustDesk remote control is not enabled on this instance.")
+    if relay() is None:
+        return (409, "the RustDesk relay is not configured",
+                "Set the RustDesk relay address and its public key in Settings first.")
+    return None
+
+
+def _blocked(host) -> tuple[int, str, str] | None:
+    """Why this host cannot have one, in the same shape."""
+    if host.mode == Host.Mode.MONITOR:
+        return 400, "host is in monitor mode", "This host is in monitor mode."
+    if FEATURE not in (host.agent_features or []):
+        # Same words the check-in refuses an unsupported task feature with, for
+        # the same reason: the machine cannot do this until its agent is updated,
+        # and nothing else will tell the operator that.
+        return (409, "this agent does not understand the rustdesk feature",
+                "This host does not offer RustDesk. It needs agent 2027.1 or later and "
+                "remote_rustdesk turned on in its agent.yml.")
+    if not host.agent_pubkey:
+        return (409, "the agent has no signing key on file",
+                "Vigil has no signing key for this host yet, so it cannot send the "
+                "password safely. Try again after its next check-in.")
+    return None
+
+
+def option(host) -> dict:
+    """The Connect menu's line about *host*, for someone who may open shells there."""
+    blocked = _not_ready() or _blocked(host)
+    return {"available": not blocked, "reason": blocked[2] if blocked else ""}
+
+
+def _list(request) -> Response:
+    """The Remote control page: the hosts this person could start on, and the
+    sessions they asked for or, as an admin of the host's site, anyone did."""
+    hosts = scoping.prime_site_ids(
+        scoping.filter_by_site(Host.objects.order_by("hostname"), request.user))
+    mine = Q(requested_by=request.user) | Q(
+        host__in=[host.pk for host in hosts if is_admin_of(request.user, host)])
+    sessions = RustdeskSession.objects.filter(mine).select_related("host", "requested_by")[:LISTED]
+    not_ready, where = _not_ready(), relay()
+    offered = []
+    for host in hosts:
+        if can(request.user, scoping.scope_of(host), "hosts", "shell"):
+            blocked = _blocked(host)
+            offline = host.status != Host.Status.ONLINE
+            offered.append({"id": str(host.pk), "hostname": host.hostname,
+                            "why": blocked[2] if blocked else "This host is offline." if offline else ""})
+    return Response({
+        "not_ready": not_ready[2] if not_ready else "",
+        "relay": where.host if where else "",
+        "hosts": offered,
+        "sessions": [_row(_expire_if_due(session)) for session in sessions],
+    })
+
+
 def _visible(request, session_id) -> RustdeskSession | None:
     """The session when its host is one the caller can see; else None.
 
@@ -279,16 +342,17 @@ def _visible(request, session_id) -> RustdeskSession | None:
             .select_related("host", "requested_by").first())
 
 
-@extend_schema(request=RustdeskSessionStartSerializer,
+@extend_schema(methods=["GET"], responses={200: RustdeskOverviewSerializer})
+@extend_schema(methods=["POST"], request=RustdeskSessionStartSerializer,
                responses={201: RustdeskSessionCreatedSerializer,
                           400: RemoteSessionErrorSerializer,
                           403: RemoteSessionErrorSerializer,
                           404: RemoteSessionErrorSerializer,
                           409: RemoteSessionErrorSerializer})
-@api_view(["POST"])
+@api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def rustdesk_session_collection(request):
-    """Ask for an attended RustDesk session on one host.
+    """GET: the Remote control page. POST: ask for an attended session on one host.
 
     The answer is the one-time id and password, and this response is the only
     time the server says the password out loud: the row holds its digest and the
@@ -296,6 +360,8 @@ def rustdesk_session_collection(request):
     the end user's Accept is what does that, and the agent is the only thing
     that may report it.
     """
+    if request.method == "GET":
+        return _list(request)
     data = request.data if isinstance(request.data, dict) else {}
     host, denied = _host_scope(request, data.get("host"))
     if denied is not None:
@@ -303,35 +369,10 @@ def rustdesk_session_collection(request):
     if not can(request.user, scoping.scope_of(host), "hosts", "shell"):
         return _refused(request, host, 403, "no hosts:shell capability",
                         {"error": "Not permitted"}, kind=FEATURE)
-    if not setting("RUSTDESK_ENABLED"):
-        return _refused(
-            request, host, 409, "rustdesk is not enabled on this instance",
-            {"error": "RustDesk remote control is not enabled on this instance."},
-            kind=FEATURE)
     where = relay()
-    if where is None:
-        return _refused(
-            request, host, 409, "the RustDesk relay is not configured",
-            {"error": "Set the RustDesk relay address and its public key in Settings first."},
-            kind=FEATURE)
-    if host.mode == Host.Mode.MONITOR:
-        return _refused(request, host, 400, "host is in monitor mode",
-                        {"error": "This host is in monitor mode."}, kind=FEATURE)
-    if FEATURE not in (host.agent_features or []):
-        # Same words the check-in refuses an unsupported task feature with, for
-        # the same reason: the machine cannot do this until its agent is updated,
-        # and nothing else will tell the operator that.
-        return _refused(
-            request, host, 409, "this agent does not understand the rustdesk feature",
-            {"error": "This host does not offer RustDesk. It needs agent 2027.1 or later and "
-                      "remote_rustdesk turned on in its agent.yml."},
-            kind=FEATURE)
-    if not host.agent_pubkey:
-        return _refused(
-            request, host, 409, "the agent has no signing key on file",
-            {"error": "Vigil has no signing key for this host yet, so it cannot send the "
-                      "password safely. Try again after its next check-in."},
-            kind=FEATURE)
+    if blocked := _not_ready() or _blocked(host):
+        status, why, error = blocked
+        return _refused(request, host, status, why, {"error": error}, kind=FEATURE)
 
     # What a shell takes, for what is a stranger's view of a desktop: a fresh
     # second factor, and no more sessions waiting or live than a shell allows.

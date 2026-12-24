@@ -323,7 +323,7 @@ function flowSandbox(response) {
   const ids = new Map();
   const panel = new Elem('div');
   panel.dataset = { hostId: 'h9', hostname: 'lap9' };
-  ids.set('detail-panel', panel);
+  ids.set('page-host', panel);
   ids.set('detail-lost-mode', new Elem('div'));
   const ctx = sandbox(ids);
   ctx.VIGIL_CONFIG = { username: 'op' };

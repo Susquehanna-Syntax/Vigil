@@ -8,6 +8,7 @@ not drop the other categories' points with it.
 from . import _common
 from .basic import collect_cpu, collect_disk, collect_memory, collect_network
 from .eventlog import collect_event_log
+from .logwatch import collect_log_watch
 from .gpu import collect_gpu
 from .processes import collect_top_processes
 from .services import collect_service_state
@@ -24,8 +25,9 @@ def collect_all(config=None, service_names=None, log_watch_rules=None) -> list[d
     ``service/running`` — the agent builds it per loop from the server's pushed
     names unioned with the local watch list, so it is a fresh argument rather
     than anything read off ``config``.
-    ``log_watch_rules`` are the server-pushed Event Log rules (issue #100)
-    from the last check-in; without them the eventlog collector is a no-op.
+    ``log_watch_rules`` are the server-pushed Event Log and journal/syslog
+    rules (issue #100) from the last check-in; without them both collectors
+    are no-ops.
     """
     watch = list(getattr(config, "process_watch", None) or [])
     services = list(service_names or [])
@@ -48,6 +50,7 @@ def collect_all(config=None, service_names=None, log_watch_rules=None) -> list[d
         ("collect_zfs", collect_zfs),
         ("collect_event_log",
          lambda: collect_event_log(rules, allow_security_log=allow_security_log)),
+        ("collect_log_watch", lambda: collect_log_watch(rules)),
     ]
     for name, fn in collectors:
         try:

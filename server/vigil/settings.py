@@ -101,6 +101,7 @@ INSTALLED_APPS = [
     "apps.agent_dist",
     "apps.licensing",
     "apps.playbooks",
+    "apps.baselines",
     "apps.dashboards",
     "apps.aisuggest",
     "apps.statuspage",
@@ -115,6 +116,9 @@ INSTALLED_APPS = [
     "apps.services",
     "apps.stacks",
     "apps.escrow",
+    "apps.localadmin",
+    "apps.sshkeys",
+    "apps.backups",
     "apps.reports",
     "apps.relays",
     "apps.remote",
@@ -537,6 +541,8 @@ SPECTACULAR_SETTINGS = {
     "COMPONENT_SPLIT_REQUEST": True,
     "REDOC_DIST": "SIDECAR",
     "PREPROCESSING_HOOKS": ["vigil.schema.drop_legacy_routes"],
+    # Both log-watch serializers expose the same two-kind choice set.
+    "ENUM_NAME_OVERRIDES": {"LogWatchKind": ["eventlog", "logwatch"]},
 }
 
 # ---------------------------------------------------------------------------
@@ -673,6 +679,11 @@ CELERY_BEAT_SCHEDULE = {
         # against the whole fleet.
         "schedule": 300.0,
     },
+    "run-configuration-baselines": {
+        "task": "baselines.run_due_baselines",
+        # Every 5 minutes; each baseline's own cron decides whether it is due.
+        "schedule": 300.0,
+    },
     "evaluate-alert-rules": {
         "task": "alerts.evaluate_alert_rules",
         "schedule": 60.0,  # every 60 seconds
@@ -795,6 +806,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "alerts.evaluate_storage_health",
         "schedule": 300.0,
     },
+    "evaluate-backup-jobs": {
+        "task": "alerts.evaluate_backup_jobs",
+        "schedule": 300.0,
+    },
     "evaluate-warranty-expiry": {
         "task": "alerts.evaluate_warranty_expiry",
         "schedule": 6 * 3600.0,
@@ -825,6 +840,14 @@ CELERY_BEAT_SCHEDULE = {
         # Weekly (esc.1b). Hosts whose agent never advertised recovery_escrow
         # or never set allow_recovery_escrow are skipped inside the task.
         "schedule": 7 * 86400.0,
+    },
+    "place-ssh-keys": {
+        "task": "sshkeys.reconcile",
+        "schedule": 900.0,
+    },
+    "rotate-local-admin-passwords": {
+        "task": "localadmin.rotate_due",
+        "schedule": 3600.0,
     },
 }
 

@@ -15,7 +15,7 @@ class TagComboboxTests(SimpleTestCase):
     def setUp(self):
         self.tags = (ROOT / "static/js/vigil-tags.js").read_text(encoding="utf-8")
         self.cards = (ROOT / "static/js/vigil-host-cards.js").read_text(encoding="utf-8")
-        self.base = (ROOT / "templates/base.html").read_text(encoding="utf-8")
+        self.base = (ROOT / "templates/pages/_host.html").read_text(encoding="utf-8")
 
     def test_the_drawer_field_is_a_combobox_that_saves_each_pick(self):
         self.assertIn("attachTagCombobox('detail-tag-input'", self.tags)

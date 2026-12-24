@@ -378,6 +378,7 @@ input.form-control[type="file"] { padding: 6px 8px; }
 .modal-close svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 .form-group { margin-bottom: 18px; }
+label.form-group { display: block; }
 .form-label {
   display: block;
   font-size: 12px; font-weight: 600; color: var(--text-2);

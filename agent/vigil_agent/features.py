@@ -46,6 +46,10 @@ import sys
 # leaves it out (see ``advertised``).
 # security_posture (2027.1.0): this agent reports antivirus, disk encryption
 # and local administrator membership as ``security_posture`` on its check-in.
+# accounts_inventory (acct.3): this agent reports local accounts and SSH key
+# fingerprints as ``accounts_inventory`` on its hourly check-in refresh.
+# backup_watch (#102.3): this agent reads agent-local Windows Server Backup and
+# restic status and reports it to the corresponding job heartbeat.
 # edge_proxy (dom.1, 2027.1): this agent can run ``edge_apply`` — join routed
 # stack services to the vigil-edge network and load a Caddy config through
 # the admin unix socket.
@@ -72,21 +76,27 @@ import sys
 # file_browse (98.3): this agent answers live file-browser requests on a
 # ``files`` session — read-only list/stat/send over the session channel.
 # Whether it *will* is the shell's own opt-in, made again per ticket.
-# event_watch (issue #100): this agent takes log watch rules in the check-in
-# response and reports ``eventlog/count`` points; on Windows it counts the
-# pushed Event Log rules with Get-WinEvent.
+# event_watch (issue #100): this agent takes Windows Event Log rules in the
+# check-in response and reports ``eventlog/count`` points; on Windows it counts
+# the pushed Event Log rules with Get-WinEvent.
+# log_watch (issue #100, phase 2): this agent takes journald/syslog rules and
+# reports ``logwatch/matches`` points on Linux and FreeBSD.
+# baselines (cfg.1): baseline_check evaluates signed desired-state rules
+# read-only and reports compliant, drift, error or n/a for each one.
+# baselines_enforce (cfg.2): baseline_apply puts drifted rules right, only where
+# agent.yml says allow_baseline_enforce.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
             "device_lock", "device_wipe_windows",
             "recovery_escrow",
-            "service_watch", "security_posture",
+            "service_watch", "security_posture", "accounts_inventory",
             "edge_proxy", "edge_dns",
             "file_transfer", "file_pull",
             "container_update",
             "log_ship", "log_tail", "macos_updates",
-            "file_browse", "event_watch",
-            "agent_key", "storage_health")
+            "file_browse", "event_watch", "log_watch",
+            "agent_key", "storage_health", "backup_watch", "baselines", "baselines_enforce")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose
@@ -94,6 +104,13 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
 #: learns this host has an engine worth watching. Whether the agent actually
 #: serves one is its own config's decision, made again per ticket.
 DOCKER_LIVE = "docker_live"
+
+#: This agent can set the local admin's password (Windows and Linux only).
+#: Whether it will is its own allow_local_admin, reported beside it.
+LOCAL_ADMIN = "local_admin"
+
+#: This agent keeps Vigil's keys in a user's authorized_keys (not on Windows).
+SSH_KEYS = "ssh_keys"
 
 # After the constants: a probe module that grows to ask about features must not
 # find this one half-initialised.
@@ -136,6 +153,10 @@ def advertised(config=None) -> tuple[str, ...]:
         names = tuple(name for name in names if name != "service_watch")
     if _live_docker_configured(config) and engine_probe.available():
         names += (DOCKER_LIVE,)
+    if config is not None and sys.platform in ("win32", "linux"):
+        names += (LOCAL_ADMIN,)
+    if config is not None and sys.platform != "win32":
+        names += (SSH_KEYS,)
     names += tuple(action for action, flag in VOLUME_ACTIONS.items()
                    if getattr(config, flag, False) and config.task_allowed(action)
                    and engine_probe.available())

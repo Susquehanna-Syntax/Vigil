@@ -41,6 +41,7 @@ AGENT_ACTIONS = frozenset({
     # a managed host that has `cis_scan` in its allowlist runs it, one that has
     # not refuses, which is what makes this refusal path worth having.
     "cis_scan",
+    "baseline_check",
     "check_service",
     "clear_docker_logs",
     "clear_temp_files",
@@ -54,6 +55,7 @@ AGENT_ACTIONS = frozenset({
     "delete_cron_job",
     "delete_path",
     "delete_user",
+    "set_user_disabled",
     "disable_firewall",
     "disable_service",
     "docker_compose_down",
@@ -117,6 +119,7 @@ AGENT_ACTIONS = frozenset({
     "stop_container",
     "stop_service",
     "trivy_db_update",
+    "ssh_keys_apply",
     "update_agent",
     "update_container",
     "update_package",
@@ -138,6 +141,8 @@ AGENT_ACTIONS = frozenset({
     "device_lock",
     "device_unlock",
     "device_wipe",
+    "local_admin_rotate",
+    "baseline_apply",
 })
 _REPROVISION = frozenset({"reprovision_stage", "reprovision_commit", "reprovision_cleanup"})
 #: lock.1b: gated on their own agent.yml opt-ins, not the allowlist, exactly
@@ -145,6 +150,8 @@ _REPROVISION = frozenset({"reprovision_stage", "reprovision_commit", "reprovisio
 _DEVICE_LOCK = frozenset({"device_lock", "device_unlock"})
 _DEVICE_WIPE = frozenset({"device_wipe"})
 _RECOVERY = frozenset({"recovery_keys_collect"})
+_LOCAL_ADMIN = frozenset({"local_admin_rotate"})
+_BASELINE = frozenset({"baseline_apply"})
 
 
 def refused_actions(host, action_types: set[str]) -> list[str]:
@@ -170,6 +177,10 @@ def refused_actions(host, action_types: set[str]) -> list[str]:
             ok = host.agent_allow_device_wipe and mode != "monitor"
         elif action in _RECOVERY:
             ok = host.agent_allow_recovery_escrow and mode != "monitor"
+        elif action in _LOCAL_ADMIN:
+            ok = host.agent_allow_local_admin and mode != "monitor"
+        elif action in _BASELINE:
+            ok = host.agent_allow_baseline_enforce and mode != "monitor"
         elif mode == "monitor":
             ok = False
         elif mode == "full_control":

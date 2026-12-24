@@ -64,3 +64,29 @@ test('the event-ids field takes comma-separated whole numbers', () => {
   assert.equal(w._logwatchNumberList('7009, x'), null);
   assert.equal(w._logwatchNumberList('7.5'), null);
 });
+
+test('logwatch is offered only when a host reports log_watch', () => {
+  assert.doesNotMatch(w._logwatchKindOptions(0, null, 0), /logwatch/);
+  assert.match(w._logwatchKindOptions(0, null, 1), /<option value="logwatch">/);
+  const both = w._logwatchKindOptions(1, null, 1);
+  assert.match(both, /<option value="eventlog">/);
+  assert.match(both, /<option value="logwatch">/);
+});
+
+test('a logwatch row summarizes its unit, pattern and window safely', () => {
+  const html = w._logwatchRowHtml(rule({
+    kind: 'logwatch',
+    params: { unit: 'sshd', pattern: '<error>', window_minutes: 10 },
+  }));
+  assert.match(html, /sshd/);
+  assert.match(html, /&lt;error&gt;/);
+  assert.match(html, /last 10 min/);
+  assert.ok(!html.includes('<error>'));
+});
+
+test('"Alert on it" fills the alert rule form for that one count', () => {
+  const page = load('vigil-utils.js', 'vigil-alerts.js');
+  const html = page._logwatchRowHtml(rule({ kind: 'logwatch', params: { unit: 'sshd', pattern: 'fail', window_minutes: 10 } }));
+  assert.match(html, /data-act="alertOnLogWatchRule" data-a1="r1"/);
+  assert.match(html, /Linux and FreeBSD logs/);
+});

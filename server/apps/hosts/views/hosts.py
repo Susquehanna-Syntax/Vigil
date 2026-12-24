@@ -1342,6 +1342,7 @@ def host_bulk_approve(request):
     """
     from uuid import UUID
 
+    from apps.accounts.permissions import is_admin_of
     from apps.accounts.totp import require_totp_confirmation
 
     raw_ids = request.data.get("host_ids")
@@ -1366,6 +1367,9 @@ def host_bulk_approve(request):
         host, denied = scoping.host_or_404(request, host_id)
         if denied is not None:
             skipped.append({"id": str(host_id), "reason": "not found or not visible"})
+            continue
+        if not is_admin_of(request.user, host):
+            skipped.append({"id": str(host.id), "reason": "you are not an admin of its site"})
             continue
         if host.status != Host.Status.PENDING:
             skipped.append({"id": str(host.id), "reason": "not pending"})

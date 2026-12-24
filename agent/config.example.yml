@@ -114,6 +114,31 @@ allow_device_wipe: false
 allow_recovery_escrow: false
 
 
+# ── Local admin password (2027.1) ────────────────────────────────────────────
+#
+# allow_local_admin lets Vigil set the password of this host's local admin
+# account and change it on a schedule. The server keeps the password sealed and
+# shows it only to an admin who passes 2FA. Windows and Linux.
+#
+# Not implied by full_control and not grantable through the allowlist. Only an
+# unquoted true turns it on.
+
+allow_local_admin: false
+
+
+# ── Baselines that fix drift (2027.1) ────────────────────────────────────────
+#
+# allow_baseline_enforce lets a Vigil baseline change this host back to what the
+# baseline says: files, services, packages, kernel and registry settings, and
+# accounts, as root. Without it a baseline only reports what it finds. The file a
+# rule replaces is kept under baseline_backups in the agent's data directory.
+#
+# Not implied by full_control and not grantable through the allowlist. Only an
+# unquoted true turns it on.
+
+allow_baseline_enforce: false
+
+
 # ── Stack volume backups (2027.1) ────────────────────────────────────────────
 #
 # allow_volume_backup lets Vigil copy the Docker volumes of the stacks it manages
@@ -294,6 +319,35 @@ process_watch: []
   # - postgres
   # - nginx
   # - dockerd
+
+# ── Native backup status (2027.1) ────────────────────────────────────────────
+# Report the last run of Windows Server Backup or restic to a backup job's
+# heartbeat. The list is empty by default and accepts at most 10 entries. Each
+# entry needs the job's UUID, its heartbeat token, and kind. `expected` is the
+# reporting interval in seconds (or a duration such as 15m/1h): default 1h,
+# minimum 15m. The agent does not decide whether a run is late; the server does.
+#
+# Keep these job tokens in agent.yml with mode 0600 on Linux. The installer must
+# not echo them to logs. Windows Server Backup must be installed for the
+# windows_server_backup kind; if it is absent, no status is reported.
+#
+# restic needs the restic executable and a readable repository. password_file
+# must be an absolute path to a file containing the repository password. The
+# agent passes that path as RESTIC_PASSWORD_FILE; the password is never put on
+# the command line. With no snapshot, the agent reports nothing and the server
+# applies the job's overdue schedule.
+
+backup_watch: []
+  # - job_id: "12345678-1234-5678-1234-567812345678"
+  #   token: "vbj_replace_with_the_job_heartbeat_token"
+  #   kind: "restic"
+  #   repository: "/srv/backups/repository"
+  #   password_file: "/etc/vigil/restic-password"
+  #   expected: 3600
+  # - job_id: "87654321-4321-8765-4321-876543218765"
+  #   token: "vbj_replace_with_another_job_heartbeat_token"
+  #   kind: "windows_server_backup"
+  #   expected: 1h
 
 # ── GPU telemetry ────────────────────────────────────────────────────────────
 # GPU metrics are collected automatically when nvidia-smi or rocm-smi is on the

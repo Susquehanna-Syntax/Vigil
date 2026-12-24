@@ -418,7 +418,7 @@ function osLogo(name) {
    The app's modals are a SIBLING overlay + modal, both toggled `.open`
    (a nested modal only opening the overlay renders as a blank blur). This
    helper mounts that pair once per id and returns open/close/setBody. */
-const MODAL_BASE_Z = 200;
+const MODAL_BASE_Z = 210;  // the host drawer's z-index: a dialog it opens goes on top
 let _modalDepth = 0;
 
 /** @typedef {string} ModalId — a mountModal id, and `<id>-overlay` /

@@ -215,8 +215,8 @@ def _list(request):
         hosts = hosts.filter(pk=host_id)
     sessions = RemoteSession.objects.filter(host__in=hosts)[:50]
     # The recording itself is admin-and-Business only; so is admitting it exists.
-    may_see = role_of(request.user) in (Role.ADMIN, OWNER) and has_feature("audit_log")
-    return Response({"sessions": [_row(s, may_see) for s in sessions]})
+    licensed = has_feature("audit_log")
+    return Response({"sessions": [_row(s, licensed and _admin_for(request.user, s)) for s in sessions]})
 
 
 def _row(s: RemoteSession, may_see_recording: bool) -> dict:
@@ -304,7 +304,14 @@ def session_options(request):
         return denied
     site = scoping.scope_of(host)
     family = os_family(host.os)
+    from . import rustdesk
+
+    offers = {}
+    if rustdesk.setting("RUSTDESK_ENABLED"):
+        reason = PERM_DENIED if not can(request.user, site, "hosts", "shell") else ""
+        offers["rustdesk"] = {"available": False, "reason": reason} if reason else rustdesk.option(host)
     return Response({
+        **offers,
         "host": host.hostname,
         "is_windows": family == "windows",
         "os_family": family,

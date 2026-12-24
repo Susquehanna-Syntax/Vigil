@@ -62,7 +62,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **Older agents keep working.** `VIGIL_AGENT_LEGACY_BEARER` decides what a token without a signature may do. It is `all` in
   2027.1. Set it to `unkeyed` when your agents are upgraded, so a copied token is worthless for a host that signs. `checkin`
   gives older agents only their upgrade, and `off` refuses them. A later release tightens the default.
-- The host drawer shows the key. An admin can replace it, revoke it (the host's sessions close and it waits for approval) or
+- The host page shows the key. An admin can replace it, revoke it (the host's sessions close and it waits for approval) or
   allow a new one, each with a 2FA code.
 - **Changed: a host that reports a different machine ID waits for approval again**, with an alert. Before, its record moved to the
   other machine without a word. Expect this after you reinstall a system and keep its `agent.yml`, and for a machine that makes
@@ -87,6 +87,8 @@ patch release fixes things. Business-only items say so; everything else is in ev
   yourself. That person is asked every time, sees a notice for as long as the session lasts, and can end it.
 - A host offers it only when its own `agent.yml` says so (`remote_rustdesk`). RustDesk runs for the length of a session
   and is never installed as a service. The one-time password is encrypted to the host's own key.
+- The **Remote control** page asks for a session, shows its ID and password once, follows it live and lists past ones.
+  A host's Connect menu leads there too. Admins see every session on their sites, others their own.
 - Starting a session takes a 2FA code, and every step is in the audit log. Setup: `docs/rustdesk.md`.
 
 **HTTPS in one setting** (issue #70)
@@ -96,6 +98,19 @@ patch release fixes things. Business-only items say so; everything else is in ev
   plain HTTP that came through the proxy and sends one day of HSTS, without being told to. **Sign in at the public address from
   now on**: a sign-in at `http://<LAN address>:9200` no longer sticks. `VIGIL_SECURE_COOKIES=false` or `VIGIL_TLS_MODE=off` keeps it.
 - Agents, relays and the health check are never redirected by the mode, so agents on a LAN address keep checking in.
+
+**One container in full**
+- On a host with a live connection, click a container's name to see its settings, last health checks, environment, storage,
+  networks and ports, a live log you can search and download, and five minutes of CPU, memory, network and disk use.
+- Environment values stay hidden until an admin shows them with a 2FA code. Reading a live log also takes an admin and a code,
+  as it does everywhere else. Both are in the audit log.
+
+**Files page** (issue #98)
+- Look through the folders of a Linux or macOS host, send a file to one or many hosts, and fetch one back. Admins only, and
+  each takes a 2FA code. Browsing changes nothing on the host. It needs the 2027.1 agent, and `allow_remote_shell: true` in the
+  host's `agent.yml` for browsing.
+- The Transfers tab lists what is on its way, what arrived and what failed, and why. A fetched file can be downloaded for seven
+  days.
 
 **Fixed: getting a file back from a host through a relay**
 - The agent sent the file in a way relays refuse. Hosts behind a relay need the 2027.1 agent for this.
@@ -160,6 +175,40 @@ patch release fixes things. Business-only items say so; everything else is in ev
   events to count (log, levels, event ids, provider, window), and each count comes back as an `eventlog / count` metric
   labelled with the rule's name. An alert rule's new `labels` field picks one series. The Security log is read only where
   the host's own `agent.yml` sets `allow_security_log: true`. Needs agent 2027.1 (`event_watch`).
+- **Count error lines in Linux and FreeBSD logs** (issue #100): a log watch rule can also count journal or syslog errors that
+  match a pattern, for one service or all of them. **Alert on it** next to a rule makes the alert for its count.
+- **Backup jobs that report in:** any backup tool that can call a URL reports each run to Vigil (Backups page).
+  A reported failure alerts at once, and so does a backup that has not succeeded in time. Each job has its own token,
+  shown once and stored as a hash; a new token ends the old one.
+- **Windows Server Backup and restic report themselves:** list them under `backup_watch` in a host's `agent.yml`, with the
+  job's id and token, and the agent sends each job the time and result of its last run.
+- **Baselines page:** say what a group of hosts should look like (lines in files, whole files, services, packages, kernel and
+  registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a
+  schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (`baselines`), and `baseline_check` in the
+  allowlist of a host in managed mode.
+- **Host page:** a host now opens on a page of its own instead of the panel at the side, with tabs for its overview,
+  security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share.
+  Links from Jackil open this page rather than Monitor.
+- **Baselines that fix drift** (off by default): a baseline can put back what its scheduled check finds changed. A host
+  allows it in its own `agent.yml` (`allow_baseline_enforce: true`), and every save of such a baseline takes a two-factor
+  code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil
+  never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical
+  alert. Needs agent 2027.1 (`baselines_enforce`).
+- **Accounts page:** where each local account exists across your hosts, who is an admin there, and the fingerprints of the SSH
+  keys that open it. Agents from 2027.1 report this once an hour. Admins can disable, enable or delete an account with a
+  two-factor code. Disabling also stops SSH key logins. Root and the admin account Vigil manages can't be changed there.
+- **SSH keys:** a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag.
+  Vigil keeps its keys in a marked block of `authorized_keys`, leaves the user's own lines alone unless told otherwise,
+  puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an
+  install admin and a two-factor code. Needs agent 2027.1 (`ssh_keys`), and `ssh_keys_apply` in the allowlist of a host in
+  managed mode.
+- **Site admins:** an admin of one site who is not an admin of another can no longer use admin actions on that other site's
+  hosts and stacks.
+- **Local admin passwords:** Vigil can give the admin account of each Windows and Linux host its own random password and
+  change it on a schedule. A policy picks hosts by tag. An admin reads a password on the Credentials page with a two-factor code,
+  and a password that has been shown is replaced within 8 hours. A password the host did not confirm is kept next to the
+  last one known to work. Off until the host's own `agent.yml` sets `allow_local_admin: true`. Needs agent 2027.1
+  (`local_admin`). Macs are not supported.
 - **Live Containers page:** on a host whose agent offers it, containers appear, stop and change on the page as they do on
   the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is
   showing and why. The list can be sorted, shown without its stacks, and filtered by state.
@@ -172,7 +221,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
     went some other way, and a stack that is down can be deleted with its compose file, `.env` and every revision. Named
     volumes are never touched.
 - **Disk health** (issue #102): agents read SMART state (through `smartctl`, if smartmontools is installed), Linux
-  software RAID and Windows disks and storage pools about once an hour. The host drawer shows each disk, and Vigil raises
+  software RAID and Windows disks and storage pools about once an hour. The host page shows each disk, and Vigil raises
   a critical alert for a failing disk or a degraded array and a warning for lost sectors. A disk that can't be read says
   "unknown", never "healthy"; asking disks needs root, so on monitor-mode hosts they stay unknown. Sleeping disks are not
   woken. Needs agent 2027.1 (`storage_health`).
@@ -217,7 +266,7 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - A key changes nothing in Vigil unless an admin ticks **Can change devices** on it. Then, if the admin who made the key
   is still an admin, Jackil can create, edit and delete unmanaged devices: Vigil keeps the only copy of every device,
   and Jackil moves its own device items into Vigil with their links.
-- A host's drawer, the Monitor page and a run's details show **Related in Jackil**: the tickets, issues, pages and items
+- A host's page, the Monitor page and a run's details show **Related in Jackil**: the tickets, issues, pages and items
   that link to it.
 - Dashboards can hold Jackil's widgets (open tickets, SLA, ticket volume, my issues and more), drawn the same way Jackil
   draws them.

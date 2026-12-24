@@ -582,7 +582,8 @@ The session lives 60 s past the last browser's departure, cancelled by a rejoin.
   and the streams `events` and `stats`. `logs` (tail up to 5000, optional
   follow stream capped at 1 MiB/s with `{"dropped": n}` markers) and `df` are
   task actions on the task path, so they also need the host's mode and
-  allowlist to permit `container_logs` and `docker_disk_usage`.
+  allowlist to permit `container_logs` and `docker_disk_usage`. The server
+  forwards `logs` only for an admin of the host whose socket is unlocked.
 - Mutations (`start`, `stop`, `restart`, `kill`, `pause`, `unpause`, `remove`,
   `pull`, `recreate`, `update`, `prune`, `remove_image`, `remove_volume`,
   `remove_network`, `compose_up`, `compose_down`) and `inspect` with

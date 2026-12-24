@@ -193,19 +193,19 @@ def _payloads_in(value, found: list) -> None:
             _payloads_in(item, found)
 
 
-def _redact_deep(value, sealed: list[str]):
+def redact_deep(value, sealed: list[str]):
     """*value* with every string at any depth redacted; shape unchanged."""
     if isinstance(value, str):
         return _redact(value, sealed)
     if isinstance(value, dict):
-        return {k: _redact_deep(v, sealed) for k, v in value.items()}
+        return {k: redact_deep(v, sealed) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_redact_deep(v, sealed) for v in value]
+        return [redact_deep(v, sealed) for v in value]
     return value
 
 
 def _redact_steps(steps, sealed: list[str]):
-    return _redact_deep(steps, sealed) if isinstance(steps, list) else steps
+    return redact_deep(steps, sealed) if isinstance(steps, list) else steps
 
 
 def _persist_sources(task, output, steps) -> list[tuple[str, object]]:

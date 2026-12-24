@@ -1,0 +1,200 @@
+{% load i18n %}
+{# One host: how it is doing, its security, and its details. #}
+{# Logic: static/js/vigil-host-cards.js (openHostDetail, openHostPage, closeHostDetail) #}
+<section id="page-host" class="page">
+  <button type="button" class="btn btn-ghost btn-sm" data-act="closeHostDetail">← {% translate "Back" %}</button>
+  <div class="page-header host-head">
+    <div>
+      <h1 class="page-title" id="detail-hostname" tabindex="-1">—</h1>
+      <div class="detail-meta detail-meta-inline">
+        <span id="detail-os-logo"></span>
+        <span id="detail-meta">—</span>
+      </div>
+      <div class="detail-status-row">
+        <div class="status-dot" id="detail-status-dot"></div>
+        <span id="detail-status-text" class="detail-status-text">—</span>
+        <span class="mode-badge" id="detail-mode-badge">—</span>
+      </div>
+    </div>
+    <div class="files-actions" id="detail-actions"></div>
+  </div>
+  {# Lost-device banner (lock.1b), painted by _renderDetailLostMode; no server-rendered text. #}
+  <div id="detail-lost-mode" class="detail-lost-mode" hidden></div>
+
+  <div class="tab-bar" data-tab-group="host">
+    <div class="tab active" data-tab="host-overview">{% translate "Overview" %}</div>
+    <div class="tab" data-tab="host-security">{% translate "Security" %}</div>
+    <div class="tab" data-tab="host-details">{% translate "Details" %}</div>
+  </div>
+
+  <div class="tab-content active" id="host-overview">
+    <div class="metric-grid">
+      <div class="metric-card">
+        <div class="metric-card-label">{% translate "CPU Usage" %}</div>
+        <div class="metric-card-value metric-card-value-sky">—</div>
+        <div class="metric-card-bar"><div class="metric-card-fill metric-card-fill-sky"></div></div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-card-label">{% translate "Memory" %}</div>
+        <div class="metric-card-value metric-card-value-lavender">—</div>
+        <div class="metric-card-bar"><div class="metric-card-fill metric-card-fill-lavender"></div></div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-card-label">{% translate "Disk" %}</div>
+        <div class="metric-card-value metric-card-value-mint">—</div>
+        <div class="metric-card-bar"><div class="metric-card-fill metric-card-fill-mint"></div></div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-card-label">{% translate "Swap" %}</div>
+        <div class="metric-card-value metric-card-value-peach">—</div>
+        <div class="metric-card-bar"><div class="metric-card-fill metric-card-fill-peach"></div></div>
+      </div>
+    </div>
+    <div class="host-grid">
+      <section class="stack-card host-box">
+        <h2 class="section-label">{% translate "CPU History (1h)" %}</h2>
+        <div class="detail-chart-box">
+          <canvas id="detail-chart-cpu"></canvas>
+        </div>
+      </section>
+      <section class="stack-card host-box">
+        <h2 class="section-label">{% translate "Network I/O" %}</h2>
+        <div class="detail-chart-box">
+          <canvas id="detail-chart-net"></canvas>
+        </div>
+      </section>
+      <section class="stack-card host-box">
+        <h2 class="section-label">{% translate "Disk health" %}</h2>
+        <div id="detail-storage-body"><span class="detail-sub-line">—</span></div>
+      </section>
+      <section class="stack-card host-box">
+        <h2 class="section-label">{% translate "Agent" %}</h2>
+        <div class="detail-sub-line">
+          {% translate "Last check-in:" %} <span class="mono" id="detail-last-checkin">—</span>
+        </div>
+        <div class="detail-sub-line detail-agent-line">
+          {% translate "Agent:" %} <span class="mono" id="detail-agent-version">—</span>
+          <button class="btn btn-ghost btn-sm detail-agent-btn" id="detail-update-agent-btn" hidden
+                  data-act="forceUpdateAgent">{% translate "Update" %}</button>
+        </div>
+        <div id="detail-agent-update" class="detail-agent-update" hidden></div>
+        {# Signing key (#66), painted by _renderDetailAgentKey from the host detail read; no server-rendered text. #}
+        <div id="detail-agent-key" class="detail-sub-line detail-agent-line" hidden></div>
+      </section>
+    </div>
+  </div>
+
+  <div class="tab-content" id="host-security">
+    <div class="host-grid">
+      <section class="stack-card host-box" id="detail-security-section">
+        <h2 class="section-label">{% translate "Security" %}</h2>
+        <div id="detail-security-body"><span class="detail-sub-line">—</span></div>
+      </section>
+      <section class="stack-card host-box" id="detail-score-section" hidden>
+        <h2 class="section-label">{% translate "Security score" %}</h2>
+        <div class="detail-score-row">
+          <span class="mono detail-score" id="detail-score">—</span>
+          <span class="detail-sub-line">/ 100</span>
+        </div>
+        <div class="detail-sub-line detail-sub-line-below">
+          {% translate "Last scan:" %} <span class="mono" id="detail-last-scan">{% translate "never" %}</span>
+        </div>
+      </section>
+      <section class="stack-card host-box" id="detail-escrow-section" hidden>
+        <h2 class="section-label">{% translate "Encryption" %}</h2>
+        <div id="detail-escrow-body"></div>
+      </section>
+      <section class="stack-card host-box" id="detail-lost-device-section" hidden>
+        <h2 class="section-label">{% translate "Lost device" %}</h2>
+        {# Lock / unlock / wipe controls (lock.1c) — painted by _renderDetailLostDevice from the host detail read; no server-rendered text. #}
+        <div id="detail-lost-device"></div>
+      </section>
+    </div>
+  </div>
+
+  <div class="tab-content" id="host-details">
+    <div class="host-grid">
+      <section class="stack-card host-box host-box-tall">
+        <h2 class="section-label">{% translate "Lifecycle" %}</h2>
+        <div id="detail-lifecycle">
+          <div class="detail-lifecycle-serial" id="detail-lifecycle-serial"></div>
+          <div class="detail-lifecycle-fields" id="detail-lifecycle-fields" hidden>
+            <div class="form-group">
+              <label class="form-label" for="detail-lifecycle-state">{% translate "State" %}</label>
+              <select class="form-control" id="detail-lifecycle-state">
+                <option value="in_stock">{% translate "In Stock" %}</option>
+                <option value="deployed">{% translate "Deployed" %}</option>
+                <option value="retiring">{% translate "Retiring" %}</option>
+                <option value="retired">{% translate "Retired" %}</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="detail-lifecycle-purchase">{% translate "Purchase date" %}</label>
+              <input type="date" class="form-control" id="detail-lifecycle-purchase">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="detail-lifecycle-warranty">{% translate "Warranty ends" %}</label>
+              <input type="date" class="form-control" id="detail-lifecycle-warranty">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="detail-lifecycle-provider">{% translate "Warranty recorded by" %}</label>
+              <select class="form-control" id="detail-lifecycle-provider">
+                <option value="">{% translate "Not recorded" %}</option>
+                <option value="manual">{% translate "Entered by hand" %}</option>
+                <option value="dell">{% translate "Dell" %}</option>
+                <option value="lenovo">{% translate "Lenovo" %}</option>
+                <option value="hp">{% translate "HP" %}</option>
+                <option value="apple">{% translate "Apple" %}</option>
+                <option value="framework">{% translate "Framework" %}</option>
+                <option value="microsoft">{% translate "Microsoft" %}</option>
+                <option value="other">{% translate "Other" %}</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="detail-lifecycle-owner">{% translate "Assigned to" %}</label>
+              <input type="text" class="form-control" id="detail-lifecycle-owner" maxlength="200"
+                     placeholder="{% translate "Name or email address" %}" aria-label="{% translate "Assigned user" %}">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="detail-lifecycle-notes">{% translate "Notes" %}</label>
+              <textarea class="form-control" id="detail-lifecycle-notes" rows="2"></textarea>
+            </div>
+            <div class="detail-lifecycle-actions">
+              <button class="btn btn-sm btn-outline" id="detail-lifecycle-save" disabled>{% translate "Save" %}</button>
+              <span class="confirm-hint" id="detail-lifecycle-updated"></span>
+            </div>
+          </div>
+        </div>
+        <div class="confirm-hint detail-hint-below">{% translate "Purchased, covered, assigned, and how far through its life this machine is. The agent cannot report any of it; the serial above is the one it did report." %}</div>
+      </section>
+      <section class="stack-card host-box">
+        <h2 class="section-label">{% translate "Tags" %}</h2>
+        <div id="detail-tags-row" class="host-tag-row detail-tags-gap"></div>
+        <div class="host-tag-add-row">
+          <input type="text" class="form-control detail-tag-input" id="detail-tag-input" placeholder="{% translate "Add a tag: type to search or create" %}" aria-label="{% translate "Add a tag" %}" maxlength="40">
+        </div>
+        <div class="confirm-hint detail-hint-below">{% translate "Server-side tags. Agent.yml tags are merged in (server values always win)." %}</div>
+      </section>
+      <section class="stack-card host-box">
+        <h2 class="section-label">{% translate "Depends on" %}</h2>
+        <select class="form-control detail-depends-select" id="detail-depends-on" aria-label="{% translate "The host this one depends on" %}">
+          <option value="">{% translate "Nothing" %}</option>
+        </select>
+        <div class="confirm-hint detail-depends-hint">{% translate "The switch, firewall or hypervisor this host sits behind. While that host is offline, this host's offline alert is kept off the notification channels: the other host's alert is the one that goes out." %}</div>
+      </section>
+      <section class="stack-card host-box" id="detail-jackil-section" hidden>
+        <h2 class="section-label">{% translate "Related in Jackil" %}</h2>
+        <div id="detail-jackil-body" class="detail-jackil-body"></div>
+      </section>
+      <section class="stack-card host-box">
+        <h2 class="section-label">{% translate "Remove this host" %}</h2>
+        <button type="button" class="btn btn-outline btn-rose-ghost detail-delete-btn" id="detail-delete-btn"
+                data-act="deleteHostFromDetailPanel" data-a1="$el">
+          <svg viewBox="0 0 24 24" width="13" height="13"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg>
+          {% translate "Remove Agent" %}
+        </button>
+        <div class="confirm-hint detail-hint-below">{% translate "Permanently removes this agent and all its data. The agent will re-enroll on next check-in if still running." %}</div>
+      </section>
+    </div>
+  </div>
+</section>

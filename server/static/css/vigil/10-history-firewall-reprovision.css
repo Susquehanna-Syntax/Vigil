@@ -559,3 +559,87 @@ input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
   .repro-field-grid-three { grid-template-columns: 1fr; }
 }
 
+
+/* ── Pages with room ─────────────────────────────────────────────────────
+   A tab opens with one sentence and its one main control; tables get tall
+   rows with the actions at the right edge. */
+.view-head { display: flex; align-items: center; justify-content: space-between; gap: 16px 32px; flex-wrap: wrap; margin: 28px 0 20px; }
+.view-head p { margin: 0; max-width: 62ch; color: var(--text-2); font-size: 14px; line-height: 1.55; }
+.view-head input:not([type=checkbox]) { width: 260px; max-width: 100%; }
+.table-roomy { font-size: 13.5px; }
+.table-roomy th { padding: 10px 14px; }
+.table-roomy td { padding: 16px 14px; vertical-align: middle; }
+.table-roomy td:last-child { text-align: right; white-space: nowrap; }
+.table-roomy td:last-child .btn + .btn { margin-left: 8px; }
+.table-roomy .cell-sub { margin-top: 4px; font-size: 12px; color: var(--text-3); }
+.card-stack { display: grid; gap: 16px; }
+.stack-card { background: var(--s1); border-radius: var(--r-lg); padding: 22px 24px; }
+.stack-card-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.stack-card-head .btn { margin-left: 10px; }
+.stack-card-name { font-size: 16px; font-weight: 600; color: var(--text-1); }
+.stack-card p { margin: 6px 0 0; font-size: 13.5px; color: var(--text-2); }
+.stack-card ul { list-style: none; margin: 16px 0 0; padding: 0; }
+.stack-card li { padding: 10px 0; border-top: 1px solid var(--border); font-size: 13px; color: var(--text-2); }
+.stack-card li .mono { color: var(--text-1); margin-right: 10px; }
+.state-chip { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--s3); color: var(--text-2); }
+.state-chip.ok { background: rgba(var(--rgb-mint), var(--tint-a)); color: var(--mint-ink); }
+.state-chip.bad { background: rgba(var(--rgb-rose), var(--tint-a)); color: var(--rose-ink); }
+.state-chip.warn { background: rgba(var(--rgb-lemon), var(--tint-a)); color: var(--lemon-ink); }
+
+/* ── Files page ──────────────────────────────────────────────────────── */
+.files-start-btn { margin-top: 22px; }
+.files-host { font-size: 18px; font-weight: 600; color: var(--text-1); }
+.files-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 6px 0 0 -6px; color: var(--text-3); }
+.files-crumbs button { background: none; border: 0; padding: 3px 6px; border-radius: var(--r-sm); color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer; }
+.files-crumbs button:hover { background: var(--wash); color: var(--text-1); }
+.files-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.files-note { margin: 0 0 14px; font-size: 13.5px; color: var(--text-2); }
+.table-files td { padding-top: 10px; padding-bottom: 10px; }
+.files-name { display: inline-flex; align-items: center; gap: 12px; background: none; border: 0; padding: 0; color: var(--text-1); font: inherit; text-align: left; overflow-wrap: anywhere; }
+button.files-name { cursor: pointer; }
+button.files-name:hover { text-decoration: underline; }
+.files-icon { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--text-3); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.files-icon.is-dir { stroke: var(--sky-ink, var(--text-2)); }
+.files-hosts { display: grid; gap: 4px; max-height: 190px; overflow-y: auto; margin-top: 10px; font-size: 13.5px; color: var(--text-2); }
+.files-hosts label[hidden] { display: none; }
+.files-more { margin: 4px 0 18px; font-size: 13.5px; color: var(--text-2); }
+.files-more summary { cursor: pointer; margin-bottom: 12px; }
+.table-roomy .accounts-open > td:last-child { padding: 4px 14px 24px 40px; text-align: left; white-space: normal; }
+.accounts-keys { margin: 12px 0 0; padding: 0; list-style: none; }
+.accounts-keys li { padding: 8px 0; overflow-wrap: anywhere; }
+#accounts-table tr > :last-child { text-align: left; }
+.accounts-open .stack-card + .stack-card { margin-top: 16px; }
+.accounts-open .stack-card-name .state-chip { margin-left: 8px; }
+.baseline-actions { display: flex; align-items: center; gap: 10px; }
+.baseline-form { max-width: 920px; }
+.baseline-form > .section-label { margin: 32px 0 14px; }
+.baseline-form .card-stack { margin-bottom: 16px; }
+.baseline-form > .page-title { margin-bottom: 24px; }
+.baseline-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 20px; }
+.baseline-fields .is-long { grid-column: 1 / -1; }
+.baseline-rule-what { display: flex; flex-wrap: wrap; gap: 10px; }
+.baseline-rule-what .form-control { width: auto; }
+.table-roomy .baseline-open > td:last-child { padding: 0 14px 20px 40px; text-align: left; white-space: normal; }
+.table-baseline tr > :last-child { text-align: left; }
+[data-rule] .baseline-fields { margin-top: 18px; }
+.rustdesk-past { margin: 40px 0 14px; }
+.rustdesk-secrets { display: flex; flex-wrap: wrap; gap: 16px 48px; margin: 20px 0 14px; }
+.rustdesk-secret { display: flex; align-items: center; gap: 14px; font-size: 22px; letter-spacing: .04em; color: var(--text-1); }
+#rustdesk-now .files-actions { margin-top: 18px; }
+.baseline-form > .muted { margin: 0 0 16px; }
+
+/* One host. */
+.host-head { align-items: flex-end; gap: 20px 32px; flex-wrap: wrap; margin-top: 12px; }
+.host-head .page-title { overflow-wrap: anywhere; outline: none; }
+.host-head .detail-meta { margin: 8px 0 14px; font-size: 14px; }
+.host-head .detail-status-row { margin: 0; }
+.host-head .detail-status-row .mode-badge { margin-left: 4px; }
+#page-host .tab-bar { margin-bottom: 28px; }
+#page-host .metric-grid { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 16px; }
+#page-host .metric-card { padding: 22px 24px; }
+.host-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 16px; align-items: start; }
+.host-box > .section-label { margin: 0 0 16px; }
+.host-box .detail-sub-line { font-size: 13px; line-height: 1.6; }
+.host-box .detail-chart-box { padding: 0; height: 220px; }
+.host-box-tall { grid-row: span 4; }
+.detail-agent-btn[hidden] { display: none; }

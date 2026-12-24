@@ -422,11 +422,13 @@ def _hand_over_tasks(host, *, signed_pq: bool, action: str | None = None) -> lis
         dispatch_ts = now()
         dispatch_iso = dispatch_ts.isoformat()
         from apps.escrow.tasks import wire_params
+        from apps.localadmin import rotation
 
         for task in eligible:
             # A sealed credential opens only here, into the in-memory params
             # that are signed and sent; the row keeps the sealed form.
-            task.params = wire_params(task, host)
+            task.params = (rotation.wire_params(task, host) if task.action == rotation.ACTION
+                           else wire_params(task, host))
             if signed_v2:
                 signature = sign_task_v2(task, dispatch_iso, host.token_fingerprint)
             else:
@@ -655,6 +657,10 @@ def checkin(request):
         host.agent_allow_device_wipe = data["allow_device_wipe"]
     if isinstance(data.get("allow_recovery_escrow"), bool):
         host.agent_allow_recovery_escrow = data["allow_recovery_escrow"]
+    if isinstance(data.get("allow_local_admin"), bool):
+        host.agent_allow_local_admin = data["allow_local_admin"]
+    if isinstance(data.get("allow_baseline_enforce"), bool):
+        host.agent_allow_baseline_enforce = data["allow_baseline_enforce"]
     # Absent means an agent too old to report it (or Windows) — keep what we knew.
     if isinstance(data.get("runs_as_root"), bool):
         host.agent_runs_as_root = data["runs_as_root"]
@@ -850,6 +856,12 @@ def checkin(request):
     if "security_posture" in data:
         from apps.hosts.security_posture import ingest_security_posture
         ingest_security_posture(host, data.get("security_posture"))
+    # Local accounts are a whole-host snapshot. An absent key belongs to an old
+    # agent and leaves the previous inventory alone; a present empty list is a
+    # real report that the host has no accounts to show.
+    if "accounts_inventory" in data:
+        from apps.hosts.account_inventory import ingest_accounts
+        ingest_accounts(host, data.get("accounts_inventory"))
     # Disk health (102.1), on the agent's own slow clock: absent keeps the last.
     if "storage_health" in data:
         from apps.hosts.storage_health import ingest_storage_health
@@ -951,11 +963,12 @@ def checkin(request):
         # The agent ignores a longer list whole, so the first 200 beat none.
         service_watch = sorted({r.name for r in requirements_for_host(host)})[:200]
 
-    # Issue #100: log watch rules travel to the agents that asked for them
-    # by advertising `event_watch`; every other host must not see the key.
-    from apps.alerts.logwatch import has_event_watch, rules_for_host
+    # Issue #100: each kind travels only to agents advertising its feature;
+    # every other host must not see the key.
+    from apps.alerts.logwatch import has_event_watch, has_log_watch, rules_for_host
 
-    log_watch_rules = rules_for_host(host) if has_event_watch(host) else None
+    log_watch_rules = (rules_for_host(host)
+                       if has_event_watch(host) or has_log_watch(host) else None)
 
     return Response(
         {
@@ -985,8 +998,8 @@ def checkin(request):
             "software_digest": snapshot.digest if snapshot else "",
             "agent_support": _agent_support(host.agent_version),
             **({"service_watch": service_watch} if service_watch is not None else {}),
-            # Windows Event Log rules (issue #100): absent, not empty, for
-            # every host that does not advertise `event_watch`.
+            # Log watch rules (issue #100): absent, not empty, for hosts that
+            # advertise neither event_watch nor log_watch.
             **({"log_watch_rules": log_watch_rules} if log_watch_rules is not None else {}),
             # apps.logs (logs.1): the ship rules + last cursors, only for
             # agents that advertised "log_ship".

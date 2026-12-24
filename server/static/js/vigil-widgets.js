@@ -109,13 +109,13 @@ function _dashCards(items) {
   return `<div class="dash-cards">${items.join('')}</div>`;
 }
 
-//: Take the operator to the thing the card names. A host card opens the host
-//: detail instead of navigating, because hosts have no page of their own.
+//: Take the operator to the thing the card names. A host card opens
+//: that host's page.
 function _dashNavFromCard(/** @type {HTMLElement} */ card) {
   const d = card.dataset;
   if (d.navHost) {
-    const real = /** @type {HTMLElement|null} */ (document.querySelector(`.host-card[data-id="${CSS.escape(d.navHost)}"]`));
-    if (real && typeof openHostDetail === 'function') { openHostDetail(real); return; }
+    openHostPage(d.navHost);
+    return;
   }
   if (!d.nav) return;
   navigateTo(d.nav);

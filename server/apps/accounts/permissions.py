@@ -188,17 +188,52 @@ def _operator_can(user, site, app: str, verb: str) -> bool:
     return (app, verb) in caps
 
 
+def is_admin_of(user, host) -> bool:
+    """Is *user* an admin where this host lives? Being one elsewhere is not enough."""
+    from vigil import scoping
+
+    return role_of(user, scoping.scope_of(host)) in (Role.ADMIN, OWNER)
+
+
+def not_admin_of(user, hosts):
+    """None when *user* is an admin of every one of *hosts*, else the 403 to send.
+    For views that take their hosts in the request body; IsAdmin sees only the URL."""
+    if all(is_admin_of(user, host) for host in hosts):
+        return None
+    from rest_framework.response import Response
+
+    return Response({"detail": IsAdmin.message, "error": IsAdmin.message}, status=403)
+
+
+def _host_in_url(request, view):
+    """The host this URL is about (``host_id``, or the host of ``stack_id``), when
+    the caller can see it. For any other the view answers 404, as if it were not there."""
+    from vigil import scoping
+
+    kwargs = getattr(view, "kwargs", None) or {}
+    host_id = kwargs.get("host_id")
+    if stack_id := kwargs.get("stack_id"):
+        from apps.stacks.models import ManagedStack
+
+        host_id = ManagedStack.objects.filter(pk=stack_id).values_list("host_id", flat=True).first()
+    return scoping.visible_host(request.user, host_id) if host_id else None
+
+
 class IsAdmin(BasePermission):
     """Server-side admin gate for administrative endpoints.
 
     Any user who isn't an admin must not be able to upload agent binaries,
-    change settings, or decide enrollments.
+    change settings, or decide enrollments. Where the URL names a host or a
+    stack, the user has to be an admin of that host's site.
     """
 
     message = "Administrator access required."
 
     def has_permission(self, request, view):
-        return role_of(request.user) in (Role.ADMIN, OWNER)
+        if role_of(request.user) not in (Role.ADMIN, OWNER):
+            return False
+        host = _host_in_url(request, view)
+        return host is None or is_admin_of(request.user, host)
 
 
 #: What a *site* admin may do on each install-wide settings page (S1 04h,

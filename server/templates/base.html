@@ -143,6 +143,22 @@
             <button type="button" class="sb-sub" data-sb-goto="reprovision" data-sb-kind="tab" data-sb-key="repro-tab-jobs">{% translate "Rebuild jobs" %}</button>
           </div>
         </div>
+        {% if is_admin %}
+        <div class="sb-item" data-sb-item="files">
+          <button type="button" class="sidebar-icon" data-page="files"
+            data-tip="{% translate "Files" %}" aria-label="{% translate "Files" %}">
+      <svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 012-2h4l2 3h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
+          </button>
+        </div>
+        {% endif %}
+        {% if remote_control %}
+        <div class="sb-item" data-sb-item="remote">
+          <button type="button" class="sidebar-icon" data-page="remote"
+            data-tip="{% translate "Remote control" %}" aria-label="{% translate "Remote control" %}">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+          </button>
+        </div>
+        {% endif %}
         <div class="sb-item" data-sb-item="inventory">
           <button type="button" class="sidebar-icon" data-page="inventory"
             data-tip="{% translate "Inventory" %}" aria-label="{% translate "Inventory" %}">
@@ -188,6 +204,14 @@
       <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><polyline points="8.5 12 11 14.5 15.5 9.5"/></svg>
           </button>
         </div>
+        {% if is_admin %}
+        <div class="sb-item" data-sb-item="baselines">
+          <button type="button" class="sidebar-icon" data-page="baselines"
+            data-tip="{% translate "Baselines" %}" aria-label="{% translate "Baselines" %}">
+      <svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/><circle cx="8" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="19" r="2"/></svg>
+          </button>
+        </div>
+        {% endif %}
       </div>
     </div>
     <div class="sb-group" data-group="insights">
@@ -240,6 +264,26 @@
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9.5" x2="21" y2="9.5"/><line x1="3" y1="14.5" x2="21" y2="14.5"/><line x1="9" y1="4" x2="9" y2="9.5"/><line x1="15" y1="9.5" x2="15" y2="14.5"/><line x1="9" y1="14.5" x2="9" y2="20"/></svg>
           </button>
         </div>
+        <div class="sb-item" data-sb-item="accounts">
+          <button type="button" class="sidebar-icon" data-page="accounts"
+            data-tip="{% translate "Accounts" %}" aria-label="{% translate "Accounts" %}">
+      <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3 2.5-5 6-5s6 2 6 5"/><circle cx="17" cy="9" r="2"/><path d="M15 14c3 0 5 1.5 5 4"/></svg>
+          </button>
+        </div>
+        {% if is_admin %}
+        <div class="sb-item" data-sb-item="access">
+          <button type="button" class="sidebar-icon" data-page="access"
+            data-tip="{% translate "Credentials" %}" aria-label="{% translate "Credentials" %}">
+      <svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L20 3"/><path d="M16 7l3 3"/></svg>
+          </button>
+          <button type="button" class="sb-sub-toggle" data-sb-sub-toggle="access" aria-expanded="false" aria-controls="sb-subs-access" aria-label="{% translate "Show sections" %}"><svg class="sb-chev" viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg></button>
+          <div class="sb-subs" id="sb-subs-access" data-sb-subs="access" hidden>
+            <button type="button" class="sb-sub" data-sb-goto="access" data-sb-kind="tab" data-sb-key="access-passwords">{% translate "Passwords" %}</button>
+            <button type="button" class="sb-sub" data-sb-goto="access" data-sb-kind="tab" data-sb-key="access-rotation">{% translate "Rotation policies" %}</button>
+            <button type="button" class="sb-sub" data-sb-goto="access" data-sb-kind="tab" data-sb-key="access-ssh">{% translate "SSH keys" %}</button>
+          </div>
+        </div>
+        {% endif %}
         <div class="sb-item" data-sb-item="logs">
           <button type="button" class="sidebar-icon" data-page="logs"
             data-tip="{% translate "Logs" %}" aria-label="{% translate "Logs" %}">
@@ -271,6 +315,14 @@
             <button type="button" class="sb-sub" data-sb-goto="containers" data-sb-kind="ctr-tab" data-sb-key="networks">{% translate "Networks" %}</button>
           </div>
         </div>
+        {% if is_admin %}
+        <div class="sb-item" data-sb-item="backups">
+          <button type="button" class="sidebar-icon" data-page="backups"
+            data-tip="{% translate "Backups" %}" aria-label="{% translate "Backups" %}">
+      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 103-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15.5 14"/></svg>
+          </button>
+        </div>
+        {% endif %}
         <div class="sb-item" data-sb-item="statuspages">
           <button type="button" class="sidebar-icon" data-page="statuspages"
             data-tip="{% translate "Status Pages" %}" aria-label="{% translate "Status Pages" %}">
@@ -337,216 +389,6 @@
     {% block content %}{% endblock %}
     <div id="vigil-footer" class="vigil-footer"></div>
   </main>
-</div>
-
-{# Host detail drawer — slide-in panel. Logic: vigil-host-cards.js (openHostDetail / closeHostDetail) #}
-<div class="detail-overlay" id="detail-overlay" data-act="closeHostDetail"></div>
-<div class="detail-panel" id="detail-panel">
-  <button class="detail-close" data-act="closeHostDetail">
-    <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-  </button>
-  <div class="detail-header">
-    <div class="detail-hostname" id="detail-hostname">—</div>
-    <div class="detail-meta detail-meta-inline">
-      <span id="detail-os-logo"></span>
-      <span id="detail-meta">—</span>
-    </div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "Status" %}</div>
-    <div class="detail-status-row">
-      <div class="status-dot" id="detail-status-dot"></div>
-      <span id="detail-status-text" class="detail-status-text">—</span>
-      <span class="mode-badge" id="detail-mode-badge">—</span>
-    </div>
-    <div class="detail-sub-line">
-      {% translate "Last check-in:" %} <span class="mono" id="detail-last-checkin">—</span>
-    </div>
-    <div class="detail-sub-line detail-agent-line">
-      {% translate "Agent:" %} <span class="mono" id="detail-agent-version">—</span>
-      <button class="btn btn-ghost btn-sm detail-agent-btn" id="detail-update-agent-btn"
-              style="display:none;"
-              data-act="forceUpdateAgent">{% translate "Update" %}</button>
-    </div>
-    <div id="detail-agent-update" class="detail-agent-update" hidden></div>
-    {# Signing key (#66), painted by _renderDetailAgentKey from the host detail read; no server-rendered text. #}
-    <div id="detail-agent-key" class="detail-sub-line detail-agent-line" hidden></div>
-    {# Lost-device banner (lock.1b) — painted by _renderDetailLostMode from the host detail read; no server-rendered text. #}
-    <div id="detail-lost-mode" class="detail-lost-mode" hidden></div>
-  </div>
-
-  <div class="detail-section" id="detail-lost-device-section" hidden>
-    <div class="detail-section-title">{% translate "Lost device" %}</div>
-    {# Lock / unlock / wipe controls (lock.1c) — painted by _renderDetailLostDevice from the host detail read; no server-rendered text. #}
-    <div id="detail-lost-device"></div>
-  </div>
-
-  <div class="detail-section" id="detail-jackil-section" style="display:none;">
-    <div class="detail-section-title">{% translate "Related in Jackil" %}</div>
-    <div id="detail-jackil-body" class="detail-jackil-body"></div>
-  </div>
-
-  <div class="detail-section" id="detail-score-section" style="display:none;">
-    <div class="detail-section-title">{% translate "Security score" %}</div>
-    <div class="detail-score-row">
-      <span class="mono detail-score" id="detail-score">—</span>
-      <span class="detail-sub-line">/ 100</span>
-    </div>
-    <div class="detail-sub-line detail-sub-line-below">
-      {% translate "Last scan:" %} <span class="mono" id="detail-last-scan">{% translate "never" %}</span>
-    </div>
-  </div>
-
-  {# Recovery-key escrow (esc.1b). Body rendered by escrowCardHtml in vigil-escrow.js. #}
-  <div class="detail-section" id="detail-escrow-section" hidden>
-    <div class="detail-section-title">{% translate "Encryption" %}</div>
-    <div id="detail-escrow-body"></div>
-  </div>
-
-  <div class="detail-section" id="detail-security-section">
-    <div class="detail-section-title">{% translate "Security" %}</div>
-    <div id="detail-security-body"><span class="detail-sub-line">—</span></div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "Disk health" %}</div>
-    <div id="detail-storage-body"><span class="detail-sub-line">—</span></div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "Resources" %}</div>
-    <div class="metric-grid">
-      <div class="metric-card">
-        <div class="metric-card-label">{% translate "CPU Usage" %}</div>
-        <div class="metric-card-value metric-card-value-sky">—</div>
-        <div class="metric-card-bar"><div class="metric-card-fill metric-card-fill-sky"></div></div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-card-label">{% translate "Memory" %}</div>
-        <div class="metric-card-value metric-card-value-lavender">—</div>
-        <div class="metric-card-bar"><div class="metric-card-fill metric-card-fill-lavender"></div></div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-card-label">{% translate "Disk" %}</div>
-        <div class="metric-card-value metric-card-value-mint">—</div>
-        <div class="metric-card-bar"><div class="metric-card-fill metric-card-fill-mint"></div></div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-card-label">{% translate "Swap" %}</div>
-        <div class="metric-card-value metric-card-value-peach">—</div>
-        <div class="metric-card-bar"><div class="metric-card-fill metric-card-fill-peach"></div></div>
-      </div>
-    </div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "CPU History (1h)" %}</div>
-    <div class="detail-chart-box">
-      <canvas id="detail-chart-cpu"></canvas>
-    </div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "Network I/O" %}</div>
-    <div class="detail-chart-box">
-      <canvas id="detail-chart-net"></canvas>
-    </div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "Docker Containers" %}</div>
-    <div class="detail-containers-empty">
-      {% translate "Container metrics will appear here once reported by the agent." %}
-    </div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "Tags" %}</div>
-    <div id="detail-tags-row" class="host-tag-row detail-tags-gap"></div>
-    <div class="host-tag-add-row">
-      <input type="text" class="form-control detail-tag-input" id="detail-tag-input" placeholder="{% translate "Add a tag: type to search or create" %}" aria-label="{% translate "Add a tag" %}" maxlength="40">
-    </div>
-    <div class="confirm-hint detail-hint-below">{% translate "Server-side tags. Agent.yml tags are merged in (server values always win)." %}</div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "Depends on" %}</div>
-    <select class="form-control detail-depends-select" id="detail-depends-on" aria-label="{% translate "The host this one depends on" %}">
-      <option value="">{% translate "Nothing" %}</option>
-    </select>
-    <div class="confirm-hint detail-depends-hint">{% translate "The switch, firewall or hypervisor this host sits behind. While that host is offline, this host's offline alert is kept off the notification channels: the other host's alert is the one that goes out." %}</div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "Lifecycle" %}</div>
-    <div id="detail-lifecycle">
-      <div class="detail-lifecycle-serial" id="detail-lifecycle-serial"></div>
-      <div class="detail-lifecycle-fields" id="detail-lifecycle-fields" hidden>
-        <div class="form-group">
-          <label class="form-label" for="detail-lifecycle-state">{% translate "State" %}</label>
-          <select class="form-control" id="detail-lifecycle-state">
-            <option value="in_stock">{% translate "In Stock" %}</option>
-            <option value="deployed">{% translate "Deployed" %}</option>
-            <option value="retiring">{% translate "Retiring" %}</option>
-            <option value="retired">{% translate "Retired" %}</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="detail-lifecycle-purchase">{% translate "Purchase date" %}</label>
-          <input type="date" class="form-control" id="detail-lifecycle-purchase">
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="detail-lifecycle-warranty">{% translate "Warranty ends" %}</label>
-          <input type="date" class="form-control" id="detail-lifecycle-warranty">
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="detail-lifecycle-provider">{% translate "Warranty recorded by" %}</label>
-          <select class="form-control" id="detail-lifecycle-provider">
-            <option value="">{% translate "Not recorded" %}</option>
-            <option value="manual">{% translate "Entered by hand" %}</option>
-            <option value="dell">{% translate "Dell" %}</option>
-            <option value="lenovo">{% translate "Lenovo" %}</option>
-            <option value="hp">{% translate "HP" %}</option>
-            <option value="apple">{% translate "Apple" %}</option>
-            <option value="framework">{% translate "Framework" %}</option>
-            <option value="microsoft">{% translate "Microsoft" %}</option>
-            <option value="other">{% translate "Other" %}</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="detail-lifecycle-owner">{% translate "Assigned to" %}</label>
-          <input type="text" class="form-control" id="detail-lifecycle-owner" maxlength="200"
-                 placeholder="{% translate "Name or email address" %}" aria-label="{% translate "Assigned user" %}">
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="detail-lifecycle-notes">{% translate "Notes" %}</label>
-          <textarea class="form-control" id="detail-lifecycle-notes" rows="2"></textarea>
-        </div>
-        <div class="detail-lifecycle-actions">
-          <button class="btn btn-sm btn-outline" id="detail-lifecycle-save" disabled>{% translate "Save" %}</button>
-          <span class="confirm-hint" id="detail-lifecycle-updated"></span>
-        </div>
-      </div>
-    </div>
-    <div class="confirm-hint detail-hint-below">{% translate "Purchased, covered, assigned, and how far through its life this machine is. The agent cannot report any of it; the serial above is the one it did report." %}</div>
-  </div>
-
-  <div class="detail-section">
-    <div class="detail-section-title">{% translate "Quick Actions" %}</div>
-    <div class="detail-actions" id="detail-actions">
-      <!-- populated by JS based on host mode -->
-    </div>
-  </div>
-
-  <div class="detail-section detail-section-last">
-    <button type="button" class="btn btn-outline btn-rose-ghost detail-delete-btn" id="detail-delete-btn"
-            data-act="deleteHostFromDetailPanel" data-a1="$el">
-      <svg viewBox="0 0 24 24" width="13" height="13"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg>
-      {% translate "Remove Agent" %}
-    </button>
-    <div class="confirm-hint detail-hint-below">{% translate "Permanently removes this agent and all its data. The agent will re-enroll on next check-in if still running." %}</div>
-  </div>
 </div>
 
 {# Deploy task modal — full-width with YAML/Options/Schedule/Retry/Success tabs. Logic: vigil-deploy.js #}
@@ -1051,7 +893,7 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
     </button>
   </div>
   <div id="task-detail-meta" class="task-detail-meta"></div>
-  <div id="task-detail-jackil" style="display:none;" class="task-detail-jackil">
+  <div id="task-detail-jackil" hidden class="task-detail-jackil">
     <div class="detail-section-title">{% translate "Related in Jackil" %}</div>
     <div id="task-detail-jackil-body"></div>
   </div>
@@ -1237,12 +1079,26 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-wizard-runner.js' %}"></script>
 <!-- vigil-escrow.js — host drawer Encryption card: recovery-key escrow (esc.1b) -->
 <script src="{% static 'js/vigil-escrow.js' %}"></script>
+<!-- vigil-accounts.js — standalone fleet local accounts page -->
+<script src="{% static 'js/vigil-accounts.js' %}"></script>
+<!-- vigil-local-admin.js — Credentials page: every host's local admin password, and the policies -->
+<script src="{% static 'js/vigil-local-admin.js' %}"></script>
+<!-- vigil-backup-jobs.js — Backups page: jobs that report in -->
+<script src="{% static 'js/vigil-backup-jobs.js' %}"></script>
+<!-- vigil-files.js — Files page: browse a host, send and fetch files -->
+<script src="{% static 'js/vigil-files.js' %}"></script>
+<!-- vigil-rustdesk.js — Remote control page: ask to share a person's screen through RustDesk -->
+<script src="{% static 'js/vigil-rustdesk.js' %}"></script>
+<!-- vigil-ssh-keys.js — SSH key sets, on the Credentials page -->
+<script src="{% static 'js/vigil-ssh-keys.js' %}"></script>
 <!-- vigil-inventory.js — inventory table, column editor, AD sync, CSV export (wraps navigateTo) -->
 <script src="{% static 'js/vigil-inventory.js' %}"></script>
 <!-- vigil-apps.js — Apps page (software by app / by host) + the Monitor page's Software section (wraps navigateTo) -->
 <script src="{% static 'js/vigil-apps.js' %}"></script>
 <!-- vigil-policies.js — Policies page (app + patch policies, drift preview, approvals) (wraps navigateTo) -->
 <script src="{% static 'js/vigil-policies.js' %}"></script>
+<!-- vigil-baselines.js — Baselines page: rules for a group of hosts, and which hosts drifted -->
+<script src="{% static 'js/vigil-baselines.js' %}"></script>
 <!-- vigil-stacks.js — Vigil-managed compose stacks on a host: editor, masked .env, revisions, deploy (M11) -->
 <script src="{% static 'js/vigil-stacks.js' %}"></script>
 <!-- vigil-stack-backups.js — The stack editor's Backups tab: policies, backups, restores, downloads (vbk) -->
@@ -1257,6 +1113,8 @@ own terminal. Vigil never opens a connection to the host.{% endcomment %}
 <script src="{% static 'js/vigil-docker-live.js' %}"></script>
 <!-- vigil-containers.js — Containers page: containers by stack, lifecycle buttons, live logs, host picker (wraps navigateTo) -->
 <script src="{% static 'js/vigil-containers.js' %}"></script>
+<!-- vigil-container-view.js — one container in full: settings, environment, logs, usage -->
+<script src="{% static 'js/vigil-container-view.js' %}"></script>
 <!-- vigil-topology.js — Topology page: sites, tag boxes, hosts with ports/firewalls/stacks, links and the Internet (QA-32) -->
 <script src="{% static 'js/vigil-topology.js' %}"></script>
 <!-- vigil-devices.js — unmanaged device registry on the Inventory page (wraps navigateTo) -->

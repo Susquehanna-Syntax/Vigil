@@ -15,7 +15,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdmin
+from apps.accounts.permissions import IsAdmin, not_admin_of
 from apps.hosts.crypto import decrypt_secret, encrypt_secret
 from apps.hosts.models import Host
 from vigil import hooks, scoping
@@ -201,6 +201,8 @@ def stack_index(request):
         return Response({"results": [_row(s) for s in qs]})
     host, denied = scoping.host_or_404(request, request.data.get("host_id"))
     if denied:
+        return denied
+    if denied := not_admin_of(request.user, [host]):
         return denied
     name = str(request.data.get("name") or "").strip()
     if not NAME_RE.match(name):
@@ -751,6 +753,8 @@ def stack_adopt(request):
 
     host, denied = scoping.host_or_404(request, request.data.get("host_id"))
     if denied:
+        return denied
+    if denied := not_admin_of(request.user, [host]):
         return denied
     project = str(request.data.get("project") or "")
     if not NAME_RE.match(project):

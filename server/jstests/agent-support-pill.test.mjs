@@ -151,8 +151,8 @@ function collect(el, out = []) {
 let _pages = 0;
 
 /** Everything base.html and _monitor.html carry that these scripts touch, keyed by
- *  the name a test reaches for — `ids['detail-panel']` is this page's panel. */
-const PAGE_MARKUP = ['detail-overlay', 'detail-panel', 'detail-hostname', 'detail-meta',
+ *  the name a test reaches for — `ids['page-host']` is this page's panel. */
+const PAGE_MARKUP = ['page-host', 'detail-hostname', 'detail-meta',
   'detail-os-logo', 'detail-status-dot', 'detail-status-text', 'detail-mode-badge',
   'detail-last-checkin', 'detail-agent-version', 'detail-update-agent-btn',
   'detail-actions', 'detail-agent-update', 'detail-tags-row', 'detail-add-tag',
@@ -199,7 +199,7 @@ function newPage(seq) {
   // base.html's status row lives inside the panel, placed by class rather than id.
   const row = new Elem('div');
   row.className = 'detail-status-row';
-  body.querySelector('#' + ids['detail-panel']).appendChild(row);
+  body.querySelector('#' + ids['page-host']).appendChild(row);
 
   const hostile = card(seq, { verdict: '0',
     version: '<img src=x onerror=alert(1)>', pill: 'Agent update' });

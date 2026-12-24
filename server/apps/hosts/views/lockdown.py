@@ -102,9 +102,17 @@ def _already_queued(task):
 def _is_admin(request, host) -> bool:
     """Wipes are admins only — request and approval both. ``can()`` above
     answers "may drive the agent"; this answers "may end a machine"."""
-    from apps.accounts.models import Role
-    from apps.accounts.permissions import OWNER, role_of
-    return role_of(request.user, scoping.scope_of(host)) in (Role.ADMIN, OWNER)
+    from apps.accounts.permissions import is_admin_of
+    return is_admin_of(request.user, host)
+
+
+def _lock_params(host, message) -> dict:
+    """The lock message, and the account Vigil holds the password of: locking
+    that one too would leave nobody a way in."""
+    params = {"message": message[:MAX_MESSAGE_LEN]}
+    if managed := host.local_admin_secrets.exclude(state="previous").first():
+        params["managed_admin"] = managed.account
+    return params
 
 
 def _host_action(request, host, action):
@@ -133,7 +141,7 @@ def _host_action(request, host, action):
         host=host,
         requested_by=request.user,
         action=action,
-        params={"message": message[:MAX_MESSAGE_LEN]} if action == "device_lock" else {},
+        params=_lock_params(host, message) if action == "device_lock" else {},
         risk_level=Task.RiskLevel.HIGH,
         state=Task.State.PENDING,
         nonce=secrets.token_hex(32),

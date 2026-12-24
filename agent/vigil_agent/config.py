@@ -7,7 +7,8 @@ import secrets
 import stat
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from uuid import UUID
 
 import yaml
 
@@ -52,6 +53,12 @@ RECOVERY_ACTIONS = frozenset({
     "recovery_keys_collect",
 })
 
+#: This host's local admin password, granted by allow_local_admin alone.
+LOCAL_ADMIN_ACTIONS = frozenset({"local_admin_rotate"})
+
+#: Changing this host to match a baseline, granted by allow_baseline_enforce alone.
+BASELINE_ACTIONS = frozenset({"baseline_apply"})
+
 #: Volume backups read all of a stack's data and send it off this host; a restore
 #: replaces it. Each has its own flag in agent.yml, and nothing else grants them.
 VOLUME_ACTIONS = {"volume_backup": "allow_volume_backup",
@@ -74,6 +81,8 @@ _NEVER_ALLOWLISTABLE = {
     # esc.1a: same carve-out as the destructive reprovision trio — never
     # allowlistable, and refused unless this host's agent.yml grants it.
     "recovery_keys_collect",
+    *LOCAL_ADMIN_ACTIONS,
+    *BASELINE_ACTIONS,
     *VOLUME_ACTIONS,
 }
 
@@ -119,7 +128,7 @@ _ALL_ACTIONS = {
     "app_inventory", "app_install", "app_upgrade", "app_uninstall", "app_pin",
     "app_install_custom", "app_ensure",
     # User management
-    "create_user", "delete_user", "add_user_to_group",
+    "create_user", "delete_user", "set_user_disabled", "add_user_to_group", "ssh_keys_apply",
     # Cron
     "create_cron_job", "delete_cron_job",
     # Host tagging — server-side metadata, so these do no work here. The
@@ -142,9 +151,9 @@ _ALL_ACTIONS = {
     # scan runs the distro's own SCAP content and reports results; nothing on
     # the host is changed, which is why it needs no opt-in flag of its own.
     "cis_scan",
-    # Hunts (read-only)
+    # Hunts and configuration baselines (read-only)
     "hunt_file", "hunt_package", "hunt_process", "hunt_port", "hunt_service",
-    "hunt_registry", "hunt_content",
+    "hunt_registry", "hunt_content", "baseline_check",
     # Agent lifecycle — allowlisting this lets a managed-mode agent
     # accept signed self-update tasks (the binary digest rides inside
     # the Ed25519-signed payload).
@@ -217,6 +226,76 @@ def _default_config_paths(is_windows: bool | None = None) -> list[Path]:
 DEFAULT_CONFIG_PATHS = _default_config_paths()
 
 
+_BACKUP_WATCH_KINDS = {"windows_server_backup", "restic"}
+_DEFAULT_BACKUP_EXPECTED = 3600
+_MIN_BACKUP_EXPECTED = 900
+
+
+def _backup_expected_seconds(value) -> int:
+    """Read an entry's reporting interval, expressed in seconds or a duration."""
+    if isinstance(value, bool):
+        raise ValueError("backup_watch expected must be a duration in seconds")
+    if isinstance(value, (int, float)):
+        if int(value) != value:
+            raise ValueError("backup_watch expected must be a whole number of seconds")
+        seconds = int(value)
+    elif isinstance(value, str):
+        match = re.fullmatch(r"([0-9]+)([smhd]?)", value.strip().lower())
+        if not match:
+            raise ValueError("backup_watch expected must be a duration in seconds")
+        seconds = int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]]
+    else:
+        raise ValueError("backup_watch expected must be a duration in seconds")
+    if seconds < _MIN_BACKUP_EXPECTED:
+        raise ValueError("backup_watch expected must be at least 15 minutes")
+    return seconds
+
+
+def validate_backup_watch(value) -> list[dict]:
+    """Validate and normalize the agent-owned native backup watch list.
+
+    The token is deliberately not included in any validation error: it is a
+    credential for the job's report endpoint, just like ``agent_token``.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("backup_watch must be a list")
+    if len(value) > 10:
+        raise ValueError("backup_watch accepts at most 10 entries")
+    normalized = []
+    for index, entry in enumerate(value):
+        if not isinstance(entry, dict):
+            raise ValueError(f"backup_watch[{index}] must be a mapping")
+        try:
+            job_id = str(UUID(str(entry.get("job_id", ""))))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError(f"backup_watch[{index}].job_id must be a UUID") from None
+        token = entry.get("token")
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError(f"backup_watch[{index}].token is required")
+        kind = entry.get("kind")
+        if kind not in _BACKUP_WATCH_KINDS:
+            raise ValueError(f"backup_watch[{index}].kind is not supported")
+        item = {
+            "job_id": job_id,
+            "token": token.strip(),
+            "kind": kind,
+            "expected": _backup_expected_seconds(entry.get("expected", _DEFAULT_BACKUP_EXPECTED)),
+        }
+        if kind == "restic":
+            repository = entry.get("repository")
+            password_file = entry.get("password_file")
+            if not isinstance(repository, str) or not repository.strip():
+                raise ValueError(f"backup_watch[{index}].repository is required for restic")
+            if not isinstance(password_file, str) or not (
+                    Path(password_file).is_absolute() or PureWindowsPath(password_file).is_absolute()):
+                raise ValueError(f"backup_watch[{index}].password_file must be an absolute path")
+            item.update(repository=repository.strip(), password_file=password_file)
+        normalized.append(item)
+    return normalized
+
+
 @dataclass(frozen=True)
 class RustdeskSettings:
     """agent.yml's ``remote_rustdesk`` section (issue #97)."""
@@ -258,6 +337,9 @@ class AgentConfig:
     # Its own flag because wiping a disk and releasing the key that unlocks it
     # are different risks an operator may accept on different hosts.
     allow_recovery_escrow: bool = False
+    #: Vigil may set the password of this host's local admin account.
+    allow_local_admin: bool = False
+    allow_baseline_enforce: bool = False
     # Back up this host's stack volumes to storage the server names, and restore
     # them. See VOLUME_ACTIONS.
     allow_volume_backup: bool = False
@@ -306,6 +388,8 @@ class AgentConfig:
     software_interval: int = 21600
     # Seconds between disk health readings (issue #102).
     storage_health_interval: int = 3600
+    # Native backup tools whose last run is reported to their job heartbeat.
+    backup_watch: list[dict] = field(default_factory=list)
     data_dir: Path = field(default_factory=lambda: Path("/var/lib/vigil-agent"))
     allowlist: set[str] = field(default_factory=set)
     scripts_dir: Path = field(default_factory=lambda: _default_scripts_dir())
@@ -413,6 +497,7 @@ class AgentConfig:
         if not _REMOTE_USER_RE.fullmatch(self.remote_shell_user or ""):
             raise ValueError(
                 f"remote_shell_user {self.remote_shell_user!r} is not a valid account name")
+        self.backup_watch = validate_backup_watch(self.backup_watch)
 
     @property
     def remote_shell_allowed(self) -> bool:
@@ -460,6 +545,10 @@ class AgentConfig:
             # turned into a key exfiltration by a server that stopped being
             # trusted.
             return self.allow_recovery_escrow and self.mode != "monitor"
+        if action in LOCAL_ADMIN_ACTIONS:
+            return self.allow_local_admin and self.mode != "monitor"
+        if action in BASELINE_ACTIONS:
+            return self.allow_baseline_enforce and self.mode != "monitor"
         if action in VOLUME_ACTIONS:
             return getattr(self, VOLUME_ACTIONS[action]) and self.mode != "monitor"
         if self.mode == "monitor":
@@ -646,6 +735,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
     # A quoted "false" is a string, and a
     # truthy string must not release this machine's recovery keys.
     allow_recovery_escrow = raw.get("allow_recovery_escrow") is True
+    allow_local_admin = raw.get("allow_local_admin") is True
+    allow_baseline_enforce = raw.get("allow_baseline_enforce") is True
     allow_volume_backup = raw.get("allow_volume_backup") is True
     allow_volume_restore = raw.get("allow_volume_restore") is True
     # The same rule for the file-action path opt-out: these write as root.
@@ -725,6 +816,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allow_device_lock=allow_device_lock,
         allow_device_wipe=allow_device_wipe,
         allow_recovery_escrow=allow_recovery_escrow,
+        allow_local_admin=allow_local_admin,
+        allow_baseline_enforce=allow_baseline_enforce,
         allow_volume_backup=allow_volume_backup,
         allow_volume_restore=allow_volume_restore,
         file_actions_allow_user_dirs=allow_user_dirs,
@@ -741,6 +834,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
         docker_check_interval=int(raw.get("docker_check_interval", 21600)),
         software_interval=int(raw.get("software_interval", 21600)),
         storage_health_interval=int(raw.get("storage_health_interval", 3600)),
+        backup_watch=raw.get("backup_watch"),
         data_dir=data_dir,
         allowlist=allowlist,
         scripts_dir=Path(raw["scripts_dir"]) if raw.get("scripts_dir")

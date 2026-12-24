@@ -178,7 +178,7 @@ def _check_rule(rule, host, current_time, effective=None):
     ).order_by("-time")
 
     # Issue #100: a rule with labels reads only the series that carry every
-    # one of them (eventlog/count is one series per log watch rule). Compared
+    # one of them (each log watch kind is one series per rule). Compared
     # here, never turned into ORM lookups, so a key is only ever a key.
     wanted = dict(rule.labels or {})
     groups: dict[str, list] = {}
@@ -1609,7 +1609,7 @@ def _evaluate_storage_health():
             host=host, rule__isnull=True, source_key__startswith=prefix, state__in=_OPEN)}
         for name, (severity, message) in storage_health.problems(host.storage_health).items():
             key = storage_health.source_key(host.pk, name)
-            fired += _raise_storage(host, open_alerts.pop(key, None), key, severity,
+            fired += _raise_own(host, open_alerts.pop(key, None), key, severity,
                                     f"{message} on {host.hostname}")
         for key, alert in open_alerts.items():
             if storage_health.is_known(host.storage_health, key.removeprefix(prefix)):
@@ -1618,7 +1618,7 @@ def _evaluate_storage_health():
     return f"Disk health: {fired} fired, {resolved} resolved"
 
 
-def _raise_storage(host, alert, key, severity, message) -> bool:
+def _raise_own(host, alert, key, severity, message) -> bool:
     """Open the alert, or bring the open one up to date. True when channels hear of it."""
     if alert is None:
         alert = Alert.objects.create(
@@ -1635,9 +1635,59 @@ def _raise_storage(host, alert, key, severity, message) -> bool:
         alert.save(update_fields=["severity", "message", "state", "acknowledged_until"])
         if not worse:
             return False
-    logger.info("Disk health alert fired: %s (%s)", host.hostname, key)
+    logger.info("Alert fired: %s (%s)", host.hostname, key)
     dispatch_alert_notification(alert, event="firing")
     return True
+
+
+# ── backup jobs that report in (102.2) ───────────────────────────────────────
+
+
+@shared_task(name="alerts.evaluate_backup_jobs")
+@scoping.system_job(reason="background job: backup jobs are checked for every site's hosts")
+def evaluate_backup_jobs():
+    """One alert per backup job that failed or is late; closed by its next success."""
+    with advisory_lock("alerts.evaluate_backup_jobs") as acquired:
+        if not acquired:
+            return "alerts.evaluate_backup_jobs already running — skipped"
+        return _evaluate_backup_jobs()
+
+
+def _backup_problem(job) -> str:
+    if job.state == "failed":
+        return f"Backup {job.name} failed on {job.host.hostname}" + (
+            f": {job.last_message}" if job.last_message else "")
+    if job.state == "late":
+        last = f"last succeeded {job.last_success_at:%Y-%m-%d %H:%M} UTC" if job.last_success_at else "never succeeded"
+        return f"Backup {job.name} is late on {job.host.hostname}: {last}"
+    return ""
+
+
+def _evaluate_backup_jobs():
+    from apps.backups.models import BackupJob
+
+    from .maintenance import hosts_in_maintenance
+
+    open_alerts = {alert.source_key: alert for alert in Alert.objects.filter(
+        rule__isnull=True, source_key__startswith="backup:", state__in=_OPEN).select_related("host")}
+    approved = Host.objects.filter(status__in=[Host.Status.ONLINE, Host.Status.OFFLINE])
+    judged = approved.filter(_not_in_maintenance())
+    judged = set(judged.values_list("pk", flat=True)) - set(hosts_in_maintenance(judged))
+    fired = resolved = 0
+    for job in BackupJob.objects.select_related("host"):
+        key = f"backup:{job.pk}"
+        alert = open_alerts.pop(key, None)
+        if job.host_id not in judged:
+            continue
+        if job.state == "late" and job.host.status == Host.Status.OFFLINE:
+            continue  # a machine that is down cannot back up, and has its own alert
+        if problem := _backup_problem(job):
+            fired += _raise_own(job.host, alert, key, "critical", problem)
+        elif alert:
+            resolved += _resolve_own(alert)
+    for alert in open_alerts.values():  # the job was deleted
+        resolved += _resolve_own(alert)
+    return f"Backup jobs: {fired} fired, {resolved} resolved"
 
 
 # ── warranty expiry (107.3) ──────────────────────────────────────────────────

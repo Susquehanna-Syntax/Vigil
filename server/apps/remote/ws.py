@@ -663,11 +663,10 @@ def _issue_files_send(session, frame: dict) -> dict:
     # The pull endpoint's own gates: browsing needs only the shell's
     # permission, but getting a file back is an admin's, on a host the admin
     # may run tasks on. The session itself already took a 2FA code.
-    from apps.accounts.models import Role
-    from apps.accounts.permissions import OWNER, role_of
+    from apps.accounts.permissions import is_admin_of
     from apps.tasks import authz
 
-    if role_of(session.user) not in (Role.ADMIN, OWNER):
+    if not is_admin_of(session.user, session.host):
         raise ValueError("sending a file back needs an administrator")
     if authz.run_denied(session.user, [session.host]) is not None:
         raise ValueError(f"you may not run tasks on {session.host.hostname}")

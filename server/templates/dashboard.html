@@ -67,6 +67,19 @@
   {# Logic: static/js/vigil-firewall.js | Data: /api/v1/hosts/<id>/firewall/ #}
   {% include "pages/_firewall.html" %}
 
+  {# Local accounts are visible to every signed-in user; only their actions are admin-gated. #}
+  {% include "pages/_accounts.html" %}
+  {% include "pages/_host.html" %}
+
+  {% if is_admin %}
+  {# Credentials, Backups, Files and Baselines: admins only, as their APIs are #}
+  {% include "pages/_baselines.html" %}
+  {% include "pages/_access.html" %}
+  {% include "pages/_backups.html" %}
+  {% include "pages/_files.html" %}
+  {% endif %}
+  {% if remote_control %}{% include "pages/_remote.html" %}{% endif %}
+
   {# Logs page — shipped log lines, search, rules and retention #}
   {# Logic: static/js/vigil-logs.js | Data: client-side fetch /api/v1/logs/ #}
   {% include "pages/_logs.html" %}

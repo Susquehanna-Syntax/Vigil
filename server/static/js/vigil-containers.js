@@ -385,12 +385,13 @@ function _ctrCells(hostId, c) {
   const pol = c.update_policy
     ? `<span class="chip chip-muted ctr-pol" title="${escAttr(t('{mode} — policy {name}', { mode: c.update_policy.mode, name: c.update_policy.name }))}${c.update_policy.needs_agent ? escAttr(' · ' + t('needs agent 2027.1')) : ''}">${escHtml(c.update_policy.name)}${c.update_policy.needs_agent ? ` · ${escHtml(t('needs agent 2027.1'))}` : ''}</span>` : '';
   const target = `data-host="${escAttr(hostId)}" data-name="${escAttr(c.name || '')}"`;
+  const canOpen = !!(_ctrLive && _ctrLive.rows);   // looking needs the channel, not the right to change
   const live = _ctrCanAct() ? _ctrLive : null;
   const pick = live ? `<input type="checkbox" class="ctr-pick" data-ctr-pick="${escAttr(c.name)}" aria-label="${escAttr(t('Select {name}', { name: c.name }))}">` : '';
   const doing = live && live.busy.get(c.name);
   const failed = live && live.failed.get(c.name);
   return {
-    name: `${pick}<div class="ctr-name">${escHtml(c.name || '')}</div>${svc}${pol}`,
+    name: `${pick}<div class="ctr-name">${canOpen ? `<button type="button" class="ctr-open" data-ctr-open="${escAttr(c.name)}">${escHtml(c.name || '')}</button>` : escHtml(c.name || '')}</div>${svc}${pol}`,
     image: escHtml(c.image || ''),
     state: (doing ? `<span class="ctr-state partial">${escHtml(CTR_OPS[doing.op].doing())}</span>` : `${_ctrStateBadge(c)}${_ctrHealthBadge(c)}`)
       + (c.rolled_back ? ` <span class="chip apps-chip-warn" title="${escAttr(t('Pinned to {image} — the next update clears it', { image: c.rolled_back }))}">${t('rolled back')}</span>` : '')
@@ -727,6 +728,7 @@ function _ctrChangeView(change) {
 /** Draw again from what the page already holds. */
 function _ctrRedraw() {
   if (containersHostId && ctrState.raw) renderDockerContainers(containersHostId, true);
+  if (typeof paintContainerView === 'function') paintContainerView();
 }
 
 /* ── Buttons ─────────────────────────────────────────────────────────── */
@@ -841,6 +843,7 @@ function _ctrCloseLive() {
   if (!_ctrLive) return;
   const live = _ctrLive;
   _ctrLive = null;
+  if (typeof closeContainerView === 'function') closeContainerView();
   clearTimeout(live.listTimer);
   clearTimeout(live.lostTimer);
   live.channel.close();
@@ -926,6 +929,7 @@ function _ctrOnEvent(live, ev) {
 
 function _ctrOnStats(live, ev) {
   live.stats.set(ev.id, ev);
+  if (typeof onContainerViewStats === 'function') onContainerViewStats(ev);
   // The figures alone: the order stays put, or buttons would move under the pointer.
   live.frame ||= requestAnimationFrame(() => {
     live.frame = null;
@@ -971,8 +975,8 @@ function _ctrCanAct() {
 function _ctrUnlock(live) {
   if (Date.now() < live.unlockedUntil) return Promise.resolve(true);
   live.unlocking ||= (async () => {
-    const totp = await totpPrompt(t('This lets you change containers on this host for 15 minutes.'),
-      { title: t('Unlock live changes'), confirmText: t('Unlock') });
+    const totp = await totpPrompt(t('This lets you change containers and read their logs on this host for 15 minutes.'),
+      { title: t('Unlock this host'), confirmText: t('Unlock') });
     if (!totp || _ctrLive !== live) return false;
     try {
       const { seconds } = await live.channel.request('unlock', { totp });

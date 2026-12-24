@@ -42,11 +42,12 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdmin
+from apps.accounts.permissions import IsAdmin, is_admin_of, not_admin_of
 from vigil import scoping
 
 from .api_schema import (
     FiletransferErrorSerializer,
+    FiletransferOverviewSerializer,
     FiletransferPullResponseSerializer,
     FiletransferPullSerializer,
     FiletransferPushResponseSerializer,
@@ -193,6 +194,81 @@ def stage_file(request):
                     status=status.HTTP_201_CREATED)
 
 
+#: Transfers the page lists.
+RECENT = 50
+
+
+@extend_schema(responses={200: FiletransferOverviewSerializer})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, IsAdmin])
+def files_overview(request):
+    """The hosts the caller may move files to and from, and the latest transfers."""
+    from apps.hosts.models import Host
+
+    hosts = scoping.prime_site_ids(
+        Host.objects.filter(status__in=[Host.Status.ONLINE, Host.Status.OFFLINE]).order_by("hostname"))
+    mine = [host for host in hosts if is_admin_of(request.user, host)]
+    tickets = (FileTicket.objects.filter(host__in=mine).select_related("staged", "host")
+               .prefetch_related("uploads")[:RECENT])
+    failed = _failed_tasks(tickets)
+    return Response({
+        "hosts": [_host_row(host) for host in mine],
+        "transfers": [_transfer_row(ticket, failed.get(str(ticket.pk))) for ticket in tickets],
+        "max_fetch_bytes": _pull_cap(),
+    })
+
+
+def _host_row(host) -> dict:
+    from apps.hosts.models import Host
+    from apps.remote.models import os_family
+
+    # Paths have to start with "/", which no Windows path does.
+    posix = os_family(host.os) != "windows" and host.mode != Host.Mode.MONITOR
+    can = {f for f in (host.agent_features or []) if posix}
+    if os_family(host.os) == "windows":
+        why = "Windows hosts are not supported yet"
+    elif host.mode == Host.Mode.MONITOR:
+        why = "its agent only monitors"
+    elif "file_browse" not in can:
+        why = "needs agent 2027.1"
+    elif not host.agent_allow_remote_shell:
+        why = "turn on allow_remote_shell in its agent.yml"
+    elif host.status != Host.Status.ONLINE:
+        why = "offline"
+    else:
+        why = ""
+    return {"id": str(host.pk), "hostname": host.hostname, "online": host.status == Host.Status.ONLINE,
+            "browse": not why, "send": "file_transfer" in can, "fetch": "file_pull" in can, "why": why}
+
+
+def _failed_tasks(tickets) -> dict:
+    """Ticket id -> what its task said, for the transfers that failed. A fetch
+    from the live browser has no task: it is done or it expires."""
+    from apps.tasks.models import Task
+
+    ids = [str(ticket.pk) for ticket in tickets if ticket.completed_at is None]
+    rows = Task.objects.filter(action__in=("fetch_file", "upload_file"), params__ticket_id__in=ids,
+                               state__in=(Task.State.FAILED, Task.State.REJECTED, Task.State.EXPIRED))
+    return {task.params["ticket_id"]: task.result_output or task.state for task in rows}
+
+
+def _transfer_row(ticket, failure) -> dict:
+    upload = next((u for u in ticket.uploads.all() if u.expires_at > now()), None)
+    if ticket.completed_at:
+        state = "done"
+    elif failure is not None:
+        state = "failed"
+    else:
+        state = "waiting" if ticket.expires_at > now() else "expired"
+    known = ticket.staged or upload
+    return {
+        "id": str(ticket.pk), "direction": ticket.direction, "host": ticket.host.hostname,
+        "name": known.name if known else os.path.basename(ticket.dest), "path": ticket.dest,
+        "size": known.size if known else None, "state": state, "detail": (failure or "")[:300],
+        "created_at": ticket.created_at, "upload_id": str(upload.pk) if upload else None,
+    }
+
+
 def _bad(detail: str) -> Response:
     return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -252,7 +328,7 @@ def push_files(request):
     if len(hosts) != len(ids):
         return Response({"error": "One or more hosts were not found"},
                         status=status.HTTP_404_NOT_FOUND)
-    if denied := run_denied(request.user, hosts):
+    if denied := run_denied(request.user, hosts) or not_admin_of(request.user, hosts):
         return denied
 
     # Only a host whose agent has actually spoken refuses outright: an
@@ -395,7 +471,7 @@ def pull_file(request):
         return Response({"error": "One or more hosts were not found"},
                         status=status.HTTP_404_NOT_FOUND)
     host = hosts[0]
-    if denied := run_denied(request.user, hosts):
+    if denied := run_denied(request.user, hosts) or not_admin_of(request.user, hosts):
         return denied
 
     # Same rule as the push: only an agent that has actually spoken refuses
@@ -562,6 +638,8 @@ def download_upload(request, upload_id):
     if upload is None:
         return Response({"detail": "upload not found"},
                         status=status.HTTP_404_NOT_FOUND)
+    if denied := not_admin_of(request.user, [upload.host]):
+        return denied
     try:
         fh = upload.blob.open("rb")
     except (FileNotFoundError, OSError):

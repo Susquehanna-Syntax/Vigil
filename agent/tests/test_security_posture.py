@@ -372,6 +372,8 @@ class CheckinWiringTests(unittest.TestCase):
             allow_device_lock = False
             allow_device_wipe = False
             allow_recovery_escrow = False
+            allow_local_admin = False
+            allow_baseline_enforce = False
             remote_shell_allowed = False
             remote_desktop_allowed = False
             live_docker_allowed = False
