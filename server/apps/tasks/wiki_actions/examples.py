@@ -34,6 +34,16 @@ EXAMPLE_TITLES: dict[str, tuple[str, str]] = {
                             "Read-only. Reports what is missing without installing."),
     "windows_update_install": ("Install Windows security updates",
                                "Scan first, then install what the scan found."),
+    "macos_update_scan": ("List the Apple updates a Mac is missing",
+                          ("Read-only: it asks macOS which updates it would "
+                           "install and files the list on the Software page.")),
+    "macos_update_install": ("Install selected Apple updates",
+                             ("Runs softwareupdate once for each approved "
+                              "label this Mac is offered, and reports whether "
+                              "macOS says a reboot is needed. On Apple silicon, "
+                              "a macOS upgrade itself can ask for an "
+                              "administrator's password; that label then fails "
+                              "and is reported.")),
     "execute_script": ("Run an allowlisted script",
                        ("Give a script_name to run a file from the agent's "
                         "script directory, or a shell and an inline script "
@@ -223,6 +233,23 @@ def example_yaml(action: str) -> str:
             "      size: 2048576",
             "      dest: /srv/note.bin",
             "      mode: \"0644\"",
+        ]) + "\n"
+    if action == "upload_file":
+        # Queued by a pull, one per request; shown so the shape is known.
+        # The file itself is never in the task — the ticket says where the
+        # agent may send its chunks.
+        return "\n".join([
+            "name: Pull app.log",
+            "description: \"What Vigil queues when you pull a file from a host.\"",
+            "risk: standard",
+            "actions:",
+            "  - id: upload-file",
+            "    type: upload_file",
+            "    params:",
+            "      ticket_id: 6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "      path: /var/log/app.log",
+            "      size_limit: 26214400",
+            "      chunk_bytes: 8388608",
         ]) + "\n"
     if action == "stack_read":
         return "\n".join([

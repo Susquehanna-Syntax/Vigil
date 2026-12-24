@@ -1097,3 +1097,37 @@ class DangerousActionApproval(models.Model):
         expiry can never be revived by approving it late."""
         from django.utils import timezone
         return self.approved_at is None and timezone.now() < self.expires_at
+
+
+class SecurityRequirement(models.Model):
+    """What compliance means for a site's hosts (103.2): the checks
+    ``alerts.evaluate_security_requirements`` runs against each reported
+    posture. A host violates at most one alert per check (av, encryption,
+    admins).
+
+    ``site_id`` references business_sites.Site as a plain UUID — Free never
+    joins a Business table (see apps/statuspage/models.py). Null = global:
+    it covers every site that has no row of its own; a site's row replaces
+    the global one wholesale, it does not extend it.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    site_id = models.UUIDField(null=True, blank=True, db_index=True)
+    #: AV required on, and its signatures at most *max_signature_age_days*
+    #: old. The age belongs to the AV check: with require_av off nothing
+    #: about antivirus is demanded.
+    require_av = models.BooleanField(default=False)
+    max_signature_age_days = models.IntegerField(default=7)
+    require_encryption = models.BooleanField(default=False)
+    #: None = no cap on local administrators. A host over the cap is one
+    #: alert; a host that never counted its admins is not.
+    max_local_admins = models.IntegerField(null=True, blank=True)
+    enabled = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        scope = "global" if self.site_id is None else str(self.site_id)
+        return f"security requirement ({scope})"

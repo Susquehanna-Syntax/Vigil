@@ -1,0 +1,52 @@
+# Run group policy update (Windows)
+#
+# What this does: forces a computer-policy refresh with
+# gpupdate /target:computer /force, on Windows hosts only. With the wait
+# input true (the default) the step finishes when the refresh does; set it
+# false to start the refresh and move on.
+#
+# When to use it: you pushed a policy and want a machine to pick it up
+# now, without waiting for the next refresh cycle or rebooting it.
+#
+# What to change: the wait input at deploy time; the body, if you also
+# want the user policy refreshed (/target:computer is deliberate - it is
+# the half a helpdesk ticket usually needs).
+#
+# This is an inline-script template: the body lives in the task, and the
+# agent runs these exact bytes only after the host owner approves the
+# body's hash with vigil-agent allow-script. Inputs are NOT written into
+# the script - they arrive as VIGIL_INPUT_<ID> environment variables,
+# which is why the wait flag is read from $env:VIGIL_INPUT_WAIT.
+
+name: Run group policy update (Windows)
+description: |
+  Force a computer-policy refresh with gpupdate /target:computer /force —
+  the way to pick up a pushed policy without waiting for the next refresh
+  cycle or a reboot. Wait for the refresh to finish (the default), or
+  start it and move on. The step is guarded by a when: so it runs only on
+  Windows hosts. The command is an inline script: the agent runs these
+  exact bytes only after the host owner has approved this body's hash.
+risk: standard
+
+inputs:
+  - id: wait
+    label: Wait for the policy refresh to finish
+    type: boolean
+    default: true
+
+actions:
+  - id: gpupdate
+    type: execute_script
+    when: agent.os == "windows"
+    params:
+      shell: powershell
+      script: |
+        $ErrorActionPreference = 'Stop'
+        if ($env:VIGIL_INPUT_WAIT -eq 'false') {
+          Start-Process -FilePath gpupdate.exe -ArgumentList '/target:computer', '/force' -WindowStyle Hidden
+          'gpupdate /target:computer /force started; not waiting for it to finish.'
+        } else {
+          # The N answers "restart now?", which some policies ask.
+          'N' | gpupdate /target:computer /force
+          exit $LASTEXITCODE
+        }

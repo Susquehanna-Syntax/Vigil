@@ -2,7 +2,7 @@ import logging
 from datetime import timedelta
 
 from . import channels
-from .models import DeviceAlert, NotificationChannel
+from .models import DeviceAlert, EscalationPolicy, NotificationChannel
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +174,74 @@ def channels_for_device_alert(alert, event="firing") -> list:
             if scoping.site_id_of(c) in (device_site_id, None)]
 
 
+def _is_device(alert) -> bool:
+    return isinstance(alert, DeviceAlert)
+
+
+def escalation_policy_for(alert):
+    """The enabled EscalationPolicy that governs *alert*, or None. A host alert
+    matches on its rule; a device alert on its check's kind (the device-alert
+    key the policy names). A rule-less host alert or a device alert with no
+    check has nothing to match, exactly as it has nothing to re-notify on."""
+    if _is_device(alert):
+        kind = getattr(alert.device_check, "kind", None) if alert.device_check_id else None
+        if not kind:
+            return None
+        return EscalationPolicy.objects.filter(enabled=True, device_kind=kind).first()
+    if alert.rule_id is None:
+        return None
+    return EscalationPolicy.objects.filter(enabled=True, rule_id=alert.rule_id).first()
+
+
+def _resolved_channels(alert):
+    """The channels that hear *alert*'s resolved notice.
+
+    Without a policy this is exactly the old rule (item 6's compatibility):
+    every channel that resolves-notices to. With a policy it drops any channel
+    the policy names in a step that this alert never reached — an escalation
+    channel nobody paged must not be told a problem it never heard of is over.
+    A channel that heard the alert firing, or was escalated to, is kept."""
+    base = (channels_for_device_alert(alert, "resolved") if _is_device(alert)
+            else channels_for_host_alert(alert, "resolved"))
+    policy = escalation_policy_for(alert)
+    if policy is None:
+        return base
+    fired = {str(c.pk) for c in (channels_for_device_alert(alert, "firing")
+             if _is_device(alert) else channels_for_host_alert(alert, "firing"))}
+    escalated = policy.escalated_channel_ids(getattr(alert, "escalation_step", 0) or 0)
+    never = policy.all_channel_ids() - fired - escalated
+    return [c for c in base if str(c.pk) not in never]
+
+
+def send_escalation_step(alert, channel_ids) -> int:
+    """Send the current escalation step of *alert* to *channel_ids* and return
+    how many heard it (issue #95 phase 3).
+
+    Straight through ``deliver`` on the step's own channel list — not the
+    firing dispatch: an escalation channel is named by the policy, ignores the
+    channel's ``on_firing`` switch, and is not the alert's first notice (so it
+    leaves ``notified_at`` and the event bus alone). The routing filters still
+    apply to a host alert; a device alert has no rule to filter on, as its
+    firing dispatch also skips them."""
+    if _is_device(alert):
+        message = message_for(_device_payload(alert, "firing"))
+    else:
+        message = message_for(_build_payload(alert, "firing"), alert.host)
+    from vigil import scoping
+
+    rows = NotificationChannel.objects.filter(pk__in=channel_ids, enabled=True)
+    # The site rule again: the rule or the channel can have moved since.
+    if _is_device(alert):
+        rows = [c for c in rows if scoping.site_id_of(c) in (alert.device.site_id, None)]
+    else:
+        rows = [c for c in _channels_for_host(rows, alert.host) if _routes_to(c, alert, alert.host)]
+    sent = 0
+    for channel in rows:
+        deliver(channel, message)
+        sent += 1
+    return sent
+
+
 def renotify_channels(alert, at) -> list:
     """The channels due for a re-send of *alert*'s firing notice (issue #95
     phase 2): the ones that would have heard it fire, that set an interval, and
@@ -241,7 +309,8 @@ def dispatch_device_alert(alert, event="firing"):
         return
     # Named targets, not channels: that is the channel-types module this file
     # sends through (M7).
-    targets = channels_for_device_alert(alert, event)
+    targets = (_resolved_channels(alert) if event == "resolved"
+               else channels_for_device_alert(alert, event))
     if not targets:
         return
 
@@ -287,7 +356,8 @@ def dispatch_alert_notification(alert, event="firing"):
     if alert.host_id and in_maintenance(alert.host):
         return False
 
-    targets = channels_for_host_alert(alert, event)
+    targets = (_resolved_channels(alert) if event == "resolved"
+               else channels_for_host_alert(alert, event))
     message = message_for(_build_payload(alert, event), alert.host)
 
     for channel in targets:
@@ -310,6 +380,33 @@ def dispatch_alert_notification(alert, event="firing"):
 GROUP_NAMES_SHOWN = 10
 
 
+def _offline_message(alerts, event) -> "channels.Message":
+    """One message for offline *alerts* of one site; for a single alert, the
+    message it would have sent on its own."""
+    parts = tuple(message_for(_build_payload(a, event), a.host) for a in alerts)
+    if len(parts) == 1:
+        return parts[0]
+    names = sorted(a.host.hostname for a in alerts)
+    shown = ", ".join(names[:GROUP_NAMES_SHOWN])
+    if len(names) > GROUP_NAMES_SHOWN:
+        shown += f" and {len(names) - GROUP_NAMES_SHOWN} more"
+    where = f" in {parts[0].site}" if parts[0].site else ""
+    what = "stopped checking in" if event == "firing" else "are checking in again"
+    payload = _build_payload(alerts[0], event) | {
+        "alert_id": None,
+        "alert_ids": [str(a.id) for a in alerts],
+        "host": f"{len(alerts)} hosts",
+        "host_id": None,
+        "hosts": names,
+        "metric_value": None,
+        "message": f"{len(alerts)} hosts{where} {what}: {shown}",
+    }
+    # The host is given for its site only: with no host_id there is no link.
+    message = message_for(payload, alerts[0].host)
+    message.parts = parts
+    return message
+
+
 def dispatch_offline_group(alerts, event="firing") -> list:
     """One notice for several offline alerts of hosts of one site.
 
@@ -323,50 +420,15 @@ def dispatch_offline_group(alerts, event="firing") -> list:
     covered = [a for a in alerts if not (a.host_id and in_maintenance(a.host))]
     if not covered:
         return []
-    first = covered[0]
-    names = sorted(a.host.hostname for a in covered)
-    shown = ", ".join(names[:GROUP_NAMES_SHOWN])
-    if len(names) > GROUP_NAMES_SHOWN:
-        shown += f" and {len(names) - GROUP_NAMES_SHOWN} more"
-
-    targets = NotificationChannel.objects.filter(enabled=True)
-    if event == "firing":
-        targets = targets.filter(on_firing=True)
-    else:
-        targets = targets.filter(on_resolved=True)
-
-    payload = _build_payload(first, event)
-    payload.update({
-        "alert_id": None,
-        "alert_ids": [str(a.id) for a in covered],
-        "host": f"{len(covered)} hosts",
-        "host_id": None,
-        "hosts": names,
-        "metric_value": None,
-    })
-    base = message_for(payload, first.host)
-    where = f" in {base.site}" if base.site else ""
-    if event == "firing":
-        text = f"{len(covered)} hosts{where} stopped checking in: {shown}"
-    else:
-        text = f"{len(covered)} hosts{where} are checking in again: {shown}"
-    payload["message"] = text
-
-    # A fresh Message rather than dataclasses.replace(base, ...), so nothing of
-    # the first host's (its link) rides along. base.title already reads
-    # "Alert: N hosts" or "Resolved: N hosts", since payload["host"] was
-    # replaced before message_for ran.
-    message = channels.Message(
-        event=event,
-        title=base.title,
-        text=text,
-        severity=base.severity,
-        host=base.host,
-        payload=payload,
-        site=base.site,
-    )
-    for channel in _channels_for_host(targets, first.host):
-        deliver(channel, message)
+    # Each channel hears about the hosts it is routed to, and no others.
+    heard = {}
+    for alert in covered:
+        targets = (_resolved_channels(alert) if event == "resolved"
+                   else channels_for_host_alert(alert, event))
+        for channel in targets:
+            heard.setdefault(channel.pk, (channel, []))[1].append(alert)
+    for channel, alerts_for_it in heard.values():
+        deliver(channel, _offline_message(alerts_for_it, event))
 
     # Each alert still feeds the event bus, as one-by-one dispatch does, so
     # alert-triggered automations and the audit log see every host.

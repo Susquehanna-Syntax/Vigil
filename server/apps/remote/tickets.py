@@ -32,7 +32,8 @@ TICKET_TTL_SECONDS = 60
 TICKET_VERSION = 1
 #: The kinds an agent may be handed. ``docker`` (dx.2) opens no local process:
 #: it is a channel for requests, gated per request rather than per session.
-KINDS = frozenset({"shell", "container", "rdp", "docker", "logtail"})
+KINDS = frozenset({"shell", "container", "rdp", "docker", "logtail", "files",
+                   "rustdesk"})
 
 #: What an ``auth`` block covers, and how far from now it may be to still count
 #: as fresh. The agent refuses anything beyond this window; the server never
@@ -41,7 +42,7 @@ OP_VERSION = 1
 OP_TTL_SECONDS = 60
 
 
-def make_ticket(session) -> dict:
+def make_ticket(session, one_time: dict | None = None) -> dict:
     """The wake payload for *session*: who it is for, what to run, and a
     signature over all of it. ``exp`` is short because the ticket travels
     through the relay; replaying one after 60 s must be useless.
@@ -49,17 +50,29 @@ def make_ticket(session) -> dict:
     For a host whose agent advertised ``signed_pq`` the same bytes carry a second,
     ML-DSA-65 signature (pq.3, context ``vigil-ticket-v1``) — and that agent
     refuses a ticket without it. Whether the field is there is decided by the
-    agent's last check-in, exactly as it is for the signed lists."""
+    agent's last check-in, exactly as it is for the signed lists.
+
+    *one_time* carries the credentials a kind needs and has no row of its own —
+    today only ``rustdesk``, whose id and password exist in plaintext just long
+    enough to reach the agent that will configure its client with them. They ride
+    inside the signature for the same reason the rest of the body does: whoever
+    can forge them can tell an agent to open its screen to a stranger.
+    """
     body = {
         "sid": str(session.id),
         "host_id": str(session.host_id),
         "agent": session.host.token_fingerprint,
         "kind": session.kind,
-        "container": session.container,
+        "container": getattr(session, "container", ""),
         "exp": int(time.time()) + TICKET_TTL_SECONDS,
-        "nonce": session.nonce,
+        # A RustDesk session has no stored nonce: its one-time password is the
+        # per-session randomness already, and a fresh draw keeps two tickets
+        # for one session from ever looking alike.
+        "nonce": getattr(session, "nonce", "") or secrets.token_hex(16),
         "v": TICKET_VERSION,
     }
+    if one_time:
+        body.update(one_time)
     canonical = _canonical(body)
     sig = base64.b64encode(
         get_signing_key().sign(canonical).signature

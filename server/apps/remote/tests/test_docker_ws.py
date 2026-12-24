@@ -211,6 +211,34 @@ class ReadTests(_DockerSocketCase):
         await agent.close()
 
 
+    async def test_stats_without_a_target_is_forwarded_and_holds_one_stream_place(self):
+        viewer = await _get(lambda: _user("val", Role.VIEWER))
+        browser, agent, _ = await self.pair(viewer)
+        await browser.send_json({"id": 3, "op": "stats"})
+        self.assertEqual(await agent.receive_json(), {"id": 3, "op": "stats"})
+        await agent.send_json({"id": 3, "ok": True, "stream": "s1"})
+        self.assertEqual(await browser.receive_json(), {"id": 3, "ok": True, "stream": "s1"})
+        await agent.send_json({"stream": "s1", "event": {"id": "a" * 64, "name": "web"}})
+        self.assertEqual(await browser.receive_json(),
+                         {"stream": "s1", "event": {"id": "a" * 64, "name": "web"}})
+        with patch.object(docker_ws, "MAX_STREAMS_EACH", 1):
+            await browser.send_json({"id": 4, "op": "stats"})
+            self.assertEqual((await browser.receive_json())["error"],
+                             "at most 1 streams at once")
+            self.assertIsNone(await agent.receive_json(timeout=0.3))
+            await browser.send_json({"id": 5, "op": "cancel", "stream": "s1"})
+            self.assertEqual(await agent.receive_json(),
+                             {"id": 5, "op": "cancel", "stream": "s1"})
+            await agent.send_json({"id": 5, "ok": True, "data": {"cancelled": True}})
+            self.assertEqual(await browser.receive_json(),
+                             {"id": 5, "ok": True, "data": {"cancelled": True}})
+            # the fleet stream freed its single place again
+            await browser.send_json({"id": 6, "op": "stats"})
+            self.assertEqual((await agent.receive_json())["id"], 6)
+        await browser.close()
+        await agent.close()
+
+
 class PermissionTests(_DockerSocketCase):
     async def test_a_viewers_restart_is_forbidden_and_the_agent_hears_nothing(self):
         viewer = await _get(lambda: _user("val", Role.VIEWER))

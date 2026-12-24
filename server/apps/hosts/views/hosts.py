@@ -39,6 +39,7 @@ from ..api_schema import (
     HostsTotpSerializer,
     HostsValidationErrorSerializer,
     HostsWakeSerializer,
+    HostsWarrantyRefreshQueuedSerializer,
 )
 from apps.alerts.device_alerts import resolve_for_check
 from apps.alerts.tasks import _is_older, _version_key
@@ -46,7 +47,7 @@ from ..crypto import encrypt_secret
 from ..device_checks import (DEFAULT_SSH_INTERVAL, MIN_SSH_INTERVAL, device_states, ssh_private_key,
                              stored_v3_passwords, validate_interval, validate_params)
 from ..hostnames import is_valid_hostname
-from ..models import DeviceCheck, Host, HostPin, HostLifecycle
+from ..models import DeviceCheck, Host, HostInventory, HostPin, HostLifecycle
 from ._common import *  # noqa: F401,F403
 
 
@@ -912,6 +913,47 @@ def host_lifecycle(request, host_id):
         return Response(serializer.data)
     lifecycle = HostLifecycle.objects.filter(host=host).first() or HostLifecycle(host=host)
     return Response(HostLifecycleSerializer(lifecycle).data)
+
+
+@extend_schema(request=None,
+               responses={202: HostsWarrantyRefreshQueuedSerializer,
+                          403: HostsErrorSerializer,
+                          404: HostsErrorSerializer,
+                          409: HostsErrorSerializer})
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def host_lifecycle_refresh(request, host_id):
+    """Ask this host's vendor for its warranty now, instead of waiting for
+    the weekly pass (Business). 202 means queued, not answered: the task
+    writes the outcome into the lifecycle record when the vendor replies.
+
+    A date an operator typed (provider "manual") outlives every answer —
+    the lookup stamps status and time on such a row, never the end date.
+    403 when the install has no warranty licence or the caller cannot edit
+    the host; 409 when the vendor for this manufacturer has no keys, since
+    there is then nothing that could be asked."""
+    from vigil.licensing import has_feature
+
+    from ..tasks import refresh_warranty
+    from ..warranty.refresh import configured_provider
+
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    if not can(request.user, scoping.scope_of(host), "hosts", "edit"):
+        return Response({"error": "Not permitted"}, status=status.HTTP_403_FORBIDDEN)
+    if not has_feature("warranty_lookup"):
+        return Response({"error": "Warranty lookup needs a Business license"},
+                        status=status.HTTP_403_FORBIDDEN)
+    inventory = HostInventory.objects.filter(host_id=host.pk).first()
+    provider = configured_provider(inventory.manufacturer if inventory else "")
+    if provider is None:
+        return Response({"error": "No warranty lookup for this host's manufacturer: Vigil can ask "
+                                  "Dell and Lenovo, once their keys are set in Settings"},
+                        status=status.HTTP_409_CONFLICT)
+    result = refresh_warranty.delay(str(host.pk))
+    return Response({"queued": True, "task_id": str(result.id)},
+                    status=status.HTTP_202_ACCEPTED)
 
 
 @extend_schema(request=HostsDependsOnWriteSerializer,

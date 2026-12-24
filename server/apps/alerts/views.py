@@ -1,6 +1,9 @@
+import math
+import re
 from datetime import timedelta
 from uuid import UUID
 
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -21,6 +24,8 @@ from .api_schema import (
     AlertDurationRequestSerializer,
     AlertErrorSerializer,
     AlertResponseSerializer,
+    AlertRuleOverrideSerializer,
+    AlertRuleOverrideWriteSerializer,
     AlertRuleRowSerializer,
     AlertRuleSerializer,
     AlertRuleWriteSerializer,
@@ -331,6 +336,16 @@ def _rule_err(sentence):
     return Response({"error": sentence}, status=status.HTTP_400_BAD_REQUEST)
 
 
+def _number(raw):
+    """*raw* as a float, or None when it is no number to compare with: nan and
+    infinity would save a rule that can never fire, or never stop."""
+    try:
+        value = None if isinstance(raw, bool) else float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if value is not None and math.isfinite(value) else None
+
+
 def _rule_denied(request):
     """Rules shape every site's paging, so only an admin may write one — but
     the picker list stays open to everyone, so this gates the write methods
@@ -350,7 +365,13 @@ def _rule_row(rule) -> dict:
         "target_tags": list(rule.target_tags or []),
         "target_site_id": str(rule.target_site_id) if rule.target_site_id else None,
         "target_hosts": [str(h) for h in rule.target_hosts.values_list("pk", flat=True)],
+        "labels": dict(rule.labels or {}),
     }
+
+
+#: A series label a rule may filter on (issue #100): {"rule": "backup-fail"}.
+_LABEL_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_MAX_LABELS = 5
 
 
 def _clean_rule_fields(data, user, partial):
@@ -396,13 +417,9 @@ def _clean_rule_fields(data, user, partial):
         values["operator"] = operator
 
     if want("threshold"):
-        raw = data.get("threshold")
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-            try:
-                raw = float(raw)
-            except (TypeError, ValueError):
-                return values, hosts, _rule_err("threshold must be a number.")
-        values["threshold"] = float(raw)
+        values["threshold"] = _number(data.get("threshold"))
+        if values["threshold"] is None:
+            return values, hosts, _rule_err("threshold must be a number.")
 
     if want("severity"):
         severity = str(data.get("severity") or "").strip()
@@ -419,6 +436,19 @@ def _clean_rule_fields(data, user, partial):
 
     if "enabled" in data:
         values["enabled"] = bool(data["enabled"])
+
+    if "labels" in data:
+        raw = data["labels"]
+        if raw is None:
+            raw = {}
+        if not (isinstance(raw, dict) and len(raw) <= _MAX_LABELS
+                and all(isinstance(k, str) and _LABEL_KEY.fullmatch(k) and "__" not in k
+                        and isinstance(v, str) and len(v) <= 120
+                        for k, v in raw.items())):
+            return values, hosts, _rule_err(
+                f"labels must map at most {_MAX_LABELS} lowercase names to text of "
+                "at most 120 characters, e.g. {\"rule\": \"backup-fail\"}.")
+        values["labels"] = dict(raw)
 
     if "target_tags" in data:
         raw = data["target_tags"]
@@ -528,3 +558,140 @@ def rule_detail(request, rule_id):
     if hosts is not None:
         rule.target_hosts.set(hosts)
     return Response(_rule_row(rule))
+
+
+def _override_row(o) -> dict:
+    return {
+        "id": str(o.id), "rule": str(o.rule_id),
+        "host": str(o.host_id) if o.host_id else None,
+        "hostname": o.host.hostname if o.host_id else None,
+        "tag": o.tag or None,
+        "threshold": o.threshold,
+        "duration_seconds": o.duration_seconds,
+        "enabled": o.enabled,
+    }
+
+
+def _reachable_host(request, pk):
+    """The host *pk* when this caller may see it, else None. A host on the
+    far side of the site boundary answers the same as one that is not there."""
+    return scoping.filter_by_site(Host.objects.filter(pk=pk), request.user).first()
+
+
+def _tag_override_denied(request, rule):
+    """A tag row moves the line for every host in the rule's scope carrying the
+    tag, so it takes the rule's own write authority: an install-wide rule stays
+    an install admin's, as it is for the rule's scope fields. None when the
+    caller may write."""
+    _sid, denied = scoping.site_for_write(request.user, rule.target_site_id)
+    return denied
+
+
+@extend_schema(methods=["GET"], responses=AlertRuleOverrideSerializer(many=True))
+@extend_schema(methods=["POST"], request=AlertRuleOverrideWriteSerializer,
+               responses={201: AlertRuleOverrideSerializer,
+                          400: AlertErrorSerializer, 403: AlertErrorSerializer})
+@api_view(["GET", "POST"])
+@permission_classes([IsAdmin])
+def rule_overrides(request, rule_id):
+    """Per-host / per-tag overrides for one alert rule (issue #96 phase 2).
+
+    GET lists those for tags and for hosts the caller can reach; POST creates one. Admin only (overrides shape
+    paging as much as the rule itself), and a site's own admin is held to what
+    stays inside their sites: a host they can reach, or a tag on a rule they
+    may write.
+    """
+    from .models import AlertRule, AlertRuleOverride
+
+    rule = get_object_or_404(AlertRule, pk=rule_id)
+
+    if request.method == "GET":
+        rows = list(AlertRuleOverride.objects.filter(rule_id=rule_id)
+                    .select_related("host").order_by("tag", "host__hostname", "pk"))
+        reachable = set(scoping.filter_by_site(
+            Host.objects.filter(pk__in=[o.host_id for o in rows if o.host_id]),
+            request.user).values_list("pk", flat=True))
+        return Response([_override_row(o) for o in rows
+                         if not o.host_id or o.host_id in reachable])
+
+    data = request.data
+    host_raw = data.get("host")
+    tag_raw = str(data.get("tag") or "").strip()
+    has_host = host_raw not in (None, "")
+
+    if has_host == bool(tag_raw):
+        return _rule_err("Set exactly one of host or tag.")
+
+    host_obj = None
+    if has_host:
+        try:
+            host_obj = _reachable_host(request, UUID(str(host_raw)))
+        except (TypeError, ValueError):
+            host_obj = None
+        if host_obj is None:
+            return _rule_err(f"Unknown host: {host_raw}")
+        # Seeing a host is not enough: this can switch its alerts off.
+        if denied := scoping.write_denied(request.user, host_obj):
+            return denied
+        if AlertRuleOverride.objects.filter(rule_id=rule_id, host=host_obj).exists():
+            return _rule_err("This rule already has an override for that host.")
+    else:
+        if data.get("tag") is not None and not isinstance(data.get("tag"), str):
+            return _rule_err("tag must be a tag name.")
+        if len(tag_raw) > 120:
+            return _rule_err("tag must be at most 120 characters.")
+        if denied := _tag_override_denied(request, rule):
+            return denied
+        if AlertRuleOverride.objects.filter(rule_id=rule_id, tag__iexact=tag_raw).exists():
+            return _rule_err("This rule already has an override for that tag.")
+
+    values = {}
+    if data.get("threshold") not in (None, ""):
+        values["threshold"] = _number(data["threshold"])
+        if values["threshold"] is None:
+            return _rule_err("threshold must be a number.")
+
+    if data.get("duration_seconds") not in (None, ""):
+        raw = data.get("duration_seconds")
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+            return _rule_err(
+                "duration_seconds must be a non-negative whole number.")
+        values["duration_seconds"] = raw
+
+    if data.get("enabled") is not None:
+        if not isinstance(data["enabled"], bool):
+            return _rule_err("enabled must be true, false or null.")
+        values["enabled"] = data["enabled"]
+
+    try:
+        with transaction.atomic():
+            override = AlertRuleOverride.objects.create(
+                rule_id=rule_id, host=host_obj, tag=tag_raw, **values)
+    except IntegrityError:   # the same override, saved twice at once
+        return _rule_err("This rule already has an override for that host or tag.")
+    return Response(_override_row(override), status=status.HTTP_201_CREATED)
+
+
+@extend_schema(methods=["DELETE"], responses={204: None, 403: AlertErrorSerializer})
+@api_view(["DELETE"])
+@permission_classes([IsAdmin])
+def rule_override_detail(request, rule_id, override_id):
+    """Remove one override; the next evaluation pass reverts to the higher level.
+
+    The same reach as POST: a row aimed at a host needs that host, a tag row
+    needs the rule's own write authority.
+    """
+    from .models import AlertRule, AlertRuleOverride
+
+    rule = get_object_or_404(AlertRule, pk=rule_id)
+    override = get_object_or_404(AlertRuleOverride, pk=override_id, rule_id=rule_id)
+    if override.host_id is not None:
+        host = _reachable_host(request, override.host_id)
+        if host is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        if denied := scoping.write_denied(request.user, host):
+            return denied
+    elif denied := _tag_override_denied(request, rule):
+        return denied
+    override.delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)

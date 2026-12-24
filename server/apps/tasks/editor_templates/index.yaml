@@ -180,3 +180,45 @@
   label: Clear workstation temp files (Windows and macOS)
   group: Helpdesk
   summary: Old temp files gone on laptops and desktops, guarded by a when:.
+
+- id: flush-dns
+  file: flush-dns.yaml
+  label: Flush the DNS cache (Windows)
+  group: Helpdesk
+  summary: ipconfig /flushdns as an inline script, hash-approved per host.
+
+- id: run-gpupdate
+  file: run-gpupdate.yaml
+  label: Run group policy update (Windows)
+  group: Helpdesk
+  summary: gpupdate /target:computer /force, waiting or not, your choice.
+
+- id: reset-print-spooler
+  file: reset-print-spooler.yaml
+  label: Reset the print spooler (Windows)
+  group: Helpdesk
+  summary: Restart Spooler and clear the queue - named job files only.
+
+- id: reset-windows-update
+  file: reset-windows-update.yaml
+  label: Reset Windows Update components (Windows)
+  group: Helpdesk
+  summary: Rename SoftwareDistribution aside; never deletes it.
+
+- id: macos-flush-dns
+  file: macos-flush-dns.yaml
+  label: Flush the DNS cache (macOS)
+  group: Helpdesk
+  summary: dscacheutil -flushcache and a mDNSResponder nudge, guarded to macOS.
+
+- id: macos-brew-cleanup
+  file: macos-brew-cleanup.yaml
+  label: Clean up Homebrew (macOS)
+  group: Helpdesk
+  summary: brew cleanup --prune=30; hosts without brew exit 0 untouched.
+
+- id: collect-diagnostics
+  file: collect-diagnostics.yaml
+  label: Collect a diagnostics bundle (macOS and Windows)
+  group: Helpdesk
+  summary: Capped 25 MiB zip of logs and settings; never the agent's own files.

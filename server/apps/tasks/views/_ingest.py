@@ -756,4 +756,46 @@ def _maybe_capture_inventory_column(task: Task, output: str) -> None:
     inv.save(update_fields=["custom_columns", "updated_at"])
 
 
-__all__ = ["_clean_hunt_match", "_clean_step_results", "_ingest_hunt_matches", "_maybe_apply_playbook_completion_tag", "_maybe_apply_tags", "_maybe_capture_inventory_column", "_maybe_ingest_cis_scan", "_maybe_ingest_docker_usage", "_maybe_ingest_firewall_rules", "_maybe_ingest_recovery_keys", "_maybe_ingest_trivy_report", "_maybe_request_nessus_scan", "_maybe_run_alert_actions", "_named_tags", "_tag_steps"]
+def _maybe_ingest_macos_updates(task: Task, output: str) -> None:
+    """Store a ``macos_update_scan`` result as the host's Apple pending rows.
+
+    Same shape as the Docker usage hook: agent-reported JSON found by its
+    ``"kind": "macos_update_scan"`` marker in a possibly multi-step
+    transcript, and never allowed to raise — a scan that cannot be read must
+    not fail the task that reported it.
+    """
+    import json as _json
+    import logging
+
+    from apps.software.updates import update_macos_pending
+
+    steps = (task.params or {}).get("steps") or []
+    if not (task.action == "macos_update_scan"
+            or any(isinstance(st, dict) and st.get("action") == "macos_update_scan"
+                   for st in steps)):
+        return
+    if not output:
+        return
+    decoder = _json.JSONDecoder()
+    start, data = output.find("{"), None
+    while start != -1:
+        try:
+            candidate, _end = decoder.raw_decode(output, start)
+        except RecursionError:
+            return
+        except ValueError:
+            start = output.find("{", start + 1)
+            continue
+        if isinstance(candidate, dict) and candidate.get("kind") == "macos_update_scan":
+            data = candidate
+            break
+        start = output.find("{", start + 1)
+    if data is None:
+        return
+    try:
+        update_macos_pending(task.host, data.get("updates"))
+    except Exception:
+        logging.getLogger(__name__).exception("macOS update ingest failed for task %s", task.id)
+
+
+__all__ = ["_clean_hunt_match", "_clean_step_results", "_ingest_hunt_matches", "_maybe_apply_playbook_completion_tag", "_maybe_apply_tags", "_maybe_capture_inventory_column", "_maybe_ingest_cis_scan", "_maybe_ingest_docker_usage", "_maybe_ingest_firewall_rules", "_maybe_ingest_macos_updates", "_maybe_ingest_recovery_keys", "_maybe_ingest_trivy_report", "_maybe_request_nessus_scan", "_maybe_run_alert_actions", "_named_tags", "_tag_steps"]

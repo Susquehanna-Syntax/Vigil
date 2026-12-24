@@ -1,6 +1,7 @@
 import json
 import logging
 import operator as op
+from collections import namedtuple
 from datetime import timedelta
 from uuid import UUID
 
@@ -32,7 +33,8 @@ from apps.services.models import ServiceRequirement, ServiceWatchState
 from apps.services.requirements import requirement_hosts
 
 from .models import Alert, AlertRule, DeviceAlert, NotificationChannel
-from .notifications import dispatch_alert_notification, dispatch_offline_group, renotify
+from .notifications import (dispatch_alert_notification, dispatch_offline_group,
+                            renotify, send_escalation_step)
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +93,57 @@ def _send_offline_notices(alerts, event) -> list:
     return sent
 
 
-def _check_rule(rule, host, current_time):
+#: What ``effective_rule`` resolves for one (rule, host) pair: the values the
+#: evaluator actually applies.
+EffectiveRule = namedtuple("EffectiveRule",
+                           ["threshold", "duration_seconds", "enabled"])
+
+
+def effective_rule(rule, host, overrides):
+    """The (threshold, duration_seconds, enabled) *host* gets under *rule*.
+
+    *overrides* are the rule's ``AlertRuleOverride`` rows (any iterable, read
+    once per rule by the evaluator). A host override beats a tag override
+    beats the rule's own values; a null field on the winning row inherits the
+    next level down, so a row changes only what it means to change. Among
+    several tag overrides whose tag the host carries, the lowest pk decides —
+    arbitrary but stable, so two tags on one host never flip the
+    threshold between passes. An override with ``enabled=False`` excludes the
+    host from the rule (the caller checks the resolved ``enabled``).
+    """
+    tags = {str(t).lower() for t in (host.tags or [])}
+    host_override = None
+    tag_override = None
+    for override in overrides:
+        if override.host_id == host.pk:
+            if host_override is None or override.pk < host_override.pk:
+                host_override = override
+        elif override.tag and str(override.tag).lower() in tags:
+            if tag_override is None or override.pk < tag_override.pk:
+                tag_override = override
+
+    threshold = rule.threshold
+    duration_seconds = rule.duration_seconds
+    enabled = rule.enabled
+    # Lowest level first, so the higher row overwrites only its non-null
+    # fields and the rest inherit.
+    for override in (tag_override, host_override):
+        if override is None:
+            continue
+        if override.threshold is not None:
+            threshold = override.threshold
+        if override.duration_seconds is not None:
+            duration_seconds = override.duration_seconds
+        if override.enabled is not None:
+            enabled = override.enabled
+    return EffectiveRule(threshold, duration_seconds, enabled)
+
+
+def _check_rule(rule, host, current_time, effective=None):
     """Evaluate a single AlertRule against a host's recent metrics.
+
+    *effective* is what ``effective_rule`` resolved for this host; without it
+    the rule's own threshold and duration apply.
 
     Returns (is_breaching, value, labels) tuple, where *value* and *labels*
     describe the worst series in the window (`{}` when the metric is
@@ -111,8 +162,12 @@ def _check_rule(rule, host, current_time):
     if compare is None:
         return False, None, {}
 
+    threshold = rule.threshold if effective is None else effective.threshold
+    duration = (rule.duration_seconds if effective is None
+                else effective.duration_seconds)
+
     # Look back over the rule's duration window (minimum 60s for a meaningful sample)
-    window = max(rule.duration_seconds, 60)
+    window = max(duration, 60)
     since = current_time - timedelta(seconds=window)
 
     points = MetricPoint.objects.filter(
@@ -122,8 +177,14 @@ def _check_rule(rule, host, current_time):
         time__gte=since,
     ).order_by("-time")
 
+    # Issue #100: a rule with labels reads only the series that carry every
+    # one of them (eventlog/count is one series per log watch rule). Compared
+    # here, never turned into ORM lookups, so a key is only ever a key.
+    wanted = dict(rule.labels or {})
     groups: dict[str, list] = {}
     for labels, value in points.values_list("labels", "value"):
+        if wanted and any((labels or {}).get(k) != v for k, v in wanted.items()):
+            continue
         # The group key is the whole label set — what the agent sent per mount
         # or core. `mount` alone would split one mount's points when device and
         # fstype vary between check-ins.
@@ -141,7 +202,7 @@ def _check_rule(rule, host, current_time):
     values = []
     for series in groups.values():
         labels, latest = series[0]
-        if rule.duration_seconds == 0:
+        if duration == 0:
             # Instantaneous check — the series' newest point on its own.
             value = latest
         else:
@@ -150,7 +211,7 @@ def _check_rule(rule, host, current_time):
         values.append((labels, value))
 
     breaching = [
-        (labels, value) for labels, value in values if compare(value, rule.threshold)
+        (labels, value) for labels, value in values if compare(value, threshold)
     ]
     worst_labels, worst_value = _worst_series(rule.operator, breaching, values)
     return bool(breaching), worst_value, worst_labels
@@ -267,8 +328,15 @@ def _evaluate_alert_rules():
     resolved = 0
 
     for rule in rules:
+        # Read the override rows once per rule; a rule without them resolves
+        # to its own values for every host, unchanged.
+        overrides = list(rule.overrides.all())
         for host in hosts_in_scope(rule, online_hosts):
-            is_breaching, value, labels = _check_rule(rule, host, current_time)
+            effective = effective_rule(rule, host, overrides)
+            if not effective.enabled:
+                continue
+            is_breaching, value, labels = _check_rule(
+                rule, host, current_time, effective=effective)
 
             # Check for existing firing/acknowledged alert for this rule+host
             existing = Alert.objects.filter(
@@ -280,7 +348,7 @@ def _evaluate_alert_rules():
             if is_breaching and not existing:
                 message = (f"{rule.name}: {rule.category}/{rule.metric} is "
                            f"{value:.2f}{_series_text(labels)} (threshold: "
-                           f"{rule.operator} {rule.threshold})")
+                           f"{rule.operator} {effective.threshold})")
 
                 # Flap suppression. The `existing` check above only stops two
                 # simultaneous FIRING alerts; it does nothing about the cycle
@@ -351,23 +419,25 @@ def _evaluate_alert_rules():
                 logger.info("Alert resolved: %s on %s", rule.name, host.hostname)
                 dispatch_alert_notification(existing, event="resolved")
 
-        # A host that dropped out of this rule's scope while its alert was open
-        # is resolved here: the loop above only ever visits hosts still in
-        # scope, so nothing else would close the row. Empty-scope rules resolve
-        # nothing, because no host is ever out of their scope.
-        if _rule_has_scope(rule):
+        # A host that dropped out of this rule while its alert was open, by
+        # leaving the targets or through an override that switches it off, is
+        # resolved here: the loop above only visits hosts still in the rule.
+        # With no scope and no overrides no host is ever out of it.
+        if _rule_has_scope(rule) or overrides:
             stragglers = Alert.objects.filter(
                 rule=rule, state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
             ).select_related("host")
             in_scope = {h.pk for h in hosts_in_scope(rule, [a.host for a in stragglers])}
             for alert in stragglers:
-                if alert.host_id in in_scope:
+                if (alert.host_id in in_scope
+                        and effective_rule(rule, alert.host, overrides).enabled):
                     continue
                 alert.state = Alert.State.RESOLVED
                 alert.resolved_at = current_time
                 alert.save(update_fields=["state", "resolved_at"])
                 resolved += 1
-                logger.info("Alert auto-resolved (host left scope): %s on %s",
+                logger.info("Alert auto-resolved (host left scope or an "
+                            "override disabled it): %s on %s",
                             rule.name, alert.host.hostname)
                 dispatch_alert_notification(alert, event="resolved")
 
@@ -434,6 +504,104 @@ def _open_service_alert(req, host):
     ).first()
 
 
+def _service_alert_message(req, host):
+    return f"Service {req.name} is not running on {host.hostname}"
+
+
+#: Auto-restart (#101 phase 2). At most this many restarts per (requirement,
+#: host) inside a rolling hour, and at least this long between two: one per
+#: twenty minutes is what keeps it to three in any hour, wherever it starts. A
+#: recovery resets neither, or a service that keeps crashing would be restarted
+#: every few minutes.
+RESTART_CAP = 3
+RESTART_WINDOW = timedelta(hours=1)
+RESTART_COOLDOWN = timedelta(minutes=20)
+RESTART_LIMIT_MESSAGE = "restart limit reached; not restarting again this hour"
+
+#: A service name may be 120 characters on its own, and both strings derived
+#: from it for display carry a 120-character limit of their own — the spec
+#: name the parser checks and ``Task.step_label`` the history row stores.
+#: Clipping those is what keeps a long unit name restartable at all; the step
+#: param is never clipped, because that is what chooses the unit to restart.
+_RESTART_LABEL_LIMIT = 120
+
+
+def _auto_restart_task(req, host, current_time):
+    """The signed one-step restart task, built the way logtail builds its
+    tasks. ``requested_by=None``: no operator asked for this restart, and the
+    audit entry is what names the requirement that did. It lapses when the next
+    try is due: a host that was away must not restart a healthy service later."""
+    import secrets
+
+    import yaml
+
+    from apps.tasks.dispatch import task_params
+    from apps.tasks.models import Task
+    from apps.tasks.spec import parse_and_validate
+
+    spec = parse_and_validate(yaml.safe_dump({
+        "name": f"Auto-restart: {req.name}"[:_RESTART_LABEL_LIMIT],
+        "risk": "standard",
+        "actions": [{"id": "restart", "type": "restart_service",
+                     "params": {"service_name": req.name}}]}))
+    params, risk, _ = task_params(spec)
+    return Task.objects.create(
+        host=host, requested_by=None,
+        step_label=f"auto-restart: {req.name}"[:_RESTART_LABEL_LIMIT],
+        action="_script", params=params, risk_level=risk, state=Task.State.PENDING,
+        expires_at=current_time + RESTART_COOLDOWN, nonce=secrets.token_hex(32))
+
+
+def _audit_restart(req, host, task, attempt: int) -> None:
+    """Audit one auto-restart. Core must not hard-depend on apps_business."""
+    try:
+        from apps_business.audits.models import record
+    except ImportError:
+        return
+    record("service.auto_restart", target=f"{req.name}@{host.hostname}",
+           requirement_id=str(req.id), host_id=str(host.id),
+           task_id=str(task.id), attempt=attempt)
+
+
+def _maybe_auto_restart(req, host, state, alert, current_time) -> bool:
+    """One capped, audited restart attempt for a pair paged past its grace.
+
+    A monitor-mode agent refuses tasks, so it never receives one. Past the
+    cap the alert stays open and says so; when a new window opens with a
+    restart in it, the stale limit line comes back off.
+    """
+    if host.mode == Host.Mode.MONITOR:
+        return False
+    if (state.window_started_at is None
+            or current_time - state.window_started_at >= RESTART_WINDOW):
+        state.window_started_at, state.restart_count = current_time, 0
+    limit = f"{_service_alert_message(req, host)}: {RESTART_LIMIT_MESSAGE}"
+    if state.restart_count >= RESTART_CAP:
+        if alert.message != limit:
+            alert.message = limit
+            alert.save(update_fields=["message"])
+        return False
+    if (state.last_restart_at is not None
+            and current_time - state.last_restart_at < RESTART_COOLDOWN):
+        return False
+    try:
+        task = _auto_restart_task(req, host, current_time)
+    except Exception:  # a bad spec must not kill the whole evaluator pass
+        logger.exception("auto-restart of %s on %s could not be built",
+                         req.name, host.hostname)
+        return False
+    state.restart_count += 1
+    state.last_restart_at = current_time
+    state.save(update_fields=["window_started_at", "restart_count", "last_restart_at"])
+    _audit_restart(req, host, task, state.restart_count)
+    if alert.message == limit:
+        alert.message = _service_alert_message(req, host)
+        alert.save(update_fields=["message"])
+    logger.info("Auto-restart %d for %s on %s (task %s)",
+                state.restart_count, req.name, host.hostname, task.id)
+    return True
+
+
 @shared_task(name="alerts.evaluate_service_requirements")
 @scoping.system_job(reason="background job: service requirements are evaluated for every site's hosts")
 def evaluate_service_requirements():
@@ -456,6 +624,7 @@ def _evaluate_service_requirements():
 
     current_time = now()
     fired = 0
+    restarts = 0
     resolved = _close_unwatched_service_alerts(current_time)
     judged = []  # state rows of the pairs this pass could look at
 
@@ -497,20 +666,25 @@ def _evaluate_service_requirements():
                 # First seen down: record it, but hold the page until the grace
                 # period has passed. Already-open means already paged — do not
                 # page again while the same episode lasts.
-                if down_for >= req.grace_seconds and _open_service_alert(req, host) is None:
-                    alert = Alert.objects.create(
-                        host=host,
-                        rule=None,
-                        state=Alert.State.FIRING,
-                        severity=req.severity,
-                        metric_value=latest.value,
-                        message=f"Service {req.name} is not running on {host.hostname}",
-                        source_key=_service_alert_source_key(req.id, host.id),
-                    )
-                    fired += 1
-                    logger.info("Service alert fired: %s on %s (down %.0fs)",
-                                req.name, host.hostname, down_for)
-                    dispatch_alert_notification(alert, event="firing")
+                if down_for >= req.grace_seconds:
+                    alert = _open_service_alert(req, host)
+                    if alert is None:
+                        alert = Alert.objects.create(
+                            host=host,
+                            rule=None,
+                            state=Alert.State.FIRING,
+                            severity=req.severity,
+                            metric_value=latest.value,
+                            message=_service_alert_message(req, host),
+                            source_key=_service_alert_source_key(req.id, host.id),
+                        )
+                        fired += 1
+                        logger.info("Service alert fired: %s on %s (down %.0fs)",
+                                    req.name, host.hostname, down_for)
+                        dispatch_alert_notification(alert, event="firing")
+                    if req.auto_restart and _maybe_auto_restart(
+                            req, host, state, alert, current_time):
+                        restarts += 1
             else:
                 # Running again: clear the down clock and close any open alert.
                 if state.down_since is not None:
@@ -531,7 +705,8 @@ def _evaluate_service_requirements():
         down_since__isnull=False, down_since__lt=current_time,
     ).exclude(pk__in=judged).update(down_since=None)
 
-    return f"Evaluated service requirements: {fired} fired, {resolved} resolved"
+    return (f"Evaluated service requirements: {fired} fired, {resolved} resolved, "
+            f"{restarts} auto-restarted")
 
 
 @shared_task(name="alerts.evaluate_device_alerts")
@@ -628,6 +803,86 @@ def _renotify_unacknowledged():
         sent += 1 if renotify(device_alert, current) else 0
 
     return f"{sent} alerts re-notified"
+
+
+@shared_task(name="alerts.run_escalations")
+@scoping.system_job(reason="background job: escalation steps run for every site's alerts")
+def run_escalations():
+    """Move every alert still FIRING to its policy's next escalation step.
+
+    Issue #95 phase 3: an alert that nobody acknowledged should reach further
+    as time passes. For a FIRING alert with an enabled policy, once
+    ``now - fired_at`` reaches the next step's ``after_minutes`` the alert is
+    sent to that step's channels and its ``escalation_step`` advances, so each
+    step fires exactly once. An acknowledgement (or a resolve) takes the alert
+    out of FIRING, and the step where it stopped is simply where it stays.
+    """
+    with advisory_lock("alerts.run_escalations") as acquired:
+        if not acquired:
+            return "alerts.run_escalations already running — skipped"
+        return _run_escalations()
+
+
+def _run_escalations():
+    from django.db.models import Q
+
+    from .maintenance import hosts_in_maintenance
+    from .models import EscalationPolicy
+
+    # The common install sets no policy anywhere: one query and out, exactly as
+    # the re-notify beat does when no channel has an interval.
+    policies = list(EscalationPolicy.objects.filter(enabled=True))
+    if not policies:
+        return "0 escalations sent"
+    by_rule = {p.rule_id: p for p in policies if p.rule_id}
+    by_kind = {p.device_kind: p for p in policies if p.device_kind}
+
+    current = now()
+    sent = 0
+    firing = list(Alert.objects.filter(
+        state=Alert.State.FIRING, rule_id__in=by_rule,
+    ).filter(Q(acknowledged_until__isnull=True) | Q(acknowledged_until__lt=current)
+     ).select_related("host", "rule"))
+    skip = hosts_in_maintenance([a.host for a in firing])
+    for alert in firing:
+        if alert.host_id not in skip:
+            sent += _advance_escalation(alert, by_rule[alert.rule_id], current)
+    for alert in DeviceAlert.objects.filter(
+            state=DeviceAlert.State.FIRING,
+            device_check__kind__in=by_kind).select_related("device", "device_check"):
+        sent += _advance_escalation(alert, by_kind[alert.device_check.kind], current)
+    return f"{sent} escalations sent"
+
+
+def _advance_escalation(alert, policy, current) -> bool:
+    """Send *alert*'s next escalation step if it is due, and move past it.
+    Returns whether anything went out. At most one step goes per alert per
+    pass, so a long-delayed alert does not page every step at once."""
+    steps = policy.steps or []
+    step = alert.escalation_step or 0
+    if step >= len(steps):
+        return False
+    # int() so a step stored as text (an import or a row predating the
+    # write-path normalization) still escalates instead of raising here, which
+    # would stop every other alert's escalation in this pass.
+    try:
+        after = int(steps[step].get("after_minutes"))
+    except (TypeError, ValueError):
+        logger.warning("run_escalations: policy %s has a step with no usable "
+                       "after_minutes; left in place", policy.pk)
+        return False
+    # From the last firing notice, so a lapsed acknowledgement, which sends
+    # one, gives people the full delay again. No notice: from when it fired.
+    if current - (alert.notified_at or alert.fired_at) < timedelta(minutes=after):
+        return False
+    # Moves on even when nobody could be told: a channel that was turned off
+    # or deleted must not keep the alert from the people after it.
+    sent = send_escalation_step(alert, steps[step].get("channel_ids", []))
+    if not sent:
+        logger.warning("run_escalations: step %d of policy %s reached no channel", step + 1, policy.pk)
+    alert.escalation_step = step + 1
+    alert.save(update_fields=["escalation_step"])
+    return bool(sent)
 
 
 @shared_task(name="alerts.mark_stale_hosts_offline")
@@ -1186,3 +1441,139 @@ def prune_old_alerts() -> str:
                     deleted, days)
     return (f"Pruned {deleted} resolved alert(s) "
             f"({device_deleted} for a device) older than {days} days")
+
+
+# ── security requirements (103.2) ────────────────────────────────────────────
+
+_SECURITY_OPEN = (Alert.State.FIRING, Alert.State.ACKNOWLEDGED)
+
+#: The requirement fields that make each check demanded of a host.
+_SECURITY_REQUIRED_BY = {
+    "av": "require_av",
+    "encryption": "require_encryption",
+    "admins": "max_local_admins",
+}
+
+
+def _check_required(req, check) -> bool:
+    """Whether *req* demands *check* of a host. The two flags are booleans;
+    a local-admin cap is demanded by being set, and a cap of 0 ("none
+    allowed") is a cap — so it is tested against None, not for truthiness."""
+    value = getattr(req, _SECURITY_REQUIRED_BY[check])
+    return value is not None if check == "admins" else bool(value)
+
+
+@shared_task(name="alerts.evaluate_security_requirements")
+@scoping.system_job(reason="background job: security requirements are checked for every site's hosts")
+def evaluate_security_requirements():
+    """Raise one alert per violated security check per host; resolve on compliance."""
+    with advisory_lock("alerts.evaluate_security_requirements") as acquired:
+        if not acquired:
+            return "alerts.evaluate_security_requirements already running — skipped"
+        return _evaluate_security_requirements()
+
+
+def _evaluate_security_requirements():
+    from apps.hosts import security_posture as posture
+    from apps.hosts.models import SecurityRequirement
+
+    from .maintenance import hosts_in_maintenance
+
+    # The newest enabled row per site wins; a site with no row of its own
+    # answers to the global one (null site_id).
+    rows = {}
+    for req in SecurityRequirement.objects.filter(enabled=True):
+        rows[req.site_id] = req
+
+    open_by_host = {}
+    for alert in Alert.objects.filter(source_key__startswith="security:",
+                                      rule__isnull=True, state__in=_SECURITY_OPEN).select_related("host"):
+        # A task writes its own keys, so one is ours only on the host it names.
+        for check in posture.SECURITY_CHECKS:
+            if alert.source_key == posture.source_key(check, alert.host_id):
+                open_by_host.setdefault(alert.host_id, {})[check] = alert
+
+    # Approved hosts only, and as everywhere else none in maintenance. An
+    # offline host's last report still counts while it is fresh.
+    hosts = (Host.objects.filter(status__in=[Host.Status.ONLINE, Host.Status.OFFLINE])
+             .filter(_not_in_maintenance()))
+    hosts = list(hosts.exclude(pk__in=hosts_in_maintenance(hosts)))
+    scoping.prime_site_ids(hosts)
+    fired = resolved = 0
+
+    for host in hosts:
+        req = rows.get(scoping.site_id_of(host), rows.get(None))
+        open_alerts = open_by_host.get(host.pk, {})
+        fresh = None
+        for check in posture.SECURITY_CHECKS:
+            required = req is not None and _check_required(req, check)
+            alert = open_alerts.get(check)
+            if not required:
+                # Not demanded (no row, check off): the host cannot violate it.
+                if alert is not None and _resolve_security(alert):
+                    resolved += 1
+                continue
+            if fresh is None:
+                fresh = posture.fresh_posture(host)
+            if check == "av":
+                bad = posture.av_violation(fresh, req.max_signature_age_days)
+            elif check == "encryption":
+                bad = posture.encryption_violation(fresh)
+            else:
+                bad = posture.admins_violation(fresh, req.max_local_admins)
+            if bad is None:
+                continue  # unknown, not reported or stale: no evidence either way
+            if bad:
+                if alert is None:
+                    _raise_security(host, check, fresh, req)
+                    fired += 1
+            elif alert is not None and _resolve_security(alert):
+                resolved += 1
+
+    return f"Security requirements: {fired} fired, {resolved} resolved"
+
+
+def _raise_security(host, check, fresh, req) -> None:
+    """Open the one alert this check has on this host, and page the channels."""
+    from apps.hosts import security_posture as posture
+
+    if check == "av":
+        reasons = []
+        products = (fresh.get("av") or {}).get("products") if isinstance(fresh.get("av"), dict) else None
+        if isinstance(products, list):
+            states = [p.get("enabled") for p in products if isinstance(p, dict)]
+            if True not in states and None not in states:
+                reasons.append("no antivirus is enabled")
+        age = posture.judged_signature_age(fresh)
+        if age is not None and age > req.max_signature_age_days:
+            reasons.append(f"signatures are {age} days old (max {req.max_signature_age_days})")
+        detail = " and ".join(reasons) or "antivirus requirement not met"
+    elif check == "encryption":
+        volumes = (fresh.get("encryption") or {}).get("volumes") or []
+        mounts = ", ".join(str(v.get("mount") or "?") for v in volumes
+                           if isinstance(v, dict) and v.get("protected") is False)
+        detail = f"unencrypted volume(s): {mounts}"
+    else:
+        detail = (f"{posture.admin_count(fresh)} local administrators "
+                  f"(max {req.max_local_admins})")
+
+    alert = Alert.objects.create(
+        host=host, rule=None, state=Alert.State.FIRING, severity="warning",
+        message=f"Security requirement ({check}) on {host.hostname}: {detail}",
+        source_key=posture.source_key(check, host.pk),
+        fix_context={"host_id": str(host.id), "hostname": host.hostname,
+                     "check": check})
+    logger.info("Security requirement alert fired: %s (%s)", host.hostname, check)
+    dispatch_alert_notification(alert, event="firing")
+
+
+def _resolve_security(alert) -> bool:
+    """Close one open security-requirement alert and send its resolution."""
+    alert.state = Alert.State.RESOLVED
+    alert.resolved_at = now()
+    alert.acknowledged_until = None
+    alert.save(update_fields=["state", "resolved_at", "acknowledged_until"])
+    logger.info("Security requirement alert resolved: %s (%s)",
+                alert.host.hostname, alert.source_key)
+    dispatch_alert_notification(alert, event="resolved")
+    return True

@@ -16,6 +16,7 @@ from apps.software.models import PendingUpdate, UpdateDecision
 
 WINDOWS = PendingUpdate.Kind.WINDOWS
 LINUX = PendingUpdate.Kind.LINUX
+MACOS = PendingUpdate.Kind.MACOS
 
 
 def declined(kind=WINDOWS) -> set[str]:
@@ -43,6 +44,22 @@ def eligible_kbs(policy, at=None) -> list[str] | None:
             if first <= cutoff and key.upper().startswith("KB")}
     approved = {k for k in _approved() if k.upper().startswith("KB")}
     return sorted((aged | approved) - declined())
+
+
+def macos_eligible_labels(policy, at=None) -> list[str]:
+    """Apple update labels past the policy's deferral or approved, minus declines.
+
+    Unlike Windows, an Apple install action needs explicit labels, so this
+    returns an empty list rather than ``None`` when nothing is eligible.
+    """
+    cutoff = (at or now()) - timedelta(days=policy.deferral_days)
+    aged = {key for key, first in PendingUpdate.objects.filter(kind=MACOS)
+            .values("key").annotate(first=Min("first_seen")).values_list("key", "first")
+            if first <= cutoff}
+    from apps.software.updates import usable_label
+
+    return sorted(label for label in (aged | set(_approved(MACOS))) - declined(MACOS)
+                  if usable_label(label))
 
 
 def _reboot_params(policy) -> dict | None:
@@ -91,6 +108,41 @@ def patch_steps(policy, at=None) -> list[dict]:
     steps.append({"id": "linux_updates", "type": "run_package_updates",
                   "when": 'agent.os in ("linux", "macos", "darwin")',
                   "params": {"security_only": policy.linux_updates == policy.LinuxUpdates.SECURITY}})
+    # Apple updates are their own list, not brew's, so the package step above
+    # never reports them. Read-only, so no deferral or decision list gates it;
+    # the rows land on the Software page for the operator to work through.
+    # The when: tests the agent features too: an agent that predates the scan,
+    # or whose owner does not allow it, skips this step and still runs the
+    # rest of the patch pass. Each step asks for its own action by name so a
+    # Mac allowed one of the two still runs that one.
+    steps.append({"id": "macos_updates", "type": "macos_update_scan",
+                  "when": 'agent.os in ("macos", "darwin") '
+                          'and "macos_updates" in agent.features '
+                          'and "macos_update_scan" in agent.features',
+                  "params": {}})
+    # Install approved Apple updates by label. The label list is deliberately
+    # concrete: an empty or missing list would make the agent guess, and Apple
+    # updates are installed one approved label at a time.
+    macos_labels = macos_eligible_labels(policy, at)
+    if macos_labels:
+        install_id = "macos_update_install"
+        steps.append({
+            "id": install_id,
+            "type": "macos_update_install",
+            "when": 'agent.os in ("macos", "darwin") '
+                    'and "macos_updates" in agent.features '
+                    'and "macos_update_install" in agent.features',
+            "params": {"labels": ",".join(macos_labels)},
+        })
+        reboot = _reboot_params(policy)
+        if reboot:
+            steps.append({
+                "id": "reboot_macos",
+                "type": "reboot",
+                "when": f'agent.os in ("macos", "darwin") and '
+                        f'steps.{install_id}.result.reboot_required == True',
+                "params": reboot,
+            })
     return steps
 
 
@@ -113,10 +165,19 @@ def patch_changes(policy, host_ids, at=None) -> dict:
     include = eligible_kbs(policy, at)
     include = set(include) if include is not None else None
     skip = declined()
+    macos_include = set(macos_eligible_labels(policy, at))
+    macos_skip = declined(MACOS)
     wanted = {c.lower() for c in policy.windows_classifications or []}
     linux = linux_is_drift(policy)
     out: dict = {}
     for row in PendingUpdate.objects.filter(host_id__in=host_ids).order_by("key"):
+        if row.kind == MACOS:
+            if row.key in macos_skip or row.key not in macos_include:
+                continue
+            change = {"update": row.key, "kind": "macos", "title": row.title,
+                      "action": "install_update", "severity": row.severity}
+            out.setdefault(str(row.host_id), []).append(change)
+            continue
         if row.kind == WINDOWS:
             if row.key in skip:
                 continue

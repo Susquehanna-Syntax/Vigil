@@ -15,6 +15,8 @@ fails the run, and an empty table is the milestone's finish line.
 import re
 import base64
 import json
+import shutil
+import tempfile
 import time
 import uuid
 from datetime import timedelta
@@ -23,6 +25,7 @@ from unittest import mock
 from nacl.signing import SigningKey
 
 from django.contrib.auth import get_user_model
+from django.core.files.base import ContentFile
 from django.db import transaction
 from django.test import TestCase, override_settings
 from django.urls import get_resolver
@@ -35,12 +38,14 @@ from rest_framework.response import Response
 
 from apps.accounts.models import Role
 from apps.agentprofiles.models import AgentProfile, EnrollmentKey
-from apps.alerts.models import Alert, AlertRule, DeviceAlert, MaintenanceWindow, NotificationChannel
+from apps.alerts.models import (Alert, AlertRule, DeviceAlert, LogWatchRule,
+                                MaintenanceWindow, NotificationChannel)
 from apps.automations.models import Automation
 from apps.compliance.models import ComplianceException
 from apps.dashboards.models import Dashboard
+from apps.filetransfer.models import FileUpload
 from apps.hosts.models import (DeviceCheck, DiscoveredHost, DiscoveryScan, Host,
-                               LogTailSession, Tag, UnmanagedDevice)
+                               LogTailSession, SecurityRequirement, Tag, UnmanagedDevice)
 from apps.jackil.models import IntegrationKey
 from apps.metrics.models import MetricPoint
 from apps.playbooks.models import Playbook
@@ -113,6 +118,7 @@ FILLERS = {
     "job_id": lambda o: o["job"].id,
     "page_id": lambda o: o["page"].id,
     "window_id": lambda o: o["window"].id,
+    "requirement_id": lambda o: o["requirement"].id,
     "finding_id": lambda o: o["finding"].id,
     # A benchmark exception's id (2027.1). Per site through the host it names: a
     # withdraw that answered for another site's rule would undo a decision made
@@ -172,6 +178,7 @@ ALLOWLIST = {
     "api/v1/agent/edge-dns/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-source/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/file-ticket/<uuid:ticket_id>/": "agent-token auth",
+    "api/v1/agent/file-upload/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/stack-adopt/<uuid:ticket_id>/": "agent-token auth",
     "api/v1/agent/registry-auth/": "agent-token auth",
     "api/v1/agent/logs/": "agent-token auth",
@@ -287,12 +294,19 @@ ALLOWLIST = {
     # admin may create or change one, and its optional scope is checked against
     # what the writer may see. Nothing here is behind the site boundary.
     "api/v1/alerts/rules/<uuid:rule_id>/": "instance-wide; an alert rule carries no owning site",
+    # Overrides tune that instance-wide rule. Every method is admin-only, and a
+    # site admin is held to what stays inside their sites: a row aimed at a host
+    # needs the admin role where that host lives, a tag row needs the rule's own
+    # write authority. The list leaves out hosts the reader cannot see.
+    "api/v1/alerts/rules/<uuid:rule_id>/overrides/": "instance-wide; rule overrides are admin-only rows on a site-less rule, each checked against what the writer may reach",
+    "api/v1/alerts/rules/<uuid:rule_id>/overrides/<uuid:override_id>/": "instance-wide; see the overrides collection above",
 }
 
 #: Route -> {kwarg: filler} for routes whose kwarg name means a different
 #: model than FILLERS assumes.
 ROUTE_FILLERS = {
     "api/v1/hosts/log-tails/<uuid:session_id>/": {"session_id": lambda o: o["logtail"].id},
+    "api/v1/files/uploads/<uuid:upload_id>/download/": {"upload_id": lambda o: o["upload"].id},
     # The device-alert acknowledge names the *alert*, so without this the walk
     # would fill it with site B's host alert and ask a different question.
     "api/v1/alerts/devices/<uuid:alert_id>/acknowledge/": {
@@ -316,6 +330,7 @@ ROUTE_FILLERS = {
     # Ship rules are not in the fixture; a definite-absent id keeps the walk
     # honest (404 vs 404 for a site-scoped detail that never existed here).
     "api/v1/logs/rules/<uuid:rule_id>/": {"rule_id": uuid.UUID(int=0)},
+    "api/v1/alerts/log-watch/<uuid:rule_id>/": {"rule_id": lambda o: o["logwatch"].id},
     "api/v1/logs/<uuid:entry_id>/context/": {"entry_id": uuid.UUID(int=0)},
     "api/v1/logs/reviews/<uuid:review_id>/": {"review_id": uuid.UUID(int=0)},
     "api/v1/logs/reviews/<uuid:review_id>/run/": {"review_id": uuid.UUID(int=0)},
@@ -525,6 +540,11 @@ def _business_license():
     return f"{licensing.PREFIX}.{b64u(payload)}.{b64u(_LICENSE_KEY.sign(payload).signature)}"
 
 
+#: The fixtures create a FileUpload per site; its blob belongs in a scratch
+#: media tree, not in server/media.
+_ISOLATION_MEDIA = tempfile.mkdtemp(prefix="vigil-isolation-media-")
+
+
 @override_settings(VIGIL_LICENSE_PUBLIC_KEY=base64.b64encode(
     _LICENSE_KEY.verify_key.encode()).decode())
 class SiteIsolationTests(TestCase):
@@ -533,6 +553,10 @@ class SiteIsolationTests(TestCase):
 
     @classmethod
     def setUpTestData(cls):
+        # Enabled here rather than as a decorator: the fixtures build below,
+        # before any method-level override would be active.
+        cls._media_override = override_settings(MEDIA_ROOT=_ISOLATION_MEDIA)
+        cls._media_override.enable()
         cls.west = Site.objects.create(name="West Campus", slug="west-campus")
         cls.lab = Site.objects.create(name="Lab", slug="lab")
         cls.dana = get_user_model().objects.create_user("dana", password="x")
@@ -672,9 +696,15 @@ class SiteIsolationTests(TestCase):
                 state=DiscoveryScan.State.DONE)
             DiscoveredHost.objects.create(scan=o["scan"], ip="192.0.2.5", alive_by="ping")
             o["page"] = StatusPage.objects.create(title=f"{tag}-page", site_id=site.pk)
+            o["logwatch"] = LogWatchRule.objects.create(
+                name=f"{tag}-logwatch", kind="eventlog", site_id=site.pk,
+                params={"log": "System", "levels": [1, 2], "event_ids": None,
+                        "provider": None, "window_minutes": 60})
             o["window"] = MaintenanceWindow.objects.create(
                 name=f"{tag}-window", site_id=site.pk, kind="once",
                 starts_at=timezone.now(), ends_at=timezone.now() + timedelta(hours=1))
+            o["requirement"] = SecurityRequirement.objects.create(
+                site_id=site.pk, require_av=True, max_local_admins=2)
             o["key"] = IntegrationKey.objects.create(
                 name=f"shared-{shared}-key",
                 prefix="ky",
@@ -748,7 +778,22 @@ class SiteIsolationTests(TestCase):
                 events=["alert.sent"], created_by=member)
             o["webhook"].sites.set([site])
 
+            # A pulled file: the download route names the upload, and its
+            # site is its host's.
+            o["upload"] = FileUpload.objects.create(
+                host=o["host"], name=f"{tag}.bin", size=1, sha256="0" * 64,
+                blob=ContentFile(b"x", name=f"{tag}.bin"),
+                expires_at=timezone.now() + timedelta(days=1))
+
             cls.objs[tag] = o
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        override = getattr(cls, "_media_override", None)
+        if override is not None:
+            override.disable()
+        shutil.rmtree(_ISOLATION_MEDIA, ignore_errors=True)
 
     def setUp(self):
         self.client.raise_request_exception = False

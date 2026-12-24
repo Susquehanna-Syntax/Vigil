@@ -225,12 +225,21 @@ class HostsLifecycleSerializer(serializers.Serializer):
     state_label = serializers.CharField(help_text="The human name of the state.")
     notes = serializers.CharField()
     warranty_checked_at = serializers.DateTimeField(
-        allow_null=True, help_text="When the vendor lookup last answered — "
-                                   "always null until that lookup ships.")
+        allow_null=True, help_text="When the vendor lookup last answered; "
+                                   "null until a check has run.")
     warranty_status = serializers.CharField(
-        help_text="What the vendor lookup last said — empty until it ships.")
+        help_text="What the vendor lookup last said: ok, not_found, error or "
+                  "unsupported; empty until a check has run.")
     updated_at = serializers.DateTimeField(
         allow_null=True, help_text="Null until somebody saves the record.")
+
+
+class HostsWarrantyRefreshQueuedSerializer(serializers.Serializer):
+    """The 202 of the lifecycle refresh: queued, not answered. The task
+    writes the vendor's reply into the record some seconds later."""
+
+    queued = serializers.BooleanField()
+    task_id = serializers.CharField()
 
 
 class HostsLifecycleWriteSerializer(serializers.Serializer):
@@ -1170,3 +1179,24 @@ class HostsDockerLiveSerializer(serializers.Serializer):
     """Whether a host's Containers page can use the live socket (dx.2)."""
     live = serializers.BooleanField()
     reason = serializers.ChoiceField(choices=["", "offline", "agent_unsupported"])
+
+
+class SecurityRequirementSerializer(serializers.Serializer):
+    """One site's security requirement (103.2), as the API reads and writes it.
+
+    ``site_id`` null means global: it covers every site without a row of its
+    own. ``max_local_admins`` null means no cap. The same serializer documents
+    POST and PATCH; PATCH omits what it does not change.
+    """
+
+    id = serializers.CharField(read_only=True)
+    site_id = serializers.CharField(required=False, allow_null=True, allow_blank=True,
+                                    help_text="Omit or null for a global requirement.")
+    require_av = serializers.BooleanField(required=False)
+    max_signature_age_days = serializers.IntegerField(required=False, min_value=0,
+                                                      max_value=3650)
+    require_encryption = serializers.BooleanField(required=False)
+    max_local_admins = serializers.IntegerField(required=False, allow_null=True,
+                                                min_value=0, max_value=100000)
+    enabled = serializers.BooleanField(required=False)
+    created_at = serializers.DateTimeField(read_only=True)

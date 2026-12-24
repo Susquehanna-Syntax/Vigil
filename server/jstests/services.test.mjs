@@ -50,3 +50,13 @@ test('a requirement says which hosts it covers', () => {
   assert.equal(w._svcCovers({ target_tags: [], site_id: 'west' }), 'Every host in its site');
   assert.equal(w._svcCovers({ target_tags: [], site_id: null }), 'Every host');
 });
+
+test('only a requirement with auto-restart on advertises it in its row', () => {
+  const req = { id: 'r1', name: 'nginx', severity: 'critical', grace_seconds: 120,
+                enabled: true, target_tags: ['web'],
+                hosts: [{ hostname: 'web1', supports_service_watch: true }] };
+  assert.match(w._svcRowHtml({ ...req, auto_restart: true }),
+               /Auto-restarts at most 3 times per hour/);
+  assert.doesNotMatch(w._svcRowHtml({ ...req, auto_restart: false }), /Auto-restarts/);
+  assert.doesNotMatch(w._svcRowHtml(req), /Auto-restarts/);
+});

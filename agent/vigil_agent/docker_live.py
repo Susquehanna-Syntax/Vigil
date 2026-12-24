@@ -39,9 +39,11 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import queue
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from nacl.exceptions import BadSignatureError
 
@@ -59,6 +61,10 @@ logger = logging.getLogger("vigil.docker")
 #: engine socket. A page with several panels open needs five, and everyone
 #: looking at this host shares the one session; the server holds each to eight.
 MAX_STREAMS = 32
+
+#: How many containers one fleet ``stats`` round samples at a time: a host with a
+#: hundred containers must not open a hundred engine sockets at once.
+STATS_WORKERS = 4
 
 #: An ``auth`` this far from now is refused. Generous about the clock skew between
 #: two machines an operator calls "the same rack", short enough that a signature
@@ -486,14 +492,19 @@ def _event_row(line: str) -> dict | None:
             "attributes": {str(k): str(v) for k, v in attributes.items()}}
 
 
-def _stats_row(line: str, name: str, container_id: str) -> dict | None:
+def _stats_row(line, name: str, container_id: str) -> dict | None:
     """One ``/stats`` sample: the figures a card shows, computed the way the CLI
     computes them. Streaming rather than one-shot polling is what keeps the CPU
-    percentage a delta between two instants instead of a container's whole life."""
-    try:
-        row = json.loads(line)
-    except ValueError:
-        return None
+    percentage a delta between two instants instead of a container's whole life;
+    the fleet stream hands over a parsed sample with its own earlier reading in
+    ``precpu_stats``, which is the same delta."""
+    if isinstance(line, dict):
+        row = line
+    else:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return None
     if not isinstance(row, dict):
         return None
     out: dict = {"id": container_id, "name": name}
@@ -850,8 +861,14 @@ class DockerLive:
             self._open_stream(request_id, lambda stop: self._follow_events(
                 request.get("since"), request.get("kinds")))
             return
-        target = _ref(request.get("target") or request.get("container"),
-                      "container name")
+        target = request.get("target") or request.get("container")
+        if not target:
+            # The fleet form (dx.3b): every running container over ONE stream,
+            # because a browser may hold only eight streams and a host may run
+            # far more containers than that.
+            self._open_stream(request_id, self._follow_stats_fleet)
+            return
+        target = _ref(target, "container name")
         self._open_stream(request_id, lambda stop: self._follow_stats(target))
 
     def _open_stream(self, request_id: int, reader) -> None:
@@ -941,6 +958,91 @@ class DockerLive:
                 row = _stats_row(line, target, container_id)
                 if row is not None:
                     yield row
+
+    def _fleet_sample(self, out: queue.Queue, container_id: str, name: str,
+                      stop: threading.Event, earlier: dict) -> None:
+        """One container's single non-streaming sample, put back to the round —
+        the row, or ``None`` when this container is to be skipped. Exactly one
+        item per call, so the round can tell a skipped container from a slow
+        one without waiting for a worker that has already answered."""
+        row = None
+        try:
+            if not stop.is_set():
+                sample = self._client().get(f"/containers/{container_id}/stats",
+                                            query={"stream": "false",
+                                                   "one-shot": "true"})
+                if isinstance(sample, dict):
+                    # one-shot: the engine answers at once instead of measuring
+                    # for a second per container, and the delta is ours. An old
+                    # engine ignores it and fills precpu_stats itself, which
+                    # serves for the first round.
+                    before, earlier[container_id] = (earlier.get(container_id),
+                                                     sample.get("cpu_stats") or {})
+                    if before:
+                        sample = {**sample, "precpu_stats": before}
+                    row = _stats_row(sample, name, container_id)
+        except Exception:  # noqa: BLE001 — a container removed mid-round skips itself
+            logger.debug("docker session %s skipped %s this stats round",
+                         self.sid, container_id[:12])
+        out.put(row)
+
+    def _follow_stats_fleet(self, stop: threading.Event):
+        """Every running container on one stream (dx.3b), sampled about every
+        ``stats_seconds``.
+
+        Each round re-lists what is running and reads one non-streaming sample
+        per container through a pool of at most ``STATS_WORKERS`` threads, so
+        containers that start or stop join or leave the stream by themselves,
+        one that is removed mid-round costs only its own sample, and the
+        session never holds an engine socket open per container forever.
+
+        Cancellation lands between samples: the round's wait is bounded by
+        ``poll_seconds``, and a worker that is mid-request when the stream dies
+        finishes against its own request timeout and finds no listener — its
+        one put goes to a queue nobody reads. Not-yet-started work is cancelled
+        on the way out, and idle pool threads exit with it."""
+        pool = ThreadPoolExecutor(max_workers=STATS_WORKERS,
+                                  thread_name_prefix="vigil-stats")
+        earlier: dict[str, dict] = {}     # container id -> its last cpu_stats
+        try:
+            while not stop.is_set() and not self.stop.is_set():
+                started = self.clock()
+                rows = self._client().get("/containers/json", query={"all": "0"})
+                if not isinstance(rows, list):
+                    raise EngineFault("the engine did not answer the container list")
+                out: queue.Queue = queue.Queue()
+                owed = 0
+                running = {str(r.get("Id") or "")[:64] for r in rows if isinstance(r, dict)}
+                for gone in set(earlier) - running:
+                    del earlier[gone]
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    container_id = str(row.get("Id") or "")[:64]
+                    if not container_id:
+                        continue
+                    names = row.get("Names") or []
+                    name = str(names[0]).lstrip("/") if names else container_id[:12]
+                    pool.submit(self._fleet_sample, out, container_id, name, stop, earlier)
+                    owed += 1
+                while owed:
+                    try:
+                        item = out.get(timeout=self.poll_seconds)
+                    except queue.Empty:
+                        if stop.is_set() or self.stop.is_set():
+                            return
+                        continue
+                    owed -= 1
+                    if item is not None:
+                        yield item
+                rest = self.stats_seconds - (self.clock() - started)
+                while rest > 0:
+                    step = min(rest, self.poll_seconds)
+                    if stop.wait(step) or self.stop.is_set():
+                        return
+                    rest -= step
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _follow_logs(self, target: str, tail: int, since, timestamps: bool):
         """Follow a container's log, capped at ``LOG_BYTES_PER_SECOND``.

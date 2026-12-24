@@ -53,8 +53,12 @@ OPT_IN_REASON = {
     RemoteSession.Kind.RDP: "Turn on allow_remote_desktop in this host's agent.yml.",
     "container": "Turn on allow_remote_shell in this host's agent.yml.",
     "shell": "Turn on allow_remote_shell in this host's agent.yml.",
+    "files": "Turn on allow_remote_shell in this host's agent.yml.",
 }
 CONTAINER_NOT_LINUX = "Container shells need a Linux host."
+# 98.3: the browser rides the shell's permission, but an old agent must be told
+# so plainly instead of being opened and refused frame by frame.
+FILE_BROWSE_UNAVAILABLE = "This host's agent does not support file browsing."
 #: Windows serves its own desktop. A Linux one needs xrdp, and a Mac's is
 #: Screen Sharing (VNC); the agent reaches either on 127.0.0.1 as it does RDP.
 DESKTOP_OPT_IN = {
@@ -72,7 +76,7 @@ MAX_ACTIVE_PER_USER = 3
 #: What the session-create endpoint opens. A ``docker`` session (dx.2) is made
 #: only by the docker socket, which checks permissions per operation instead.
 TERMINAL_KINDS = frozenset({RemoteSession.Kind.SHELL, RemoteSession.Kind.CONTAINER,
-                            RemoteSession.Kind.RDP})
+                            RemoteSession.Kind.RDP, RemoteSession.Kind.FILES})
 
 
 def _audit(user, action: str, target: str, **detail) -> None:
@@ -135,6 +139,10 @@ def _start(request):
     if host.mode == host.Mode.MONITOR:
         return _refused(request, host, 400, "host is in monitor mode",
                         {"error": "This host is in monitor mode."}, kind, container)
+    if (kind == RemoteSession.Kind.FILES
+            and "file_browse" not in set(host.agent_features or [])):
+        return _refused(request, host, 409, "agent has not advertised file_browse",
+                        {"error": FILE_BROWSE_UNAVAILABLE}, kind, container)
 
     opt_in = _opt_in_name(kind)
     if not getattr(host, _opt_in_field(kind), False):
@@ -260,6 +268,9 @@ def _blocker(user, site, host, kind, family) -> str:
         return MONITORED
     if kind == RemoteSession.Kind.CONTAINER and family == "windows":
         return CONTAINER_NOT_LINUX
+    if (kind == RemoteSession.Kind.FILES
+            and "file_browse" not in set(host.agent_features or [])):
+        return FILE_BROWSE_UNAVAILABLE
     if not getattr(host, _opt_in_field(kind), False):
         if kind == RemoteSession.Kind.RDP and family in DESKTOP_OPT_IN:
             return DESKTOP_OPT_IN[family]

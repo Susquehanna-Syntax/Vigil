@@ -56,7 +56,7 @@ class SecurityPostureIngestTests(TestCase):
                                             "made_up": {"a": 1}}})
         self.host.refresh_from_db()
         self.assertEqual(set(self.host.security_posture),
-                         {"av", "encryption", "local_admins"})
+                         {"av", "encryption", "local_admins", "reported_at"})
 
     def test_caps_bound_what_a_chatty_agent_can_stash(self):
         big = {

@@ -260,6 +260,11 @@ function copyInstallCmdPs1() {
                                        ok ? 'success' : 'error'));
 }
 
+function copyInstallCmdMsi() {
+  copyText(/** @type {HTMLElement} */ (document.getElementById('install-cmd-msi')).textContent || '')
+    .then((ok) => showToast(ok ? t('Copied') : t('Copy failed'), ok ? 'success' : 'error'));
+}
+
 async function uploadAgentBinary() {
   const platform = /** @type {HTMLSelectElement} */ (document.getElementById('upload-platform')).value;
   const version = (/** @type {HTMLInputElement} */ (document.getElementById('upload-version')).value || '').trim();
@@ -450,6 +455,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (item.dataset.pane === 'notifications' && typeof loadChannels === 'function') loadChannels();
       if (item.dataset.pane === 'notifications' && typeof loadMaintenance === 'function') loadMaintenance();
       if (item.dataset.pane === 'notifications' && typeof loadServices === 'function') loadServices();
+      if (item.dataset.pane === 'notifications' && typeof loadSecurityRequirements === 'function') loadSecurityRequirements();
+      if (item.dataset.pane === 'notifications' && typeof loadEscalations === 'function') loadEscalations();
       // The account pane holds the security-keys card (QA-65); it is also what
       // refreshTotpStatus() loads, and that runs on page load from the monitor.
       if (item.dataset.pane === 'identity') loadSecurityKeys();

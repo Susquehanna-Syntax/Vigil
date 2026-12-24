@@ -117,12 +117,23 @@ OUTPUT_NOTES: dict[str, dict[str, str]] = {
         "bytes": "The number of bytes downloaded.",
         "sha256": "The digest of the bytes as written — identical to the signed one, or the step failed.",
     },
+    "upload_file": {
+        "path": "The file on the host that was read.",
+        "bytes": "The number of bytes uploaded.",
+        "sha256": "The digest of the bytes as sent — what the download reports too.",
+    },
     "install_package": {
         "package": "The package name as given.",
         "manager": "The package manager used (apt-get, dnf, winget, …).",
         "installed_version": "Version now installed; empty when this manager is not queried (apk, winget) or the query failed.",
     },
     "windows_update_scan": {"count": "How many updates matched the filters."},
+    "macos_update_scan": {"count": "How many updates macOS is offering."},
+    "macos_update_install": {
+        "installed_count": "How many approved labels the agent installed.",
+        "failed_count": "How many selected labels failed to install.",
+        "reboot_required": "True when macOS asked for a reboot to finish the updates and softwareupdate was not already told to restart.",
+    },
     "windows_update_install": {
         "installed_count": "How many updates the installer reported as installed.",
         "failed_count": "How many selected updates failed to install.",

@@ -128,7 +128,7 @@ def update_decide(request):
     keys = request.data.get("keys")
     decision = request.data.get("decision")
     if kind not in PendingUpdate.Kind.values:
-        return Response({"detail": "kind must be windows or linux"},
+        return Response({"detail": "kind must be windows, linux or macos"},
                         status=status.HTTP_400_BAD_REQUEST)
     if not isinstance(keys, list) or not keys or not all(
             isinstance(k, str) and 0 < len(k.strip()) <= 300 for k in keys):

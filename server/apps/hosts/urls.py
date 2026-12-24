@@ -31,6 +31,13 @@ urlpatterns = [
     # the host-detail route, whose converter would reject it with a 404.
     path("topology/", topology.topology, name="host-topology"),
     path("bulk-approve/", views.host_bulk_approve, name="host-bulk-approve"),
+    # Security requirements (103.2): the site's compliance bar, and the fleet
+    # posture CSV for questionnaires. Admin-only.
+    path("security/requirements/", views.security_requirement_index,
+         name="security-requirement-index"),
+    path("security/requirements/<uuid:requirement_id>/", views.security_requirement_detail,
+         name="security-requirement-detail"),
+    path("security/posture.csv", views.security_posture_csv, name="security-posture-csv"),
     path("<uuid:host_id>/firewall/", views.host_firewall, name="host-firewall"),
     path("<uuid:host_id>/firewall/refresh/", views.host_firewall_refresh,
          name="host-firewall-refresh"),
@@ -54,6 +61,8 @@ urlpatterns = [
     path("<uuid:host_id>/depends-on/", views.host_depends_on, name="host-depends-on"),
     path("<uuid:host_id>/pin/", views.host_pin, name="host-pin"),
     path("<uuid:host_id>/lifecycle/", views.host_lifecycle, name="host-lifecycle"),
+    path("<uuid:host_id>/lifecycle/refresh/", views.host_lifecycle_refresh,
+         name="host-lifecycle-refresh"),
     path("<uuid:host_id>/docker/", docker_views.host_docker, name="host-docker"),
     path("<uuid:host_id>/docker/live/", docker_views.host_docker_live, name="host-docker-live"),
     path("docker-summary/", docker_views.host_docker_summary, name="host-docker-summary"),

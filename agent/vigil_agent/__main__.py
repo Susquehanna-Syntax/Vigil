@@ -22,6 +22,7 @@ from . import (
     collector,
     discovery,
     failover,
+    features,
     netmap,
     outbox,
     procenv,
@@ -638,12 +639,26 @@ def _build_when_context(config, params: dict) -> dict:
         else sysname
     )
 
+    # So a step can ask for what it needs: an agent that predates the patch
+    # policy's Apple steps, or whose owner does not allow them, skips those
+    # steps instead of failing the whole patch run. The feature covers the
+    # pair of actions, so each action answers for itself by name as well: a
+    # Mac allowed to scan but not install skips the install, not the scan.
+    names = [name for name in features.advertised(config)
+             if name != "macos_updates"
+             or config.task_allowed("macos_update_scan")
+             or config.task_allowed("macos_update_install")]
+    if "macos_updates" in names:
+        names += [action for action in ("macos_update_scan", "macos_update_install")
+                  if config.task_allowed(action)]
+
     return {
         "agent": {
             "os": os_name,
             "arch": arch,
             "pkg_manager": pkg,
             "hostname": _plat.node(),
+            "features": names,
         },
         "inputs": (params.get("variables") or {}),
         "host": {},   # reserved for future server-pushed context
@@ -979,11 +994,15 @@ def run_agent() -> None:
     last_inventory: dict | None = None
     _cached_docker_metrics: list[dict] = []
     docker_payload_pending = False  # fresh results awaiting a successful checkin
+    # Windows Event Log rules (issue #100) pushed by the server on the last
+    # check-in. Held here only, never merged into config or written to agent.yml.
+    log_watch_rules: list[dict] = []
     while not _shutdown:
         try:
             metrics = collector.collect_all(
                 config,
                 service_names=_service_watch_names(server_service_watch, config),
+                log_watch_rules=log_watch_rules,
             )
             inventory_payload = None
             if time.monotonic() >= inventory_refresh_after:
@@ -1118,6 +1137,11 @@ def run_agent() -> None:
             # Names for next loop's service points; validated when used, never
             # persisted, so a host that drops the list stops reporting them.
             server_service_watch = response.get("service_watch")
+            # Event Log rules for the next collection (issue #100): validated
+            # here (cap, regex, bad entries dropped with a log line) and kept
+            # only in this loop variable, never in config or agent.yml.
+            log_watch_rules = collector.validate_log_watch_rules(
+                response.get("log_watch_rules"))
             if software_payload is not None:
                 last_software_sent = time.monotonic()
 

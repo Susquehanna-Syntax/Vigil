@@ -772,6 +772,25 @@ jobs:
       - name: Build binary (macOS)
         if: runner.os == 'macOS'
         run: pyinstaller --onefile --target-arch arm64 --name ${{ matrix.out }} --collect-all cffi --collect-all nacl vigil_agent_main.py
+      # The mass-deployment PKG (issue #99), built around the same binary the
+      # plain download serves. Unsigned by product decision; the postinstall
+      # reads the enrollment key from an install.env the MDM writes first.
+      # build-pkg.sh logs "PKG unsigned, by product decision".
+      - name: Build PKG (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: .
+        run: |
+          ver=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' agent/vigil_agent/__version__.py)
+          scripts/build-pkg.sh --binary "agent/dist/${{ matrix.out }}" --version "$ver" \
+            --out "agent/dist/vigil-agent-darwin-pkg.pkg"
+      - name: Upload artifact (macOS PKG — unsigned)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vigil-agent-darwin-pkg
+          path: agent/dist/vigil-agent-darwin-pkg.pkg
+          retention-days: 7
       # --onedir, not --onefile, and this is not a preference. A --onefile
       # build cannot host a Windows service: its bootloader extracts and
       # re-executes, so the process the SCM is watching never calls
@@ -844,6 +863,40 @@ jobs:
         run: |
           Compress-Archive -Path "dist/${{ matrix.out }}/*" -DestinationPath "dist/${{ matrix.out }}.zip" -Force
           Get-Item "dist/${{ matrix.out }}.zip" | ForEach-Object { Write-Host ("zip bytes: " + $_.Length) }
+      # The mass-deployment MSI (issue #99), from the same onedir tree as the
+      # zip. Unsigned by product decision. WiX 5: newer ones ask companies for a fee.
+      - name: Build MSI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $ver = (Select-String -Path agent/vigil_agent/__version__.py -Pattern '"([^"]+)"').Matches[0].Groups[1].Value
+          scripts/build-msi.ps1 -PayloadDir "agent/dist/${{ matrix.out }}" -Version $ver -OutFile "agent/dist/vigil-agent-windows-msi.msi"
+      - name: Install and remove the MSI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Resolve-Path dist/vigil-agent-windows-msi.msi).Path
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" VIGIL_SERVER=http://127.0.0.1:9 VIGIL_ENROLL_KEY=ci_smoke_0123456789abcdef /qn /l*v msi.log"
+          if ($p.ExitCode -ne 0) { Get-Content msi.log -Tail 60; Get-Content C:/ProgramData/Vigil/install.log -ErrorAction SilentlyContinue; exit 1 }
+          if ((Get-Service vigil-agent).Status -ne 'Running') { Write-Host '::error::the service is not running'; exit 1 }
+          if (Select-String -Path msi.log -Pattern ci_smoke_0123456789abcdef -Quiet) { Write-Host '::error::the key is in the install log'; exit 1 }
+          if (Get-WinEvent -LogName 'Windows PowerShell' -MaxEvents 500 | Where-Object { $_.ToXml() -match 'ci_smoke_0123456789abcdef' -and $_.ToXml() -match 'vigilinstall' }) { Write-Host '::error::the key is in the event log'; exit 1 }
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x `"$msi`" /qn"
+          if ($p.ExitCode -ne 0 -or (Get-Service vigil-agent -ErrorAction SilentlyContinue)) { Write-Host '::error::uninstall left the service'; exit 1 }
+      - name: Upload artifact (Windows MSI — unsigned)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vigil-agent-windows-msi
+          path: agent/dist/vigil-agent-windows-msi.msi
+          retention-days: 7
       # Build inside Rocky Linux 9 rather than on the runner: the binary needs
       # the glibc it was linked against or newer, so the build machine sets the
       # oldest host the agent starts on. Rocky 9's glibc 2.34 covers RHEL/Rocky

@@ -1,3 +1,4 @@
+import ast
 import ipaddress
 import logging
 import re
@@ -287,7 +288,25 @@ def _refuse_outdated_reboot(host: Host) -> None:
 #: feature (issue #98). A host pushes nothing until its agent has said it
 #: can run it; a later phase adds its entries here and the gate below
 #: refuses them without further changes.
-ACTION_FEATURES = {"fetch_file": "file_transfer"}
+ACTION_FEATURES = {
+    "fetch_file": "file_transfer",
+    "upload_file": "file_pull",
+    "macos_update_scan": "macos_updates",
+    "macos_update_install": "macos_updates",
+}
+
+
+def _step_asks_for(step: dict, feature: str) -> bool:
+    """Whether the step's ``when:`` requires *feature* in ``agent.features``.
+    An agent without it then skips the step, so the rest of the task may go
+    ahead: the patch policy's Apple scan must not stop older agents patching."""
+    try:
+        tree = ast.parse(str(step.get("when") or ""), mode="eval").body
+    except (SyntaxError, ValueError):
+        return False
+    both = isinstance(tree, ast.BoolOp) and isinstance(tree.op, ast.And)
+    wanted = ast.dump(ast.parse(f"{feature!r} in agent.features", mode="eval").body)
+    return any(ast.dump(part) == wanted for part in (tree.values if both else [tree]))
 
 
 def _refuse_unsupported_features(host: Host) -> None:
@@ -300,6 +319,7 @@ def _refuse_unsupported_features(host: Host) -> None:
     to hand it the task instead. Same shape as ``_refuse_outdated_reboot``.
     A task also needs the feature named in ``ACTION_FEATURES`` when it
     carries an action only newer agents implement.
+    A step whose ``when:`` asks for that feature is left to the agent.
     """
     features = set(host.agent_features or [])
     for task in Task.objects.filter(host=host, state=Task.State.PENDING):
@@ -309,12 +329,11 @@ def _refuse_unsupported_features(host: Host) -> None:
             needed.append("relevant:")
         if params.get("flow") is not None and "branches" not in features:
             needed.append("if/then/else branches")
-        actions = [task.action] + [
-            step.get("action") for step in params.get("steps") or []
-            if isinstance(step, dict)
-        ]
-        missing = sorted({ACTION_FEATURES[a] for a in actions
-                          if a in ACTION_FEATURES} - features)
+        steps = [s for s in params.get("steps") or [] if isinstance(s, dict)]
+        missing = {ACTION_FEATURES.get(task.action)} | {
+            feature for s in steps if (feature := ACTION_FEATURES.get(s.get("action")))
+            and not _step_asks_for(s, feature)}
+        missing = sorted(missing - features - {None})
         if missing:
             needed.append(" and ".join(f"the {f} feature" for f in missing))
         if not needed:

@@ -90,8 +90,42 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - A rollout finishes a wave when some hosts report "not applicable" (#110).
 - An acknowledged alert closes when the metric recovers (#114).
 - Check-ins a relay held while offline add their readings on reconnect and no longer use up waiting tasks (#86).
+- **Exceptions to an alert rule** (issue #96). The rule editor lists them: for one host or one tag, a different threshold,
+  a different sustained-for time, or no alerts at all. A host's exception beats a tag's.
+- **PagerDuty and Opsgenie channels** (issue #95). An alert opens an incident and its resolved notice closes it, one
+  incident per alert. Atlassian shuts Opsgenie down on 5 April 2027.
+- **Grouped offline notices obey channel routing** (issue #95). When 3 or more hosts of a site went offline together, a
+  channel limited to certain tags or severities heard about all of them; now it hears only about the hosts it is routed to.
+- **Escalation** (issue #95). An alert nobody acknowledges goes to more channels as time passes: up to 10 steps for one
+  alert rule or one kind of device check, under Settings → Notifications.
+- **Security requirements** (issue #103). Require antivirus, disk encryption or a limit on local administrators, per site
+  or everywhere. Vigil alerts on each check a host fails, and exports the fleet's state as CSV.
+- **Helpdesk templates** (issue #106). Windows: flush DNS, update group policy, reset the print spooler, reset Windows
+  Update. macOS: flush DNS, clean up Homebrew. Both: collect a diagnostics zip (logs, OS version, network settings,
+  services) to send on, never holding the agent's own settings.
+- **Apple updates** (issue #104). A patch policy lists the updates macOS is offering each Mac, on the Software page, and
+  installs them with the same deferral, approve and decline rules as Windows updates, restarting only when macOS asks
+  to. On Apple silicon, a macOS upgrade itself can ask for an administrator's password; that update then fails and is
+  reported.
 
 **Machines**
+- **Get a file from a host** (issue #98): an admin asks for one file, up to 25 MB, confirms with a 2FA code and downloads
+  it. Password files, private keys and the agent's own secrets are refused. Needs agent 2027.1 (`upload_file`).
+- **Count Windows Event Log entries** (issue #100): log watch rules on the Alerts page tell Windows agents which
+  events to count (log, levels, event ids, provider, window), and each count comes back as an `eventlog / count` metric
+  labelled with the rule's name. An alert rule's new `labels` field picks one series. The Security log is read only where
+  the host's own `agent.yml` sets `allow_security_log: true`. Needs agent 2027.1 (`event_watch`).
+- **Warranty lookup from the vendor** (issue #107, Business): a host's warranty end date is filled weekly, or on demand
+  from its lifecycle record, from Dell (TechDirect) or Lenovo once their keys are set in Settings. With no keys nothing is
+  sent to any vendor. HP, Apple, Microsoft and Framework offer no API Vigil can use, so those hosts show `unsupported`;
+  a date typed by hand is never overwritten.
+- **Browse a host's files live** (issue #98): a read-only `files` session lists folders, shows file details and sends one
+  file back through the same path. It uses the remote shell's permission and opt-in and refuses the same sensitive
+  files. Needs agent 2027.1 (`file_browse`).
+- **A macOS PKG for Jamf, Kandji and other MDMs** (issue #99). It reads the server and enrollment key from a file the
+  MDM writes first; see `docs/mass-deployment.md`. Like the MSI, it is unsigned.
+- **A Windows MSI** (issue #99) for Group Policy, Intune and SCCM, with the server address and an enrollment key as
+  properties. It is under Settings → Distribution and is not signed. See `docs/mass-deployment.md`.
 - Approving or rejecting a machine, or editing its tags, at the moment it checks in no longer gets undone by that
   check-in.
 

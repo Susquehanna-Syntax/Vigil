@@ -90,7 +90,7 @@ _ALL_ACTIONS = {
     "clear_docker_logs", "check_docker_updates",
     # File / directory operations
     "write_file", "create_directory", "delete_path",
-    "copy_file", "move_file", "set_permissions", "fetch_file",
+    "copy_file", "move_file", "set_permissions", "fetch_file", "upload_file",
     # Package management
     "install_package", "remove_package", "update_package",
     "run_package_updates",
@@ -107,6 +107,8 @@ _ALL_ACTIONS = {
     "set_firewall_policy", "enable_firewall", "disable_firewall",
     # Windows Update
     "windows_update_scan", "windows_update_install",
+    # macOS software updates
+    "macos_update_scan", "macos_update_install",
     # Apps
     "app_inventory", "app_install", "app_upgrade", "app_uninstall", "app_pin",
     "app_install_custom", "app_ensure",

@@ -142,6 +142,49 @@ class UpdateListTests(TestCase):
                      SoftwareUpdateDecidedSerializer)
 
 
+class MacOSUpdateTabTests(TestCase):
+    """Apple updates ride the same rows, filters and decisions (phase 104.2)."""
+
+    def setUp(self):
+        self.client = _client("mac-admin")
+        self.host = _host("mac-1")
+        _pending(self.host, "macOS Sonoma 14.5-23F79", 6, kind="macos", severity="")
+        _pending(self.host, "Security Update 2024-004", 2, kind="macos", severity="")
+
+    def _get(self, qs=""):
+        return [r["key"] for r in
+                self.client.get(f"/api/v1/software/updates/?{qs}").json()["results"]]
+
+    def test_macos_rows_list_and_filter(self):
+        self.assertIn("macOS Sonoma 14.5-23F79", self._get())
+        self.assertEqual(self._get("kind=macos"),
+                         ["macOS Sonoma 14.5-23F79", "Security Update 2024-004"])
+
+    def test_approve_decline_and_clear_a_macos_update(self):
+        for decision, expected in (("approved", {"approved": 1}),
+                                   ("declined", {"declined": 1}),
+                                   ("clear", {"cleared": 1})):
+            with self.subTest(decision=decision):
+                resp = self.client.post("/api/v1/software/updates/decide/",
+                                        {"kind": "macos", "keys": ["Security Update 2024-004"],
+                                         "decision": decision}, format="json")
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json(), expected)
+        self.assertFalse(UpdateDecision.objects.exists())
+        self.assertEqual(UpdateDecision.objects.filter(kind="macos").count(), 0)
+
+    def test_drill_down_to_hosts(self):
+        rows = self.client.get("/api/v1/software/updates/hosts/"
+                               "?kind=macos&key=macOS%20Sonoma%2014.5-23F79").json()
+        self.assertEqual([r["hostname"] for r in rows["results"]], ["mac-1"])
+
+    def test_the_page_has_its_own_tab(self):
+        from pathlib import Path
+        html = (Path(__file__).resolve().parents[2] / "templates/pages/_apps.html")\
+            .read_text(encoding="utf-8")
+        self.assertIn('<option value="macos">', html)
+
+
 class ByUpdateTabWiringTests(TestCase):
     """No JS runner: the ids and calls the tab depends on, pinned by source scan."""
 

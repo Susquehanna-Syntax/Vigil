@@ -16,6 +16,7 @@ from django.utils.timezone import now
 from vigil import scoping
 
 from .models import RemoteSession
+from .rustdesk import expire_due
 from .ws import AGENT_ANSWER_SECONDS, HARD_LIMIT_SECONDS, _close_now
 
 #: The watchdog writes the heartbeat once a minute, so three missed beats means
@@ -30,10 +31,11 @@ HARD_LIMIT_GRACE_SECONDS = 300
 @shared_task(name="remote.sweep_stale")
 @scoping.system_job(reason="remote session sweep: closes stale sessions on every host")
 def sweep_stale() -> int:
-    """Close the PENDING/OPEN rows no live socket can close any more. Returns
-    how many rows it closed."""
-    return _sweep(now(), HEARTBEAT_STALE_SECONDS, ANSWER_GRACE_SECONDS,
-                  HARD_LIMIT_GRACE_SECONDS)
+    """Close the PENDING/OPEN rows no live socket can close any more, and the
+    RustDesk sessions nobody answered. Returns how many rows it ended."""
+    moment = now()
+    return _sweep(moment, HEARTBEAT_STALE_SECONDS, ANSWER_GRACE_SECONDS,
+                  HARD_LIMIT_GRACE_SECONDS) + expire_due(moment)
 
 
 def _sweep(moment, heartbeat_age: int, answer_grace: int, hard_grace: int) -> int:

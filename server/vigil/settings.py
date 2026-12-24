@@ -670,6 +670,13 @@ CELERY_BEAT_SCHEDULE = {
         # held by this install, or within three weeks of expiry.
         "schedule": 6 * 3600.0,
     },
+    "refresh-warranties": {
+        "task": "hosts.refresh_all_warranties",
+        # Weekly. Each host's own task re-checks the licence, the vendor
+        # keys and the seven-day freshness window, so an install with
+        # nothing set sends nothing.
+        "schedule": 7 * 24 * 3600.0,
+    },
     "reconcile-playbooks": {
         "task": "playbooks.reconcile",
         # Every 5 minutes. A host that gains a targeted tag should pick the
@@ -711,6 +718,12 @@ CELERY_BEAT_SCHEDULE = {
         # task is a single query and returns when no channel sets an interval.
         "schedule": 60.0,
     },
+    "run-escalations": {
+        "task": "alerts.run_escalations",
+        # Every 60 seconds: an alert still FIRING after a policy step's delay
+        # moves to that step's channels. A no-op when no policy is configured.
+        "schedule": 60.0,
+    },
     "mark-stale-hosts-offline": {
         "task": "alerts.mark_stale_hosts_offline",
         "schedule": 120.0,  # every 2 minutes
@@ -743,6 +756,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "logs.run_due_log_reviews",
         "schedule": 60.0,  # each review keeps its own crontab; this asks which are due
     },
+    "prune-expired-transfers": {
+        "task": "filetransfer.prune_expired_transfers",
+        "schedule": 3600.0,  # hourly: staged files expire daily, tickets hourly
+    },
     "sync-vulns": {
         "task": "vulns.sync_vulns",
         "schedule": 3600.0,  # every hour — iterates every configured scanner
@@ -774,6 +791,12 @@ CELERY_BEAT_SCHEDULE = {
     "check-agent-window": {
         "task": "alerts.check_agent_window",
         "schedule": 3600.0,  # every hour — the supported-agent window (issue #67)
+    },
+    "evaluate-security-requirements": {
+        "task": "alerts.evaluate_security_requirements",
+        # Every 15 minutes: posture itself refreshes hourly, so a violation
+        # pages within a quarter-hour of appearing and a fix clears soon after.
+        "schedule": 900.0,
     },
     "expire-stale-tasks": {
         "task": "tasks.expire_stale_tasks",

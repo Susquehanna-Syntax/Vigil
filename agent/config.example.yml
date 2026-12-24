@@ -283,3 +283,18 @@ process_watch: []
 # worth being deliberate about on a multi-GPU host.
 
 gpu_extended: false
+
+# ── Windows Event Log counting ───────────────────────────────────────────────
+# On a Windows host the agent can count Event Log entries for rules the server
+# pushes (failed backups, disk errors, brute-force attempts) and report them as
+# ordinary metrics, which the alert rules then read. The rules arrive over the
+# check-in; there is nothing to list here.
+#
+# The System and Application channels are readable with the account the service
+# already runs as. The Security log is not: an agent running in monitor mode as
+# NT SERVICE\vigil-agent cannot read it at all, and even a managed/full_control
+# agent (LocalSystem) should not count it unless you want it to. So a Security
+# rule is skipped — no metric, one line in the log — until allow_security_log
+# (above, with log shipping) says true, on the host, in this file. The server can
+# never switch it on. See docs/AGENT-PRIVILEGES.md for the account each mode
+# runs as.

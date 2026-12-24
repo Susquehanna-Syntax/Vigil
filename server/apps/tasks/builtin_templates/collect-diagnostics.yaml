@@ -1,0 +1,148 @@
+name: Collect a diagnostics bundle (macOS and Windows)
+description: |
+  Build the zip an operator carries away from a problem workstation:
+  the last 2000 lines of the agent log, the OS version, the full
+  network configuration (ifconfig / ipconfig /all), the service list,
+  and the last 200 syslog or system event-log lines. One step is
+  guarded to macOS and writes under /var/tmp by default, the other to
+  Windows and writes under %TEMP% by default; a host runs at most one
+  and reports skipped for the other. An optional destination directory
+  replaces the default. The bundle holds only those five text files —
+  never the agent's own configuration or anything else that carries
+  credentials. The script measures the finished zip and deletes it,
+  failing the step, if it has reached the 25 MiB cap. On success the
+  output is the path of the written bundle and its size in bytes. The
+  scripts are inline: the agent runs these exact bytes only after the
+  host owner has approved each body's hash.
+risk: standard
+author: Vigil
+created: 2026-12-17
+inputs:
+  - id: dest_dir
+    type: text
+    label: Destination directory
+    description: Where to write the zip. Defaults to /var/tmp on macOS and %TEMP% on Windows.
+    required: false
+actions:
+  - id: macos
+    type: execute_script
+    when: agent.os == "darwin"
+    params:
+      shell: bash
+      script: |
+        set -eu
+        # The bundle holds logs and network details: readable by root only.
+        umask 077
+        dest="${VIGIL_INPUT_DEST_DIR:-/var/tmp}"
+        [ -d "$dest" ] || { echo "Destination directory $dest does not exist." >&2; exit 1; }
+        stage="$(mktemp -d "${TMPDIR:-/tmp}/vigil-diagnostics-XXXXXX")"
+        trap 'rm -rf "$stage"' EXIT
+        name="vigil-diagnostics-$(hostname)-$(date +%Y%m%d-%H%M%S).zip"
+
+        { sw_vers 2>/dev/null || true; uname -a; } > "$stage/os-version.txt"
+
+        # macOS has ifconfig, launchctl, log and zip. The fallbacks only
+        # keep this same script honest on other POSIX hosts for the
+        # phase's hand-test; a guarded macOS run never reaches them.
+        if command -v ifconfig >/dev/null 2>&1; then ifconfig > "$stage/network.txt" 2>&1
+        elif [ -x /sbin/ifconfig ]; then /sbin/ifconfig > "$stage/network.txt" 2>&1
+        elif command -v ip >/dev/null 2>&1; then ip addr > "$stage/network.txt" 2>&1
+        else echo "No network configuration tool was found." > "$stage/network.txt"; fi
+
+        if command -v launchctl >/dev/null 2>&1; then launchctl list > "$stage/services.txt" 2>&1 || true
+        elif command -v systemctl >/dev/null 2>&1; then systemctl list-units --type=service > "$stage/services.txt" 2>&1 || true
+        else echo "No service list tool was found." > "$stage/services.txt"; fi
+
+        agent_log=""
+        for candidate in /var/log/vigil/agent.log /var/log/vigil-agent.log "$HOME/Library/Logs/vigil-agent.log"; do
+          if [ -f "$candidate" ]; then agent_log="$candidate"; break; fi
+        done
+        if [ -n "$agent_log" ]; then
+          tail -n 2000 "$agent_log" > "$stage/agent-log-tail.txt"
+        else
+          echo "No agent log file was found at the usual locations." > "$stage/agent-log-tail.txt"
+        fi
+
+        # Piped, not saved: an hour of the unified log can run to gigabytes.
+        if command -v log >/dev/null 2>&1; then
+          log show --style syslog --last 1h 2>/dev/null | tail -n 200 > "$stage/syslog-tail.txt"
+        elif [ -f /var/log/system.log ]; then
+          tail -n 200 /var/log/system.log > "$stage/syslog-tail.txt"
+        elif command -v journalctl >/dev/null 2>&1; then
+          journalctl -n 200 > "$stage/syslog-tail.txt" 2>&1
+        else
+          echo "No syslog lines could be collected." > "$stage/syslog-tail.txt"
+        fi
+
+        # Built inside the private stage folder, then moved: /var/tmp is open
+        # to every user, and a link planted there under this name is replaced,
+        # never written through.
+        cd "$stage"
+        zip_path="$stage/$name"
+        if command -v zip >/dev/null 2>&1; then
+          zip -q -X "$zip_path" os-version.txt network.txt services.txt agent-log-tail.txt syslog-tail.txt
+        elif command -v python3 >/dev/null 2>&1; then
+          python3 -m zipfile -c "$zip_path" os-version.txt network.txt services.txt agent-log-tail.txt syslog-tail.txt
+        else
+          echo "No zip tool was found on this host." >&2
+          exit 1
+        fi
+        size="$(wc -c < "$zip_path")"
+        if [ "$size" -ge 26214400 ]; then
+          rm -f "$zip_path"
+          echo "Diagnostics bundle was $size bytes, at or over the 25 MiB cap; it was deleted." >&2
+          exit 1
+        fi
+        mv -f "$zip_path" "$dest/$name"
+        echo "Diagnostics bundle written to $dest/$name ($size bytes)."
+  - id: windows
+    type: execute_script
+    when: agent.os == "windows"
+    params:
+      shell: powershell
+      script: |
+        $ErrorActionPreference = 'Stop'
+        $dest = if ($env:VIGIL_INPUT_DEST_DIR) { $env:VIGIL_INPUT_DEST_DIR } else { $env:TEMP }
+        if (-not (Test-Path -Path $dest -PathType Container)) { throw "Destination directory $dest does not exist." }
+        $stage = Join-Path ([System.IO.Path]::GetTempPath()) ('vigil-diagnostics-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $stage | Out-Null
+        try {
+          $name = 'vigil-diagnostics-' + $env:COMPUTERNAME + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.zip'
+          # Built in the private stage folder and moved, never written
+          # through a name someone else put in the destination first.
+          $zipPath = Join-Path $stage $name
+          $target = Join-Path $dest $name
+          $os = Get-CimInstance Win32_OperatingSystem
+          "Caption: $($os.Caption)", "Version: $($os.Version) Build $($os.BuildNumber)" |
+            Out-File (Join-Path $stage 'os-version.txt')
+          ipconfig /all | Out-File (Join-Path $stage 'network.txt')
+          Get-Service | Format-Table -AutoSize | Out-String -Width 200 | Out-File (Join-Path $stage 'services.txt')
+          $agentLog = Join-Path $env:ProgramData 'Vigil\agent.log'
+          if (Test-Path -LiteralPath $agentLog) {
+            Get-Content -LiteralPath $agentLog -Tail 2000 | Out-File (Join-Path $stage 'agent-log-tail.txt')
+          } else {
+            'No agent log file was found.' | Out-File (Join-Path $stage 'agent-log-tail.txt')
+          }
+          Get-WinEvent -LogName System -MaxEvents 200 |
+            Format-Table -AutoSize | Out-String -Width 300 | Out-File (Join-Path $stage 'event-log-tail.txt')
+          Compress-Archive -Path (Join-Path $stage '*.txt') -DestinationPath $zipPath
+          $size = (Get-Item -LiteralPath $zipPath).Length
+          if ($size -ge 26214400) {
+            Remove-Item -LiteralPath $zipPath -Force
+            throw "Diagnostics bundle was $size bytes, at or over the 25 MiB cap; it was deleted."
+          }
+          # Logs and network details: SYSTEM and Administrators only, before
+          # and after the move (a move to another drive takes on its ACL).
+          # /L sets the ACL on a link itself, never on what it points to.
+          $lock = { param($path) icacls $path /L /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $path." } }
+          & $lock $zipPath
+          # File.Move fails if anything is already at $target, a file, folder
+          # or link, so a name planted in a shared folder is never written to.
+          [System.IO.File]::Move($zipPath, $target)
+          & $lock $target
+          "Diagnostics bundle written to $target ($size bytes)."
+        } finally {
+          Remove-Item -Path $stage -Recurse -Force -ErrorAction Continue -ErrorVariable +stageFailed
+        }
+        if ($stageFailed) { exit 1 }

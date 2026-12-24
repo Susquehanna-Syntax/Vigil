@@ -1553,7 +1553,8 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <p class="prose">Every firing and acknowledged alert has a checkbox. Selecting any shows a bulk bar with <strong>Ack selected</strong> (same duration menu) and <strong>Un-ack selected</strong>. One request handles the whole selection (<code>POST /api/v1/alerts/bulk/</code>, up to 200 ids). Alerts in the wrong state for the action are skipped and reported, so a selection can safely span tabs. All alert actions update the page in place; nothing reloads or navigates away.</p>
 
       <h3 id="alert-channels">Notification channels</h3>
-      <p class="prose">Set them up under <strong>Settings &gt; Notifications &gt; Notification channels</strong>. The kinds are <strong>Email</strong>, <strong>Webhook</strong> (with an optional shared secret), <strong>Slack</strong>, <strong>Microsoft Teams</strong> (a Workflow URL), <strong>Discord</strong>, <strong>ntfy</strong> (server defaults to <code>https://ntfy.sh</code>, a topic, and an optional access token), <strong>Gotify</strong> (server and application token), <strong>Pushover</strong> (user or group key, application token, and an optional device), and <strong>Open a ticket</strong> (a create-issue URL, an optional Authorization header, and an optional JSON request body, so it works with any tracker that opens an issue from a webhook).</p>
+      <p class="prose">Set them up under <strong>Settings &gt; Notifications &gt; Notification channels</strong>. The kinds are <strong>Email</strong>, <strong>Webhook</strong> (with an optional shared secret), <strong>Slack</strong>, <strong>Microsoft Teams</strong> (a Workflow URL), <strong>Discord</strong>, <strong>ntfy</strong> (server defaults to <code>https://ntfy.sh</code>, a topic, and an optional access token), <strong>Gotify</strong> (server and application token), <strong>Pushover</strong> (user or group key, application token, and an optional device), <strong>PagerDuty</strong> (the routing key of an Events API v2 integration), <strong>Opsgenie</strong> (an API key and the region <code>us</code> or <code>eu</code>; Atlassian shuts Opsgenie down on 5 April 2027), and <strong>Open a ticket</strong> (a create-issue URL, an optional Authorization header, and an optional JSON request body, so it works with any tracker that opens an issue from a webhook).</p>
+      <p class="prose">PagerDuty and Opsgenie open one incident per alert and close it when that alert clears, so leave both firing and resolved notices on. When several hosts go offline together, each host gets its own incident.</p>
       <p class="prose">Every channel has a <strong>Send test</strong> button. A channel can be limited to firing notices or resolved notices only. On a Business install with sites, a channel can belong to one site; it then hears about that site's hosts only.</p>
       <p class="prose">Messages are formatted per service — host, site, value, and a link back to Vigil — not raw JSON. Secrets are stored encrypted and never shown again after saving.</p>
 
@@ -2175,7 +2176,7 @@ actions:
       <p class="prose">Without a wave ladder, every drifted host gets the task at once and it expires when the window closes, so nothing starts late. With one, the run is a normal staged rollout restricted to the drifted hosts, and the task carries the window as its <code>schedule</code>, so later waves still land inside a window.</p>
 
       <h3>The Patching tab</h3>
-      <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. macOS hosts get the same window step and run a full Homebrew upgrade — formulae and casks (security-only is Linux-only). The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
+      <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. macOS hosts get the same window step and run a full Homebrew upgrade — formulae and casks (security-only is Linux-only). On a Mac the policy also runs <code>macos_update_scan</code>, which lists the Apple updates macOS is offering on the Software page, and installs the ones you approved or that are past the deferral, unless declined, one label at a time. Each Mac installs only what its own scan listed. The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
       <p class="prose">A pending Linux package says which version would install but not whether it is a security update, so with <em>Security updates only</em> Vigil does not list those packages as drift; switch the policy to <em>All updates</em> to have them counted. The step still installs the security updates the host's own manager reports.</p>
       <p class="prose">A restart follows the policy: <em>in the window</em> when an update asks for one, <em>ask the user</em> (they can postpone a few times), or <em>never</em>. A restart is high risk, so the policy must be allowed to restart unattended — a checkbox that asks for your TOTP code, as automations do. Until then, a run refuses and says why.</p>
 
@@ -2228,7 +2229,11 @@ actions:
   type: run_package_updates
   when: agent.os in ("linux", "macos", "darwin")
   params:
-    security_only: true</pre>
+    security_only: true
+- id: macos_updates
+  type: macos_update_scan
+  when: agent.os in ("macos", "darwin") and "macos_updates" in agent.features and "macos_update_scan" in agent.features
+  params: {}</pre>
       </div>
       <p class="prose"><code>app_ensure</code> takes <code>app</code> and <code>state</code>, plus optional <code>source</code> and (pinned only) <code>version</code>, and reports <code>changed</code>, <code>action</code> (none, install, upgrade, pin or uninstall), <code>version_before</code> and <code>version_after</code>. It is a normal action: use it in your own tasks too. A rule that names a source runs only where that package manager exists (winget, Chocolatey and Scoop on Windows; dpkg where apt is; rpm where dnf, yum or zypper is; Flatpak and Snap on Linux), so one policy can keep the same app current on every platform.</p>
 
@@ -3440,6 +3445,7 @@ vigil login --url https://vigil.example.com</pre></div>
     <option value="packages">Package management</option>
     <option value="apps">Apps</option>
     <option value="winupdate">Windows Update</option>
+    <option value="macupdate">Apple software update</option>
     <option value="system">System</option>
     <option value="power">Power</option>
     <option value="network">Networking</option>
@@ -3991,6 +3997,21 @@ vigil login --url https://vigil.example.com</pre></div>
       <span class="hl-key">dest</span>: <span class="hl-string">/srv/note.bin</span>
       <span class="hl-key">mode</span>: <span class="hl-string">&quot;0644&quot;</span></pre></div>
 </div></details>
+<details class="action" id="action-upload_file" data-group="files" data-risk="standard" data-keywords="upload_file path ticket_id size_limit chunk_bytes"><summary><code class="action-name">upload_file</code><span class="risk risk-std">standard</span><span class="action-label">Upload file to server</span><span class="action-required">path, ticket_id</span></summary><div class="action-body">
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>path</code></td><td><span class="param-req">required</span></td><td>Absolute path on the host.</td></tr><tr><td><code>ticket_id</code></td><td><span class="param-req">required</span></td><td>The one-time ticket a pull request left for this host. Only that host&#x27;s agent may send bytes to it, and only before it expires.</td></tr><tr><td><code>size_limit</code></td><td><span class="param-opt">optional</span></td><td>Largest file the agent will read and send, in bytes (default 10 MiB, maximum 25 MiB). A bigger file fails before the first chunk.</td></tr><tr><td><code>chunk_bytes</code></td><td><span class="param-opt">optional</span></td><td>Bytes per upload request (default and maximum 8 MiB; a smaller value only splits the transfer further).</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>path</code></td><td>str</td><td>The file on the host that was read.</td></tr><tr><td><code>bytes</code></td><td>int</td><td>The number of bytes uploaded.</td></tr><tr><td><code>sha256</code></td><td>str</td><td>The digest of the bytes as sent — what the download reports too.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Pull app.log</span>
+<span class="hl-key">description</span>: <span class="hl-string">&quot;What Vigil queues when you pull a file from a host.&quot;</span>
+<span class="hl-key">risk</span>: <span class="hl-string">standard</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">upload-file</span>
+    <span class="hl-key">type</span>: <span class="hl-string">upload_file</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">ticket_id</span>: <span class="hl-string">6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d</span>
+      <span class="hl-key">path</span>: <span class="hl-string">/var/log/app.log</span>
+      <span class="hl-key">size_limit</span>: <span class="hl-string">26214400</span>
+      <span class="hl-key">chunk_bytes</span>: <span class="hl-string">8388608</span></pre></div>
+</div></details>
 </div>
 <div class="action-group" data-group="packages">
 <h4 class="action-group-title">Package management</h4>
@@ -4156,6 +4177,34 @@ vigil login --url https://vigil.example.com</pre></div>
 <span class="hl-key">actions</span>:
   - <span class="hl-key">id</span>: <span class="hl-string">windows-update-install</span>
     <span class="hl-key">type</span>: <span class="hl-string">windows_update_install</span></pre></div>
+</div></details>
+</div>
+<div class="action-group" data-group="macupdate">
+<h4 class="action-group-title">Apple software update</h4>
+<p class="action-group-note">macOS only. The scan reads the Apple updates macOS is offering and files them on the Software page; the install action then applies the approved labels one at a time.</p>
+<details class="action" id="action-macos_update_scan" data-group="macupdate" data-risk="low" data-keywords="macos_update_scan"><summary><code class="action-name">macos_update_scan</code><span class="risk risk-low">low</span><span class="action-label">Scan for Apple updates</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">Read-only: it asks macOS which updates it would install and files the list on the Software page.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>count</code></td><td>int</td><td>How many updates macOS is offering.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">List the Apple updates a Mac is missing</span>
+<span class="hl-key">description</span>: <span class="hl-string">Scan for Apple updates on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">macos-update-scan</span>
+    <span class="hl-key">type</span>: <span class="hl-string">macos_update_scan</span></pre></div>
+</div></details>
+<details class="action" id="action-macos_update_install" data-group="macupdate" data-risk="standard" data-keywords="macos_update_install labels"><summary><code class="action-name">macos_update_install</code><span class="risk risk-std">standard</span><span class="action-label">Install Apple updates</span><span class="action-required">labels</span></summary><div class="action-body">
+<p class="prose">Runs softwareupdate once for each approved label this Mac is offered, and reports whether macOS says a reboot is needed. On Apple silicon, a macOS upgrade itself can ask for an administrator&#x27;s password; that label then fails and is reported.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>labels</code></td><td><span class="param-req">required</span></td><td>Comma-separated Apple update labels from the scan. Each label is installed separately. A label this Mac&#x27;s last scan did not list is skipped and reported as not offered.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>installed_count</code></td><td>int</td><td>How many approved labels the agent installed.</td></tr><tr><td><code>failed_count</code></td><td>int</td><td>How many selected labels failed to install.</td></tr><tr><td><code>reboot_required</code></td><td>bool</td><td>True when macOS asked for a reboot to finish the updates and softwareupdate was not already told to restart.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Install selected Apple updates</span>
+<span class="hl-key">description</span>: <span class="hl-string">Install Apple updates on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">standard</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">macos-update-install</span>
+    <span class="hl-key">type</span>: <span class="hl-string">macos_update_install</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">labels</span>: <span class="hl-string">&quot;macOS 14.5 Update 1,Security Update 2024-004&quot;</span></pre></div>
 </div></details>
 </div>
 <div class="action-group" data-group="system">
@@ -4910,6 +4959,7 @@ vigil login --url https://vigil.example.com</pre></div>
             <tr><td><code>agent.arch</code></td><td><code>amd64</code> / <code>arm64</code> / <code>arm</code> / <code>i386</code></td></tr>
             <tr><td><code>agent.pkg_manager</code></td><td><code>apt</code> / <code>dnf</code> / <code>yum</code> / <code>pacman</code> / <code>apk</code> / <code>brew</code> / <code>winget</code> / <code>choco</code></td></tr>
             <tr><td><code>agent.hostname</code></td><td>This agent's local hostname (<code>platform.node()</code>)</td></tr>
+            <tr><td><code>agent.features</code></td><td>What this agent supports, as in <code>"macos_updates" in agent.features</code>. Agents older than 2027.1 skip a step that asks for it.</td></tr>
             <tr><td><code>inputs.&lt;id&gt;</code></td><td>Any input declared at the top level. The resolved value, not the placeholder.</td></tr>
             <tr><td><code>host.*</code></td><td>Reserved for server-pushed context in a future release</td></tr>
           </tbody>

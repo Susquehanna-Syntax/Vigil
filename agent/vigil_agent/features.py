@@ -65,6 +65,16 @@ import sys
 # rules on check-in. Whether it actually ships is its own config.log_ship
 # kill switch; the feature only says it speaks the protocol at all.
 # log_tail (logs.3): this agent opens live log tails, under the same switch.
+# macos_updates (2027.1): this agent knows the macos_update_scan action, which
+# reads ``softwareupdate --list``.
+# file_pull (issue #98): upload_file sends one file the server asked for. A
+# feature of its own, so push can ship without pull.
+# file_browse (98.3): this agent answers live file-browser requests on a
+# ``files`` session — read-only list/stat/send over the session channel.
+# Whether it *will* is the shell's own opt-in, made again per ticket.
+# event_watch (issue #100): this agent takes log watch rules in the check-in
+# response and reports ``eventlog/count`` points; on Windows it counts the
+# pushed Event Log rules with Get-WinEvent.
 FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "remote_sessions", "stack_build", "update_guard", "device_checks",
             "wol_sender",
@@ -72,9 +82,10 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "recovery_escrow",
             "service_watch", "security_posture",
             "edge_proxy", "edge_dns",
-            "file_transfer",
+            "file_transfer", "file_pull",
             "container_update",
-            "log_ship", "log_tail")
+            "log_ship", "log_tail", "macos_updates",
+            "file_browse", "event_watch")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose

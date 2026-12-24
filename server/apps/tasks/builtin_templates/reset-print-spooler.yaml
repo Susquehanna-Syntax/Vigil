@@ -1,0 +1,33 @@
+name: Reset the print spooler (Windows)
+description: |
+  Clear a stuck print queue: stop the Spooler service, delete only the
+  queued job files (*.SHD and *.SPL) in the spool directory, then start
+  the service again. The everyday fix when a printer reports an error on
+  jobs that will never print. The restart runs from a finally block, so a
+  failed clear never leaves the service stopped. The step is guarded by a
+  when: so it runs only on Windows hosts. The script is inline: the agent
+  runs these exact bytes only after the host owner has approved this
+  body's hash.
+risk: standard
+author: Vigil
+created: 2026-12-15
+actions:
+  - id: reset-spooler
+    type: execute_script
+    when: agent.os == "windows"
+    params:
+      shell: powershell
+      script: |
+        $ErrorActionPreference = 'Stop'
+        $spoolDir = Join-Path $env:SystemRoot 'System32\spool\PRINTERS'
+        $services = @('Spooler')
+        $services += @(Get-Service -Name $services -DependentServices | Where-Object Status -eq 'Running' | ForEach-Object Name)
+        try {
+          Stop-Service -Name Spooler -Force
+          Remove-Item -Path (Join-Path $spoolDir '*.SHD') -Force
+          Remove-Item -Path (Join-Path $spoolDir '*.SPL') -Force
+          'Print queue cleared.'
+        } finally {
+          foreach ($service in $services) { Start-Service -Name $service -ErrorAction Continue -ErrorVariable +failed }
+        }
+        if ($failed) { exit 1 }

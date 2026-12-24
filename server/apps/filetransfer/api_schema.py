@@ -1,8 +1,9 @@
-"""OpenAPI shapes of the staged file-transfer endpoints (issue #98 phase 1).
+"""OpenAPI shapes of the staged file-transfer endpoints (issue #98).
 
 Documentation only: the views validate and build their responses by hand —
-the staged upload needs a streaming body the serializers here would buffer —
-and these describe what the endpoints accept and return.
+the staged upload needs a streaming body the serializers here would buffer,
+and a pull chunk is raw bytes — and these describe what the endpoints accept
+and return.
 """
 
 from rest_framework import serializers
@@ -49,3 +50,34 @@ class FiletransferPushResponseSerializer(serializers.Serializer):
 
     run = serializers.CharField()
     tickets = serializers.ListField(child=FiletransferTicketRefSerializer())
+
+
+class FiletransferPullSerializer(serializers.Serializer):
+    """A pull: one host, one file on it, one signed confirmation."""
+
+    host_id = serializers.CharField()
+    path = serializers.CharField()
+    totp_code = serializers.CharField()
+
+
+class FiletransferPullResponseSerializer(serializers.Serializer):
+    """The queued run and the ticket its upload_file task names."""
+
+    run = serializers.CharField()
+    ticket_id = serializers.CharField()
+
+
+class FiletransferUploadAckSerializer(serializers.Serializer):
+    """A chunk accepted mid-transfer: how much of the file the server holds."""
+
+    received = serializers.IntegerField()
+    total = serializers.IntegerField()
+
+
+class FiletransferUploadDoneSerializer(serializers.Serializer):
+    """The last chunk's answer: the upload the part file became."""
+
+    id = serializers.CharField()
+    name = serializers.CharField()
+    size = serializers.IntegerField()
+    sha256 = serializers.CharField()

@@ -113,6 +113,7 @@ def task_result(request):
             _maybe_ingest_cis_scan(task, output)
             _maybe_ingest_firewall_rules(task, output)
             _maybe_ingest_docker_usage(task, output)
+            _maybe_ingest_macos_updates(task, output)
         if new_state in (
             Task.State.COMPLETED,
             Task.State.FAILED,

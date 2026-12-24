@@ -30,7 +30,10 @@ def _dist_dir() -> Path:
 def _bundled_path(platform: str) -> Path:
     """Path of the bundled artifact for *platform*.
 
-    Three shapes, checked in this order:
+    The Windows MSI and the macOS PKG are platforms of their own with one
+    shape each, ``.msi`` and ``.pkg``: an MDM pushes exactly that file, and a
+    bare binary next to it would be a second artifact with a second digest.
+    The others have three, checked in this order:
 
     ``.zip``
         A PyInstaller ``--onedir`` build, zipped. Windows needs this: a
@@ -46,6 +49,10 @@ def _bundled_path(platform: str) -> Path:
         keep working, but it cannot be installed as a service.
     """
     d = _dist_dir()
+    if platform == AgentBinary.Platform.WINDOWS_MSI:
+        return d / f"vigil-agent-{platform}.msi"
+    if platform == AgentBinary.Platform.DARWIN_PKG:
+        return d / f"vigil-agent-{platform}.pkg"
     as_zip = d / f"vigil-agent-{platform}.zip"
     if as_zip.is_file():
         return as_zip
@@ -143,6 +150,10 @@ def download_agent(request, platform):
         content_type="application/octet-stream",
     )
     filename = f"vigil-agent-{platform}"
+    if platform == AgentBinary.Platform.WINDOWS_MSI:
+        filename += ".msi"
+    elif platform == AgentBinary.Platform.DARWIN_PKG:
+        filename += ".pkg"
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     if record.version:
         response["X-Vigil-Version"] = record.version

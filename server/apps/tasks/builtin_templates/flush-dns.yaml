@@ -1,0 +1,20 @@
+name: Flush the DNS cache (Windows)
+description: |
+  Clear the DNS resolver cache with ipconfig /flushdns — the first fix for
+  a workstation that keeps resolving a name to an address it gave up on
+  hours ago. The step is guarded by a when: so it runs only on Windows
+  hosts; on anything else it reports skipped. The command is an inline
+  script: the agent runs these exact bytes only after the host owner has
+  approved this body's hash, the same approval any inline script needs.
+risk: low
+author: Vigil
+created: 2026-12-15
+actions:
+  - id: flush
+    type: execute_script
+    when: agent.os == "windows"
+    params:
+      shell: powershell
+      script: |
+        ipconfig /flushdns
+        exit $LASTEXITCODE
