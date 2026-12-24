@@ -259,9 +259,6 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 /* ── Apps: by update (M8) ────────────────────────────────────────────── */
 .apps-table th.upd-check, .apps-table td.upd-check { width: 1%; padding-right: 4px; }
 .upd-title { font-size: 11px; color: var(--text-3); }
-.upd-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px;
-  font-size: 12px; color: var(--text-2); }
-.upd-bulk .field-hint { margin-left: -2px; }
 .chip-mint { background: rgba(var(--rgb-mint), 0.14); color: var(--mint-ink); }
 .chip-lemon { background: rgba(var(--rgb-lemon), 0.16); color: var(--lemon-ink); }
 .chip-peach { background: rgba(var(--rgb-peach), 0.16); color: var(--peach-ink); }
@@ -273,15 +270,10 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 .pol-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; align-items: start; }
 .pol-grid label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pol-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.pol-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .pol-hint { font-size: 11px; color: var(--text-3); margin-top: 4px; line-height: 1.35; }
 .pol-time { display: flex; align-items: center; gap: 6px; color: var(--text-3); }
 .pol-time .form-control { min-width: 0; flex: 1 1 0; text-align: center; }
 .pol-inline { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 18px; }
-.pol-tabs { margin-bottom: 16px; }
-.pol-tabs .sub-tab { background: none; border-top: 0; border-left: 0; border-right: 0; font-family: inherit; cursor: pointer; }
-.pol-panel { display: none; }
-.pol-panel.active { display: block; }
 .pol-rules { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
 .pol-rule { display: grid; grid-template-columns: minmax(0, 1fr) 150px 130px 130px auto; gap: 8px; align-items: center; }
 .pol-rule [hidden] { display: block; visibility: hidden; }
@@ -298,7 +290,6 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 .pol-explain-steps { margin: 10px 0 8px 18px; display: grid; gap: 6px; }
 .pol-changes { margin-top: 28px; }
 .pol-changes-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.pol-changes-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pol-change { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 4px;
   border-bottom: 1px solid var(--border); font-size: 12px; cursor: pointer; }
 .pol-change-head { display: inline-flex; flex-direction: column; gap: 2px; min-width: 160px; }
@@ -310,22 +301,7 @@ button.fcn:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
   .pol-rule [data-field="app"] { grid-column: 1 / -1; }
 }
 
-/* ── Vulnerabilities: remediation by fix (M9) ──────────────────────── */
-.vfix-section { margin-bottom: 28px; }
 .task-detections-filter { margin: 0 0 14px; }
-.vfix-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
-.vfix-search { max-width: 280px; font-size: 12px; }
-.vfix-row { padding: 6px 0; border-bottom: 1px solid var(--border); }
-.vfix-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; border-radius: var(--r-md); cursor: pointer; }
-.vfix-row:hover > .vfix-line { background: var(--s1); }
-.vfix-title { flex: 1 1 280px; min-width: 0; font-size: 13px; color: var(--text-1); font-weight: 600; overflow-wrap: anywhere; }
-.vfix-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.vfix-detail { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; margin: 6px 10px 6px;
-  padding: 12px; border-radius: var(--r-md); background: var(--s1); font-size: 12px; color: var(--text-2); cursor: default; }
-.vfix-where { grid-column: 1 / -1; }
-.vfix-k { font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--text-3); margin-bottom: 4px; }
-.vfix-cves { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-@media (max-width: 760px) { .vfix-detail { grid-template-columns: minmax(0, 1fr); } }
 
 /* ── Vulnerabilities: page chrome (S6 08b) ─────────────────────────── */
 .vulns-actions { display: flex; gap: 8px; }
@@ -742,14 +718,6 @@ td.rlt-host-state { font-weight: 600; }
 /* Domains tab (dom.1): the host's managed edge proxy routes. */
 .sdom-panel { max-width: 880px; display: flex; flex-direction: column; gap: 14px; }
 .sbak-panel { display: flex; flex-direction: column; gap: 14px; }
-.sbak-row { padding: 10px 0; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
-.sbak-row:last-child { border-bottom: none; }
-.sbak-line { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; font-size: 12px; color: var(--text-3); }
-.sbak-line b { color: var(--text-1); font-size: 13px; overflow-wrap: anywhere; }
-.sbak-table { overflow-x: auto; }
-.sbak-table .btn, .sbak-table td:nth-child(3) { white-space: nowrap; }
-.sbak-error { color: var(--rose-ink); font-size: 12px; overflow-wrap: anywhere; }
-.sbak-warning { color: var(--peach-ink); font-size: 12px; overflow-wrap: anywhere; }
 .sdom-list { display: flex; flex-direction: column; gap: 10px; }
 .sdom-row { background: var(--s2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
 .sdom-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

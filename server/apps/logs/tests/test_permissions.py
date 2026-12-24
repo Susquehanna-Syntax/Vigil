@@ -73,7 +73,7 @@ class RulesPermissionTests(TestCase):
 
     def test_admin_crud_round_trip(self):
         adm = self.as_(Role.ADMIN, "r-adm")
-        created = adm.post(RULES, {"name": "journald only", "scope": "all",
+        created = adm.post(RULES, {"name": "journald only", "target": "all",
                                    "sources": ["journald"], "streams": ["nginx*"],
                                    "min_severity": 3,
                                    "max_lines_per_minute": 120}, format="json")
@@ -100,14 +100,14 @@ class RulesPermissionTests(TestCase):
         # The serializer never copies site_id onto the row: the writer's
         # authority places the rule (global here, no site asked for).
         adm = self.as_(Role.ADMIN, "r-adm3")
-        created = adm.post(RULES, {"name": "no site asked", "scope": "all",
+        created = adm.post(RULES, {"name": "no site asked", "target": "all",
                                    "sources": [], "streams": []}, format="json")
         self.assertEqual(created.status_code, 201, created.content)
         self.assertIsNone(created.json()["site_id"])
 
     def test_sources_may_not_aim_at_the_server_audit_stream(self):
         adm = self.as_(Role.ADMIN, "r-adm4")
-        resp = adm.post(RULES, {"name": "audit steering", "scope": "all",
+        resp = adm.post(RULES, {"name": "audit steering", "target": "all",
                                 "sources": ["vigil"], "streams": []}, format="json")
         self.assertEqual(resp.status_code, 400)
 
@@ -170,7 +170,7 @@ class RuleSiteScopeTests(TestCase):
         return LogShipRule.objects.create(site_id=site.pk if site else None, **kw)
 
     def test_rule_is_placed_in_the_writer_site(self):
-        resp = self.westy.post(RULES, {"name": "west ships", "scope": "all",
+        resp = self.westy.post(RULES, {"name": "west ships", "target": "all",
                                        "sources": [], "streams": [],
                                        "site_id": str(self.west.pk)}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -179,35 +179,40 @@ class RuleSiteScopeTests(TestCase):
                          self.west.pk)
 
     def test_site_admin_cannot_place_a_rule_globally(self):
-        resp = self.westy.post(RULES, {"name": "everywhere", "scope": "all",
+        resp = self.westy.post(RULES, {"name": "everywhere", "target": "all",
                                        "sources": [], "streams": []}, format="json")
         self.assertEqual(resp.status_code, 403)
         self.assertFalse(LogShipRule.objects.filter(name="everywhere").exists())
 
     def test_foreign_or_unknown_site_is_refused(self):
-        resp = self.westy.post(RULES, {"name": "east guess", "scope": "all",
+        resp = self.westy.post(RULES, {"name": "east guess", "target": "all",
                                        "sources": [], "streams": [],
                                        "site_id": str(self.east.pk)}, format="json")
         self.assertEqual(resp.status_code, 404)
-        resp = self.westy.post(RULES, {"name": "uuid guess", "scope": "all",
+        resp = self.westy.post(RULES, {"name": "uuid guess", "target": "all",
                                        "sources": [], "streams": [],
                                        "site_id": "0f47b3f8-cf1b-4f46-b6a0-0a1cd0d5c0de"},
                                format="json")
         self.assertEqual(resp.status_code, 404)
 
     def test_target_host_must_be_in_the_writers_reach(self):
-        # The serializer's host field runs on the scoped manager, so a host
-        # in another site is not a usable choice for this writer at all.
-        resp = self.westy.post(RULES, {"name": "reach", "scope": "host",
-                                       "target_host": self.east_host.pk,
+        # A host in another site is not a choice for this writer at all.
+        resp = self.westy.post(RULES, {"name": "reach", "target": "hosts",
+                                       "target_hosts": [str(self.east_host.pk)],
                                        "sources": [], "streams": [],
                                        "site_id": str(self.west.pk)}, format="json")
         self.assertEqual(resp.status_code, 400)
-        resp = self.westy.post(RULES, {"name": "reach", "scope": "host",
-                                       "target_host": self.west_host.pk,
+        resp = self.westy.post(RULES, {"name": "reach", "target": "hosts",
+                                       "target_hosts": [str(self.west_host.pk)],
                                        "sources": [], "streams": [],
                                        "site_id": str(self.west.pk)}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_a_sites_rule_stays_with_that_site(self):
+        rule = self._rule(self.west, target="site", target_site=self.west.pk)
+        url = f"/api/v1/logs/rules/{rule.pk}/"
+        self.assertEqual(self.westy.patch(url, {"target_site": str(self.east.pk)}, format="json").status_code, 400)
+        self.assertEqual(self.westy.patch(url, {"target": "all"}, format="json").status_code, 200)
 
     def test_foreign_rule_is_invisible(self):
         east_rule = self._rule(self.east)
@@ -245,11 +250,11 @@ class RuleSiteScopeTests(TestCase):
         self.west_host.save()
         self.east_host.tags = ["prod"]
         self.east_host.save()
-        for rule in (self._rule(self.west, scope="all"),
-                     self._rule(self.west, scope="tags", target_tags=["prod"])):
+        for rule in (self._rule(self.west, target="all"),
+                     self._rule(self.west, target="tags", target_tags=["prod"])):
             self.assertIn(rule, matching_rules(self.west_host))
             self.assertNotIn(rule, matching_rules(self.east_host))
-        global_rule = self._rule(None, scope="all")
+        global_rule = self._rule(None, target="all")
         self.assertIn(global_rule, matching_rules(self.west_host))
         self.assertIn(global_rule, matching_rules(self.east_host))
 

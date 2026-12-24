@@ -248,6 +248,10 @@ def put_right(config) -> None:
     warning = "; ".join(filter(None, (warning, engine.start(state.get("containers") or []))))
     if state.get("temporary"):
         _drop(state["temporary"])
+    if state.get("folder"):
+        from . import folders
+
+        folders.drop(state["folder"])
     error = "; ".join(filter(None, ("the agent stopped before this was done", warning)))
     items = [("volume-backups", item) for item in state.get("backups") or []]
     items += [("volume-restores", state["restore"])] if state.get("restore") else []

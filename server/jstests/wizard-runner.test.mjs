@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './harness.mjs';
 
-const w = load('vigil-utils.js', 'vigil-stepper.js', 'vigil-wizard-builder.js', 'vigil-wizard-runner.js');
+const w = load('vigil-utils.js', 'vigil-stepper.js', 'vigil-steps.js', 'vigil-target.js', 'vigil-wizard-builder.js', 'vigil-wizard-runner.js');
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
 const STEPS = [
@@ -99,4 +99,13 @@ test('the shared stepper marks the step shown', () => {
   w.stepperShow(root, 0);
   w.stepperMove(root, 5);
   assert.deepEqual([...root.querySelectorAll('.uw-step-btn')].map((b) => b.getAttribute('aria-selected')), ['false', 'true']);
+});
+
+test('which machines starts with nothing chosen, never with every machine', () => {
+  const steps = [{ id: 's', title: 'S', fields: [{ id: 'who', type: 'machines', label: 'Who' }] }];
+  const { who } = plain(w.wrInitial(steps));
+  assert.equal(who.target, 'tags');
+  assert.ok(w.wrProblem(steps[0].fields[0], who));
+  assert.equal(w.wrProblem(steps[0].fields[0], { ...who, target_tags: ['web'] }), '');
+  assert.equal(w.wrProblem(steps[0].fields[0], { ...who, target: 'all' }), '');
 });

@@ -1,0 +1,12 @@
+{% load i18n %}
+{# Which sites every page shows. #}
+{# Logic: static/js/vigil-siteswitch.js | Styles: css/shared/sq-switch.css | API: /api/v1/scope/selection/ #}
+<section class="page" id="page-siteswitch">
+  <div class="page-header">
+    <div>
+      <div class="page-title">{% blocktranslate %}Your <span>sites</span>{% endblocktranslate %}</div>
+      <div class="page-sub">{% translate "Every page lists only the machines of the site you pick. What you may do does not change." %}</div>
+    </div>
+  </div>
+  <div class="sq-switch" id="site-switch-page"></div>
+</section>

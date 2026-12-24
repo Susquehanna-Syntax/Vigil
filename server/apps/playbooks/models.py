@@ -1,16 +1,12 @@
 """Playbooks — named sequences of task definitions, run against the hosts a
 tag selects, and callable from any task via ``type: playbook``.
 
-The usual way to run one across a fleet is a wave rollout. A playbook may also
-auto-enrol, dispatching itself to every matching host without anyone watching;
-that is off by default and requires a completion tag, which the playbook
-applies on success and then treats as "already done here" — so auto-enrolment
-converges on the fleet instead of re-running forever.
+The usual way to run one across a fleet is a wave rollout. A baseline
+(apps/baselines) keeps one applied: it runs the playbook once on every host it
+covers, and again where a check finds that a host has drifted.
 
-Free for everyone (folded from the never-shipped Pro tier, 2026.4.0). The
-2FA that normally guards deployment happens at *playbook creation* instead of
-dispatch time: an admin authorizing "every new host gets this" once is the
-authorization for each future enrollment. High-risk definitions and
+Free for everyone (folded from the never-shipped Pro tier, 2026.4.0).
+High-risk definitions and
 ``update_agent`` steps are excluded — anything that replaces executables or
 carries high risk keeps the human + 2FA in the loop, per the security model.
 """
@@ -22,7 +18,6 @@ from django.conf import settings
 from django.db import models
 
 from apps.hosts.models import TagRowSyncMixin
-from vigil.locks import advisory_lock
 from vigil.scoping import SiteScopedManager
 
 _UNREAD = object()  # "not read yet": an empty set of tag ids is a real answer
@@ -51,18 +46,9 @@ class Playbook(TagRowSyncMixin, models.Model):
     #: Row-backed mirror of ``target_tags`` — see Host.tag_rows.
     target_tag_rows = models.ManyToManyField("hosts.Tag", blank=True,
                                              related_name="playbooks")
-    # Unattended dispatch to every matching host, forever. OFF by default: the
-    # expected way to run a playbook across a fleet is a wave rollout, where
-    # the blast radius is staged and a bad step stops at the first wave. This
-    # gates auto-enrolment only — a playbook with it off is still callable from
-    # a task, still runnable by a rollout, still dispatchable by hand.
-    auto_enroll = models.BooleanField(default=False)
     #: Applied to a host once the playbook finishes successfully there, and
-    #: excluded from targeting afterwards, so auto-enrolment converges instead
-    #: of re-running the same sequence on every reconcile. Required to turn
-    #: auto_enroll on: without it there is no "done" and the playbook would
-    #: dispatch forever. Clearing the tag off a host re-runs the playbook,
-    #: which is the intended way to ask for that.
+    #: excluded from targeting afterwards. Clearing the tag off a host makes a
+    #: baseline run the playbook there again.
     completion_tag = models.CharField(max_length=120, blank=True, default="")
     # The playbook's if/then/else structure over its step ids, or None for a
     # plain ordered playbook. Nodes: {"step": "<step_id>"} or
@@ -135,17 +121,14 @@ class Playbook(TagRowSyncMixin, models.Model):
         return any(str(t).strip().lower() == wanted for t in (host.tags or []))
 
     def matches(self, host) -> bool:
-        """True when *host* is in this playbook's target set and has not run it.
+        """True when *host* is in this playbook's target set and has not run it."""
+        return self.reaches(host) and not self.has_completed_on(host)
 
-        Deliberately says nothing about ``auto_enroll``: a rollout, a task step
-        and a rebuild's post-playbook all dispatch a playbook whose
-        auto-enrolment is off, and that is the normal case now.
-        """
+    def reaches(self, host) -> bool:
+        """True when *host* is in this playbook's target set."""
         # A site's playbook never reaches another site's host.
         from vigil import scoping
         if not scoping.within_site(self, host):
-            return False
-        if self.has_completed_on(host):
             return False
         # No target tags means every host, which is the opposite of a wave
         # with no tags. Long-standing asymmetry, pinned by test_tag_semantics.
@@ -261,49 +244,42 @@ def eligible(definition, *, allow_high_risk: bool = False) -> tuple[bool, str]:
     ``uses`` are fine here. Only inline ``type: playbook`` inside a task body
     still flattens, and ``expand_actions`` refuses those constructs there.
     """
+    from apps.tasks.registry import only_by_hand
+
     if definition.risk_level == definition.RiskLevel.HIGH and not allow_high_risk:
         return False, "high-risk definitions cannot be playbooks"
     actions = (definition.parsed_spec or {}).get("actions") or []
     if any(a.get("type") == "update_agent" for a in actions):
         return False, "update_agent steps cannot be playbooks"
+    if why := only_by_hand(definition):
+        return False, why
     return True, ""
 
 
-def dispatch_to_host(host, *, playbooks=None) -> int:
-    """Create pending tasks on *host* for every matching playbook.
+def dispatch_to_host(host, playbooks, *, baseline=None, again=False) -> int:
+    """Create pending tasks on *host* for each of *playbooks* that matches it.
 
     Phase 08a: a playbook runs each of its tasks as its own signed task —
     one Task per playbook step, chained per host with step_order, each
     carrying all of that task's logic (flow, relevant:, use:) exactly as a
-    direct deploy would. No explicit *playbooks*, only auto-enrolling ones
-    are considered. Passing them explicitly — a rebuild's post-playbook, a
-    manual apply — dispatches regardless of that flag, because someone chose
-    them.
+    direct deploy would.
+
+    *baseline* is what asked for it, if one did. *again* runs a playbook that
+    has already finished on the host, to put back what drifted since.
 
     Never raises: enrollment approval must succeed even if a playbook is
-    broken, and a reconcile pass must not stop at the first bad one.
+    broken, and a sweep must not stop at the first bad one.
     """
     import logging
 
     from apps.tasks.dispatch import build_playbook_steps, create_chain
-    from apps.tasks.models import Task, TaskRun
+    from apps.tasks.models import TaskRun
 
     logger = logging.getLogger("vigil.playbooks")
     created = 0
-    rows = playbooks if playbooks is not None else (
-        Playbook.objects.filter(auto_enroll=True, archived_at__isnull=True)
-        .prefetch_related("steps__definition"))
-    for playbook in rows:
+    for playbook in playbooks:
         try:
-            if playbook.inputs and playbooks is None:
-                # The auto-enrol set only. An explicit *playbooks* is a rebuild
-                # or a manual apply, which runs with the playbook's defaults
-                # because someone is there asking for it.
-                logger.warning("skipping playbook %s: it has inputs and "
-                               "auto-enrolment has nobody to fill them in",
-                               playbook.name)
-                continue
-            if not playbook.matches(host):
+            if not (playbook.reaches(host) if again else playbook.matches(host)):
                 continue
             bad = [s.definition.name for s in playbook.steps.all()
                    if not eligible(s.effective_definition,
@@ -319,20 +295,22 @@ def dispatch_to_host(host, *, playbooks=None) -> int:
             # Build every step's signed task before writing anything: a
             # playbook whose second step no longer builds must not leave a
             # half-run on the host.
-            built = build_playbook_steps(playbook, user=playbook.created_by)
+            user = (baseline.created_by if baseline else None) or playbook.created_by
+            built = build_playbook_steps(playbook, user=user)
 
             # One run per playbook per host: enrollment dispatch is per-host by
             # nature, and a run keeps the result visible in history. The first
             # step starts pending; the rest sit blocked until it finishes.
             run = TaskRun.objects.create(
-                source=TaskRun.Source.PLAYBOOK,
+                source=TaskRun.Source.BASELINE if baseline else TaskRun.Source.PLAYBOOK,
                 playbook=playbook,
+                baseline=baseline,
                 name_snapshot=playbook.name[:120],
-                requested_by=playbook.created_by,
+                requested_by=user,
                 host_count=1,
                 step_count=len(built),
             )
-            create_chain(run, host, built, requested_by=playbook.created_by,
+            create_chain(run, host, built, requested_by=user,
                          label=f"playbook: {playbook.name}")
             created += 1
         except Exception:  # noqa: BLE001
@@ -435,78 +413,14 @@ def _matching_hosts(playbook):
     return [h for h in _candidate_hosts() if playbook.matches(h)]
 
 
-def hosts_awaiting(playbook):
-    """Every host this playbook should be dispatched to right now.
-
-    Matching the target tags is necessary but not sufficient. A host whose
-    most recent run of this playbook failed is held back until someone retries
-    it: the completion tag only lands on success, so without this a broken
-    playbook redispatches to the same host every five minutes for good, and
-    the failure that needs looking at is buried under a thousand identical
-    ones. A host whose run is still in flight is held back too — that one is
-    not a failure, just not finished.
-    """
-    outcomes = last_outcomes(playbook)
-    return [h for h in _matching_hosts(playbook)
-            if outcomes.get(h.id) not in ("failed", "in_flight")]
-
-
 def hosts_failing(playbook):
     """Hosts held back because their last run of *playbook* failed.
 
-    The other half of :func:`hosts_awaiting`: what auto-enrol has stopped
-    trying, so the UI can say so and offer the retry that clears it.
+    A baseline does not try these again by itself: without that, a broken
+    playbook would go to the same host every five minutes for good, and the
+    failure that needs looking at would be buried under a thousand identical
+    ones. A retry is simply a newer run, and only the newest counts.
     """
     outcomes = last_outcomes(playbook)
     return [h for h in _matching_hosts(playbook)
             if outcomes.get(h.id) == "failed"]
-
-
-def reconcile(playbook=None, *, limit=None) -> int:
-    """Dispatch auto-enrolling playbooks to hosts that have not run them.
-
-    This is what makes a playbook keep applying: the host_approved hook only
-    ever fired at enrollment, so a host that gained a matching tag afterwards,
-    or was enrolled before the playbook existed, never ran it.
-
-    Idempotent through the completion tag rather than a ledger: a host that has
-    run the playbook carries the tag and stops matching. A host whose run
-    failed does not carry it and is held back by ``hosts_awaiting`` instead,
-    until someone retries it — see there for why.
-
-    Serialized against itself with an advisory lock. The state-based guards
-    above close the *sequential* case completely and the *concurrent* one not
-    at all: two overlapping passes can both read a host as awaiting before
-    either writes its Task row, and dispatch_to_host takes no row lock and
-    creates unconditionally, so the host collects a duplicate run and executes
-    the sequence twice. The pass runs every five minutes and takes minutes on a
-    large fleet, so overlap is not hypothetical. A whole-task lock is the right
-    grain here — the work is one sweep, and a second concurrent sweep has
-    nothing useful to add.
-    """
-    import logging
-
-    logger = logging.getLogger("vigil.playbooks")
-
-    with advisory_lock("playbooks.reconcile") as acquired:
-        if not acquired:
-            logger.info("reconcile already running — skipping this pass")
-            return 0
-        return _reconcile_locked(playbook, limit, logger)
-
-
-def _reconcile_locked(playbook, limit, logger) -> int:
-    """The body of :func:`reconcile`, with the lock already held."""
-    rows = [playbook] if playbook is not None else list(
-        Playbook.objects.filter(auto_enroll=True, archived_at__isnull=True)
-        .exclude(completion_tag="")
-        .prefetch_related("steps__definition"))
-
-    dispatched = 0
-    for row in rows:
-        for host in hosts_awaiting(row):
-            if limit is not None and dispatched >= limit:
-                logger.info("reconcile hit its limit of %d dispatches", limit)
-                return dispatched
-            dispatched += dispatch_to_host(host, playbooks=[row])
-    return dispatched

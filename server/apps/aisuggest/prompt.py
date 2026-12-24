@@ -23,11 +23,15 @@ HIDDEN_ACTIONS = frozenset({
 })
 
 
+#: Not for a model to think of either, though people can put them in a task.
+NOT_SUGGESTED = HIDDEN_ACTIONS | {"request_wipe", "lock_device", "restore_backup"}
+
+
 def action_catalog() -> str:
     """One line per action: ``type(required, optional?) -> outputs [risk]``."""
     lines = []
     for name, spec in ACTION_REGISTRY.items():
-        if name in HIDDEN_ACTIONS:
+        if name in NOT_SUGGESTED:
             continue
         params = list(spec.get("required") or []) + [
             f"{p}?" for p in spec.get("optional") or []

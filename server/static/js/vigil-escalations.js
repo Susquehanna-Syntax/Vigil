@@ -101,10 +101,9 @@ async function loadEscalations() {
   list.innerHTML = rows.map(_escRowHtml).join('');
 }
 
-function _escChannelOptions(selected) {
-  const wanted = new Set((selected || []).map(String));
-  return _policyEditorChannels.map((c) => `<option value="${escAttr(c.id)}"${wanted.has(String(c.id)) ? ' selected' : ''}>`
-    + `${escHtml(c.name)}</option>`).join('');
+/** @param {string[]} ids @returns {string} the names of the channels, or what to do */
+function _escChannelsText(ids) {
+  return ids.map((id) => _policyEditorChannels.find((c) => String(c.id) === String(id))?.name || t('(deleted channel)')).join(', ') || t('Choose channels');
 }
 
 function _escTargetOptions(selected) {
@@ -123,18 +122,22 @@ function _escTargetOptions(selected) {
 function _escSyncSteps() {
   const box = document.getElementById('esc-steps');
   if (!box) return;
-  _escSteps = Array.from(box.querySelectorAll('.esc-step-row')).map((row) => ({
-    after_minutes: Number(/** @type {HTMLInputElement} */ (row.querySelector('input[type="number"]')).value),
-    channel_ids: Array.from(/** @type {HTMLSelectElement} */ (row.querySelector('select')).selectedOptions).map((o) => o.value),
-  }));
+  box.querySelectorAll('input[type="number"]').forEach((el, i) => { _escSteps[i].after_minutes = Number(/** @type {HTMLInputElement} */ (el).value); });
 }
+
+delegateClick('[data-esc-channels]', (el) => {
+  const step = _escSteps[Number(el.dataset.escChannels)];
+  chooseMany({ title: t('Choose channels'), find: t('Search channels'), chosen: step.channel_ids, items: _policyEditorChannels.map((c) => ({ id: String(c.id), name: c.name, meta: c.kind || '' })),
+    done: (ids) => { _escSyncSteps(); step.channel_ids = ids; _escRenderSteps(); },
+    count: (n) => tn('{n} channel chosen', '{n} channels chosen', n), none: t('No channel matches.') });
+});
 
 function _escStepsHtml() {
   return _escSteps.map((s, i) => '<div class="esc-step-row">'
     + `<div class="form-group esc-step-min"><span class="form-label">${escHtml(t('After (minutes)'))}</span>`
       + `<input type="number" class="form-control" min="1" max="10080" step="1" aria-label="${escAttr(t('After (minutes)'))}" value="${escAttr(s.after_minutes)}"></div>`
     + `<div class="form-group esc-step-ch"><span class="form-label">${escHtml(t('Channels'))}</span>`
-      + `<select class="form-control" multiple size="4" aria-label="${escAttr(t('Channels'))}">${_escChannelOptions(s.channel_ids)}</select></div>`
+      + `<button class="form-control pick-control" type="button" data-esc-channels="${i}">${escHtml(_escChannelsText(s.channel_ids))}</button></div>`
     + `<button class="btn btn-sm btn-rose esc-step-del" data-act="removeEscalationStep" data-a1="${i}">${escHtml(t('Remove'))}</button>`
   + '</div>').join('');
 }
@@ -183,16 +186,19 @@ async function openEscalationForm(p) {
         <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
+    <section data-form-step="${escAttr(t('What escalates'))}">
     <div class="form-group"><label class="form-label" for="eaf-name">${escHtml(t('Name'))}</label>
-      <input type="text" class="form-control" id="eaf-name" maxlength="200" autocomplete="off"></div>
+      <input type="text" class="form-control" id="eaf-name" data-needed="${escAttr(t('Name'))}" maxlength="200" autocomplete="off"></div>
     <div class="form-group"><label class="form-label" for="eaf-target">${escHtml(t('Escalates'))}</label>
-      <select class="form-control" id="eaf-target">${_escTargetOptions(target)}</select>
+      <select class="form-control" id="eaf-target" data-needed="${escAttr(t('Escalates'))}">${_escTargetOptions(target)}</select>
       <div class="totp-sub">${escHtml(t('One policy per alert rule, and one per device-check kind.'))}</div></div>
-    <div class="form-group"><span class="form-label">${escHtml(t('Steps'))}</span>
+    </section><section data-form-step="${escAttr(t('Who hears, and when'))}">
+    <div class="form-group">
       <div id="esc-steps">${_escStepsHtml()}</div>
       <button class="btn btn-outline btn-sm" data-act="addEscalationStep">${escHtml(t('Add a step'))}</button>
       <div class="totp-sub">${escHtml(t('Each step runs once, after its delay from the alert firing, to its channels.'))}</div></div>
     <label class="setting-check"><input type="checkbox" id="eaf-enabled" checked> ${escHtml(t('Enabled'))}</label>
+    </section>
     <div class="confirm-actions">
       <button class="btn btn-outline btn-sm" id="eaf-cancel">${escHtml(t('Cancel'))}</button>
       <button class="btn btn-mint btn-sm" id="eaf-save">${escHtml(t('Save'))}</button>
@@ -230,6 +236,7 @@ async function openEscalationForm(p) {
       showToast(_escError(e), 'error');
     }
   };
+  pageDialog(m.modal, { finish: '#eaf-save', anytime: editing });
   requestAnimationFrame(() => { m.open(); $('#eaf-name').focus(); });
 }
 

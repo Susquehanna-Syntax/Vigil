@@ -1,34 +1,58 @@
 {% load i18n %}
-{# Credentials page: local admin passwords, their rotation policies, and SSH keys. Admins only. #}
-{# Logic: static/js/vigil-local-admin.js, static/js/vigil-ssh-keys.js | API: /api/v1/local-admin/, /api/v1/ssh-keys/ #}
+{# Credentials page: the accounts whose password Vigil changes, a page for each, and SSH keys. Admins only. #}
+{# Logic: static/js/vigil-local-admin.js, vigil-local-admin-edit.js, static/js/vigil-ssh-keys.js | API: /api/v1/local-admin/, /api/v1/ssh-keys/ #}
     <section id="page-access" class="page"{% if is_instance_admin %} data-install-admin="1"{% endif %}>
+      <div id="access-all">
       <div class="page-header">
         <div>
           <div class="page-title">{% translate "Credentials" %}<span>.</span></div>
-          <div class="page-sub">{% translate "Who can log in to your hosts: admin passwords that change on a schedule, and SSH keys" %}</div>
+          <div class="page-sub">{% translate "Who can log in to your machines: admin passwords that change by themselves, and SSH keys" %}</div>
+        </div>
+        <div class="right">
+          {% if is_instance_admin %}<button class="btn btn-accent btn-sm" type="button" data-act="editLocalAdmin">{% translate "Add an account" %}</button>{% endif %}
         </div>
       </div>
 
       <div class="tab-bar" data-tab-group="access">
         <div class="tab active" data-tab="access-passwords">{% translate "Passwords" %}</div>
-        <div class="tab" data-tab="access-rotation">{% translate "Rotation policies" %}</div>
+        <div class="tab" data-tab="access-machines">{% translate "By machine" %}</div>
+        <div class="tab" data-tab="access-seen">{% translate "Who looked" %}</div>
         <div class="tab" data-tab="access-ssh">{% translate "SSH keys" %}</div>
       </div>
 
       <div class="tab-content active" id="access-passwords">
         <div class="view-head">
-          <p>{% translate "Every covered host has its own admin password. Showing one needs your two-factor code, and it is replaced within 8 hours." %}</p>
-          <input type="search" class="form-control" id="local-admin-filter" placeholder="{% translate "Filter by host or policy" %}" aria-label="{% translate "Filter by host or policy" %}">
+          <p>{% translate "Pick an account, and Vigil gives each machine its own password, changes it on a schedule and keeps it. Look one up with your two-factor code when you need it." %}</p>
         </div>
         <div class="table-wrap">
           <table class="hunt-table table-roomy">
             <thead>
               <tr>
-                <th>{% translate "Host" %}</th>
                 <th>{% translate "Account" %}</th>
+                <th>{% translate "Machines" %}</th>
+                <th>{% translate "Password" %}</th>
+                <th>{% translate "Changes" %}</th>
+                <th>{% translate "Now" %}</th>
+              </tr>
+            </thead>
+            <tbody id="local-admin-policies"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="tab-content" id="access-machines">
+        <div class="view-head">
+          <p>{% translate "Every machine with a password that Vigil keeps." %}</p>
+          <input type="search" class="form-control" id="local-admin-filter" placeholder="{% translate "Search machines or accounts" %}" aria-label="{% translate "Search machines or accounts" %}">
+        </div>
+        <div class="table-wrap">
+          <table class="hunt-table table-roomy">
+            <thead>
+              <tr>
+                <th>{% translate "Machine" %}</th>
                 <th>{% translate "Password" %}</th>
                 <th>{% translate "Next change" %}</th>
-                <th>{% translate "Last shown" %}</th>
+                <th>{% translate "Last looked up" %}</th>
                 <th></th>
               </tr>
             </thead>
@@ -37,23 +61,20 @@
         </div>
       </div>
 
-      <div class="tab-content" id="access-rotation">
+      <div class="tab-content" id="access-seen">
         <div class="view-head">
-          <p>{% translate "A policy picks hosts by tag. Each of them gets its own password, changed on the policy's schedule." %}</p>
-          {% if is_instance_admin %}<button class="btn btn-accent btn-sm" type="button" data-act="editLocalAdminPolicy">{% translate "New policy" %}</button>{% endif %}
+          <p>{% translate "The last look at each password." %}</p>
         </div>
         <div class="table-wrap">
           <table class="hunt-table table-roomy">
             <thead>
               <tr>
-                <th>{% translate "Policy" %}</th>
-                <th>{% translate "Hosts" %}</th>
-                <th>{% translate "Changes every" %}</th>
-                <th>{% translate "State" %}</th>
-                <th></th>
+                <th>{% translate "Who" %}</th>
+                <th>{% translate "Password" %}</th>
+                <th>{% translate "When" %}</th>
               </tr>
             </thead>
-            <tbody id="local-admin-policies"></tbody>
+            <tbody id="local-admin-seen"></tbody>
           </table>
         </div>
       </div>
@@ -65,4 +86,6 @@
         </div>
         <div class="card-stack" id="ssh-key-sets"></div>
       </div>
+      </div>
+      <div id="access-one" hidden></div>
     </section>

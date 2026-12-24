@@ -239,7 +239,8 @@
       <div class="section-label set-label-far">{% translate "Security keys" %}</div>
       <div class="totp-card" id="security-keys-card">
         <div class="totp-sub">{% blocktranslate %}Tap a security key or use your device's passkey instead of typing a code.
-          Works with YubiKey, Touch ID, Windows Hello and phones.{% endblocktranslate %}</div>
+          Works with YubiKey, Touch ID, Windows Hello and phones. A passkey that asks for your
+          PIN, fingerprint or face can also sign you in on its own, without your password.{% endblocktranslate %}</div>
         {# Shown when the browser will not run WebAuthn: vigil-settings.js puts "Security keys need HTTPS." here. #}
         <div class="totp-key-error" id="security-keys-note" style="display:none;"></div>
         <div id="security-keys-list"></div>
@@ -497,7 +498,8 @@
       <div class="section-label">{% translate "Sites" %}</div>
       <div class="totp-card">
         <div class="totp-sub ad-sub-flush">{% blocktranslate %}Sites are administrative boundaries — a campus, a department, a client org — that group hosts. Free installs use the single default site; a Business license lets you add more and assign hosts.{% endblocktranslate %}</div>
-        <div id="sites-list"></div>
+        <input type="search" class="form-control" id="sites-q" placeholder="{% translate "Search sites" %}" aria-label="{% translate "Search sites" %}" autocomplete="off">
+        <div id="sites-list" class="bl-list"></div>
       </div>
 
       <div class="section-label set-label-far">{% translate "Add a site" %}</div>

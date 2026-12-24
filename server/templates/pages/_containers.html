@@ -52,10 +52,10 @@
         </div>
 
         <div class="ctr-storage" id="ctr-storage" hidden></div>
-        <div class="ctr-bulk" id="ctr-res-bulk" role="region" aria-label="{% translate "Selected rows" %}" hidden>
+        <div class="pick-bar" id="ctr-res-bulk" role="region" aria-label="{% translate "Selected rows" %}" hidden>
           <span id="ctr-res-bulk-count" role="status"></span>
-          <button class="btn btn-xs btn-outline ctr-danger" type="button" id="ctr-res-bulk-remove">{% translate "Remove" %}</button>
-          <button class="btn btn-xs btn-outline" type="button" id="ctr-res-bulk-clear">{% translate "Clear" %}</button>
+          <button class="btn btn-sm btn-outline ctr-danger" type="button" id="ctr-res-bulk-remove">{% translate "Remove" %}</button>
+          <button class="btn btn-sm btn-ghost" type="button" id="ctr-res-bulk-clear">{% translate "Clear" %}</button>
         </div>
 
         <div data-ctr-panel="containers">
@@ -71,13 +71,13 @@
             <button class="chip ctr-chip" id="ctr-pick-all" type="button" hidden>{% translate "Select all shown" %}</button>
             <button class="btn btn-xs btn-outline ctr-keys-btn" id="ctr-keys-btn" type="button">{% translate "Keyboard shortcuts" %}</button>
           </div>
-          <div class="ctr-bulk" id="ctr-bulk" role="region" aria-label="{% translate "Selected containers" %}" hidden>
+          <div class="pick-bar" id="ctr-bulk" role="region" aria-label="{% translate "Selected containers" %}" hidden>
             <span id="ctr-bulk-count" role="status"></span>
-            <button class="btn btn-xs btn-outline" type="button" data-ctr-bulk="start">{% translate "Start" %}</button>
-            <button class="btn btn-xs btn-outline" type="button" data-ctr-bulk="stop">{% translate "Stop" %}</button>
-            <button class="btn btn-xs btn-outline" type="button" data-ctr-bulk="restart">{% translate "Restart" %}</button>
-            <button class="btn btn-xs btn-outline" type="button" data-ctr-bulk="update">{% translate "Update" %}</button>
-            <button class="btn btn-xs btn-outline" type="button" id="ctr-bulk-clear">{% translate "Clear" %}</button>
+            <button class="btn btn-sm btn-outline" type="button" data-ctr-bulk="start">{% translate "Start" %}</button>
+            <button class="btn btn-sm btn-outline" type="button" data-ctr-bulk="stop">{% translate "Stop" %}</button>
+            <button class="btn btn-sm btn-outline" type="button" data-ctr-bulk="restart">{% translate "Restart" %}</button>
+            <button class="btn btn-sm btn-outline" type="button" data-ctr-bulk="update">{% translate "Update" %}</button>
+            <button class="btn btn-sm btn-ghost" type="button" id="ctr-bulk-clear">{% translate "Clear" %}</button>
           </div>
           <div class="managed-stacks" id="managed-stacks"></div>
           <div id="docker-stacks" class="docker-stacks">

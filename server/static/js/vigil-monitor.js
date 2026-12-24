@@ -6,7 +6,7 @@
 // HTML: templates/pages/_monitor.html
 // Depends on: vigil-utils.js (escHtml, formatBytes, groupByLabel, computeRates),
 //   vigil-host-cards.js (selectMonitorHost reads from the host dropdown DOM,
-//   getPins for auto-select), vigil-vulns.js (refreshVulns called on nav),
+//   getPins for auto-select), vigil-vulns.js (openVulnsPage called on nav),
 //   vigil-settings.js (refreshTotpStatus called on nav).
 // API: GET /api/v1/metrics/{host}/{category}/{metric}/
 
@@ -639,7 +639,7 @@ window.navigateTo = function(pageName) {
       if (pins.length) selectMonitorHost(pins[0].id);
     }
   }
-  if (pageName === 'vulns') refreshVulns();
+  if (pageName === 'vulns') openVulnsPage();
   if (pageName === 'settings') {
     refreshTotpStatus();
     // The Account pane opens first and holds the Sign-in sessions group,

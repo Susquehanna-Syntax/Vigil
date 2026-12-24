@@ -203,10 +203,10 @@ def dialog_band(s: Session):
     s.page.evaluate("openEnrollWizard()")
     s.page.wait_for_selector("#enroll-modal.open")
     assert s.page.evaluate(band, "enroll") == "page"
-    # Over another dialog: no second band, even for a destructive one.
+    # Over another dialog it wears its own.
     s.page.evaluate("void confirmModal('x', {title: 'Over another', danger: true})")
     s.page.wait_for_selector("#confirm-modal.open")
-    assert s.page.evaluate(band, "confirm") == ""
+    assert s.page.evaluate(band, "confirm") == "rose"
     s.page.keyboard.press("Escape")
     s.page.wait_for_selector("#confirm-modal:not(.open)", state="attached")
     # Escape once minimised this dialog: it clicked the first header button.
@@ -217,6 +217,76 @@ def dialog_band(s: Session):
     assert s.page.evaluate(band, "confirm") == "rose"
     s.page.keyboard.press("Escape")
     s.page.wait_for_selector("#confirm-modal:not(.open)", state="attached")
+
+
+@flow("dropdowns and dates open our own list and calendar")
+def own_fields(s: Session):
+    s.page.evaluate("""() => {
+      const box = document.createElement('div');
+      box.id = 'own-fields';
+      box.style.cssText = 'position:fixed;top:20px;left:300px;z-index:999';
+      const select = document.createElement('select');
+      for (let i = 0; i < 1200; i += 1) select.add(new Option(`machine-${i}`, String(i)));
+      const date = document.createElement('input');
+      date.type = 'date';
+      date.value = '2026-12-23';
+      box.append(select, date);
+      document.body.append(box);
+    }""")
+    s.page.click("#own-fields select")
+    s.page.fill(".sq-search", "machine-1150")
+    s.page.keyboard.press("Enter")
+    assert s.page.input_value("#own-fields select") == "1150"
+    s.page.click("#own-fields input")
+    s.page.keyboard.press("Escape")
+    assert s.page.locator(".sq-popup").count() == 0, "Escape closes the calendar"
+    s.page.focus("#own-fields input")
+    s.page.keyboard.press("Space")
+    s.page.keyboard.press("ArrowRight")
+    s.page.keyboard.press("Enter")
+    assert s.page.input_value("#own-fields input") == "2026-12-24"
+    s.page.evaluate("document.getElementById('own-fields').remove()")
+    # The menu in the alerts' selection bar opens, and closes on a click elsewhere.
+    s.go("alerts")
+    s.page.evaluate("document.getElementById('alerts-bulk-bar').hidden = false")
+    s.page.click('#alerts-bulk-bar [data-act="toggleAckMenu"]')
+    assert s.page.locator("#ack-menu-bulk").is_visible()
+    s.page.click("#page-alerts .page-title")
+    assert s.page.locator("#ack-menu-bulk").is_hidden()
+    problems = s.drain()
+    assert not problems, problems
+
+
+@flow("every page fits a phone")
+def pages_phone(s: Session):
+    size = s.page.viewport_size
+    s.page.set_viewport_size({"width": 390, "height": 780})
+    try:
+        too_wide = {}
+        for name in s.page.eval_on_selector_all(".sidebar-icon[data-page]", "els => els.map(e => e.dataset.page)"):
+            s.go(name)
+            # A label only a screen reader sees, far right in a wide table: it
+            # must scroll with the table and not stretch the page (issue #82).
+            wide = s.page.evaluate("""() => {
+              const added = [...document.querySelectorAll('.page.active .table-wrap')].map((box) => {
+                const row = document.createElement('div');
+                row.style.width = '900px';
+                const label = document.createElement('span');
+                label.className = 'sr-only';
+                label.style.marginLeft = '880px';
+                row.append(label);
+                box.append(row);
+                return row;
+              });
+              const width = document.documentElement.scrollWidth;
+              added.forEach((row) => row.remove());
+              return width;
+            }""")
+            if wide > 390:
+                too_wide[name] = wide
+        assert not too_wide, too_wide
+    finally:
+        s.page.set_viewport_size(size)
 
 
 @flow("a host's page fits a phone")
@@ -348,6 +418,9 @@ def deploy_task(s: Session):
     s.page.wait_for_selector("#deploy-host-rows .deploy-host-row")
     s.page.locator(".deploy-host-row", has_text="e2e-west-1").locator("input[type=checkbox]").check()
     s.shot("deploy-modal")
+    next_step = s.page.locator("#deploy-modal").get_by_role("button", name="Next", exact=True)
+    while next_step.is_visible():
+        next_step.click()
     s.page.click("#deploy-submit-btn")
     s.answer_totp()
     s.page.wait_for_load_state("networkidle")
@@ -372,7 +445,7 @@ def virtual_authenticator(session):
     return cdp, found["authenticatorId"]
 
 
-@flow("add a security key, then sign in with it instead of a code")
+@flow("add a security key, sign in with it instead of a code, then with it alone")
 def security_key(s: Session, browser):
     cdp, auth = virtual_authenticator(s)
     s.go("settings")
@@ -412,7 +485,31 @@ def security_key(s: Session, browser):
     assert fresh.api("/api/v1/hosts/") is not None
     problems = fresh.drain() + s.drain()
     assert not problems, problems
+    # The copy as it stands after that sign-in: one taken before it would have
+    # a lower sign count than the server has seen, and be refused as a clone.
+    keys = fresh_cdp.send("WebAuthn.getCredentials", {"authenticatorId": fresh_auth})["credentials"]
     fresh.ctx.close()
+
+    # And a third browser with the same passkey signs in with nothing else:
+    # no username, no password, no code (login_mfa.passkey_view).
+    bare = Session(browser, s.user)
+    bare_cdp, bare_auth = virtual_authenticator(bare)
+    for cred in keys:
+        bare_cdp.send("WebAuthn.addCredential", {"authenticatorId": bare_auth, "credential": cred})
+    pg = bare.page
+    pg.goto(BASE + "/login/?next=/hosts/", wait_until="networkidle")
+    pg.click("#login-key-btn")
+    deadline = time.time() + 15
+    while "/login" in pg.url and time.time() < deadline:
+        pg.wait_for_timeout(250)
+    assert "/login" not in pg.url, f"the passkey did not sign in: {pg.url}"
+    assert pg.url.rstrip("/").endswith("/hosts"), f"next was not followed: {pg.url}"
+    pg.wait_for_load_state("networkidle")
+    bare.shot("signed-in-with-passkey-alone")
+    assert bare.api("/api/v1/hosts/") is not None
+    problems = bare.drain()
+    assert not problems, problems
+    bare.ctx.close()
 
 
 @flow("roll a playbook out in waves with a TOTP code")
@@ -421,13 +518,13 @@ def rollout_playbook(s: Session):
     s.go("playbooks")
     s.page.click('.sub-tab[data-subtab="rollout-panel"]')
     s.page.click('[data-act="openRolloutStart"]')
-    s.page.wait_for_selector("#rollout-start-modal.open")
-    s.page.click("#rollout-start-def-btn")
+    s.page.click("[data-rollout-pick]")
     s.page.locator(".picker-row", has_text="e2e baseline").first.locator("[data-pick-sel]").click()
     s.page.wait_for_function(
-        "() => document.getElementById('rollout-start-def').value.startsWith('playbook:')")
+        "() => document.querySelector('[data-rollout-pick]')?.textContent.includes('e2e baseline')")
     s.shot("rollout-start")
-    s.page.click("#rollout-start-submit")
+    for _ in range(3):
+        s.page.click("[data-steps-next]")
     s.answer_totp()
     s.page.wait_for_load_state("networkidle")
     s.page.wait_for_timeout(1500)
@@ -463,6 +560,8 @@ def main():
         admin = Session(browser, "e2e-admin").login()
         every_page(admin)
         dialog_band(admin)
+        own_fields(admin)
+        pages_phone(admin)
         host_page_phone(admin)
         axe_pages(admin)
         keyboard_tabs(admin)

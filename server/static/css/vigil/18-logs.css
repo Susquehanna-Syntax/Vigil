@@ -14,19 +14,13 @@
   margin-bottom: 14px;
 }
 .logs-filters .form-group { margin-bottom: 0; min-width: 0; }
-.logs-filters .logs-text { grid-column: span 2; }
-.logs-custom { display: grid; gap: 6px; }
-.logs-filter-buttons { display: flex; gap: 8px; grid-column: 1 / -1; justify-content: flex-end; }
-
-.logs-selection {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--text-2);
-  margin-bottom: 8px;
-}
+.logs-find { display: flex; gap: 10px; align-items: center; grid-column: 1 / -1; }
+.logs-find .form-control { flex: 1 1 200px; min-width: 0; }
+.logs-ready { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; grid-column: 1 / -1; font-size: 13px; color: var(--text-3); }
+.logs-filters .more-options { grid-column: 1 / -1; }
+.logs-more-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px 14px; align-items: end; }
+/* From and To side by side, across two of the bar's columns. */
+.logs-custom { display: grid; grid-auto-flow: column; grid-template: auto auto / 1fr 1fr; gap: 6px 14px; grid-column: span 2; }
 
 .logs-status { font-size: 12px; color: var(--text-3); min-height: 16px; margin-bottom: 6px; }
 
@@ -65,26 +59,15 @@
   margin-bottom: 12px;
 }
 .logs-rules-table td { vertical-align: middle; }
-.logs-retention {
-  display: grid;
-  gap: 10px;
-  max-width: 420px;
-  margin-top: 20px;
-  background: var(--s1);
-  border-radius: var(--r-lg);
-  padding: 16px;
-}
-.logs-retention .form-group { margin-bottom: 0; }
-.logs-retention .btn { justify-self: start; }
+.logs-retention { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; background: var(--s1); border-radius: var(--r-lg); padding: 16px 18px; }
+.logs-retention .form-label { margin: 0; }
+.logs-retention .form-control { width: 110px; }
+.logs-retention .field-help { margin: 0; }
 .logs-readonly-note { font-size: 12px; color: var(--text-2); margin: 0; }
 
 .logs-field-error { font-size: 12px; color: var(--rose-ink); margin-top: 4px; }
 .logs-field-error:empty { display: none; }
-.logs-form-error { margin: 8px 0; }
 
-.logs-sources { border: 0; padding: 0; margin: 0 0 14px; display: grid; gap: 6px; }
-.logs-sources legend { padding: 0; margin-bottom: 6px; }
-.logs-sources label { font-size: 13px; color: var(--text-1); display: flex; gap: 6px; align-items: center; }
 
 .logs-detail { width: min(520px, 100vw); }
 .logs-detail-body { display: grid; gap: 14px; }
@@ -118,12 +101,9 @@
 
 @media (max-width: 600px) {
   .logs-filters { grid-template-columns: 1fr; padding: 12px; }
-  .logs-filters .logs-text { grid-column: auto; }
-  .logs-filter-buttons { justify-content: stretch; }
-  .logs-filter-buttons .btn { flex: 1 1 0; }
-  /* The results keep time, severity and message at 390px: the host and source
-     columns move into the side panel rather than making the page scroll sideways. */
-  .logs-col-host, .logs-col-source { display: none; }
+  /* The results keep time, severity and message at 390px: the machine's
+     column moves into the side panel rather than making the page scroll sideways. */
+  .logs-col-host { display: none; }
   .logs-rules-table .logs-col-scope, .logs-rules-table .logs-col-sources { display: none; }
   .logs-rules-head { flex-direction: column; }
   .logs-detail { width: 100vw; padding: 24px 18px; }

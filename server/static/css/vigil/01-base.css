@@ -319,6 +319,10 @@ input.form-control[type="file"] { padding: 6px 8px; }
     filter 0.3s var(--ease-out-expo),
     visibility 0s linear calc(var(--m-dur) * 0.7);
 }
+/* Keep the scrollbar inside the rounded corners. */
+.modal::-webkit-scrollbar { width: 10px; }
+.modal::-webkit-scrollbar-track { margin-block: var(--r-xl); }
+.modal::-webkit-scrollbar-thumb { background: var(--s4); border: 3px solid var(--s1); border-radius: 6px; }
 .modal.open {
   opacity: 1; pointer-events: all; visibility: visible;
   transform: translate(-50%, -50%);
@@ -395,6 +399,9 @@ label.form-group { display: block; }
   transition: border-color 0.3s var(--ease-out-expo); outline: none;
 }
 .form-control:focus { border-color: var(--sky-ink); }
+/* No browser arrows on number fields: they ignore the theme and are too small to hit. */
+.form-control[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+.form-control[type="number"]::-webkit-inner-spin-button { appearance: none; margin: 0; }
 .form-control option { background: var(--s2); }
 textarea.form-control { min-height: 110px; resize: vertical; font-family: 'IBM Plex Mono', monospace; font-size: 13px; }
 
@@ -511,4 +518,4 @@ textarea.form-control { min-height: 110px; resize: vertical; font-family: 'IBM P
 /* `.table-wrap` (a UI-STANDARDS component): a wide table scrolls inside it
    instead of pushing the page sideways (issue #82). min-width and max-width
    keep that true when a wrapper sits directly in a flex or grid row. */
-.table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
+.table-wrap { position: relative; min-width: 0; max-width: 100%; overflow-x: auto; }

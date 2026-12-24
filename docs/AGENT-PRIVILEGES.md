@@ -169,7 +169,17 @@ A backup reads all of a stack's data and sends it off this host, encrypted. The 
 reads and writes volumes through a small container that has no network, only the rights
 `tar` needs, and an image pinned by digest. A policy can stop the stack while its files
 are read, and can run one command inside one of the stack's own services before and
-after. See [volume-backups.md](volume-backups.md).
+after. See [backups.md](backups.md).
+
+## Backing up and restoring folders (2027.1)
+
+Off unless `agent.yml` says `allow_folder_backup: true`, and separately
+`allow_folder_restore: true`, with the same rules as for volumes.
+
+An admin in Vigil can then have any folder of this host copied, as root or SYSTEM, encrypted, to
+a storage place set up in Vigil. Only the agent's own data folder and `agent.yml` are left out. A restore makes a
+new folder and never writes over one that exists. It is refused where another account could change
+the path, unless `file_actions_allow_user_dirs: true`.
 
 ## Native backup status (2027.1)
 

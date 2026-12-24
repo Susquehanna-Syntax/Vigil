@@ -6,6 +6,8 @@ free-form objects. Nothing here validates or renders.
 """
 from rest_framework import serializers
 
+from apps.builder.serializers import PlanSerializer
+
 from .models import Wizard
 
 
@@ -59,6 +61,17 @@ class WizardImportSerializer(serializers.Serializer):
         help_text="A document produced by GET /wizards/{id}/export/. A `builtin` key is dropped.")
 
 
+class WizardFromPlanSerializer(serializers.Serializer):
+    """A builder plan to turn into a wizard, and which of its parts to ask for."""
+
+    plan = PlanSerializer()
+    ask = serializers.ListField(
+        child=serializers.CharField(max_length=120), default=list, max_length=200,
+        help_text="'<step>.<field>' for a field of a step, counted from 0, or machines, when or clock.")
+    name = serializers.CharField(max_length=120)
+    description = serializers.CharField(required=False, allow_blank=True, max_length=2000, default="")
+
+
 class WizardPreviewRequestSerializer(serializers.Serializer):
     """Raw answers keyed by field id — the same mapping that is stored on the
     WizardRun, never the rendered values."""
@@ -93,6 +106,9 @@ class WizardPreviewSerializer(serializers.Serializer):
     object = serializers.DictField()
     yaml = serializers.CharField(help_text="The same document as YAML, for reading.")
     errors = serializers.ListField(child=serializers.CharField())
+    needs_code = serializers.BooleanField(help_text="Whether creating it takes a two-factor code.")
+    hosts = serializers.IntegerField(
+        allow_null=True, help_text="For a plan: how many machines it reaches now. Null for the rest.")
 
 
 class WizardErrorsSerializer(serializers.Serializer):

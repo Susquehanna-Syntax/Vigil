@@ -4,7 +4,8 @@ from ._params import *  # noqa: F401,F403
 from ._flow import *  # noqa: F401,F403
 from ._inputs import *  # noqa: F401,F403
 from ._detect import *  # noqa: F401,F403
-from ..registry import SERVER_ONLY_ACTIONS
+from ..registry import SERVER_ONLY_ACTIONS, server_only_error
+from ..vigil_steps import STEPS as VIGIL_STEPS
 
 
 def _load_spec(yaml_source: str) -> dict[str, Any]:
@@ -136,10 +137,7 @@ def _action_identity(entry, index: int, seen_ids: set[str], leaf_ids: dict[int, 
     action_type = LEGACY_ACTION_ALIASES.get(action_type, action_type)
     entry["type"] = action_type
     if action_type in SERVER_ONLY_ACTIONS:
-        raise SpecError(
-            f"action #{index + 1}: {action_type!r} is queued by Vigil "
-            "itself and can't be used in a task"
-        )
+        raise SpecError(f"action #{index + 1}: {server_only_error(action_type)}")
     if action_type not in ACTION_REGISTRY:
         raise SpecError(
             f"action #{index + 1}: unknown type {action_type!r} — "
@@ -256,6 +254,14 @@ def _check_hunt_content_params(params, position: int, action_type: str) -> None:
         ) from exc
 
 
+def _check_vigil_step_params(params, position: int, action_type: str) -> None:
+    """Vigil goes by the task it signed, never by what an agent reports, so nothing
+    the agent would fill in can stand here."""
+    for name, value in params.items():
+        if "${{ steps." in str(value).replace("${{steps.", "${{ steps."):
+            raise SpecError(f"action #{position} ({action_type}): {name!r} can't use an earlier step's result")
+
+
 # The rules an action type has beyond its registry entry, if any. Some of the
 # functions above only adapt a validator to this table's arguments.
 _ACTION_PARAM_CHECKERS = {
@@ -279,6 +285,7 @@ _ACTION_PARAM_CHECKERS = {
     "hunt_process": _check_hunt_process_params,
     "hunt_port": _check_hunt_port_params,
     "hunt_content": _check_hunt_content_params,
+    **dict.fromkeys(VIGIL_STEPS, _check_vigil_step_params),
 }
 
 

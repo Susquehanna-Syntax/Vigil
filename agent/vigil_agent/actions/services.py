@@ -77,7 +77,11 @@ def _disable_service(params: dict, _config: AgentConfig) -> str:
 
 def _check_service(params: dict, _config: AgentConfig) -> str:
     name = _validate_name(params.get("service_name", ""), "service name")
-    expect = str(params.get("expect", "")).lower()
+    expect = str(params.get("expect") or "").strip().lower()
+    # systemd's own words mean the same.
+    expect = {"active": "running", "inactive": "stopped"}.get(expect, expect)
+    if expect not in ("", "running", "stopped"):
+        raise ValueError(f"expect must be active or inactive, got {expect!r}")
 
     # systemctl is-active returns 0 for active, 3 for inactive — don't
     # raise on non-zero since "inactive" is a valid informational result.
@@ -90,7 +94,7 @@ def _check_service(params: dict, _config: AgentConfig) -> str:
     is_running = actual == "active"
     status_str = "running" if is_running else "stopped"
 
-    if expect in ("running", "stopped") and status_str != expect:
+    if expect and status_str != expect:
         raise RuntimeError(
             f"Service {name} is {status_str}, expected {expect}"
         )

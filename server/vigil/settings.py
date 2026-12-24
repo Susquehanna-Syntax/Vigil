@@ -118,6 +118,7 @@ INSTALLED_APPS = [
     "apps.escrow",
     "apps.localadmin",
     "apps.sshkeys",
+    "apps.builder",
     "apps.backups",
     "apps.reports",
     "apps.relays",
@@ -543,7 +544,8 @@ SPECTACULAR_SETTINGS = {
     "REDOC_DIST": "SIDECAR",
     "PREPROCESSING_HOOKS": ["vigil.schema.drop_legacy_routes"],
     # Both log-watch serializers expose the same two-kind choice set.
-    "ENUM_NAME_OVERRIDES": {"LogWatchKind": ["eventlog", "logwatch"]},
+    "ENUM_NAME_OVERRIDES": {"LogWatchKind": ["eventlog", "logwatch"],
+                            "MachineTarget": "apps.hosts.targets.Targeted.Target"},
 }
 
 # ---------------------------------------------------------------------------

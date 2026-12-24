@@ -331,6 +331,24 @@ class TaskHistorySoftDeleteTests(TestCase):
         ids = [t["id"] for t in resp.data["results"]]
         self.assertNotIn(str(task.id), ids)
 
+    def test_history_names_the_task_a_row_was_deployed_from(self):
+        self._task(Task.State.COMPLETED)
+        definition = TaskDefinition.objects.create(name="Restart", owner=self.user, yaml_source="x", parsed_spec={})
+        run = TaskRun.objects.create(definition=definition, requested_by=self.user)
+        Task.objects.filter(pk=self._task(Task.State.FAILED).pk).update(run=run)
+        rows = self.client.get("/api/v1/tasks/history/").json()["results"]
+        self.assertEqual({r["definition"] for r in rows}, {None, str(definition.pk)})
+
+    def test_history_can_be_searched(self):
+        self._task(Task.State.COMPLETED)
+        self._task(Task.State.FAILED)
+        TaskRun.objects.create(name_snapshot="Patch night", source=TaskRun.Source.PLAYBOOK)
+        found = {q: self.client.get("/api/v1/tasks/history/", {"q": q}).json()["count"]
+                 for q in ("", "fail", "_script completed", "fail completed")}
+        self.assertEqual(found, {"": 2, "fail": 1, "_script completed": 1, "fail completed": 0})
+        runs = {q: self.client.get("/api/v1/tasks/runs/", {"q": q}).json()["count"] for q in ("patch", "backup")}
+        self.assertEqual(runs, {"patch": 1, "backup": 0})
+
     def test_history_does_not_expose_nonce(self):
         self._task(Task.State.COMPLETED)
         resp = self.client.get("/api/v1/tasks/history/")

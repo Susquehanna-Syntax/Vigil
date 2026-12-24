@@ -122,16 +122,7 @@ function highlightYamlValue(v) {
 const DEPLOY_DAY_LABELS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const VIGIL_TIMEZONE = window.VIGIL_CONFIG.timezone;
 
-/* ── Tabs, target mode, policy editors, host/tag pickers, submit ────── */
-function setDeployTab(tab) {
-  for (const t of document.querySelectorAll('.deploy-tab[data-tab]')) {
-    /** @type {HTMLElement} */ (t).classList.toggle('active', /** @type {HTMLElement} */ (t).dataset.tab === tab);
-  }
-  for (const p of document.querySelectorAll('.deploy-panel')) {
-    /** @type {HTMLElement} */ (p).classList.toggle('active', /** @type {HTMLElement} */ (p).dataset.panel === tab);
-  }
-}
-
+/* ── Target mode, policy editors, host/tag pickers, submit ────── */
 function setDeployTargetMode(mode) {
   deployState.targetMode = (mode === 'tags') ? 'tags' : 'hosts';
   for (const t of document.querySelectorAll('.deploy-tab[data-target-mode]')) {
@@ -164,19 +155,17 @@ function _renderDeployTagChips() {
     wrap.appendChild(empty);
     return;
   }
-  for (const tag of deployState.availableTags) {
-    const chip = document.createElement('span');
-    chip.className = 'deploy-day-chip' + (deployState.selectedTags.has(tag.tag) ? ' on' : '');
-    chip.textContent = `${tag.tag} · ${tag.host_count}`; // i18n-ignore
-    chip.dataset.tag = tag.tag;
-    chip.addEventListener('click', () => {
-      if (deployState.selectedTags.has(tag.tag)) deployState.selectedTags.delete(tag.tag);
-      else deployState.selectedTags.add(tag.tag);
-      chip.classList.toggle('on');
+  const pick = document.createElement('button');
+  pick.type = 'button';
+  pick.className = 'form-control pick-control';
+  pick.textContent = [...deployState.selectedTags].join(', ') || t('Choose tags');
+  pick.onclick = () => chooseTags(deployState.availableTags.map((one) => ({ name: one.tag, count: one.host_count })),
+    [...deployState.selectedTags], (tags) => {
+      deployState.selectedTags = new Set(tags);
+      _renderDeployTagChips();
       updateDeployHostSummary();
     });
-    wrap.appendChild(chip);
-  }
+  wrap.appendChild(pick);
 }
 
 /** @param {number[]|null|undefined} activeDays @returns {void} */
@@ -309,15 +298,12 @@ function _readDeployPolicy() {
 function _renderDeployInputs(inputs) {
   const wrap = document.getElementById('deploy-inputs-wrap');
   const list = document.getElementById('deploy-inputs');
-  const tab  = document.getElementById('deploy-tab-options');
+  // A task that asks for nothing has no step for it.
+  document.getElementById('deploy-step-inputs').toggleAttribute('data-step-off', !(inputs && inputs.length));
   if (!inputs || !inputs.length) {
-    wrap.style.display = 'none';
     list.replaceChildren();
-    if (tab) tab.style.display = 'none';
     return;
   }
-  wrap.style.display = 'block';
-  if (tab) tab.style.display = '';
   list.replaceChildren();
   for (const inp of inputs) {
     const row = document.createElement('div');
@@ -559,7 +545,7 @@ async function openDeployModal(definitionId, prefill) {
   deployState.selectedTags = new Set();
   document.getElementById('deploy-overlay').classList.add('open');
   document.getElementById('deploy-modal').classList.add('open');
-  setDeployTab('yaml');
+  _pageDeploy();
 
   try {
     // Fetch definition + fleet in parallel, fleet may come from cache.
@@ -579,8 +565,6 @@ async function openDeployModal(definitionId, prefill) {
     });
 
     _renderDeployInputs((def.parsed_spec && def.parsed_spec.inputs) || []);
-    // A task that asks for values opens on them, not on its YAML.
-    if (((def.parsed_spec && def.parsed_spec.inputs) || []).length) setDeployTab('options');
     for (const [id, value] of Object.entries(prefill.inputs || {})) {
       const row = document.querySelector(`#deploy-inputs .deploy-input-row[data-input-id="${CSS.escape(id)}"]`);
       const ctrl = row && row.querySelector('.deploy-input-control');
@@ -609,6 +593,7 @@ async function openDeployModal(definitionId, prefill) {
     }
     _renderDeployHostRows();
     updateDeployHostSummary();
+    _pageDeploy();
   } catch (e) {
     document.getElementById('deploy-overlay').classList.remove('open');
     document.getElementById('deploy-modal').classList.remove('open');
@@ -718,19 +703,31 @@ function updateDeployHostSummary() {
   });
 }
 
+/** Shows the dialog a part at a time. Called again once it is known what the task asks. */
+function _pageDeploy() {
+  pageDialog(document.getElementById('deploy-modal'), {
+    finish: '#deploy-submit-btn', missing: _deployMissing,
+    moved: (part) => {
+      if (part.id !== 'deploy-step-check') return;
+      document.getElementById('deploy-check').textContent =
+        document.getElementById(deployState.targetMode === 'tags' ? 'deploy-tag-summary' : 'deploy-host-summary').textContent;
+    },
+  });
+}
+
+/** What still has to be filled in there. The form is novalidate: the browser's own check
+ *  silently refuses to submit when the field it is about is hidden.
+ *  @param {HTMLElement} part @returns {string} */
+function _deployMissing(part) {
+  if (part.id === 'deploy-step-inputs') return _firstInvalidDeployInput()?.message || '';
+  if (part.id !== 'deploy-step-machines') return '';
+  if (deployState.targetMode === 'tags') return deployState.selectedTags.size ? '' : t('Select at least one tag');
+  return deployState.selectedHosts?.size ? '' : t('Select at least one host');
+}
+
 /** @param {Event} event @returns {Promise<void>} */
 async function submitDeploy(event) {
   event.preventDefault();
-
-  // The form is novalidate: the browser's own check silently refuses to submit
-  // when the offending field sits on a hidden tab. Say which input is wrong.
-  const bad = _firstInvalidDeployInput();
-  if (bad) {
-    setDeployTab('options');
-    bad.control.focus();
-    showToast(bad.message, 'error');
-    return;
-  }
 
   const policy = _readDeployPolicy();
   const body = {

@@ -17,7 +17,9 @@ import re
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import now
 
 from apps.accounts.models import Role, UserProfile
@@ -25,6 +27,7 @@ from apps.compliance.export import COLUMNS
 from apps.compliance.ingest import ingest_report
 from apps.compliance.models import BenchmarkProfile, ComplianceException, host_os
 from apps.hosts.models import Host
+from apps.instance import config
 
 USER = get_user_model()
 
@@ -64,31 +67,23 @@ def _rules(*pairs, benchmark="RHEL-9"):
 
 
 class CompliancePageViewTests(TestCase):
-    """The page is a real URL on the dashboard shell, not an orphan template."""
+    """Compliance is a page of the app, and its old address still leads there."""
 
     def setUp(self):
         self.host = _host()
         self.client.force_login(_user("watcher"))
 
     def test_a_viewer_gets_the_page_and_its_mount_points(self):
-        resp = self.client.get("/compliance/")
-        self.assertEqual(resp.status_code, 200)
-        html = resp.content.decode()
-        self.assertIn('id="page-compliance"', html)
-        # The JS fills the rest from the API; the shell must already be there.
-        for element_id in ("compl-average", "compl-worst-body", "compl-rules-body",
-                           "compl-exc-rule", "compl-exc-reason", "compl-exc-expiry"):
+        html = self.client.get("/").content.decode()
+        self.assertIn('data-page="compliance"', html)
+        self.assertIn("js/vigil-compliance.js", html)
+        for element_id in ("page-compliance", "compl-average", "compl-machines", "compl-rules",
+                           "compl-exceptions", "compl-one"):
             self.assertIn(f'id="{element_id}"', html)
 
-    def test_the_dashboard_links_the_compliance_url_it_advertises(self):
-        # One link from the main app to a page of its own is enough: the sidebar
-        # itself is the SPA's, and this URL is not one of its sections.
-        base = self.client.get("/").content.decode()
-        self.assertIn('href="/compliance/"', base)
-
-    def test_the_page_script_is_loaded_with_the_page(self):
-        page = self.client.get("/compliance/").content.decode()
-        self.assertIn("js/vigil-compliance.js", page)
+    def test_the_old_address_opens_the_page(self):
+        self.assertRedirects(self.client.get("/compliance/"), "/#open/page/compliance",
+                             fetch_redirect_response=False)
 
     def test_anonymous_is_sent_to_sign_in(self):
         self.client.logout()
@@ -107,19 +102,51 @@ class FleetEndpointTests(TestCase):
                                        ("w_pass", "pass", "medium")))
         self.client.force_login(_user("boss", Role.ADMIN))
 
-    def test_the_average_and_the_worst_are_both_reported(self):
+    def test_the_average_and_every_host_are_both_reported(self):
         data = self.client.get("/api/v1/compliance/fleet/").json()
         # good: 2 of 3, bad: 1 of 2 — the average is over hosts, not over rules.
         self.assertAlmostEqual(data["average_score"], (0.6667 + 0.5) / 2, places=3)
-        self.assertEqual([w["hostname"] for w in data["worst"]], ["bad-01", "good-01"])
-        self.assertEqual(data["worst"][0]["failed"], 1)
+        self.assertEqual([(h["hostname"], h["failed"]) for h in data["hosts"]], [("bad-01", 1), ("good-01", 1)])
 
     def test_an_unscanned_host_is_counted_but_never_scores(self):
         _host("new-01")
         data = self.client.get("/api/v1/compliance/fleet/").json()
         self.assertEqual(data["host_count"], 3)
         self.assertEqual(data["scanned_hosts"], 2)
-        self.assertNotIn("new-01", [w["hostname"] for w in data["worst"]])
+        new = next(h for h in data["hosts"] if h["hostname"] == "new-01")
+        self.assertEqual((new["score"], new["scanned_at"], new["refusal"]), (None, None, None))
+
+    def test_many_hosts_take_no_more_queries_than_one(self):
+        def queries():
+            # The settings are read again every few seconds. Start each count with
+            # that read, so a slow machine does not add it to only one of them.
+            config.invalidate()
+            with CaptureQueriesContext(connection) as seen:
+                self.client.get("/api/v1/compliance/fleet/")
+            return len(seen)
+
+        few = queries()
+        for n in range(8):
+            _host(f"more-{n}")
+        self.assertEqual(queries(), few)
+
+    def test_a_rule_counts_the_hosts_it_fails_on_now(self):
+        ingest_report(self.good, _rules(("w_fail", "fail", "high"), ("r_fail", "pass")))   # a newer scan
+        rules = {r["rule_id"]: r for r in self.client.get("/api/v1/compliance/rules/").json()["rules"]}
+        self.assertEqual({k: r["failed"] for k, r in rules.items()}, {"w_fail": 2})
+        ComplianceException.objects.create(rule_id="w_fail", host=self.bad, reason="ok", expires_at=now() + timedelta(days=9))
+        rule = self.client.get("/api/v1/compliance/rules/").json()["rules"][0]
+        self.assertEqual((rule["failed"], rule["excepted"]), (1, 1))
+        hosts = self.client.get("/api/v1/compliance/rules/hosts/?rule=w_fail").json()["hosts"]
+        self.assertEqual([(h["hostname"], h["excepted"]) for h in hosts], [("bad-01", True), ("good-01", False)])
+        self.assertEqual(self.client.get("/api/v1/compliance/rules/hosts/").status_code, 400)
+
+    def test_a_tag_exception_covers_the_hosts_with_the_tag(self):
+        self.bad.tags = ["build"]
+        self.bad.save()
+        ComplianceException.objects.create(rule_id="w_fail", tags=["build"], reason="ok", expires_at=now() + timedelta(days=9))
+        rules = {r["rule_id"]: r for r in self.client.get("/api/v1/compliance/rules/").json()["rules"]}
+        self.assertEqual((rules["w_fail"]["failed"], rules["w_fail"]["excepted"]), (0, 1))
 
 
 class HostDetailTests(TestCase):
@@ -163,7 +190,7 @@ class HostDetailTests(TestCase):
 
     def test_a_viewer_may_read_but_not_grant(self):
         resp = self.client.post("/api/v1/compliance/exceptions/", {
-            "rule_id": "rule_high", "host": str(self.host.id),
+            "rule_id": "rule_high", "hosts": [str(self.host.id)],
             "reason": "because", "expires_at": (now() + timedelta(days=7)).isoformat(),
         }, content_type="application/json")
         self.assertEqual(resp.status_code, 403)

@@ -30,7 +30,7 @@ from .api_schema import (
 )
 from .ingest import FEATURE, find_payload
 from .models import RecoveryKey
-from .tasks import queue_recovery_keys
+from .tasks import EscrowNotAllowed, queue_recovery_keys
 
 
 def _host_or_none(request, host_id) -> Host | None:
@@ -43,10 +43,10 @@ def _host_or_none(request, host_id) -> Host | None:
     return host
 
 
-_NOT_OPTED_IN = {"error": "this host's agent has not opted in — set "
-                          "allow_recovery_escrow: true in its agent.yml"}
-_NOT_ADVERTISED = {"error": "needs agent 2027.1 — this host has not reported "
-                            "the recovery_escrow feature"}
+_NOT_OPTED_IN = ("this host's agent has not opted in — set "
+                 "allow_recovery_escrow: true in its agent.yml")
+_NOT_ADVERTISED = ("needs agent 2027.1 — this host has not reported "
+                   "the recovery_escrow feature")
 
 
 def _totp_error(request, words: str) -> Response | None:
@@ -141,6 +141,20 @@ def host_escrow(request, host_id):
     })
 
 
+def start(host, user, action: str) -> Task:
+    """Queue a "collect" or a "rotate". Raises EscrowNotAllowed with the reason."""
+    if FEATURE not in (host.agent_features or []):
+        raise EscrowNotAllowed(_NOT_ADVERTISED)
+    if not host.agent_allow_recovery_escrow:
+        raise EscrowNotAllowed(_NOT_OPTED_IN)
+    rotating = action == "rotate"
+    task = queue_recovery_keys(host, user, action=action, add_if_missing=True,
+                               admin_credentials=_sealed_local_admin(host) if rotating else None)
+    if rotating:
+        hooks.emit("recovery_keys_rotated", host=host, user=user, task=task)
+    return task
+
+
 @extend_schema(request=None, responses={
     202: EscrowQueuedSerializer, 400: EscrowErrorSerializer,
     404: EscrowErrorSerializer})
@@ -158,12 +172,10 @@ def collect_now(request, host_id):
         return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
     if err := run_denied(request.user, [host]):
         return err
-    if FEATURE not in (host.agent_features or []):
-        return Response(_NOT_ADVERTISED, status=status.HTTP_400_BAD_REQUEST)
-    if not host.agent_allow_recovery_escrow:
-        return Response(_NOT_OPTED_IN, status=status.HTTP_400_BAD_REQUEST)
-    task = queue_recovery_keys(host, request.user, action="collect",
-                               add_if_missing=True)
+    try:
+        task = start(host, request.user, "collect")
+    except EscrowNotAllowed as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     return Response({"task": str(task.id)}, status=status.HTTP_202_ACCEPTED)
 
 
@@ -225,12 +237,8 @@ def rotate_keys(request, host_id):
         return err
     if err := _totp_error(request, "Rotating recovery keys"):
         return err
-    if FEATURE not in (host.agent_features or []):
-        return Response(_NOT_ADVERTISED, status=status.HTTP_400_BAD_REQUEST)
-    if not host.agent_allow_recovery_escrow:
-        return Response(_NOT_OPTED_IN, status=status.HTTP_400_BAD_REQUEST)
-    task = queue_recovery_keys(host, request.user, action="rotate",
-                               add_if_missing=True,
-                               admin_credentials=_sealed_local_admin(host))
-    hooks.emit("recovery_keys_rotated", host=host, user=request.user, task=task)
+    try:
+        task = start(host, request.user, "rotate")
+    except EscrowNotAllowed as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     return Response({"task": str(task.id)}, status=status.HTTP_202_ACCEPTED)

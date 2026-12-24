@@ -57,6 +57,7 @@ class Automation(TagRowSyncMixin, models.Model):
         EVENT_HOST = "event_host", "The host from the event"
         TAGS = "tags", "Hosts matching tags"
         HOST = "host", "A specific host"
+        HOSTS = "hosts", "Several specific hosts"
         ALL = "all", "All managed hosts"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -188,6 +189,8 @@ class Automation(TagRowSyncMixin, models.Model):
     target_host = models.ForeignKey(
         "hosts.Host", null=True, blank=True, on_delete=models.SET_NULL,
         related_name="+")
+    #: Host ids, for HOSTS. One that is gone is simply no longer found.
+    target_hosts = models.JSONField(default=list, blank=True)
 
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,

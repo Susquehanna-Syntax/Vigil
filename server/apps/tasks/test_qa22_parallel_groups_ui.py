@@ -78,22 +78,18 @@ class StartDialogTests(SimpleTestCase):
 
     def test_start_picks_several_groups(self):
         code = _code_only(JS.read_text())
-        for needed in ("/api/v1/wave-groups/", "data-rlt-group", "aria-pressed",
-                       "wave_group_tags"):
+        for needed in ("/api/v1/wave-groups/", "chooseWaveGroups(", "wave_group_tags"):
             self.assertIn(needed, code)
-        self.assertNotIn("getElementById('rollout-start-group')", code)
-
-        base = BASE.read_text()
-        self.assertIn('id="rollout-start-groups"', base)
-        self.assertNotIn('id="rollout-start-group"', base)
+        # One dialog, built by the script: none is left in the page.
+        self.assertNotIn("rollout-start-modal", BASE.read_text())
 
     def test_payload_follows_the_number_of_picks(self):
         """No pick = every enabled wave, one = that ladder, two or more = a
         parallel batch. Always sending wave_group_tag is the bug: the second
         group on would be dropped and one ladder started alone."""
-        submit = _function(_code_only(JS.read_text()), "submitRolloutStart")
+        submit = _function(_code_only(JS.read_text()), "rolloutBody")
         self.assertIn("wave_group_tag: picked[0]", submit)
-        self.assertIn("wave_group_tags: picked.slice()", submit)
+        self.assertIn("wave_group_tags: picked", submit)
 
 
 class BatchLaneTests(SimpleTestCase):

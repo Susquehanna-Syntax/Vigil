@@ -86,38 +86,61 @@ approval_mode: '{{ answers.approval }}'
     {
         "slug": "full-disk-cleanup",
         "name": "Clean up a full disk",
-        "description": "Run one of your cleanup tasks on a machine as soon as its disk alert "
-                       "goes off.",
-        "target": "automation",
+        "description": "Clear out what can go on a machine, as soon as its disk alert goes off.",
+        "target": "plan",
         "steps": [
             {"id": "alert", "title": "Alert", "fields": [
-                _name("Clean up a full disk"),
-                _SITE,
                 _choice("severity", "Act on", {"critical": "Critical disk alerts only",
                                                "warning": "Warnings too"}, default="critical",
                         help="With the alert rules Vigil ships, a warning means over 80% full "
                              "and critical over 90%."),
             ]},
             {"id": "cleanup", "title": "Cleanup", "fields": [
-                _field("cleanup", "task", "Cleanup task",
-                       help="None yet? Under Tasks, New Task has a template called Clear /tmp."),
-                _field("high_risk", "bool", "This task is high risk and may run unattended",
-                       default=False, help="You confirm this with your authenticator."),
+                _field("temp", "bool", "Delete old files in /tmp", default=True),
+                _field("days", "number", "Older than this many days", min=1, max=365, default=7,
+                       show_if={"field": "temp", "equals": True}),
+                _field("logs", "bool", "Empty the logs of Docker containers", default=False),
+                _field("images", "bool", "Delete Docker images nothing uses", default=False),
+                _field("cache", "bool", "Delete the Docker build cache", default=False),
+                _field("own", "task", "A task of your own", required=False),
             ]},
+            {"id": "name", "title": "Name", "fields": [_name("Clean up a full disk"), _SITE]},
         ],
         "template": """\
 name: '{{ answers.name }}'
 site_id: '{{ answers.site }}'
-trigger: event
-event: alert_sent
-condition_logic: all
-conditions:
-  - {field: rule, op: contains, value: disk}
-  - {field: severity, op: gte, value: '{{ answers.severity }}'}
-action_kind: task
-task_definition: '{{ answers.cleanup }}'
-allow_high_risk: '{{ answers.high_risk }}'
-target: event_host
+steps:
+  - $if: {field: temp, equals: true}
+    kind: action
+    action: clear_temp_files
+    params: {older_than_days: '{{ answers.days }}'}
+    run: always
+  - $if: {field: logs, equals: true}
+    kind: action
+    action: clear_docker_logs
+    params: {}
+    run: always
+  - $if: {field: images, equals: true}
+    kind: action
+    action: image_prune
+    params: {all: true}
+    run: always
+  - $if: {field: cache, equals: true}
+    kind: action
+    action: build_cache_prune
+    params: {}
+    run: always
+  - $if: {field: own, not_empty: true}
+    kind: task
+    definition_id: '{{ answers.own }}'
+    run: always
+when: event
+event:
+  trigger: event
+  event: alert_sent
+  min_severity: '{{ answers.severity }}'
+  match_text: disk
+  same_host: true
 """,
     },
     {
@@ -165,40 +188,54 @@ actions:
     {
         "slug": "scheduled-reboot",
         "name": "Scheduled reboot",
-        "description": "Reboot the machines with one tag on a schedule.",
-        "target": "automation",
+        "description": "Restart the machines you choose, on a schedule.",
+        "target": "plan",
         "steps": [
             {"id": "machines", "title": "Machines", "fields": [
-                _name("Scheduled reboot"),
-                _SITE,
-                _field("tag", "tag", "Reboot machines with this tag"),
+                _field("machines", "machines", "Which machines should restart?"),
             ]},
             {"id": "when", "title": "When", "fields": [
                 _field("when", "schedule", "Schedule",
                        default={"minute": "0", "hour": "3", "day": "*", "month": "*",
                                 "weekday": "0"}),
-                _field("reboot", "task", "Reboot task",
-                       help="None yet? Under Tasks, New Task has a template called Reboot host. "
-                            "Rebooting is high risk, so you confirm this wizard with your "
-                            "authenticator."),
             ]},
+            {"id": "people", "title": "People", "fields": [
+                _field("notify", "bool", "Tell whoever is signed in first", default=True),
+                _field("message", "text", "What to tell them", max_length=200,
+                       default="This computer restarts soon. Please save your work.",
+                       show_if={"field": "notify", "equals": True}),
+                _field("wait", "number", "Seconds between the message and the restart",
+                       min=0, max=3600, default=300, show_if={"field": "notify", "equals": True}),
+            ]},
+            {"id": "name", "title": "Name", "fields": [_name("Scheduled reboot"), _SITE]},
         ],
         "template": """\
 name: '{{ answers.name }}'
 site_id: '{{ answers.site }}'
-trigger: schedule
-cron:
+machines: '{{ answers.machines }}'
+steps:
+  - $if: {field: notify, equals: true}
+    kind: action
+    action: reboot
+    params:
+      notify: true
+      notify_message: '{{ answers.message }}'
+      delay_seconds: '{{ answers.wait }}'
+    run: worked
+  - $if: {field: notify, equals: false}
+    kind: action
+    action: reboot
+    params: {}
+    run: worked
+when: event
+event:
+  trigger: schedule
+schedule:
   minute: '{{ answers.when.minute }}'
   hour: '{{ answers.when.hour }}'
   dom: '{{ answers.when.day }}'
   month: '{{ answers.when.month }}'
   dow: '{{ answers.when.weekday }}'
-action_kind: task
-task_definition: '{{ answers.reboot }}'
-allow_high_risk: true
-target: tags
-target_tags:
-  - '{{ answers.tag }}'
 """,
     },
     {

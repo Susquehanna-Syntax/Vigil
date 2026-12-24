@@ -24,14 +24,15 @@ class WizardsPageRenderTests(TestCase):
         html = self._page(_user("wiz-page-admin"))
         self.assertIn('id="page-wizards"', html)
         self.assertIn('data-page="wizards"', html)
-        self.assertIn('data-tab="wizards-library"', html)
+        self.assertIn("js/vigil-wizards.js", html)
         self.assertIn("js/vigil-wizard-builder.js", html)
+        self.assertIn('id="wizards-import-btn"', html)
         self.assertIn('id="wizards-new-btn"', html)
 
     def test_builder_controls_hidden_from_a_viewer_who_can_still_see_the_list(self):
         html = self._page(_user("wiz-page-viewer", Role.VIEWER))
         self.assertIn('id="page-wizards"', html)
-        self.assertIn('id="wizards-rows"', html)
+        self.assertIn('id="wizards-cards"', html)
         self.assertNotIn('id="wizards-new-btn"', html)
         self.assertNotIn('id="wizards-import-btn"', html)
         self.assertNotIn('id="wizards-builder"', html)

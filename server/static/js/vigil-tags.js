@@ -94,7 +94,7 @@ async function loadTags() {
 }
 
 async function createTag() {
-  const name = prompt('Name for the new tag:');
+  const name = await promptModal(t('Name for the new tag'), { confirmText: t('Create') });
   if (!name || !name.trim()) return;
   // Tags belong to a site or are global (S1 04h).
   const site = await sitePickChoose('Site for the new tag');
@@ -115,9 +115,7 @@ async function createTag() {
 async function renameTag(tagId) {
   const tag = _allTags.find(t => t.id === tagId);
   if (!tag) return;
-  const name = prompt(
-    `Rename "${tag.name}". This renames it on every machine, wave, playbook and ` +
-    `automation that uses it.`, tag.name);
+  const name = await promptModal(t('Rename {name} everywhere it is used', { name: tag.name }), { value: tag.name });
   if (!name || name.trim() === tag.name) return;
   try {
     await apiJson(`/api/v1/tags/${tagId}/`, {
@@ -133,7 +131,7 @@ async function renameTag(tagId) {
 async function deleteTag(tagId) {
   const tag = _allTags.find(t => t.id === tagId);
   if (!tag) return;
-  if (!confirm(`Delete the tag "${tag.name}"?`)) return;
+  if (!await confirmModal(t('Delete the tag {name}?', { name: tag.name }), { confirmText: t('Delete') })) return;
   try {
     await apiJson(`/api/v1/tags/${tagId}/`, { method: 'DELETE' });
     showToast(t('Tag deleted'), 'success');
@@ -145,85 +143,41 @@ async function deleteTag(tagId) {
   }
 }
 
-/* ── The tag picker, used by every tag field ──────────────────────────── */
-
-/**
- * Open a searchable list of existing tags.
- *
- * `onSelect(tag)` receives the chosen tag. Typing a name that does not exist
- * offers to create it — so a typo is a visible decision rather than a silent
- * non-match, which is the whole reason tags became rows.
- */
-function openTagPicker(opts) {
-  const chosen = new Set((opts.selected || []).map(n => String(n).toLowerCase()));
-  openPicker({
-    type: 'tag',
-    title: opts.title || t('Pick a tag'),
-    allowAdd: false,
-    items: _allTags
-      .filter(tag => opts.includeReserved ? true : tag.editable)
-      .map(tag => ({
-        key: tag.name,
-        name: tag.name + (chosen.has(tag.key) ? '  ✓' : ''),
-        meta: tn('{n} machine', '{n} machines', tag.host_count)
-              + (tag.kind !== 'manual' ? ' · ' + t('from inventory') : ''),
-        editable: false,
-        raw: tag,
-      })),
-    onSelect: (item) => opts.onSelect(item.raw || { name: item.key }),
-  });
-}
+/* ── Tag fields ──────────────────────────────────────────────────────── */
 
 /** Ensure `_allTags` is loaded before a picker opens. */
 async function ensureTagsLoaded() {
   if (_allTags.length) return;
-  try { _allTags = await apiJson('/api/v1/tags/'); } catch { /* state-ok: a picker is a convenience; typing a tag name still works */ }
+  try { _allTags = await apiJson('/api/v1/tags/'); } catch { /* state-ok: a picker is a convenience; a tag name can still be typed */ }
 }
 
 /**
- * Give a comma-separated tag input a "Pick…" button beside it.
- *
- * Every tag field in the app goes through here, so they all behave the same:
- * the picker shows what already exists with machine counts, and picking
- * appends rather than replaces. Typed entry still works — a tag that does not
- * exist yet has to be typeable somewhere — but the list is now one click away,
- * so a misspelling is a choice rather than an accident.
+ * Make a comma-separated tag input a field that opens the tag list: search, tick
+ * several, or type a new one. Every tag field in the app goes through here.
+ * `includeReserved` also offers the tags Vigil sets from inventory.
  */
-/** @param {string} inputId @param {{title?: string, includeReserved?: boolean}=} opts @returns {void} */
-function attachTagPicker(inputId, opts = {}) {
-  const input = /** @type {HTMLInputElement} */ (document.getElementById(inputId));
+/** @param {string|HTMLInputElement} field the input or its id @param {{title?: string, includeReserved?: boolean}=} opts @returns {void} */
+function attachTagPicker(field, opts = {}) {
+  const input = /** @type {HTMLInputElement} */ (typeof field === 'string' ? document.getElementById(field) : field);
   if (!input || input.dataset.tagPicker) return;
   input.dataset.tagPicker = '1';
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'btn btn-outline btn-sm tag-pick-btn';
-  btn.textContent = t('Pick…');
-  input.insertAdjacentElement('afterend', btn);
-
-  btn.addEventListener('click', async () => {
+  input.readOnly = true;
+  input.placeholder = t('Choose tags');
+  input.classList.add('pick-control');
+  input.setAttribute('aria-haspopup', 'dialog');
+  const open = async () => {
     await ensureTagsLoaded();
-    const current = (input.value || '').split(',').map(t => t.trim()).filter(Boolean);
-    openTagPicker({
-      title: opts.title || t('Add a tag'),
-      selected: current,
-      // Reprovision and host tagging can legitimately reference an
-      // inventory-derived tag; a wave selector normally should not.
-      includeReserved: opts.includeReserved === true,
-      onSelect: (tag) => {
-        if (!current.some(t => t.toLowerCase() === String(tag.name).toLowerCase())) {
-          current.push(tag.name);
-        }
-        input.value = current.join(', ');
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      },
-    });
-  });
+    const tags = _allTags.filter((tag) => opts.includeReserved || tag.editable).map((tag) => ({ name: tag.name, count: tag.host_count }));
+    chooseTags(tags, input.value.split(',').map((tag) => tag.trim()).filter(Boolean), (chosen) => {
+      input.value = chosen.join(', ');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, opts.title);
+  };
+  input.addEventListener('click', open);
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); } });
 }
 
 /* ── Tag combobox: type, pick or create, one tag at a time ──────────── */
-
-const _RESERVED_TAG = /^(os|os_family|pkg|arch|agent):/i;
 
 /**
  * Turn a text input into a tag combobox. Typing filters the existing tags
@@ -279,7 +233,7 @@ function attachTagCombobox(inputId, opts) {
                      meta: tn('{n} machine', '{n} machines', tag.host_count) }));
     options = matches;
     if (q && !have.has(q) && !_allTags.some(tag => tag.name.toLowerCase() === q)) {
-      options.push(_RESERVED_TAG.test(q)
+      options.push(RESERVED_TAG.test(q)
         ? { name: q, meta: t('set by Vigil from inventory — cannot be added by hand'), disabled: true }
         : { name: q, meta: t('new tag'), create: true });
     }
@@ -351,13 +305,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Every tag field in the app, in one place so none gets forgotten.
-  // (The rollout start dialog picks wave groups from chips in vigil-rollout.js,
-  // so it has no tag field to wire.)
-  attachTagPicker('wave-tags', { title: t('Machines in this wave are tagged') });
-  attachTagPicker('wave-group-tags', { title: t('Ladders this wave belongs to') });
   attachTagPicker('bl-tags', { title: t('Machines this playbook targets') });
-  attachTagPicker('auto-event-tags', { title: t('Only fire for hosts tagged') });
-  attachTagPicker('auto-target-tags', { title: t('Run on hosts tagged') });
   attachTagPicker('repro-prof-tags', { title: t('Tag the rebuilt host with'),
                                        includeReserved: true });
   attachTagPicker('pol-tags', { title: t('Hosts this policy applies to are tagged'),

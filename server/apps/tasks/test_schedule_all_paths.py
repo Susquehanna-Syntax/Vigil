@@ -117,8 +117,7 @@ class ScheduleAndRetryDispatchTests(TestCase):
         other = TaskDefinition.objects.create(
             owner=self.user, name="Second check", yaml_source=WINDOWED.replace(
                 "Nightly reindex", "Second check"), parsed_spec=self.spec)
-        playbook = Playbook.objects.create(name="Overnight", created_by=self.user,
-                                           auto_enroll=False)
+        playbook = Playbook.objects.create(name="Overnight", created_by=self.user)
         PlaybookStep.objects.create(playbook=playbook, definition=self.definition,
                                     order=0)
         PlaybookStep.objects.create(playbook=playbook, definition=other, order=1)
@@ -225,8 +224,7 @@ class CopiedColumnsTakeEffectTests(TestCase):
         self.definition = TaskDefinition.objects.create(
             owner=self.user, name=self.spec["name"], yaml_source=WINDOWED,
             parsed_spec=self.spec)
-        playbook = Playbook.objects.create(name="Overnight", created_by=self.user,
-                                           auto_enroll=False)
+        playbook = Playbook.objects.create(name="Overnight", created_by=self.user)
         PlaybookStep.objects.create(playbook=playbook, definition=self.definition,
                                     order=0)
         self.host = make_host("behaves-box")

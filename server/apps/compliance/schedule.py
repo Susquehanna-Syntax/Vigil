@@ -135,10 +135,13 @@ def profile_for_os(os_key: str) -> BenchmarkProfile | None:
 
 def pending_scan(host) -> Task | None:
     """The host's in-flight `cis_scan` task, if it has one."""
+    return _pending().filter(host=host).order_by("-created_at").first()
+
+
+def _pending():
     return Task.objects.filter(
-        host=host, action=ACTION,
-        state__in=[Task.State.PENDING, Task.State.DISPATCHED, Task.State.EXECUTING],
-    ).order_by("-created_at").first()
+        action=ACTION,
+        state__in=[Task.State.PENDING, Task.State.DISPATCHED, Task.State.EXECUTING])
 
 
 def scan_refusal(host, profile: BenchmarkProfile | None = None) -> str | None:
@@ -150,6 +153,18 @@ def scan_refusal(host, profile: BenchmarkProfile | None = None) -> str | None:
     scan already in flight is nothing to fix at all, just wait.
     """
     profile = profile or profile_for_os(host_os(host))
+    return _refusal(host, profile, running=pending_scan(host) is not None)
+
+
+def scan_refusals(hosts) -> dict[str, str | None]:
+    """``scan_refusal`` for many hosts, by host id, in two queries instead of two each."""
+    profiles = {profile.os: profile for profile in BenchmarkProfile.objects.filter(enabled=True)}
+    running = set(_pending().filter(host__in=hosts).values_list("host_id", flat=True))
+    return {str(host.pk): _refusal(host, profiles.get(host_os(host)), running=host.pk in running)
+            for host in hosts}
+
+
+def _refusal(host, profile: BenchmarkProfile | None, *, running: bool) -> str | None:
     if profile is None:
         return "no CIS benchmark profile covers this host's operating system"
     feature = profile.feature or FEATURES.get(profile.os, "")
@@ -157,7 +172,7 @@ def scan_refusal(host, profile: BenchmarkProfile | None = None) -> str | None:
         return f"needs agent 2027.1 (the {feature} feature) — update the agent"
     if host.mode == Host.Mode.MONITOR or refused_actions(host, {ACTION}):
         return "this host's agent allowlist refuses the cis_scan action"
-    if pending_scan(host):
+    if running:
         return "a benchmark scan is already running on this host"
     return None
 

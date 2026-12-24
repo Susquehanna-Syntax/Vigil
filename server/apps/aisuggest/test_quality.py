@@ -17,7 +17,7 @@ from apps.tasks.registry import ACTION_REGISTRY
 from apps.tasks.spec import SpecError, parse_and_validate
 
 from .models import AiProvider
-from .prompt import HIDDEN_ACTIONS, action_catalog, repair_prompt, system_prompt
+from .prompt import NOT_SUGGESTED, action_catalog, repair_prompt, system_prompt
 from .providers import OpenAICompatProvider, ProviderError, strip_thinking
 
 GOOD = """name: Start nginx
@@ -57,7 +57,7 @@ class PromptTests(SimpleTestCase):
         catalog = action_catalog()
         for name, spec in ACTION_REGISTRY.items():
             line = next((ln for ln in catalog.splitlines() if ln.startswith(f"- {name}(")), None)
-            if name in HIDDEN_ACTIONS:
+            if name in NOT_SUGGESTED:
                 self.assertIsNone(line, name)
                 continue
             self.assertIsNotNone(line, name)

@@ -4,8 +4,8 @@
 //   so far call for, then a review of what would be made, then Create.
 // HTML: templates/pages/_wizards.html (#wizards-runner)
 // Depends on: vigil-wizard-builder.js (wbState, _wbEl, _wbRow, _wbToggleModes,
-//   wbTargetLabel), vigil-stepper.js, vigil-pickers.js (openPicker),
-//   vigil-sitepick.js, vigil-deploy.js (highlightYaml), vigil-utils.js.
+//   wizards-page helpers in vigil-wizards.js), vigil-pickers.js (openPicker), vigil-target.js,
+//   vigil-builder.js (openBuilder), vigil-builder-steps.js (taskCardHtml), vigil-sitepick.js, vigil-deploy.js (highlightYaml), vigil-utils.js.
 //
 // SECURITY: labels, help, options and answers are typed by people and reach the
 // DOM through escHtml, escAttr or textContent. The server asks every question
@@ -39,6 +39,8 @@ function wrInitial(steps) {
     for (const field of step.fields) {
       if (field.default !== undefined) out[field.id] = field.default;
       else if (field.type === 'bool') out[field.id] = false;
+      // Never every machine by itself: somebody has to say so.
+      else if (field.type === 'machines') out[field.id] = { target: 'tags', target_site: null, target_tags: [], target_hosts: [] };
     }
   }
   return out;
@@ -92,6 +94,8 @@ function wrProblem(field, v) {
     const say = (n) => (field.type === 'duration' ? wrDurationText(n) : String(n));
     if (field.min !== undefined && v < field.min) return t('At least {value}.', { value: say(field.min) });
     if (field.max !== undefined && v > field.max) return t('At most {value}.', { value: say(field.max) });
+  } else if (field.type === 'machines') {
+    return targetMissing(v);
   } else if (field.type === 'schedule') {
     if (WB_CRON.some((key) => !/^[0-9*,/-]+$/.test(String(v[key] ?? '*')))) return t('Each part may hold digits and * , / - only.');
   }
@@ -155,6 +159,7 @@ function wrAnswerText(field, v, names) {
     case 'hosts': return v.map((id) => names[id] || id).join(', ');
     case 'duration': return wrDurationText(v);
     case 'schedule': return wrScheduleText(v);
+    case 'machines': return targetText(v, wrState.lists.machines);
     default: return names[v] || String(v);
   }
 }
@@ -166,10 +171,10 @@ function wrAnswerText(field, v, names) {
  *  @type {{wizard: any, answers: Record<string, any>, at: number, reached: number,
  *   errors: Record<string, string>, other: string[], review: any, made: any, busy: boolean,
  *   names: Record<string, string>, lists: Record<string, any>, custom: Record<string, boolean>,
- *   units: Record<string, number>, turn: number}} */
+ *   units: Record<string, number>, typed: Record<string, string>, turn: number}} */
 const wrState = {
   wizard: null, answers: {}, at: 0, reached: 0, errors: {}, other: [], review: null,
-  made: null, busy: false, names: {}, lists: {}, custom: {}, units: {}, turn: 0,
+  made: null, busy: false, names: {}, lists: {}, custom: {}, units: {}, typed: {}, turn: 0,
 };
 
 function _wrPlan() {
@@ -183,7 +188,7 @@ async function wizardRun(id) {
   Object.assign(wrState, {
     wizard: row, answers: JSON.parse(JSON.stringify(wrInitial(row.steps))), at: 0, reached: 0,
     errors: {}, other: [], review: null, made: null, busy: false, names: {}, lists: {},
-    custom: {}, units: {}, turn: wrState.turn + 1,
+    custom: {}, units: {}, typed: {}, turn: wrState.turn + 1,
   });
   wbState.mode = 'runner';
   _wbToggleModes();
@@ -206,7 +211,9 @@ async function _wrLoadLists(wizard, turn) {
     tag: async () => ({ rows: named(await apiJson('/api/v1/tags/'), 'name') }),
     credential: async () => ({ rows: named((await apiJson('/api/v1/stacks/git-credentials/')).results || []) }),
     policy: async () => ({ rows: named((await apiJson('/api/v1/policies/')).results || []) }),
-    hosts: async () => ({ rows: (await apiJson('/api/v1/status-pages/hosts/')).map((h) => ({ value: String(h.id), text: h.hostname })) }),
+    hosts: async () => { const from = await loadTargets(); return { ...from, rows: from.hosts.map((h) => ({ value: String(h.id), text: h.hostname })) }; },
+    machines: async () => ({ ...await loadTargets(), rows: [] }),
+    task: async () => ({ rows: await _wrTasks() }),
   };
   await Promise.all(Object.keys(load).filter((type) => types.has(type)).map(async (type) => {
     let list;
@@ -225,13 +232,28 @@ async function _wrLoadLists(wizard, turn) {
   if (turn === wrState.turn) wrRender();
 }
 
+/** The tasks to pick from: somebody's own first, then the shared ones. */
+async function _wrTasks() {
+  const list = (/** @type {any} */ x) => (Array.isArray(x) ? x : x.results || []);
+  const [own, shared] = await Promise.all([apiJson('/api/v1/tasks/definitions/'),
+    apiJson('/api/v1/tasks/definitions/?scope=community').catch(() => [])]); // state-ok: their own tasks are enough to go on
+  const mine = new Set(list(own).map((/** @type {any} */ d) => d.id));
+  return [...list(own), ...list(shared).filter((/** @type {any} */ d) => !mine.has(d.id))].filter((d) => !d.archived_at).map((d) => ({
+    value: String(d.id), text: d.name, name: d.name, about: d.description || '', risk: d.risk_level || 'standard',
+    group: d.visibility === 'community' ? t('Ready-made') : t('Your tasks') }));
+}
+
 /* ── Drawing ─────────────────────────────────────────────────────────── */
 
 /** Redraws the runner; the control in use keeps its focus and cursor. */
 function wrRender() {
   if (!wrState.wizard || !_wbEl('wizards-runner')) return;
   const active = /** @type {any} */ (document.activeElement);
-  const focus = active && active.id && active.closest('#wizards-run-body') ? active.id : '';
+  const inside = active && active.closest && active.closest('#wizards-run-body');
+  const focus = inside ? active.id : '';
+  // Parts without an id of their own: a tag, a task card, one of the large choices.
+  const part = !inside || focus ? '' : active.dataset.targetTag !== undefined ? `[data-target-tag="${CSS.escape(active.dataset.targetTag)}"]`
+    : active.dataset.a2 && active.dataset.act === 'wrTask' ? `[data-act="wrTask"][data-a2="${CSS.escape(active.dataset.a2)}"]` : active.name === 'target' ? '[name="target"]:checked' : '';
   const cursor = focus && active.type === 'text' ? active.selectionStart : null;
 
   const plan = _wrPlan();
@@ -240,10 +262,9 @@ function wrRender() {
   _wbEl('wizards-run-intro').textContent = wrState.wizard.description || '';
   const bar = _wbEl('wizards-run-steps');
   bar.hidden = !!wrState.made;
-  bar.innerHTML = [...plan.steps.map((s) => s.title), t('Review')].map((title, i) =>
-    `<button type="button" class="uw-step-btn" role="tab" data-act="wrGo" data-a1="${i}"${wrState.reached < i ? ' disabled' : ''}>`
-    + `<span class="wr-num">${i + 1}</span>${escHtml(title)}</button>`).join('');
-  stepperShow(bar, wrState.at);
+  bar.innerHTML = [...plan.steps.map((s) => s.title), t('Check')].map((title, i) =>
+    `<li><button type="button" data-act="wrGo" data-a1="${i}"${i === wrState.at ? ' aria-current="step"' : ''}${wrState.reached < i ? ' disabled' : ''}>`
+    + `<span>${escHtml(t('Step {n}', { n: i + 1 }))}</span>${escHtml(title)}</button></li>`).join('');
 
   const review = wrState.at === plan.steps.length;
   const body = _wbEl('wizards-run-body');
@@ -251,16 +272,32 @@ function wrRender() {
   _wbEl('wizards-run-errors').textContent = wrState.other.join('\n');
   _wbEl('wizards-run-nav').innerHTML = wrState.made ? '' : [
     `<button type="button" class="btn btn-outline" data-act="wrBack"${wrState.at ? '' : ' disabled'}>${escHtml(t('Back'))}</button>`,
-    review
+    `<span class="wr-pair">${review && _wrPlanForBuilder() ? `<button type="button" class="btn btn-outline" data-act="wrToBuilder">${escHtml(t('Open in the builder'))}</button>` : ''}`,
+    (review
       ? `<button type="button" class="btn btn-mint" id="wizards-run-create" data-act="wrCreate"${wrState.review && !wrState.review.errors.length && !wrState.busy ? '' : ' disabled'}>${escHtml(t('Create'))}</button>`
-      : `<button type="button" class="btn btn-mint" id="wizards-run-next" data-act="wrNext">${escHtml(t('Next'))}</button>`,
+      : `<button type="button" class="btn btn-mint" id="wizards-run-next" data-act="wrNext">${escHtml(t('Next'))}</button>`) + '</span>',
   ].join('');
+  if (!wrState.made && !review) _wrReady(plan.steps[wrState.at], body);
 
-  const again = focus && _wbEl(focus);
+  const again = focus ? _wbEl(focus) : part ? body.querySelector(part) : null;
   if (again) {
     again.focus();
     if (cursor !== null && again.setSelectionRange) again.setSelectionRange(cursor, cursor);
   }
+}
+
+/** Wires the machines control of a step. @param {any} step @param {HTMLElement} body */
+function _wrReady(step, body) {
+  const from = wrState.lists.machines;
+  const field = step.fields.find((/** @type {any} */ f) => f.type === 'machines');
+  const root = field && _wbEl(`wizards-run-f-${field.id}`);
+  if (!root || !from || from.failed) return;
+  const v = wrState.answers[field.id];
+  targetReady(root, v, from, () => {
+    const picked = /** @type {HTMLInputElement|null} */ (body.querySelector('[name=target]:checked'));
+    if (picked) v.target = picked.value;
+    _wrStore(field.id, v, true);
+  });
 }
 
 /** @param {any} step */
@@ -286,8 +323,8 @@ function wrFieldHtml(field) {
   if (field.type === 'bool') {
     return `<div class="form-group"><label class="wb-check"><input type="checkbox" id="${id}" ${aria} data-change="wrSet" data-a1="${escAttr(field.id)}" data-a2="$el"${value ? ' checked' : ''}> ${label}</label>${about}</div>`;
   }
-  if (['multi_choice', 'hosts', 'schedule'].includes(field.type)) {
-    return `<fieldset class="wb-fieldset wr-group" id="${id}" tabindex="-1" ${aria}><legend>${label}</legend>${_wrGroupHtml(field, id, value)}${about}</fieldset>`;
+  if (['multi_choice', 'machines', 'schedule', 'tag', 'task'].includes(field.type)) {
+    return `<fieldset class="wr-group" id="${id}" tabindex="-1" ${aria}><legend>${label}</legend>${_wrGroupHtml(field, id, value)}${about}</fieldset>`;
   }
   return `<div class="form-group"><label class="form-label" for="${id}">${label}</label>${_wrControlHtml(field, id, aria, value)}${about}</div>`;
 }
@@ -297,6 +334,8 @@ function _wrControlHtml(field, id, aria, value) {
   const wire = `id="${id}" ${aria} data-a1="${escAttr(field.id)}" data-a2="$el"`;
   switch (field.type) {
     case 'text':
+      // The parser drops one newline right after the tag; this is the one it drops.
+      if (field.multiline) return `<textarea class="form-control mono" rows="8" spellcheck="false" ${wire} data-input="wrSet"${field.max_length ? ` maxlength="${escAttr(field.max_length)}"` : ''}>\n${escHtml(value ?? '')}</textarea>`;
       return `<input type="text" class="form-control" ${wire} data-input="wrSet" value="${escAttr(value ?? '')}"${field.max_length ? ` maxlength="${escAttr(field.max_length)}"` : ''} autocomplete="off">`;
     case 'number':
       return `<input type="number" step="any" class="form-control wr-short" ${wire} data-input="wrSet" value="${escAttr(value ?? '')}"${field.min !== undefined ? ` min="${escAttr(field.min)}"` : ''}${field.max !== undefined ? ` max="${escAttr(field.max)}"` : ''}>`;
@@ -307,39 +346,69 @@ function _wrControlHtml(field, id, aria, value) {
         + `<select class="form-control wr-short" id="${id}-unit" aria-label="${escAttr(t('Unit'))}" data-change="wrUnit" data-a1="${escAttr(field.id)}" data-a2="$el">`
         + WR_UNITS.map(([n]) => `<option value="${n}"${n === size ? ' selected' : ''}>${escHtml(names[Number(n)])}</option>`).join('') + '</select></div>';
     }
-    case 'host': case 'task':
-      return `<div class="wr-pair"><button type="button" class="btn btn-outline" id="${id}" ${aria} data-act="wrPick" data-a1="${escAttr(field.id)}">${escHtml(wrIsEmpty(value) ? t('Choose…') : wrState.names[value] || value)}</button>`
-        + (wrIsEmpty(value) ? '' : `<button type="button" class="btn btn-outline btn-sm" data-act="wrClear" data-a1="${escAttr(field.id)}">${escHtml(t('Clear'))}</button>`) + '</div>';
+    case 'choice': {
+      const blank = field.default !== undefined && field.required !== false ? [] : [['', field.required === false ? t('None') : t('Choose…')]];
+      return `<select class="form-control" ${wire} data-change="wrSet">${optionsHtml([...blank, ...field.options.map((o) => [o, wrOptionText(field, o)])], value ?? '')}</select>`;
+    }
     default: {
+      // A machine, site or anything else there can be a thousand of: a list with a search.
       const list = wrState.lists[field.type];
-      if (field.type !== 'choice' && (!list || list.failed)) {
-        return list ? `<div class="logs-meta" id="${id}" tabindex="-1">${escHtml(t('This list could not be loaded: {why}', { why: list.failed }))}</div>` : loadingHtml();
+      if (field.type !== 'host') {
+        const said = _wrListProblem(list);
+        if (said && !(field.type === 'site' && list && !list.failed)) return said;
       }
-      const rows = field.type === 'choice' ? field.options.map((o) => ({ value: o, text: wrOptionText(field, o) })) : list.rows;
-      if (!rows.length && field.type !== 'site') {
-        return `<div class="logs-meta" id="${id}" tabindex="-1">${escHtml(t('There is nothing to choose from yet.'))}</div>`;
-      }
-      const none = field.type === 'site' ? t('Every site') : field.required === false ? t('None') : t('Choose…');
-      const blank = field.type === 'site' && !list.global && field.required === false ? '' : `<option value="">${escHtml(none)}</option>`;
-      return `<select class="form-control" ${wire} data-change="wrSet">${blank}`
-        + rows.map((r) => `<option value="${escAttr(r.value)}"${r.value === value ? ' selected' : ''}>${escHtml(r.text)}</option>`).join('') + '</select>';
+      const count = (value || []).length;
+      const words = field.type === 'hosts' ? (count ? tn('{n} machine chosen', '{n} machines chosen', count) : t('Choose machines'))
+        : wrIsEmpty(value) ? (field.type === 'site' && list.global ? t('Every site') : t('Choose…')) : wrState.names[value] || value;
+      return `<div class="wr-pair"><button type="button" class="form-control pick-control" id="${id}" ${aria} data-act="wrPick" data-a1="${escAttr(field.id)}">${escHtml(words)}</button>`
+        + (wrIsEmpty(value) || (field.type === 'site' && !list.global) ? '' : `<button type="button" class="btn btn-outline btn-sm" data-act="wrClear" data-a1="${escAttr(field.id)}">${escHtml(t('Clear'))}</button>`) + '</div>';
     }
   }
+}
+
+/** What there is to say instead of a list, or '' when there is one. @param {any} list @returns {string} */
+function _wrListProblem(list) {
+  if (!list) return loadingHtml();
+  if (list.failed) return `<div class="logs-meta">${escHtml(t('This list could not be loaded: {why}', { why: list.failed }))}</div>`;
+  return list.rows.length ? '' : `<div class="logs-meta">${escHtml(t('There is nothing to choose from yet.'))}</div>`;
 }
 
 /** Controls made of several parts: tick lists and the schedule. */
 function _wrGroupHtml(field, id, value) {
   if (field.type === 'schedule') return _wrScheduleHtml(field, id, value);
-  const list = field.type === 'hosts' ? wrState.lists.hosts
-    : { rows: field.options.map((o) => ({ value: o, text: wrOptionText(field, o) })) };
-  if (!list) return `${loadingHtml()}`;
-  if (list.failed) return `<div class="logs-meta">${escHtml(t('This list could not be loaded: {why}', { why: list.failed }))}</div>`;
-  if (!list.rows.length) return `<div class="logs-meta">${escHtml(t('There is nothing to choose from yet.'))}</div>`;
-  const chosen = new Set(value || []);
-  const search = list.rows.length > 12
-    ? `<input type="search" class="form-control" id="${id}-search" placeholder="${escAttr(t('Search…'))}" aria-label="${escAttr(t('Search…'))}" data-input="wrSearch" data-a1="$el">` : '';
-  return `${search}<div class="wr-ticks">${list.rows.map((r, i) =>
-    `<label class="wb-check"><input type="checkbox" id="${id}-${i}" value="${escAttr(r.value)}" data-change="wrTick" data-a1="${escAttr(field.id)}" data-a2="$el"${chosen.has(r.value) ? ' checked' : ''}> <span>${escHtml(r.text)}</span></label>`).join('')}</div>`;
+  const list = wrState.lists[field.type];
+  if (field.type === 'machines') {
+    return list && !list.failed ? targetHtml(value, list) : _wrListProblem(list);
+  }
+  if (field.type === 'multi_choice') {
+    const chosen = new Set(value || []);
+    return `<div class="wr-ticks">${field.options.map((o, i) =>
+      `<label class="wb-check"><input type="checkbox" id="${id}-${i}" value="${escAttr(o)}" data-change="wrTick" data-a1="${escAttr(field.id)}" data-a2="$el"${chosen.has(o) ? ' checked' : ''}> <span>${escHtml(wrOptionText(field, o))}</span></label>`).join('')}</div>`;
+  }
+  const said = _wrListProblem(list);
+  if (said) return said;
+  if (field.type === 'tag') {
+    return `<div class="tag-choices">${list.rows.map((r) => `<button class="tag-choice" type="button" data-target-tag="${escAttr(r.value)}" data-act="wrTag" data-a1="${escAttr(field.id)}" data-a2="${escAttr(r.value)}"
+      aria-pressed="${r.value === value}">${escHtml(r.text)}</button>`).join('')}</div>`;
+  }
+  return `<input type="search" class="form-control" id="${id}-search" value="${escAttr(wrState.typed[field.id] || '')}" placeholder="${escAttr(t('Search tasks, such as “restart”'))}" aria-label="${escAttr(t('Search tasks'))}" data-input="wrSearch" data-a1="${escAttr(field.id)}" data-a2="$el" autocomplete="off">
+    <div class="wr-tasks" id="${id}-cards">${wrTasksHtml(field.id)}</div>`;
+}
+
+/** How many task cards are drawn. The rest is reached by typing. */
+const WR_TASKS_SHOWN = 12;
+
+/** The task cards that match the search, the picked one first. @param {string} id @returns {string} */
+function wrTasksHtml(id) {
+  const words = (wrState.typed[id] || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const now = wrState.answers[id];
+  const found = wrState.lists.task.rows.filter((/** @type {any} */ r) => r.value === now
+    || words.every((word) => `${r.name} ${r.about} ${r.group}`.toLowerCase().includes(word)))
+    .sort((/** @type {any} */ a, /** @type {any} */ b) => Number(b.value === now) - Number(a.value === now));
+  if (!found.length) return `<p class="field-help">${escHtml(t('No task matches.'))}</p>`;
+  return `<div class="builder-cards">${found.slice(0, WR_TASKS_SHOWN).map((/** @type {any} */ r) => taskCardHtml({ ...r, text: r.about },
+    `data-act="wrTask" data-a1="${escAttr(id)}" data-a2="${escAttr(r.value)}" aria-pressed="${r.value === now}"`, r.value === now ? t('Chosen') : '')).join('')}</div>
+    ${found.length > WR_TASKS_SHOWN ? `<p class="field-help">${escHtml(t('{n} more. Type to find them.', { n: found.length - WR_TASKS_SHOWN }))}</p>` : ''}`;
 }
 
 function _wrScheduleHtml(field, id, value) {
@@ -371,12 +440,16 @@ function wrReviewHtml(plan) {
   let verdict = `<p class="logs-meta">${escHtml(t('Checking…'))}</p>`;
   if (result) {
     const good = result.errors.length === 0;
+    const plan = wrState.wizard.target === 'plan' && result.object;
+    const reaches = plan && result.hosts !== null && plan.when !== 'later' && !(plan.when === 'event' && plan.event && plan.event.same_host);
     verdict = `<div class="wr-verdict ${good ? 'is-good' : 'is-bad'}" role="status">${escHtml(good
-      ? t('Ready to create: {target}', { target: wbTargetLabel(wrState.wizard.target) })
+      ? t('Everything is filled in. Makes {things}.', { things: wizardMakes(plan ? { target: 'plan', template: `when: ${plan.when}` } : wrState.wizard) })
       : result.errors.join('\n'))}</div>`
+      + (good && reaches ? `<p class="logs-meta">${escHtml(tn('It reaches {n} machine now.', 'It reaches {n} machines now.', result.hosts))}</p>` : '')
+      + (good && result.needs_code ? `<p class="logs-meta">${escHtml(t('It has high-risk steps, so you are asked for a two-factor code.'))}</p>` : '')
       + (result.yaml ? `<details class="wr-yaml"><summary>${escHtml(t('Show exactly what is created'))}</summary><pre class="wb-try-object">${highlightYaml(result.yaml)}</pre></details>` : '');
   }
-  return `<h3 class="wr-step-title">${escHtml(t('Review'))}</h3>${rows}${verdict}`;
+  return `<h3 class="wr-step-title">${escHtml(t('Check'))}</h3>${rows}${verdict}`;
 }
 
 function wrMadeHtml() {
@@ -384,6 +457,7 @@ function wrMadeHtml() {
   return `<div class="wr-made"><div class="wr-verdict is-good" role="status">${escHtml(t('Created: {name}', { name }))}</div>`
     + (wrState.wizard.target === 'task' ? `<p>${escHtml(t('It is in your task library. Nothing runs until you deploy it.'))}</p>` : '')
     + `<div class="wr-nav"><button type="button" class="btn btn-mint" id="wizards-run-open" data-act="wrOpenMade">${escHtml(t('Open it'))}</button>`
+    + (wrState.wizard.target === 'task' ? `<button type="button" class="btn btn-outline" data-def-deploy="${escAttr(wrState.made.run.created_id)}">${escHtml(t('Deploy it'))}</button>` : '')
     + `<button type="button" class="btn btn-outline" data-act="wizardRun" data-a1="${escAttr(wrState.wizard.id)}">${escHtml(t('Run again'))}</button></div></div>`;
 }
 
@@ -434,12 +508,20 @@ function wrTick(id, el) {
   _wrStore(id, el.checked ? [...now, el.value] : now);
 }
 
-/** Hides the rows that do not hold what was typed. @param {any} el */
-function wrSearch(el) {
-  const q = el.value.trim().toLowerCase();
-  el.parentElement.querySelectorAll('.wr-ticks label').forEach((/** @type {HTMLElement} */ row) => {
-    row.hidden = !(row.textContent || '').toLowerCase().includes(q);
-  });
+/** Finds task cards while somebody types; only the cards are drawn again. @param {string} id @param {any} el */
+function wrSearch(id, el) {
+  wrState.typed[id] = el.value;
+  _wbEl(`wizards-run-f-${id}-cards`).innerHTML = wrTasksHtml(id);
+}
+
+/** @param {string} id @param {string} value */
+function wrTask(id, value) {
+  _wrStore(id, value, true);
+}
+
+/** One tag, or none when the same one is clicked again. @param {string} id @param {string} value */
+function wrTag(id, value) {
+  _wrStore(id, wrState.answers[id] === value ? null : value, true);
 }
 
 /** @param {string} id @param {string} key @param {any} el */
@@ -464,8 +546,14 @@ function wrSchedule(id, key, el) {
 /** @param {string} id */
 function wrPick(id) {
   const field = _wrField(id);
+  const list = wrState.lists[field.type];
+  if (field.type === 'hosts') {
+    chooseMachines(list, wrState.answers[id] || [], (ids) => _wrStore(id, ids, true));
+    return;
+  }
   openPicker({
-    type: field.type === 'host' ? 'machine' : 'task', title: field.label, allowAdd: field.type === 'task',
+    type: field.type === 'host' ? 'machine' : field.type, title: field.label || field.id, allowAdd: false,
+    ...(field.type === 'host' ? {} : { items: list.rows.map((/** @type {any} */ r) => ({ key: r.value, name: r.text, meta: '' })) }),
     onSelect: (item) => {
       wrState.names[item.key] = item.name;
       _wrStore(id, String(item.key), true);
@@ -565,9 +653,9 @@ async function wrCreate() {
   wrState.other = [];
   wrRender();
   try {
-    let ask = !!(wrState.review.object && wrState.review.object.allow_high_risk === true);
+    let ask = !!wrState.review.needs_code;
     while (turn === wrState.turn) {
-      const totp = ask ? await totpPrompt(t('High-risk steps will run unattended every time this automation fires.')) : '';
+      const totp = ask ? await totpPrompt(t('{name} has high-risk steps. They run without asking again.', { name: wizard.name })) : '';
       if (ask && !totp) break;
       try {
         const made = await apiJson(`/api/v1/wizards/${wizard.id}/create/`, {
@@ -591,10 +679,35 @@ async function wrCreate() {
   if (open) open.focus();
 }
 
+/** What the answers made, as a plan the builder can take on. Null when it is none
+ *  or this person has no builder. */
+function _wrPlanForBuilder() {
+  const { wizard, review } = wrState;
+  if (!review || !review.object || !mayBuild()) return null;
+  if (wizard.target === 'plan') return review.object;
+  if (wizard.target !== 'task') return null;
+  return { name: review.object.name || '', description: review.object.description || '', steps: [{ kind: 'yaml', yaml: review.yaml, risk: review.object.risk }] };
+}
+
+/** Goes on in the builder, where everything can still be changed. */
+async function wrToBuilder() {
+  const plan = _wrPlanForBuilder();
+  if (!plan) return;
+  const note = t('Filled in by the wizard “{name}”. Nothing is made yet.', { name: wrState.wizard.name });
+  // A whole plan is ready to check; a task still needs its machines.
+  await openBuilder({ plan, note, at: wrState.wizard.target === 'plan' ? 4 : 2 });
+  if (builder.note === note) _wbClose();
+}
+
 /** Opens what was made in its own editor. */
 async function wrOpenMade() {
   const { run, created } = wrState.made;
   _wbClose();
+  if (wrState.wizard.target === 'plan') {
+    navigateTo('playbooks');
+    _builderFollow(created);
+    return;
+  }
   if (run.created_type === 'task_definition') openVigilItem('task', run.created_id);
   else if (run.created_type === 'automation') openVigilItem('automation', run.created_id);
   else {

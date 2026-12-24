@@ -6,6 +6,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from vigil.scoping import SiteScopedManager
 
@@ -342,6 +343,7 @@ class HostAccount(models.Model):
     shell = models.CharField(max_length=255, blank=True)
     last_login = models.DateTimeField(null=True, blank=True)
     keys = models.JSONField(default=list, blank=True)
+    reported_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         constraints = [
@@ -1147,7 +1149,6 @@ class DangerousActionApproval(models.Model):
     def pending(self) -> bool:
         """Still waiting on a second admin: approved is over, and a passed
         expiry can never be revived by approving it late."""
-        from django.utils import timezone
         return self.approved_at is None and timezone.now() < self.expires_at
 
 

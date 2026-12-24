@@ -319,6 +319,25 @@ def active_exceptions(host, at=None):
     return chosen
 
 
+def excepted_pairs(hosts, rule_ids, at=None) -> set[tuple[str, str]]:
+    """Every ``(rule id, host id)`` an exception covers now: ``active_exceptions``
+    for many hosts, read once. *hosts* need their ``tag_rows`` prefetched."""
+    rows = list(ComplianceException.objects.active(at or now()).filter(rule_id__in=rule_ids)
+                .prefetch_related("tag_rows"))
+    by_id = {host.pk: host for host in hosts}
+    out = set()
+    for exc in rows:
+        if exc.host_id is not None:
+            host = by_id.get(exc.host_id)
+            if host is not None and exc.os in (ComplianceException.ANY_OS, host_os(host)):
+                out.add((exc.rule_id, str(host.pk)))
+            continue
+        wanted = {tag.pk for tag in exc.tag_rows.all()}
+        out.update((exc.rule_id, str(host.pk)) for host in hosts
+                   if wanted.intersection(tag.pk for tag in host.tag_rows.all()))
+    return out
+
+
 def score_results(entries, exceptions=None):
     """``(score, counts, excepted_count)`` for one scan's rules.
 

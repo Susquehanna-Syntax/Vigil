@@ -576,26 +576,53 @@ class ContainerUpdateRun(models.Model):
         return f"{self.container}:{self.state}"
 
 
-class VolumeBackupPolicy(models.Model):
-    """When and where the Docker volumes of one stack are backed up (vbk.1)."""
-
-    objects = SiteScopedManager(path="stack__host__")
+class BackupStore(models.Model):
+    """A named place backups go to: one S3 bucket and its login. Only a full
+    admin may set it up, and nobody is shown the secret again."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    stack = models.ForeignKey(ManagedStack, on_delete=models.CASCADE,
+    name = models.CharField(max_length=80, unique=True)
+    s3_url = models.CharField(max_length=300)
+    s3_bucket = models.CharField(max_length=120)
+    s3_region = models.CharField(max_length=60, blank=True)
+    s3_access_key = models.CharField(max_length=200, blank=True)
+    s3_secret_encrypted = models.BinaryField(blank=True, default=b"")
+    #: Whether the admins of every site may choose it, or only full admins.
+    shared = models.BooleanField(default=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True,
+                                   on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class VolumeBackupPolicy(models.Model):
+    """What is backed up on one machine, when, and where to: folders of the machine
+    itself, or the Docker volumes of one of its stacks (vbk.1)."""
+
+    objects = SiteScopedManager(path="host__")
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120, blank=True)
+    host = models.ForeignKey("hosts.Host", on_delete=models.CASCADE,
+                             related_name="backup_policies")
+    #: Set for Docker volumes. A plan without one is about ``folders``.
+    stack = models.ForeignKey(ManagedStack, null=True, blank=True, on_delete=models.CASCADE,
                               related_name="backup_policies")
+    #: Full paths on the machine.
+    folders = models.JSONField(default=list, blank=True)
     #: Names from the compose file's ``volumes:``. Empty: all the stack's own.
     volumes = models.JSONField(default=list, blank=True)
     cron = models.CharField(max_length=120, default="0 3 * * *")
     #: How many good backups to keep of each volume.
     retention = models.PositiveIntegerField(default=14)
-    #: The storage Vigil's own backups go to, or the policy's own (``s3_*``).
-    use_instance_target = models.BooleanField(default=True)
-    s3_url = models.CharField(max_length=300, blank=True)
-    s3_bucket = models.CharField(max_length=120, blank=True)
-    s3_region = models.CharField(max_length=60, blank=True)
-    s3_access_key = models.CharField(max_length=200, blank=True)
-    s3_secret_encrypted = models.BinaryField(blank=True, default=b"")
+    #: Empty: the storage Vigil's own backups go to.
+    store = models.ForeignKey(BackupStore, null=True, blank=True, on_delete=models.PROTECT,
+                              related_name="policies")
     #: One command inside one service, before and after:
     #: {"service": "db", "argv": ["pg_dump", "-f", "/data/dump"]}.
     pre_hook = models.JSONField(null=True, blank=True)
@@ -612,7 +639,19 @@ class VolumeBackupPolicy(models.Model):
         ordering = ["created_at"]
 
     def __str__(self):
-        return f"volume backups of {self.stack.name}"
+        return f"backups of {self.label}"
+
+    def save(self, *args, **kwargs):
+        if self.stack_id:
+            self.host_id = self.stack.host_id
+        super().save(*args, **kwargs)
+
+    @property
+    def label(self) -> str:
+        """What people call it."""
+        if self.name:
+            return self.name
+        return self.stack.name if self.stack_id else f"folders of {self.host.hostname}"
 
 
 class VolumeJob(models.Model):
@@ -648,12 +687,13 @@ class VolumeJob(models.Model):
 
 
 class VolumeBackup(VolumeJob):
-    """One volume, one attempt, and what is needed to open the file again."""
+    """One volume or folder, one attempt, and what is needed to open the file again."""
 
-    objects = SiteScopedManager(path="policy__stack__host__")
+    objects = SiteScopedManager(path="policy__host__")
 
     policy = models.ForeignKey(VolumeBackupPolicy, on_delete=models.CASCADE,
                                related_name="backups")
+    #: The volume's name in the compose file, or the folder's full path.
     volume = models.CharField(max_length=255)
     #: Where the file is. Kept here because the settings may point elsewhere later.
     s3_url = models.CharField(max_length=300)
@@ -671,11 +711,11 @@ class VolumeBackup(VolumeJob):
 class VolumeRestore(VolumeJob):
     """One backup written back, in place or to a new volume (vbk.2)."""
 
-    objects = SiteScopedManager(path="backup__policy__stack__host__")
+    objects = SiteScopedManager(path="backup__policy__host__")
 
     backup = models.ForeignKey(VolumeBackup, on_delete=models.CASCADE, related_name="restores")
     in_place = models.BooleanField(default=False)
-    #: The volume it went to, as the host names it.
+    #: The volume or folder it went to, as the host names it.
     target = models.CharField(max_length=255, blank=True)
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True,
                                      on_delete=models.SET_NULL, related_name="+")

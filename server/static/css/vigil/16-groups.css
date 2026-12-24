@@ -33,7 +33,8 @@
 .sb-top, .sb-solo, .sb-group, .sb-group-body, .sb-quick { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .sb-group { margin: 6px 0; padding: 4px; border-radius: var(--r-md); background: rgba(var(--rgb-grp), 0.1); }
 .sb-group .sidebar-icon { color: var(--grp-ink); }
-.sb-group .sidebar-icon:hover { background: rgba(var(--rgb-grp), 0.22); color: var(--grp-ink); }
+/* More tint than this and the label on it is hard to read. */
+.sb-group .sidebar-icon:hover { background: rgba(var(--rgb-grp), 0.14); color: var(--grp-ink); }
 .sb-group .sidebar-icon.active { background: var(--grp); color: var(--on-accent); }
 .sb-top .sidebar-icon.active, .sb-solo .sidebar-icon.active, .sb-quick .sidebar-icon.active {
   background: var(--lavender); color: var(--on-accent); }

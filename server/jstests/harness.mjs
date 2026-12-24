@@ -97,6 +97,9 @@ class StubElement {
     return i < 0 ? null : sibs[i + 1] || null;
   }
   remove() { if (this._parent) this._parent.removeChild(this); }
+  before(...nodes) { for (const n of nodes) this._parent.insertBefore(n, this); }
+  hasAttribute(k) { return this.getAttribute(k) !== null; }
+  toggleAttribute(k, on = !this.hasAttribute(k)) { if (on) this.setAttribute(k, ''); else this.removeAttribute(k); return on; }
   after(n) {
     const parent = this._parent;
     if (!parent) return;
@@ -273,7 +276,8 @@ export function load(...files) {
     console,
     // vigil-modal.js watches the page for dialogs opening; nothing here opens one.
     MutationObserver: class { observe() {} disconnect() {} },
-    setTimeout, clearTimeout, setInterval, clearInterval,
+    // A page that polls must not keep the test process alive.
+    setTimeout, clearTimeout, setInterval: (...args) => setInterval(...args).unref(), clearInterval,
     URL, URLSearchParams, TextEncoder, TextDecoder, Intl,
     KeyboardEvent: StubKeyboardEvent,
     MouseEvent: StubMouseEvent,

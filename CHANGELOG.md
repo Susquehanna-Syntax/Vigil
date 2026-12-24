@@ -71,15 +71,17 @@ patch release fixes things. Business-only items say so; everything else is in ev
   check-ins of agents that no longer send a token.
 - A host rebuilt by Vigil enrols its new key by itself.
 
-**Backups of stack volumes** (off by default)
-- A stack's editor has a Backups tab: back up its Docker volumes on a schedule or right away, to the storage Vigil's own
-  backups go to or to S3 storage of their own. Files are encrypted on the host with a key per backup; the storage login
-  never leaves the server.
-- Restore to a new volume, or in place. In place, the backup is first unpacked and checked in full beside the volume in
-  use, and what was there comes back if anything goes wrong. A backup can also be downloaded as a `.tar.gz`.
+**Backups of folders and Docker volumes** (off by default)
+- The new Backups page lists every backup with what it copies, from which machine and where to. **New backup** asks one
+  thing at a time: copy folders, copy the Docker volumes of a stack, or watch a backup that another tool makes.
+- Copies go to storage places you name once and choose from after that, or to the storage Vigil's own backups go to.
+  Files are encrypted on the host with a key per backup; the storage login never leaves the server.
+- A folder is restored to a new folder, never over the old one. A volume is restored to a new volume, or in place: the
+  backup is first unpacked and checked in full beside the volume in use, and what was there comes back if anything goes
+  wrong. A copy can also be downloaded as a `.tar.gz`.
 - A backup that fails, or that nobody made, raises an alert. A host allows it in its own `agent.yml`
-  (`allow_volume_backup`, `allow_volume_restore`). Setup: `docs/volume-backups.md`.
-- A host or stack that still has volume backups can no longer be deleted: the keys that open them would go with it.
+  (`allow_folder_backup`, `allow_folder_restore`, `allow_volume_backup`, `allow_volume_restore`). Setup: `docs/backups.md`.
+- A host or stack that still has copies can no longer be deleted: the keys that open them would go with it.
 - Large downloads are now sent as they are read. The server used to put the whole file together in memory first.
 
 **Remote control with RustDesk** (issue #97, off by default)
@@ -105,8 +107,15 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - Environment values stay hidden until an admin shows them with a 2FA code. Reading a live log also takes an admin and a code,
   as it does everywhere else. Both are in the audit log.
 
+**Status pages you can manage with a thousand machines**
+- Status pages are a list now, and each one has its own page. Search for the machines and devices to show, by name, tag or
+  site, instead of ticking them in one long list, and type the name visitors see beside each.
+- A page shows **every machine**, also ones that join later, or **only what you choose**. A new page starts empty, so nothing
+  appears on it that nobody chose. Pages you already have keep showing what they show.
+- An empty page can no longer be made public, and leaving a page with unsaved changes asks first.
+
 **Client reports** (Business, issue #105)
-- The new Client reports page makes a monthly report for the people whose computers you look after. Choose a site, a title,
+- **Client reports**, a tab of Reports, makes a monthly report for the people whose computers you look after. Choose a site, a title,
   the email addresses and a day of the month. Vigil then sends last month's uptime, problems, updates, security problems and
   backups, with your logo and color. Email must be set up in Settings.
 - You can look at any month first, send it by hand, and open every month exactly as it was sent. The page has a button to
@@ -123,6 +132,14 @@ patch release fixes things. Business-only items say so; everything else is in ev
 **Fixed: waiting for a shell, a file or live containers**
 - An agent waiting for a session was cut off after five seconds with a server error, over and over, so a session could
   take longer to open than it should. It now waits its full 25 seconds.
+
+**Sign in with a passkey alone**
+- **Sign in with a passkey** on the sign-in page needs no username, password or code. It only takes a passkey that asked
+  for your PIN, fingerprint or face, and appears once somebody has added one in Settings.
+
+**Fixed: dialogs and lists**
+- A dialog you had moved could open behind its own blur the next time, and nothing could be clicked until a reload.
+- A long scanner id no longer runs over the title in a host's vulnerabilities.
 
 **Fixed: choosing an agent profile for a rebuild** (Business with sites)
 - An install profile refused every agent profile you picked. It accepts the ones of your sites again.
@@ -141,19 +158,41 @@ patch release fixes things. Business-only items say so; everything else is in ev
 
 **Logs**
 - A Logs page under Security searches the log lines of every host in one place: the systemd journal, files in
-  `/var/log`, the Windows event log and container output. Rules decide what each host ships, and a retention setting
-  how long it is kept. Passwords and keys are blanked out before a line is stored.
+  `/var/log`, the Windows event log and container output. Passwords and keys are blanked out before a line is stored.
+- **What gets collected:** logs stay on a machine until a rule says to copy them. Six ready-made rules (errors, sign-ins,
+  web servers, containers, Windows, disks) get you started. A rule names its machines by site, tag or hand, how serious a
+  line must be, and what to leave out. You also choose how long lines are kept.
 - The **Live** tab follows one host's log as it is written. Nothing it shows is stored. Operators and administrators can
-  use it; viewers see shipped lines only.
+  use it; viewers see collected lines only.
 - A connected AI model can explain selected lines or a whole search, and draft a task or an alert rule. Nothing runs or
   is saved until you do it.
 - **Reviews** have an AI model read the new lines on a schedule and raise an alert when it finds a problem. Automations
   can react to one. For administrators of the whole install.
-- Shipping and live logs need agent 2027.1. `log_ship: false` in a host's `agent.yml` switches both off.
+- Collecting and live logs need agent 2027.1. `log_ship: false` in a host's `agent.yml` switches both off.
 
 **Wizards**
-- A Wizards page under Endpoint Management asks a few questions and fills in a task, an automation or a policy for you
-  to check before it is created. Administrators can build their own in the dashboard; ready-made ones are included.
+- **A Wizards page** (Endpoint Management) asks a few questions, one step at a time, and makes a task, a playbook with
+  what runs it, an automation or a policy from the answers. The last step says what will be made and how many machines it
+  reaches. Five come with Vigil: clean up a full disk, install an app, new starter workstation, patch window and
+  scheduled reboot.
+- **Make your own without writing YAML:** build it once in the builder, choose **Save as a wizard** and tick what the
+  wizard should ask. Wizards can also be duplicated, exported, imported and written by hand.
+- **Open in the builder** takes the answers along, to change anything before it is made.
+
+**Easier to use**
+- **Big windows are gone.** Anything with many fields now asks one thing at a time and ends with a check: automations, waves,
+  rollouts, deploys, policies, devices, alert rules, channels, install and agent profiles, reports and more.
+- **Playbooks (with the flow chart first), stacks, tasks and the builders fill the page**, and all of them can be minimised while you look something up.
+- **Click a name to open it.** Playbooks, baselines, automations, waves, rollouts and sites are cards; everything else you can do
+  is under three dots.
+- **Search wherever you pick** machines, tags, sites, rules or channels, and tick as many as you need.
+- **Tick tasks** to archive them together or make a playbook of them, and tick rows of the task history to run a task again or
+  download them as CSV. Both histories can be searched.
+- **Compliance is rebuilt:** by machine, by rule and exceptions, each a list you can search and sort, with what passes as well as
+  what fails. Pick machines to scan them now, and make one exception for several rules, machines or tags.
+- **Your own compliance rules**, such as a service that must be off or a line in a file. Each is a check of a baseline, so
+  Vigil can also fix it.
+- **Client reports say what they send** (Business): choose the parts, and add charts from your own reports.
 
 **Containers**
 - Container pages update live from Docker on hosts with agent 2027.1 (`allow_live_docker`, on by default).
@@ -200,25 +239,51 @@ patch release fixes things. Business-only items say so; everything else is in ev
 - **Count error lines in Linux and FreeBSD logs** (issue #100): a log watch rule can also count journal or syslog errors that
   match a pattern, for one service or all of them. **Alert on it** next to a rule makes the alert for its count.
 - **Backup jobs that report in:** any backup tool that can call a URL reports each run to Vigil (Backups page).
-  A reported failure alerts at once, and so does a backup that has not succeeded in time. Each job has its own token,
+  A reported failure alerts at once, and so does a backup that has not succeeded in time. The list says what it covers and where it goes. Each has its own token,
   shown once and stored as a hash; a new token ends the old one.
 - **Windows Server Backup and restic report themselves:** list them under `backup_watch` in a host's `agent.yml`, with the
   job's id and token, and the agent sends each job the time and result of its last run.
-- **Baselines page:** say what a group of hosts should look like (lines in files, whole files, services, packages, kernel and
-  registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a
-  schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (`baselines`), and `baseline_check` in the
-  allowlist of a host in managed mode.
+- **The builder:** one path from a few tasks to something that runs by itself. It opens from a hunt, an earlier run, a
+  drifted baseline, vulnerabilities picked under By fix, or a new wizard. Pick what should happen,
+  put it in order, choose the machines and choose when: now, in waves (all of them, or the wave groups you pick), always
+  (makes a baseline), on a schedule or an event (makes an automation), or later (keeps a playbook). Every action has a form
+  with hints, so nothing needs YAML. It says in words what will happen and what is still missing. Save it as a draft at any
+  point; only you see your drafts, and nothing runs. For admins, with a two-factor code where the same thing takes one now.
+- **It starts from what is there:** the steps or the machines are filled in already, or take an example or a playbook. With an AI provider set up, describe it in a sentence and Vigil
+  drafts the steps. You check a draft before anything runs.
+- **An automation can run on several machines picked by hand**, not only on one, a tag or all of them.
+- **`check_service` with `expect: active` now fails when the service is not running.** The word in every example was ignored,
+  and only `running` and `stopped` worked. Both spellings work now, any other is refused, and a task that always passed may
+  start to fail because its service really is down. Needs the agent from this release.
+- **A task can now do what the pages do to a machine:** run or restore a backup, change a local admin password, collect or
+  change recovery keys, turn an account on or off, check or fix a baseline, run a CIS scan, lock or unlock a device, ask for
+  a wipe, wake a machine. They work in playbooks and automations too, with the same roles as on the page, except the wipe,
+  which an admin has to ask for by hand and a second one approves. Needs agent 2027.1, and the step in the allowlist of a host
+  in managed mode.
+  - The builder lists the backups, accounts, baselines and machines you can pick for these steps.
+- **Baselines** (Deployments, Baselines tab): say which machines should have had a playbook. Vigil runs it once on each, new
+  machines included. Add checks (files, services, packages, kernel and registry settings, accounts, the firewall) to notice when
+  a machine drifts: Vigil then only tells you, or runs the playbook again, up to 1, 3 or 5 times before it stops and alerts. At most
+  25 machines are fixed at once, never one that is in maintenance. Saving a baseline that fixes drift takes a two-factor code.
+  Checks need agent 2027.1 (`baselines`), and `baseline_check` in the allowlist of a host in managed mode.
+- **A playbook with auto-enroll on becomes a baseline** when you upgrade, with the same machines. Nothing starts to run because
+  of it. `auto_enroll` in the playbook API keeps working for one more release.
 - **Host page:** a host now opens on a page of its own instead of the panel at the side, with tabs for its overview,
   security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share.
   Links from Jackil open this page rather than Monitor.
-- **Baselines that fix drift** (off by default): a baseline can put back what its scheduled check finds changed. A host
-  allows it in its own `agent.yml` (`allow_baseline_enforce: true`), and every save of such a baseline takes a two-factor
-  code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil
+- **Baselines without a playbook can fix drift too** (off by default): the agent puts back what the scheduled check finds
+  changed. A host allows it in its own `agent.yml` (`allow_baseline_enforce: true`). The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil
   never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical
   alert. Needs agent 2027.1 (`baselines_enforce`).
-- **Accounts page:** where each local account exists across your hosts, who is an admin there, and the fingerprints of the SSH
-  keys that open it. Agents from 2027.1 report this once an hour. Admins can disable, enable or delete an account with a
-  two-factor code. Disabling also stops SSH key logins. Root and the admin account Vigil manages can't be changed there.
+- **Vulnerabilities page:** sort and search both lists, by fix and by machine. Each fix has its own page: what is wrong, how it
+  gets fixed, and every machine that needs it, to fix all at once or only the ones you pick. Each machine has a page with
+  everything open on it.
+- **Accounts page:** every local account on your machines: how many machines have it, where it is an admin, when it was last
+  used, and the SSH keys that open it. The page points out accounts worth a look, such as one that is an admin on some
+  machines only. Each account has its own page. Admins can turn accounts off or on, or delete them, on any number of
+  machines with one two-factor code, or let Vigil change the password by itself. Turning one off also stops SSH key logins.
+  Root and the admin account Vigil manages can't be changed there, and a machine always keeps an admin. Agents from 2027.1
+  report their accounts once an hour.
 - **SSH keys:** a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag.
   Vigil keeps its keys in a marked block of `authorized_keys`, leaves the user's own lines alone unless told otherwise,
   puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an
@@ -226,11 +291,12 @@ patch release fixes things. Business-only items say so; everything else is in ev
   managed mode.
 - **Site admins:** an admin of one site who is not an admin of another can no longer use admin actions on that other site's
   hosts and stacks.
-- **Local admin passwords:** Vigil can give the admin account of each Windows and Linux host its own random password and
-  change it on a schedule. A policy picks hosts by tag. An admin reads a password on the Credentials page with a two-factor code,
-  and a password that has been shown is replaced within 8 hours. A password the host did not confirm is kept next to the
-  last one known to work. Off until the host's own `agent.yml` sets `allow_local_admin: true`. Needs agent 2027.1
-  (`local_admin`). Macs are not supported.
+- **Local admin passwords:** Vigil can look after the admin account of Windows and Linux machines: it sets the password,
+  changes it on a schedule and keeps it. **Add an account** on the Credentials page asks which account (or creates one), on
+  which machines (all, a site, tags or picked by hand), and whether each machine gets its own password or all share one. One
+  machine is tried first; if that fails, no other is touched. An admin looks a password up with a two-factor code, and one
+  that was seen is replaced within 8 hours unless you turn that off. A password the machine did not confirm is kept next to
+  the last one that worked. Each machine allows it in its own `agent.yml` (`allow_local_admin: true`).
 - **Live Containers page:** on a host whose agent offers it, containers appear, stop and change on the page as they do on
   the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is
   showing and why. The list can be sorted, shown without its stacks, and filtered by state.
@@ -337,6 +403,11 @@ networks, at more scale, and more safely.
 **The dashboard**
 - Every list shows the same loading, empty and failed states; a failed load is never shown as an empty list, and offers
   Try again.
+- **Dropdowns, calendars and clocks of our own**, the same as in Jackil. A long dropdown has a search, so choosing one
+  of a thousand hosts takes a few letters.
+- What you can do with **ticked rows** sits at the bottom right on every page that has them. In 2026.17, **Ack
+  selected** on the Alerts page did not open its menu.
+- **Your sites** (Business) is a page of its own, at the bottom of the sidebar: switch to one site, show several, or all.
 - Pages use the width of a wide screen: settings forms put short fields side by side, search results sit in columns.
 - Every string is ready for translation, and the page runs under a strict content security policy with no inline styles.
 - `vigil`, a command line for hosts, alerts, tasks and deploys, and an OpenAPI schema that documents every endpoint.

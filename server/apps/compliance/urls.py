@@ -5,6 +5,9 @@ from . import report_views, views
 urlpatterns = [
     path("", views.scan_list, name="compliance-scans"),
     path("fleet/", views.fleet_compliance, name="compliance-fleet"),
+    path("rules/", views.failed_rules, name="compliance-rules"),
+    path("rules/hosts/", views.failed_rule_hosts, name="compliance-rule-hosts"),
+    path("scan/", views.scan_many, name="compliance-scan-many"),
     path("profiles/", views.profile_list, name="compliance-profiles"),
     path("hosts/<uuid:host_id>/", views.host_compliance, name="compliance-host"),
     path("hosts/<uuid:host_id>/scan/", views.scan_create, name="compliance-scan-now"),

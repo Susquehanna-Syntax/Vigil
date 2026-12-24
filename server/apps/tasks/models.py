@@ -124,6 +124,7 @@ class TaskRun(models.Model):
         PLAYBOOK = "playbook", "Playbook"
         REPROVISION = "reprovision", "Reprovision"
         POLICY = "policy", "Policy"
+        BASELINE = "baseline", "Baseline"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     # A playbook run's flow as it was dispatched — the tree, and each step's
@@ -145,6 +146,13 @@ class TaskRun(models.Model):
     playbook = models.ForeignKey(
         "baselines.Playbook", on_delete=models.SET_NULL, null=True, blank=True,
         related_name="runs",
+    )
+    # The baseline that had the playbook run, if one did. Playbooks were called
+    # baselines once, and the index of that old column still has the name Django
+    # would give this one: hence a column name of its own.
+    baseline = models.ForeignKey(
+        "baselineconfig.Baseline", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="runs", db_column="config_baseline_id",
     )
     # Which staged rollout this run belongs to, if any. Manual deploys and
     # automation/playbook runs leave it null.

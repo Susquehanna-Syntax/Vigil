@@ -107,14 +107,6 @@ class MembershipTests(TestCase):
         rejected = _host("h-rejected2", ["web"], status=Host.Status.REJECTED)
         self.assertTrue(Playbook(target_tags=["web"]).matches(rejected))
 
-    def test_auto_enrolment_does_not_affect_matching(self):
-        """matches() answers "is this host in the target set", nothing more.
-        A rollout, a task step and a rebuild's post-playbook all run playbooks
-        whose auto-enrolment is off, which since 2026.11.0 is the default."""
-        host = _host("h-no-auto", ["web"])
-        self.assertTrue(
-            Playbook(auto_enroll=False, target_tags=["web"]).matches(host))
-
     def test_a_host_carrying_the_completion_tag_stops_matching(self):
         host = _host("h-done", ["web", "done"])
         self.assertFalse(

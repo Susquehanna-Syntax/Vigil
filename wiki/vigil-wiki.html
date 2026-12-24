@@ -393,6 +393,10 @@
       <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
       Reboot Behaviour
     </a>
+    <a href="#backups" class="nav-link">
+      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 103-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15.5 14"/></svg>
+      Backups
+    </a>
 
     <span class="nav-section-label">Security</span>
     <a href="#remote-sessions" class="nav-link">
@@ -406,6 +410,18 @@
     <a href="#totp" class="nav-link">
       <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
       TOTP / 2FA
+    </a>
+    <a href="#accounts" class="nav-link">
+      <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      Accounts
+    </a>
+    <a href="#logs" class="nav-link">
+      <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      Logs
+    </a>
+    <a href="#credentials" class="nav-link">
+      <svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M16 7l3 3"/></svg>
+      Credentials
     </a>
     <a href="#vulns" class="nav-link">
       <svg viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -935,12 +951,13 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li>Update your relays too. An older relay passes signed requests on, but while its link to Vigil is down it does not keep the check-ins of agents that no longer send a token.</li>
         <li>A host rebuilt by Vigil enrols its new key by itself.</li>
       </ul>
-      <p class="prose"><strong>Backups of stack volumes</strong> (off by default)</p>
+      <p class="prose"><strong>Backups of folders and Docker volumes</strong> (off by default)</p>
       <ul class="prose">
-        <li>A stack's editor has a Backups tab: back up its Docker volumes on a schedule or right away, to the storage Vigil's own backups go to or to S3 storage of their own. Files are encrypted on the host with a key per backup; the storage login never leaves the server.</li>
-        <li>Restore to a new volume, or in place. In place, the backup is first unpacked and checked in full beside the volume in use, and what was there comes back if anything goes wrong. A backup can also be downloaded as a <code>.tar.gz</code>.</li>
-        <li>A backup that fails, or that nobody made, raises an alert. A host allows it in its own <code>agent.yml</code> (<code>allow_volume_backup</code>, <code>allow_volume_restore</code>). Setup: <code>docs/volume-backups.md</code>.</li>
-        <li>A host or stack that still has volume backups can no longer be deleted: the keys that open them would go with it.</li>
+        <li>The new Backups page lists every backup with what it copies, from which machine and where to. <strong>New backup</strong> asks one thing at a time: copy folders, copy the Docker volumes of a stack, or watch a backup that another tool makes.</li>
+        <li>Copies go to storage places you name once and choose from after that, or to the storage Vigil's own backups go to. Files are encrypted on the host with a key per backup; the storage login never leaves the server.</li>
+        <li>A folder is restored to a new folder, never over the old one. A volume is restored to a new volume, or in place: the backup is first unpacked and checked in full beside the volume in use, and what was there comes back if anything goes wrong. A copy can also be downloaded as a <code>.tar.gz</code>.</li>
+        <li>A backup that fails, or that nobody made, raises an alert. A host allows it in its own <code>agent.yml</code> (<code>allow_folder_backup</code>, <code>allow_folder_restore</code>, <code>allow_volume_backup</code>, <code>allow_volume_restore</code>). Setup: <code>docs/backups.md</code>.</li>
+        <li>A host or stack that still has copies can no longer be deleted: the keys that open them would go with it.</li>
         <li>Large downloads are now sent as they are read. The server used to put the whole file together in memory first.</li>
       </ul>
       <p class="prose"><strong>Remote control with RustDesk</strong> (issue #97, off by default)</p>
@@ -961,9 +978,15 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li>On a host with a live connection, click a container's name to see its settings, last health checks, environment, storage, networks and ports, a live log you can search and download, and five minutes of CPU, memory, network and disk use.</li>
         <li>Environment values stay hidden until an admin shows them with a 2FA code. Reading a live log also takes an admin and a code, as it does everywhere else. Both are in the audit log.</li>
       </ul>
+      <p class="prose"><strong>Status pages you can manage with a thousand machines</strong></p>
+      <ul class="prose">
+        <li>Status pages are a list now, and each one has its own page. Search for the machines and devices to show, by name, tag or site, instead of ticking them in one long list, and type the name visitors see beside each.</li>
+        <li>A page shows <strong>every machine</strong>, also ones that join later, or <strong>only what you choose</strong>. A new page starts empty, so nothing appears on it that nobody chose. Pages you already have keep showing what they show.</li>
+        <li>An empty page can no longer be made public, and leaving a page with unsaved changes asks first.</li>
+      </ul>
       <p class="prose"><strong>Client reports</strong> (Business, issue #105)</p>
       <ul class="prose">
-        <li>The new Client reports page makes a monthly report for the people whose computers you look after. Choose a site, a title, the email addresses and a day of the month. Vigil then sends last month's uptime, problems, updates, security problems and backups, with your logo and color. Email must be set up in Settings.</li>
+        <li><strong>Client reports</strong>, a tab of Reports, makes a monthly report for the people whose computers you look after. Choose a site, a title, the email addresses and a day of the month. Vigil then sends last month's uptime, problems, updates, security problems and backups, with your logo and color. Email must be set up in Settings.</li>
         <li>You can look at any month first, send it by hand, and open every month exactly as it was sent. The page has a button to print it or save it as a PDF.</li>
         <li>Admins of one site make reports for that site only. Every report made, changed, sent or deleted is in the audit log.</li>
       </ul>
@@ -975,6 +998,15 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <p class="prose"><strong>Fixed: waiting for a shell, a file or live containers</strong></p>
       <ul class="prose">
         <li>An agent waiting for a session was cut off after five seconds with a server error, over and over, so a session could take longer to open than it should. It now waits its full 25 seconds.</li>
+      </ul>
+      <p class="prose"><strong>Sign in with a passkey alone</strong></p>
+      <ul class="prose">
+        <li><strong>Sign in with a passkey</strong> on the sign-in page needs no username, password or code. It only takes a passkey that asked for your PIN, fingerprint or face, and appears once somebody has added one in Settings.</li>
+      </ul>
+      <p class="prose"><strong>Fixed: dialogs and lists</strong></p>
+      <ul class="prose">
+        <li>A dialog you had moved could open behind its own blur the next time, and nothing could be clicked until a reload.</li>
+        <li>A long scanner id no longer runs over the title in a host's vulnerabilities.</li>
       </ul>
       <p class="prose"><strong>Fixed: choosing an agent profile for a rebuild</strong> (Business with sites)</p>
       <ul class="prose">
@@ -992,15 +1024,29 @@ cosign verify-blob vigil-agent-linux-amd64 \
       </ul>
       <p class="prose"><strong>Logs</strong></p>
       <ul class="prose">
-        <li>A Logs page under Security searches the log lines of every host in one place: the systemd journal, files in <code>/var/log</code>, the Windows event log and container output. Rules decide what each host ships, and a retention setting how long it is kept. Passwords and keys are blanked out before a line is stored.</li>
-        <li>The <strong>Live</strong> tab follows one host's log as it is written. Nothing it shows is stored. Operators and administrators can use it; viewers see shipped lines only.</li>
+        <li>A Logs page under Security searches the log lines of every host in one place: the systemd journal, files in <code>/var/log</code>, the Windows event log and container output. Passwords and keys are blanked out before a line is stored.</li>
+        <li><strong>What gets collected:</strong> logs stay on a machine until a rule says to copy them. Six ready-made rules (errors, sign-ins, web servers, containers, Windows, disks) get you started. A rule names its machines by site, tag or hand, how serious a line must be, and what to leave out. You also choose how long lines are kept.</li>
+        <li>The <strong>Live</strong> tab follows one host's log as it is written. Nothing it shows is stored. Operators and administrators can use it; viewers see collected lines only.</li>
         <li>A connected AI model can explain selected lines or a whole search, and draft a task or an alert rule. Nothing runs or is saved until you do it.</li>
         <li><strong>Reviews</strong> have an AI model read the new lines on a schedule and raise an alert when it finds a problem. Automations can react to one. For administrators of the whole install.</li>
-        <li>Shipping and live logs need agent 2027.1. <code>log_ship: false</code> in a host's <code>agent.yml</code> switches both off.</li>
+        <li>Collecting and live logs need agent 2027.1. <code>log_ship: false</code> in a host's <code>agent.yml</code> switches both off.</li>
       </ul>
       <p class="prose"><strong>Wizards</strong></p>
       <ul class="prose">
-        <li>A Wizards page under Endpoint Management asks a few questions and fills in a task, an automation or a policy for you to check before it is created. Administrators can build their own in the dashboard; ready-made ones are included.</li>
+        <li><strong>A Wizards page</strong> (Endpoint Management) asks a few questions, one step at a time, and makes a task, a playbook with what runs it, an automation or a policy from the answers. The last step says what will be made and how many machines it reaches. Five come with Vigil: clean up a full disk, install an app, new starter workstation, patch window and scheduled reboot.</li>
+        <li><strong>Make your own without writing YAML:</strong> build it once in the builder, choose <strong>Save as a wizard</strong> and tick what the wizard should ask. Wizards can also be duplicated, exported, imported and written by hand.</li>
+        <li><strong>Open in the builder</strong> takes the answers along, to change anything before it is made.</li>
+      </ul>
+      <p class="prose"><strong>Easier to use</strong></p>
+      <ul class="prose">
+        <li><strong>Big windows are gone.</strong> Anything with many fields now asks one thing at a time and ends with a check: automations, waves, rollouts, deploys, policies, devices, alert rules, channels, install and agent profiles, reports and more.</li>
+        <li><strong>Playbooks (with the flow chart first), stacks, tasks and the builders fill the page</strong>, and all of them can be minimised while you look something up.</li>
+        <li><strong>Click a name to open it.</strong> Playbooks, baselines, automations, waves, rollouts and sites are cards; everything else you can do is under three dots.</li>
+        <li><strong>Search wherever you pick</strong> machines, tags, sites, rules or channels, and tick as many as you need.</li>
+        <li><strong>Tick tasks</strong> to archive them together or make a playbook of them, and tick rows of the task history to run a task again or download them as CSV. Both histories can be searched.</li>
+        <li><strong>Compliance is rebuilt:</strong> by machine, by rule and exceptions, each a list you can search and sort, with what passes as well as what fails. Pick machines to scan them now, and make one exception for several rules, machines or tags.</li>
+        <li><strong>Your own compliance rules</strong>, such as a service that must be off or a line in a file. Each is a check of a baseline, so Vigil can also fix it.</li>
+        <li><strong>Client reports say what they send</strong> (Business): choose the parts, and add charts from your own reports.</li>
       </ul>
       <p class="prose"><strong>Containers</strong></p>
       <ul class="prose">
@@ -1034,15 +1080,24 @@ cosign verify-blob vigil-agent-linux-amd64 \
         <li><strong>Get a file from a host</strong> (issue #98): an admin asks for one file, up to 25 MB, confirms with a 2FA code and downloads it. Password files, private keys and the agent's own secrets are refused. Needs agent 2027.1 (<code>upload_file</code>).</li>
         <li><strong>Count Windows Event Log entries</strong> (issue #100): log watch rules on the Alerts page tell Windows agents which events to count (log, levels, event ids, provider, window), and each count comes back as an <code>eventlog / count</code> metric labelled with the rule's name. An alert rule's new <code>labels</code> field picks one series. The Security log is read only where the host's own <code>agent.yml</code> sets <code>allow_security_log: true</code>. Needs agent 2027.1 (<code>event_watch</code>).</li>
         <li><strong>Count error lines in Linux and FreeBSD logs</strong> (issue #100): a log watch rule can also count journal or syslog errors that match a pattern, for one service or all of them. <strong>Alert on it</strong> next to a rule makes the alert for its count.</li>
-        <li><strong>Backup jobs that report in:</strong> any backup tool that can call a URL reports each run to Vigil (Backups page). A reported failure alerts at once, and so does a backup that has not succeeded in time. Each job has its own token, shown once and stored as a hash; a new token ends the old one.</li>
+        <li><strong>Backup jobs that report in:</strong> any backup tool that can call a URL reports each run to Vigil (Backups page). A reported failure alerts at once, and so does a backup that has not succeeded in time. The list says what it covers and where it goes. Each has its own token, shown once and stored as a hash; a new token ends the old one.</li>
         <li><strong>Windows Server Backup and restic report themselves:</strong> list them under <code>backup_watch</code> in a host's <code>agent.yml</code>, with the job's id and token, and the agent sends each job the time and result of its last run.</li>
-        <li><strong>Baselines page:</strong> say what a group of hosts should look like (lines in files, whole files, services, packages, kernel and registry settings, accounts, the firewall) and see which hosts have drifted and what was found there. Checks run on a schedule or on demand and never change a host. Drift raises an alert. For admins. Needs agent 2027.1 (<code>baselines</code>), and <code>baseline_check</code> in the allowlist of a host in managed mode.</li>
+        <li><strong>The builder:</strong> one path from a few tasks to something that runs by itself. It opens from a hunt, an earlier run, a drifted baseline, vulnerabilities picked under By fix, or a new wizard. Pick what should happen, put it in order, choose the machines and choose when: now, in waves (all of them, or the wave groups you pick), always (makes a baseline), on a schedule or an event (makes an automation), or later (keeps a playbook). Every action has a form with hints, so nothing needs YAML. It says in words what will happen and what is still missing. Save it as a draft at any point; only you see your drafts, and nothing runs. For admins, with a two-factor code where the same thing takes one now.</li>
+        <li><strong>Start from what is there</strong>: an example, a playbook, an earlier run, the machines a hunt found or that drifted from a baseline, or several vulnerabilities picked under By fix. With an AI provider set up, describe it in a sentence and Vigil drafts the steps. You check a draft before anything runs.</li>
+        <li><strong>An automation can run on several machines picked by hand</strong>, not only on one, a tag or all of them.</li>
+        <li><strong><code>check_service</code> with <code>expect: active</code> now fails when the service is not running.</strong> The word in every example was ignored, and only <code>running</code> and <code>stopped</code> worked. Both spellings work now, any other is refused, and a task that always passed may start to fail because its service really is down. Needs the agent from this release.</li>
+        <li><strong>A task can now do what the pages do to a machine:</strong> run or restore a backup, change a local admin password, collect or change recovery keys, turn an account on or off, check or fix a baseline, run a CIS scan, lock or unlock a device, ask for a wipe, wake a machine. They work in playbooks and automations too, with the same roles as on the page, except the wipe, which an admin has to ask for by hand and a second one approves. Needs agent 2027.1, and the step in the allowlist of a host in managed mode.<ul>
+          <li>The builder lists the backups, accounts, baselines and machines you can pick for these steps.</li>
+        </ul></li>
+        <li><strong>Baselines</strong> (Deployments, Baselines tab): say which machines should have had a playbook. Vigil runs it once on each, new machines included. Add checks (files, services, packages, kernel and registry settings, accounts, the firewall) to notice when a machine drifts: Vigil then only tells you, or runs the playbook again, up to 1, 3 or 5 times before it stops and alerts. At most 25 machines are fixed at once, never one that is in maintenance. Saving a baseline that fixes drift takes a two-factor code. Checks need agent 2027.1 (<code>baselines</code>), and <code>baseline_check</code> in the allowlist of a host in managed mode.</li>
+        <li><strong>A playbook with auto-enroll on becomes a baseline</strong> when you upgrade, with the same machines. Nothing starts to run because of it. <code>auto_enroll</code> in the playbook API keeps working for one more release.</li>
         <li><strong>Host page:</strong> a host now opens on a page of its own instead of the panel at the side, with tabs for its overview, security and details, and buttons to its metrics, containers, deploys and sessions. A host has a link you can share. Links from Jackil open this page rather than Monitor.</li>
-        <li><strong>Baselines that fix drift</strong> (off by default): a baseline can put back what its scheduled check finds changed. A host allows it in its own <code>agent.yml</code> (<code>allow_baseline_enforce: true</code>), and every save of such a baseline takes a two-factor code. The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical alert. Needs agent 2027.1 (<code>baselines_enforce</code>).</li>
-        <li><strong>Accounts page:</strong> where each local account exists across your hosts, who is an admin there, and the fingerprints of the SSH keys that open it. Agents from 2027.1 report this once an hour. Admins can disable, enable or delete an account with a two-factor code. Disabling also stops SSH key logins. Root and the admin account Vigil manages can't be changed there.</li>
+        <li><strong>Baselines without a playbook can fix drift too</strong> (off by default): the agent puts back what the scheduled check finds changed. A host allows it in its own <code>agent.yml</code> (<code>allow_baseline_enforce: true</code>). The page lists each change with what was there before, and the file a rule replaced is kept on the host. Vigil never removes a folder this way, and disables an account rather than deleting it. A fix that fails raises a critical alert. Needs agent 2027.1 (<code>baselines_enforce</code>).</li>
+        <li><strong>Vulnerabilities page:</strong> sort and search both lists, by fix and by machine. Each fix has its own page: what is wrong, how it gets fixed, and every machine that needs it, to fix all at once or only the ones you pick. Each machine has a page with everything open on it.</li>
+        <li><strong>Accounts page:</strong> every local account on your machines: how many machines have it, where it is an admin, when it was last used, and the SSH keys that open it. The page points out accounts worth a look, such as one that is an admin on some machines only. Each account has its own page. Admins can turn accounts off or on, or delete them, on any number of machines with one two-factor code, or let Vigil change the password by itself. Turning one off also stops SSH key logins. Root and the admin account Vigil manages can't be changed there, and a machine always keeps an admin. Agents from 2027.1 report their accounts once an hour.</li>
         <li><strong>SSH keys:</strong> a key set (Credentials page) lets its public keys log in as one user on every Linux and macOS host with a tag. Vigil keeps its keys in a marked block of <code>authorized_keys</code>, leaves the user's own lines alone unless told otherwise, puts back a block that was edited, and takes the keys away when the set, the tag or the key goes. Every change needs an install admin and a two-factor code. Needs agent 2027.1 (<code>ssh_keys</code>), and <code>ssh_keys_apply</code> in the allowlist of a host in managed mode.</li>
         <li><strong>Site admins:</strong> an admin of one site who is not an admin of another can no longer use admin actions on that other site's hosts and stacks.</li>
-        <li><strong>Local admin passwords:</strong> Vigil can give the admin account of each Windows and Linux host its own random password and change it on a schedule. A policy picks hosts by tag. An admin reads a password on the Credentials page with a two-factor code, and a password that has been shown is replaced within 8 hours. A password the host did not confirm is kept next to the last one known to work. Off until the host's own <code>agent.yml</code> sets <code>allow_local_admin: true</code>. Needs agent 2027.1 (<code>local_admin</code>). Macs are not supported.</li>
+        <li><strong>Local admin passwords:</strong> Vigil can look after the admin account of Windows and Linux machines: it sets the password, changes it on a schedule and keeps it. <strong>Add an account</strong> on the Credentials page asks which account (or creates one), on which machines (all, a site, tags or picked by hand), and whether each machine gets its own password or all share one. One machine is tried first; if that fails, no other is touched. An admin looks a password up with a two-factor code, and one that was seen is replaced within 8 hours unless you turn that off. A password the machine did not confirm is kept next to the last one that worked. Each machine allows it in its own <code>agent.yml</code> (<code>allow_local_admin: true</code>).</li>
         <li><strong>Live Containers page:</strong> on a host whose agent offers it, containers appear, stop and change on the page as they do on the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is showing and why. The list can be sorted, shown without its stacks, and filtered by state.<ul>
           <li><strong>Instant actions:</strong> there, start, stop, restart, update, pause and kill happen at once instead of at the next check-in, for one container or for every one you tick. One authenticator code unlocks changes on that host for 15 minutes. High-risk changes, such as removing a container or a volume, are still tasks, with their code and one-minute hold.</li>
           <li><strong>Tidy rows:</strong> a container's buttons stay on one line; those that do not fit are under a three-dot menu.</li>
@@ -1361,6 +1416,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
       </div>
 
       <p class="prose"><strong>Seats are the only meter.</strong> Sites are unlimited on Business, and nothing is ever priced per host or per agent. A <em>site</em> is an administrative boundary: a campus, a department, or a client org. It is not a physical location; put whatever you want inside one.</p>
+      <p class="prose">Anyone in more than one site has a building icon at the bottom of the sidebar. It opens <strong>Your sites</strong>: switch to one site, show several at once, or go back to all of them. Every page then lists only those machines, on every computer you sign in on, until you switch again.</p>
 
       <h3>How licensing works</h3>
       <p class="prose">A Business license is an Ed25519-signed blob verified <strong>locally</strong> against a public key built into the release image. Air-gapped installs are first-class: there is no revocation list and no kill switch. The license is bound to your instance UUID (shown on Settings → License): a key pasted into someone else's Vigil does nothing.</p>
@@ -1850,7 +1906,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <p class="prose">The <strong>My Library</strong> tab carries every task definition you've saved. Each card has three controls:</p>
       <ul class="prose">
         <li><strong>Edit</strong> re-opens the definition in the YAML editor.</li>
-        <li><strong>Deploy</strong> opens the deploy modal pre-pointed at this definition.</li>
+        <li><strong>Deploy</strong> asks which machines (by name or by tag), what the task wants to know, and when it may run, then shows a check before anything is sent.</li>
         <li><strong>Delete</strong> (small ghost trash icon to the left) removes the definition. Past runs in <strong>History</strong> survive because their <code>TaskRun → TaskDefinition</code> FK is nullable; the audit trail stays intact even after the definition is gone.</li>
       </ul>
       <p class="prose">Delete is owner-gated. Trying to delete someone else's private definition returns 404 (not 403) so a non-owner can't even confirm it exists.</p>
@@ -1861,37 +1917,97 @@ cosign verify-blob vigil-agent-linux-amd64 \
     <section class="section" id="deployments">
       <p class="section-label">OS Management</p>
       <h2 class="section-title" style="color:var(--peach-ink)">Deployments: waves and rollouts</h2>
-      <p class="section-desc">Three ways work reaches your machines, all on one page. <strong>Playbooks</strong> run a fixed sequence of tasks. <strong>Automations</strong> run something when an event fires or on a schedule. <strong>Rollouts</strong> send a task or playbook out gradually, a few machines at a time, so a bad update is caught on a handful of machines instead of all of them.</p>
+      <p class="section-desc">Put your tasks to work, all on one page. <strong>Playbooks</strong> are a fixed sequence of tasks. <strong>Baselines</strong> make sure every machine has had one, and stays that way. <strong>Automations</strong> run something when an event fires or on a schedule. <strong>Rollouts</strong> send a task or playbook out gradually, a few machines at a time, so a bad update is caught on a handful of machines instead of all of them.</p>
 
       <h3>Playbooks</h3>
-      <p class="prose">A playbook is a named, ordered sequence of tasks. It keeps applying rather than running once: a reconcile pass dispatches it to every host it targets, including hosts enrolled before the playbook was written and hosts that gain the targeted tag later.</p>
-      <p class="prose">A playbook now keeps applying. A reconcile pass every five minutes dispatches auto-enrolling playbooks to the hosts they target as those hosts appear, either on approval or on the day someone adds the tag.</p>
+      <p class="prose">A playbook is a named, ordered sequence of tasks. On its own it does nothing: a rollout, an automation, a baseline or a task runs it.</p>
       <p class="prose">A playbook can also branch between its tasks: run one task when an earlier one found something, recover when one failed, or skip hosts where a task does not apply. See <a href="#relevance-and-branches" style="color:var(--sky-ink)">Relevance and branches</a>.</p>
 
-      <h3>The completion tag</h3>
-      <p class="prose">Something has to say "this machine has already run this", or a playbook that keeps applying would keep re-running. That something is the <strong>completion tag</strong>: a tag the playbook applies to a host when it finishes successfully there, and which excludes the host from targeting afterwards.</p>
-      <p class="prose">The tag is deliberately not a hidden ledger. It sits on the host where you can see it, and <strong>removing it runs the playbook there again</strong>. That is the intended way to ask for a re-run, rather than a separate button that means the same thing.</p>
+      <h3 id="builder">The builder: from a task to something that runs by itself</h3>
+      <p class="prose">The builder opens from other pages, listed below the table. Five steps make a playbook and whatever should run it. For admins. To make just a playbook, a baseline or an automation, use the New button on its tab under Deployments.</p>
+      <ol class="prose">
+        <li><strong>What.</strong> Pick one or more tasks: your own, the ready-made ones, or a single action such as <em>Restart service</em>. You can also start from an example, one of your playbooks or an earlier run. If an AI provider is set up in Settings, describe what you want in a sentence and Vigil drafts the steps. Your sentence is sent to that provider.</li>
+        <li><strong>Order.</strong> Fill in each step and move it up or down. A step can run only if the one before it worked, even if it failed, only if it failed, or only if it changed something.</li>
+        <li><strong>Who.</strong> Every machine, a site, tags, or machines you pick by hand.</li>
+        <li><strong>When.</strong> See the table.</li>
+        <li><strong>Check.</strong> Vigil says in words what will happen, how many machines it reaches, and what is still missing. Give it a name and start it.</li>
+      </ol>
+      <div class="table-wrap"><table>
+        <thead><tr><th>When</th><th>What happens</th><th>What it makes</th></tr></thead>
+        <tbody>
+          <tr><td>Now</td><td>It runs once, on all of them.</td><td>A playbook and a run</td></tr>
+          <tr><td>In waves</td><td>A few machines first, then more. Choose every wave, or one or more wave groups. Machines you chose that are in none of those waves are left out, and the last step says how many.</td><td>A playbook and a rollout for each group</td></tr>
+          <tr><td>Always</td><td>Every matching machine gets it once, new ones too. Add checks to notice when one drifts.</td><td>A playbook and a baseline</td></tr>
+          <tr><td>When something happens</td><td>On a schedule, an alert or another event. An event can act on the machine it happened on.</td><td>A playbook and an automation</td></tr>
+          <tr><td>Later</td><td>Nothing yet. Run it whenever you want.</td><td>A playbook</td></tr>
+        </tbody></table></div>
+      <p class="prose"><strong>Save as a draft</strong> keeps what you have at any step. Only you can see your drafts, and nothing in them runs. A two-factor code is asked for when something is sent out right away or in waves, when a step is high risk, and when a baseline puts machines back by itself.</p>
+      <p class="prose">Other pages open the builder with the steps or the machines filled in: <strong>Make a playbook from this</strong> on a run in History, <strong>Do something about these</strong> on hunt results, <strong>Draft a new fix</strong> on drifted machines of a baseline, and <strong>Fix these together</strong> for several fixes under Vulnerabilities, By fix.</p>
+      <p class="prose">To draw a playbook as a flow chart, press <strong>New playbook</strong> on the Playbooks tab. There it can branch, jump between steps and ask questions at each run. <strong>New automation</strong> on the Automations tab only asks when, which task or playbook, and on which machines.</p>
+
+      <h3 id="wizards">Wizards: a few questions instead of a form</h3>
+      <p class="prose">Open <strong>Wizards</strong> and choose one. It asks one thing at a time. The last step says what will be made, how many machines it reaches now, and what is still wrong. Nothing is made before you choose <strong>Create</strong>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Comes with Vigil</th><th>What it makes</th></tr></thead>
+        <tbody>
+          <tr><td>Clean up a full disk</td><td>A playbook that clears old files, Docker logs, images or build cache, and an automation that starts it on the machine whose disk alert goes off</td></tr>
+          <tr><td>Install an app</td><td>A task for Windows, Linux or both, ready to deploy</td></tr>
+          <tr><td>New starter workstation</td><td>A task that makes a person's account and installs their apps</td></tr>
+          <tr><td>Patch window</td><td>An update policy</td></tr>
+          <tr><td>Scheduled reboot</td><td>A playbook and an automation that restarts the machines you choose. It can tell whoever is signed in first.</td></tr>
+        </tbody></table></div>
+      <p class="prose"><strong>Open in the builder</strong>, on the last step, takes your answers to <a href="#builder" style="color:var(--sky-ink)">the builder</a>, where you can change everything. For admins, and for wizards that make a task or a playbook.</p>
+      <p class="prose"><strong>Make your own.</strong> For admins of the whole install.</p>
+      <ol class="prose">
+        <li>Choose <strong>New wizard</strong>, then <strong>Build it once</strong>. The builder opens.</li>
+        <li>Put it together with your usual values.</li>
+        <li>Choose <strong>Save as a wizard</strong> and tick what it should ask: any field of a step, which machines, when, or the schedule. What you filled in becomes the suggested answer. Everything you do not tick stays as it is.</li>
+        <li>Give the wizard a name. It is on the Wizards page for everyone whose role allows what it makes.</li>
+      </ol>
+      <p class="prose">Everyone who can see wizards can read what you filled in, so keep passwords out of it. If a step uses a private task of yours, the wizard carries a copy of that task.</p>
+      <p class="prose"><strong>Duplicate</strong> copies any wizard so you can change the copy. <strong>Export</strong> saves one as a file and <strong>Import</strong> reads it back, here or in another Vigil. <strong>Write it</strong>, under New wizard, is for questions that depend on earlier answers: there you write the questions, their conditions and the YAML they fill in.</p>
+      <p class="prose">A wizard never does more than the person using it could do by hand: the same role, the same sites and the same two-factor code apply.</p>
+
+      <h3 id="baselines">Baselines: what every machine should have</h3>
+      <p class="prose">A baseline says which machines should have had a playbook, and can check that they stay that way. Open <strong>Deployments</strong>, then <strong>Baselines</strong>. For admins.</p>
+      <ol class="prose">
+        <li><strong>Machines:</strong> all of them, a site, tags, or ones you pick. With the first three, machines that join later are included by themselves.</li>
+        <li><strong>Playbook:</strong> Vigil runs it once on each machine that hasn't had it, within five minutes. Leave it empty to only check.</li>
+        <li><strong>Checks</strong> (optional): a line in a file, a whole file, a service, a package, a kernel or registry setting, an account, or the firewall.</li>
+        <li><strong>Finish:</strong> give it a name, and choose when it checks and what happens when a machine <em>drifts</em>, which means a check no longer holds.</li>
+      </ol>
+      <p class="prose">Without a check, the playbook runs once on each machine and that is it.</p>
+
+      <h3 id="baseline-drift">When a machine drifts</h3>
+      <ul class="prose">
+        <li><strong>Only tell me</strong> raises an alert and changes nothing.</li>
+        <li><strong>Fix it</strong> runs the playbook again on that machine, then checks whether that was enough. After the number of tries you chose, it stops and raises a critical alert.</li>
+      </ul>
+      <p class="prose">Vigil fixes at most 25 machines of one baseline at a time. A machine that is off or in a <a href="#maintenance-windows">maintenance window</a> is fixed afterwards. Because the same playbook can run more than once on a machine, choose steps that are safe to repeat.</p>
+      <p class="prose">A baseline without a playbook can fix drift too: the agent puts back what changed, on machines whose <code>agent.yml</code> has <code>allow_baseline_enforce: true</code>. The page lists each change with what was there before. Accounts that are missing and a firewall that is off are only reported.</p>
+      <p class="prose">Click a baseline to see each machine that is off, and why. Tick some and choose <strong>Fix now</strong> to have them put right at once. That also starts the tries again.</p>
+      <p class="prose">Saving asks for your two-factor code when the baseline fixes drift or its playbook may run high-risk steps, and so does <strong>Fix now</strong>.</p>
       <div class="callout">
         <div class="callout-icon">i</div>
-        <div>A playbook cannot auto-enrol without a completion tag. Without one there is no definition of "done", so every reconcile pass would dispatch it to the whole target set again. Vigil refuses the combination rather than shipping it.</div>
+        <div><strong>Upgrading to 2027.1:</strong> a playbook with auto-enroll on becomes a baseline with the same machines, and carries on where it was. Nothing starts to run because of the upgrade. In the API, <code>auto_enroll</code> on a playbook still works for one more release.</div>
       </div>
 
+      <h3>The completion tag</h3>
+      <p class="prose">A playbook can have a <strong>completion tag</strong>: a tag it puts on a machine when it finishes there. A baseline treats a machine with that tag as done, and <strong>removing it runs the playbook there again</strong>. Without a completion tag, a machine is done when the last run there worked.</p>
+
       <h3>When a playbook fails on a host</h3>
-      <p class="prose">The completion tag only lands on <em>success</em>, which left a gap: a playbook that could not run on a machine was picked up by the next reconcile pass, and the next, every five minutes for good. The playbook never converged, the machine never got fixed, and the one failure worth reading was buried under a thousand identical ones.</p>
-      <p class="prose">A failure <strong>stops</strong> auto-enrolment on that host. The playbook card says how many hosts it is <em>held back</em> on, and <strong>Review failures</strong> lists each one with the agent's own output. <strong>Retry</strong> dispatches it again, and that newer run is what clears the hold, so nothing has to be erased and the history stays readable. A host whose run is still in flight is held back too, which is why an offline machine no longer accumulates one pending run per five minutes and then executes all of them at once when it comes back.</p>
+      <p class="prose">The completion tag only lands on <em>success</em>, so a playbook that failed on a machine would otherwise be sent there again every five minutes, for good.</p>
+      <p class="prose">A baseline therefore <strong>stops</strong> after a failed first run. The baseline names the machine, the playbook card says how many hosts it is <em>held back</em> on, and <strong>Review failures</strong> lists each one with the agent's own output. <strong>Retry</strong> dispatches it again, and that newer run is what clears the hold, so nothing has to be erased and the history stays readable. A host whose run is still in flight is held back too, which is why an offline machine no longer accumulates one pending run per five minutes and then executes all of them at once when it comes back.</p>
       <div class="callout">
         <div class="callout-icon">i</div>
         <div>Only the newest run counts. Fixing the underlying problem and retrying is enough; there is no quarantine list to clear separately, and a host that failed last month but has run successfully since is not held back.</div>
       </div>
 
-      <h3>Auto-enrolment is off by default</h3>
-      <p class="prose">Auto-enrolment means unattended dispatch to every matching host, forever, with nobody watching. It starts <strong>off</strong> for every playbook, including ones that already exist. Turning it on is always a deliberate act.</p>
-      <p class="prose">The expected way to run a playbook across a fleet is a <strong>wave rollout</strong>, where the blast radius is staged and a bad step stops at the first wave instead of reaching everything. Auto-enrolment is for the narrower case: "any machine that ever carries this tag should end up in this state".</p>
-      <p class="prose">Turning it on asks first. The confirmation names the tag being targeted, counts the hosts that match at that moment, states the completion tag that will mark each one done, and points at rollouts as the staged alternative.</p>
-      <p class="prose">Auto-enrolment says nothing about whether a playbook can be run <em>deliberately</em>. A playbook with it switched off is still callable from a task, still runnable by a rollout, still usable as a post-rebuild step. Before 2026.11.0 a rollout refused a disabled playbook, which made the recommended path impossible for the default configuration.</p>
+      <h3>Doing something with several tasks</h3>
+      <p class="prose">On the Tasks page, tick tasks to archive them together or to <strong>make a playbook</strong> of them, in the order they are listed. On its <strong>History</strong> tab, tick rows of one task to run it again on those machines, or download any rows as CSV. The history itself cannot be changed.</p>
 
       <h3>Retiring a playbook or a task</h3>
-      <p class="prose">Neither can be deleted, and that is deliberate. Deleting a task definition is refused because a playbook or automation pointing at it would silently lose a step; deleting a playbook would take its run history with it. So both are <strong>archived</strong> instead. An archived item leaves the lists and the pickers, stops auto-enrolling, and keeps working for everything that already references it. Restore puts it back without silently re-enabling auto-enrolment, which you have to turn on again yourself.</p>
+      <p class="prose">Neither can be deleted, and that is deliberate. Deleting a task definition is refused because a playbook or automation pointing at it would silently lose a step; deleting a playbook would take its run history with it. So both are <strong>archived</strong> instead. An archived item leaves the lists and the pickers, and keeps working for the automations and tasks that use it. Baselines that run an archived playbook are switched off, and restoring it does not switch them back on.</p>
 
       <h3>What a wave is</h3>
       <p class="prose">A wave is a group of machines that get patched together, chosen by tag. You put waves in an order, and a rollout walks them one at a time.</p>
@@ -2015,6 +2131,25 @@ cosign verify-blob vigil-agent-linux-amd64 \
           <tr><td><strong>Automation fires</strong></td><td>How often each automation ran, per day.</td></tr>
         </tbody>
       </table></div>
+
+      <h3 id="client-reports">Client reports (Business)</h3>
+      <p class="prose">A monthly email for the people whose computers you look after: last month's uptime, problems, updates, security problems and backups, with your logo and color. Email must be set up in Settings. It is a tab of Reports, for admins.</p>
+      <ol class="prose">
+        <li>Press <em>New client report</em>. Choose the site it is about and give it a title. A few words at the top are optional.</li>
+        <li>Choose what is in it: uptime, problems, updates, security problems, backups and new machines. <em>Choose reports and charts</em> adds charts from the reports you built on the Run charts tab. A chart there counts this client's machines and that month only.</li>
+        <li>Type who gets it, one address per line, up to 20. They see each other's address. Choose a day of the month, from 1 to 28. The report is always about the month before. Untick <em>Send it every month</em> to send it only by hand.</li>
+        <li>Open the report to look at any month first, or to send one now. Below that is every earlier month, exactly as it was sent.</li>
+      </ol>
+
+      <h3 id="status-pages">Status pages</h3>
+      <p class="prose">A public page that says whether your machines are up, with 90 days of history. Anyone with the link can see it without signing in, so treat the link as the key. The first page is free; more pages and your own branding are Business.</p>
+      <ol class="prose">
+        <li>Open <strong>Status pages</strong>, press <em>New status page</em> and give it a title.</li>
+        <li>Choose what it shows. <em>Every machine</em> takes in machines that join later too. <em>Only what you choose</em> shows nothing by itself: press <em>Choose machines</em> and search by name, tag or site. <em>Add a device</em> adds a printer, switch or anything else from the Inventory.</li>
+        <li>Type the name visitors should see beside a machine, or leave it empty to show the real one.</li>
+        <li>Tick <em>Anyone with the link can see it</em> and press <em>Save</em>.</li>
+      </ol>
+      <p class="prose">If the link got to somebody it should not, press <em>New link</em>. The old one stops working at once.</p>
 
       <h3>How the numbers are counted</h3>
       <ul class="prose">
@@ -2160,7 +2295,7 @@ cosign verify-blob vigil-agent-linux-amd64 \
       <p class="prose">There are two routes through it. If <code>detect</code> finds a web server, <code>ensure</code> checks that nginx is running; if that fails, the failure is handled and <code>recover</code> goes looking for stray nginx processes, so the host ends as <em>Needed recovery</em>. If no web server is found, <code>nothing</code> confirms it and the host ends as <em>No web server</em>. Either way, <code>baseline</code> runs last.</p>
 
       <h3>The flow editor</h3>
-      <p class="prose"><strong>Playbooks → Edit</strong> draws the flow on a canvas. Steps run left to right, and an if node's <strong>true</strong> and <strong>otherwise</strong> outputs fork into two lanes that meet again at a dot. Drag to pan, Ctrl + scroll (or pinch) to zoom, and press <strong>Fit</strong> to see all of it. The <strong>+</strong> on any line adds a task or an if / else at that point. Click a node to open its settings beside the canvas: its id, what happens when it is not applicable or fails, its outcome and colour. For an if, you get the condition and a builder that picks an earlier step and one of the outputs its task really produces.</p>
+      <p class="prose"><strong>New playbook</strong>, or a click on a playbook's name, opens the flow chart on a page of its own. The steps after it ask for questions, machines and a name. Steps run left to right, and an if node's <strong>true</strong> and <strong>otherwise</strong> outputs fork into two lanes that meet again at a dot. Drag to pan, Ctrl + scroll (or pinch) to zoom, and press <strong>Fit</strong> to see all of it. The <strong>+</strong> on any line adds a task or an if / else at that point. Click a node to open its settings beside the canvas: its id, what happens when it is not applicable or fails, its outcome and colour. For an if, you get the condition and a builder that picks an earlier step and one of the outputs its task really produces.</p>
       <p class="prose">Under the canvas, the analysis counts the paths a host can take and flags branches that can never be true. For example, testing for <code>failed</code> on a step whose failure stops the playbook. Hover over a path to light it up on the canvas. A playbook run's detail draws the same canvas, with how many hosts reached each step and went each way.</p>
       <p class="prose">The editor dialogs (playbooks, automations, policies, deploys and run details among them) have a grip in the bottom-right corner. Drag it to make the dialog bigger or smaller, or focus it and use the arrow keys (Shift for bigger steps). Each dialog remembers its size in this browser; double-click the grip to go back to the default.</p>
 
@@ -2338,7 +2473,7 @@ actions:
       <p class="section-desc">A policy says what a group of hosts should look like — which apps are present, current, pinned or absent, and which OS updates install — and Vigil keeps them that way in a maintenance window. It never acts on its own: every policy compiles to an ordinary task, so signing, the allowlist, approval, audit, waves and windows apply unchanged.</p>
 
       <h3>What a policy holds</h3>
-      <p class="prose">Open <strong>Policies</strong> in the sidebar and press <em>New policy</em>. A policy names its hosts by tag (blank means every managed host; with Business sites, by site too), opens a window on a cron schedule for a number of hours, and optionally rolls out wave by wave on a <a href="#deployments">patch-wave ladder</a>. Its <strong>Apps</strong> tab holds one rule per app:</p>
+      <p class="prose">Open <strong>Policies</strong> in the sidebar and press <em>New policy</em>. A policy names its hosts by tag (blank means every managed host; with Business sites, by site too), opens a window on a cron schedule for a number of hours, and optionally rolls out wave by wave on a <a href="#deployments">patch-wave ladder</a>. Its <strong>Apps</strong> step holds one rule per app:</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>State</th><th>Not installed</th><th>Installed</th></tr></thead>
@@ -2353,10 +2488,10 @@ actions:
       <p class="prose">An app is named by the id the Apps page shows, from a given source or (blank) whichever source the host lists it under. snap, flatpak and the registry cannot install a given version, so they cannot be pinned.</p>
 
       <h3>Drift: only hosts that need it</h3>
-      <p class="prose">Before a run, Vigil compares each host's reported inventory and pending updates with the policy. Hosts already in line get nothing — not a task that reports "no change", no task at all. A host that has never reported its software is listed as <em>not reported yet</em> rather than treated as missing everything. The editor's <strong>Preview</strong> tab shows the drift host by host, and <em>Run now</em> (with your TOTP code) runs the policy outside its window.</p>
+      <p class="prose">Before a run, Vigil compares each host's reported inventory and pending updates with the policy. Hosts already in line get nothing — not a task that reports "no change", no task at all. A host that has never reported its software is listed as <em>not reported yet</em> rather than treated as missing everything. The editor's <strong>Preview</strong> step shows the drift host by host, and <em>Run now</em> (with your TOTP code) runs the policy outside its window.</p>
       <p class="prose">Without a wave ladder, every drifted host gets the task at once and it expires when the window closes, so nothing starts late. With one, the run is a normal staged rollout restricted to the drifted hosts, and the task carries the window as its <code>schedule</code>, so later waves still land inside a window.</p>
 
-      <h3>The Patching tab</h3>
+      <h3>The Patching step</h3>
       <p class="prose">Turn on <em>Install OS updates in this window</em> to add patching. On Windows, choose the classifications that install and how many days to wait after an update first appears anywhere in the fleet (the deferral). On Linux, choose security updates only or everything. macOS hosts get the same window step and run a full Homebrew upgrade — formulae and casks (security-only is Linux-only). On a Mac the policy also runs <code>macos_update_scan</code>, which lists the Apple updates macOS is offering on the Software page, and installs the ones you approved or that are past the deferral, unless declined, one label at a time. Each Mac installs only what its own scan listed. The KB lists are built when the policy runs, so an update that came out of deferral overnight is in tonight's window.</p>
       <p class="prose">A pending Linux package says which version would install but not whether it is a security update, so with <em>Security updates only</em> Vigil does not list those packages as drift; switch the policy to <em>All updates</em> to have them counted. The step still installs the security updates the host's own manager reports.</p>
       <p class="prose">A restart follows the policy: <em>in the window</em> when an update asks for one, <em>ask the user</em> (they can postpone a few times), or <em>never</em>. A restart is high risk, so the policy must be allowed to restart unattended — a checkbox that asks for your TOTP code, as automations do. Until then, a run refuses and says why.</p>
@@ -2421,9 +2556,19 @@ actions:
       <h3 id="by-update">By update</h3>
       <p class="prose"><strong>Apps → By update</strong> turns pending updates inside out: one row per Windows KB or Linux package, with its severity, how many hosts miss it and how long the oldest has. Windows agents send their pending list after each update scan; Linux hosts count every outdated package from their own manager, and macOS hosts every outdated Homebrew formula and cask. Select updates and <em>Approve</em> (skip every policy's deferral) or <em>Decline</em> (keep it off every host — it joins every policy's exclude list). Decisions are fleet-wide and can be cleared.</p>
 
-      <h3 id="compliance">Compliance</h3>
+      <h3 id="compliance">Patch compliance</h3>
       <p class="prose">The Policies page opens with the share of hosts that have no update pending past its SLA. The SLA is the <a href="#vulns">remediation policy</a>'s day tiers by severity; Linux packages, which carry none, are held to the medium tier; a declined update is not counted. These numbers are Free (<code>GET /api/v1/policies/compliance/</code>).</p>
       <p class="prose">With <strong>Business</strong>, <em>Compliance report</em> adds what a third party asks for: pass or fail per site, every host's overdue count, missing critical and important updates by age (0–7, 8–30, 31–90, 90+ days), a CSV export (<code>/api/v1/compliance/report.csv</code>) and a printable page in your branding with "Licensed to" in the footer — print it to PDF.</p>
+
+      <h3 id="cis">CIS security rules (the Compliance page)</h3>
+      <p class="prose">The Center for Internet Security (CIS) publishes security rules for each operating system. Vigil checks your machines against them once a week and shows the result under <strong>Security → Compliance</strong>. A score is the share of rules a machine passes.</p>
+      <ol class="prose">
+        <li><strong>By machine</strong> lists every machine, the lowest score first. One that cannot be scanned says why. Click a name to see which rules fail there, or choose <em>Every rule that applied</em> to see the ones it passes too.</li>
+        <li><strong>By rule</strong> lists what fails, the rule that fails on the most machines first. Click a rule to see those machines. <em>Every rule that applied</em> adds the rules every machine passes.</li>
+        <li><strong>Your own rules</strong> holds what CIS does not ask for, such as a service that must be off, a line in a file, a program, a registry value or an account. Press <em>New rule</em>, choose what must be true and on which machines, and whether Vigil only tells you or fixes it. For admins. Your rules do not change the CIS score. Each one is a check of a <a href="#baselines">baseline</a>, so it also shows under Deployments, Baselines.</li>
+        <li><em>Scan machines</em> scans the ones you pick now, with your two-factor code. A scan can take some minutes, and it changes nothing on the machine.</li>
+        <li>If a rule does not suit a machine, tick it and press <em>Make an exception</em>, or press <em>New exception</em> on the <strong>Exceptions</strong> tab. An exception covers machines or tags, needs a reason and an end date, and counts again after that date. The rule still shows, marked as excused.</li>
+      </ol>
 
       <h3>Limits</h3>
       <ul class="prose">
@@ -2493,6 +2638,41 @@ actions:
 
       <h3>The <code>reboot_required</code> indicator</h3>
       <p class="prose">Each agent reports a <code>reboot_required</code> boolean at every check-in, probed from the OS (Windows' pending-reboot registry keys on Windows, <code>/var/run/reboot-required</code> / dnf on Linux). The fleet view and the host page surface it, so a host that was updated but not yet rebooted is visible instead of discovered later. An absent key in a check-in payload leaves the stored value unchanged, so a mixed fleet does not flap the indicator.</p>
+    </section>
+
+    <!-- BACKUPS -->
+    <section class="section" id="backups">
+      <p class="section-label">Insights</p>
+      <h2 class="section-title" style="color:var(--mint-ink)">Backups</h2>
+      <p class="section-desc">One list of every backup: what is copied, from which machine, where it goes, and when the last good copy was made. The ones that need you are at the top. For admins.</p>
+
+      <h3 id="backups-kinds">Three kinds, one button</h3>
+      <p class="prose"><strong>New backup</strong> first asks what you want:</p>
+      <ul class="prose">
+        <li><strong>Copy folders.</strong> Vigil copies folders of a Linux, macOS or Windows machine to storage you choose.</li>
+        <li><strong>Copy Docker volumes.</strong> The same for the data of a stack Vigil manages. The Backups tab of the stack editor opens these steps too.</li>
+        <li><strong>Watch a backup another tool makes.</strong> Veeam, restic, Borg, a NAS. Vigil copies nothing. You get one command to run at the end of the backup, and Vigil tells you when one fails or never comes.</li>
+      </ul>
+      <p class="prose">Then it asks where to, how often and how many good copies to keep, and shows it all once more before anything is saved. Click a backup's name for its own page: its copies, <em>Back up now</em>, <em>Restore</em> and <em>Download</em>.</p>
+
+      <h3 id="backups-allow">A machine has to allow it</h3>
+      <p class="prose">Reading all of a machine's files is a lot of power, so each machine says so in its own <code>agent.yml</code>. Nothing else grants it. Restart the agent afterwards. Until then the backup's page names the line that is missing.</p>
+      <div class="code-block"><div class="code-label">agent.yml</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">allow_folder_backup</span>: true
+<span class="hl-key">allow_folder_restore</span>: true
+<span class="hl-key">allow_volume_backup</span>: true
+<span class="hl-key">allow_volume_restore</span>: true</pre></div>
+
+      <h3 id="backups-places">Storage places</h3>
+      <p class="prose">A storage place is a bucket on any S3-compatible storage, with a name. A full admin sets it up once on the <strong>Storage places</strong> tab; after that every admin can pick it by name, or only full admins if you turn that off. The storage Vigil's own nightly backups go to can be used as well. The secret key is stored encrypted, never shown again and never sent to a machine.</p>
+
+      <h3 id="backups-restore">Getting files back</h3>
+      <ul class="prose">
+        <li><strong>A folder</strong> goes to a new folder beside the old one, or to a path you type. It never overwrites anything.</li>
+        <li><strong>A volume</strong> goes to a new volume, or in place of the current content once the whole backup has been checked.</li>
+        <li><strong>Download</strong> gives you a decrypted <code>.tar.gz</code>.</li>
+      </ul>
+      <p class="prose">Each takes a two-factor code and is in the audit log. Copies are encrypted on the machine with a key of their own, and those keys are only in Vigil: back up Vigil itself too, or the copies cannot be opened.</p>
+      <p class="prose">What is not kept in a folder backup, and what a database needs: <code>docs/backups.md</code>.</p>
     </section>
     <div class="divider"></div>
 
@@ -2756,6 +2936,7 @@ actions:
 
       <h3>Signing in</h3>
       <p class="prose">After the password, Vigil asks for the second factor. Nobody is signed in until it checks out, and the step expires after five minutes. Five wrong tries lock the account's codes for ten minutes.</p>
+      <p class="prose">A passkey can also sign in on its own: click <em>Sign in with a passkey</em> under the form, with no username or password. That only works with a passkey that checks it is you, by PIN, fingerprint or face, because it stands in for the password and the second factor together. A security key without a PIN still works as the second step after a password. An account that Civil created always signs in through Civil, and uses its passkey as the second step. Failed passkey sign-ins count toward the same lockout as wrong passwords.</p>
       <p class="prose">An account with no second factor yet (a new user, or one signing in through Civil for the first time) sees a QR code on that step and sets up TOTP before the dashboard opens. The steps below are for adding it from Settings instead.</p>
 
       <h3>Lost a phone or key</h3>
@@ -2810,8 +2991,8 @@ actions:
       </div>
 
       <h3>High-risk steps in a playbook</h3>
-      <p class="prose">An auto-enrolling playbook dispatches <strong>unattended</strong>,
-      to every host that matches it, for as long as it is switched on. Run by
+      <p class="prose">A baseline runs its playbook <strong>unattended</strong>,
+      on every machine it covers, for as long as it is switched on. Run by
       hand a high-risk task costs a TOTP code and a 60-second delay with
       somebody watching; in a playbook there is nobody to prompt. So playbooks
       refused high-risk definitions outright.</p>
@@ -2879,9 +3060,13 @@ docker compose exec web python manage.py import_vuln_data /data/vuln-bundle.zip<
       <h3 id="vuln-evidence">Evidence and confidence</h3>
       <p class="prose">Every finding cites what matched: the package record or registry entry from the Apps inventory, a file on disk, a running process, a listening port, a missing update. Running and listening evidence comes from recent <code>hunt_process</code> and <code>hunt_port</code> results that name the package or the affected file. From that each finding reads as <strong>urgent</strong> (installed and running or listening), <strong>confirmed</strong> (installed, by the host's own inventory or Windows Update), <strong>file evidence</strong> (only a file matched — it may be a leftover nobody runs) or <strong>reported</strong> (a scanner said so). Trivy findings now keep the whole advisory: description, CVSS score and vector, references, the vendor's fix status and the affected file path.</p>
 
-      <h3 id="vuln-remediation-by-fix">Remediation by fix</h3>
-      <p class="prose">The Vulnerabilities page opens with <strong>Remediation by fix</strong>: one row per fix across the fleet, worst first — "Upgrade openssl to 3.0.13-0ubuntu3.1 or later on 14 hosts: fixes 37 CVEs". Each row shows severity, KEV, EPSS, CVSS and whether it is running anywhere, and opens to <em>what</em> (package, version, path), <em>why</em> (the advisory and its CVEs), <em>fix</em> and <em>where</em> (every host, with its evidence and confidence). <em>Deploy fix</em> writes a normal task — <code>app_upgrade</code> for a package or an outdated app, <code>windows_update_install</code> for a KB — and opens the deploy dialog with every affected host selected.</p>
-      <p class="prose">A group with no fix (no fixed version, a jar on disk, a vendor that will not fix) offers <em>Suggest mitigations</em> instead. The assistant is given the stored advisory text, the path, the vendor status and where it runs, and may propose only mitigations — never an upgrade.</p>
+      <h3 id="vuln-remediation-by-fix">By fix: one fix, every machine</h3>
+      <p class="prose">The page opens with one row per fix, worst first: "Upgrade openssl to 3.0.13-0ubuntu3.1 or later", how bad the problem is, whether attackers already use it (CISA's KEV list), how many machines need it, and the date to fix it before. Click a heading to sort. The buttons above the list show only critical problems, high and up, those attackers use, or those with no fix yet. Search takes a name, an app or a CVE.</p>
+      <p class="prose">Click a fix to open its page. It says what is wrong, which versions were found, how bad it is (CVSS, and EPSS for the chance of an attack), the CVEs it clears, and what will happen when you fix it. Below that is every machine that needs it, with the version there, how sure Vigil is and what it saw. <strong>Fix all machines</strong> writes a normal task (<code>app_upgrade</code> for a package or an outdated app, <code>windows_update_install</code> for a KB) and opens the deploy dialog with those machines selected. To fix only some, tick them and choose <strong>Fix these</strong> at the bottom right.</p>
+      <p class="prose">Some problems have no fix Vigil can install: no fixed version, a jar on disk, or a maker that will not fix it. Their page offers <strong>Suggest what to do instead</strong>. The assistant is given the stored advisory text, the path, the maker's status and where it runs, and may propose only ways to lower the risk, never an upgrade.</p>
+
+      <h3 id="vuln-by-machine">By machine</h3>
+      <p class="prose">One row per machine with its score and how much is open on it. Click a machine to see everything open there, search it, and get a suggested fix for one problem. <strong>Scan now</strong> starts a Nessus or Greenbone scan, whichever is set up.</p>
       <p class="prose">Limits: OSV lists Debian and Ubuntu packages by <em>source</em> name, and the inventory reports binary packages, so a library shipped under another name (<code>libssl3</code> from <code>openssl</code>) is not matched yet. Arch, SUSE and RHEL itself have no OSV ecosystem here. Mismatch findings (files on disk that the Apps inventory does not know about) are not built yet.</p>
 
       <h3 id="vuln-anvil">Importing Anvil</h3>
@@ -3097,6 +3282,88 @@ docker compose exec web python manage.py import_vuln_data /data/vuln-bundle.zip<
       </div>
       <p class="prose">The legacy <code>request_nessus_scan</code> action still works and always picks Nessus. Both honour the one-active-scan-per-(host, scanner) throttle.</p>
     </section>
+    <div class="divider"></div>
+
+    <!-- LOGS -->
+    <section class="section" id="accounts">
+      <p class="section-label">Security</p>
+      <h2 class="section-title" style="color:var(--rose-ink)">Accounts</h2>
+      <p class="section-desc">Who can sign in on your machines, and who is an admin there.</p>
+
+      <p class="prose">Every machine with agent 2027.1 or later reports its local accounts once an hour: the names, who is an admin, when each was last used if the system knows, and the fingerprints of the SSH keys that let people in. Passwords are never read.</p>
+
+      <h3 id="accounts-find">Find the ones that shouldn't be there</h3>
+      <p class="prose">Click a heading to sort. The buttons above the list narrow it down:</p>
+      <ul class="prose">
+        <li><strong>Worth a look:</strong> accounts that are an admin on some machines but not on others, or that nobody has signed in with for 180 days.</li>
+        <li><strong>Admins:</strong> accounts that are an admin somewhere.</li>
+        <li><strong>With SSH keys:</strong> accounts that a key can open.</li>
+      </ul>
+      <p class="prose">Click an account to see each machine that has it, and each SSH key with where it works and who put it there.</p>
+
+      <h3 id="accounts-act">Turn accounts off</h3>
+      <p class="prose">Tick accounts in the list, or machines on an account's own page, and choose what to do at the bottom right. One two-factor code covers all of them. You need to be an admin of each machine's site.</p>
+      <ul class="prose">
+        <li><strong>Turn off:</strong> nobody can sign in with the account, by password or SSH key. Sessions already open stay open, files stay, and <strong>Turn on</strong> undoes it.</li>
+        <li><strong>Delete here:</strong> removes the account and leaves its files. This can't be undone, and isn't possible on a Mac.</li>
+        <li><strong>Let Vigil change its password:</strong> opens the steps on the <a href="#credentials">Credentials</a> page, filled in with this account.</li>
+      </ul>
+      <p class="prose">Vigil never changes root or the admin account it looks after. It also never turns off the last admin a machine has, and tells you which accounts it left alone. Root counts as an admin only where an SSH key opens it, because most systems lock its password. The page shows a change after the machine's next hourly report.</p>
+    </section>
+
+    <section class="section" id="logs">
+      <p class="section-label">Security</p>
+      <h2 class="section-title" style="color:var(--rose-ink)">Logs</h2>
+      <p class="section-desc">What your machines wrote down, searchable in one place, even when a machine is off or gone.</p>
+
+      <h3 id="logs-collect">What gets collected</h3>
+      <p class="prose">Logs stay on a machine until a rule says to copy them to Vigil. With no rule, nothing is copied. Start with a ready-made rule: <em>Errors everywhere</em>, <em>Sign-ins</em>, <em>Web servers</em>, <em>Containers</em>, <em>Windows problems</em> or <em>Disks and hardware</em>. Each opens filled in, so you can check it before you save. <strong>Collect more logs</strong> starts an empty one. A rule says:</p>
+      <ul class="prose">
+        <li><strong>Which logs:</strong> the Linux system journal, files in <code>/var/log</code>, the Windows event log, or containers. None chosen means all of them.</li>
+        <li><strong>How serious:</strong> only errors, warnings and worse, or everything. Everything can be a lot.</li>
+        <li><strong>From which machines:</strong> every machine, a site, tags, or machines you pick.</li>
+        <li><strong>Leave out lines with:</strong> text you never want to see, one per line. Between slashes it is a regular expression, such as <code>/GET .* 200/</code>.</li>
+        <li><strong>More options:</strong> only some services, files or containers (<code>nginx*</code>), and how many lines a minute each machine may send.</li>
+      </ul>
+      <p class="prose">A line is copied when any one rule wants it. Below the rules you choose for how many days lines are kept. Passwords and keys that Vigil recognises are blanked out before a line is stored.</p>
+
+      <h3 id="logs-find">Searching and following</h3>
+      <p class="prose"><strong>Search</strong> looks through the collected lines by text, time, machine and how serious they are. Click a line for its details and the lines around it. <strong>Live</strong> follows one machine's log as it is written, whether a rule collects it or not, and stores nothing. Admins and operators can use it.</p>
+
+      <h3 id="logs-agent">What the machine decides</h3>
+      <p class="prose">Collecting and live logs need agent 2027.1. Two settings in <code>agent.yml</code> stay with the machine: <code>log_ship: false</code> turns both off, and the Windows Security log, which holds the sign-ins, is only read with <code>allow_security_log: true</code>.</p>
+    </section>
+
+    <div class="divider"></div>
+
+    <!-- CREDENTIALS -->
+    <section class="section" id="credentials">
+      <p class="section-label">Security</p>
+      <h2 class="section-title" style="color:var(--rose-ink)">Credentials</h2>
+      <p class="section-desc">The ways into your machines that Vigil looks after: local admin passwords that change by themselves, and SSH keys. For admins.</p>
+
+      <h3 id="credentials-add">Adding an account</h3>
+      <p class="prose">One password that is the same on every PC opens every PC once it leaks. <strong>Add an account</strong> replaces it with passwords Vigil chooses, changes and keeps. It asks four things:</p>
+      <ul class="prose">
+        <li><strong>Account.</strong> Pick one that your machines report, or create a new one. Windows and Linux can have different names, and you can leave either alone. Then choose a different password on every machine (safest) or the same one everywhere.</li>
+        <li><strong>Machines.</strong> Every machine, a site, tags, or machines you pick. All but the last include machines that join later.</li>
+        <li><strong>Schedule.</strong> How often the password changes, and whether one that somebody looked up is changed within 8 hours.</li>
+        <li><strong>Check.</strong> Everything once more, and a name. Starting it takes a two-factor code.</li>
+      </ul>
+      <p class="prose">One machine is tried first. The others follow within the hour once it has confirmed. If it fails, nothing else is touched: the account's page shows what the machine said, and <em>Change now</em> tries again.</p>
+
+      <h3 id="credentials-allow">A machine has to allow it</h3>
+      <p class="prose">Set this in the <code>agent.yml</code> of each machine and restart its agent. It works on Windows and Linux, and never touches <code>root</code> or an account that is not an admin.</p>
+      <div class="code-block"><div class="code-label">agent.yml</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">allow_local_admin</span>: true</pre></div>
+
+      <h3 id="credentials-look">Looking a password up</h3>
+      <p class="prose">Open the account, or the <strong>By machine</strong> tab, and choose <em>Look up</em>. It takes a two-factor code and is recorded. A password that several machines share can only be looked up by an install admin, because it opens all of them. <em>Earlier</em> holds the last three passwords that were replaced, for a machine that was put back to an older state. If a machine did not confirm a new password, both it and the last one that worked are shown, because either may be in use.</p>
+      <p class="prose">If you delete an account here, its machines keep their passwords and you can still look them up. Vigil just stops changing them.</p>
+
+      <h3 id="credentials-ssh">SSH keys</h3>
+      <p class="prose">A key set lets its public keys log in as one user on every Linux and macOS machine with a tag. Take a key out of the set and it leaves the machines.</p>
+    </section>
+
     <div class="divider"></div>
 
     <!-- FIREWALL MANAGEMENT -->
@@ -3350,7 +3617,7 @@ docker compose exec web python manage.py import_vuln_data /data/vuln-bundle.zip<
           <thead><tr><th>Type</th><th>Directory</th><th>What it is</th></tr></thead>
           <tbody>
             <tr><td>Task</td><td><code>tasks/</code></td><td>One named set of actions, run by hand or as a step of a playbook.</td></tr>
-            <tr><td>Playbook</td><td><code>playbooks/</code></td><td>A named, ordered sequence of tasks, run by a rollout, called from a task, or auto-enrolled onto every host carrying a tag.</td></tr>
+            <tr><td>Playbook</td><td><code>playbooks/</code></td><td>A named, ordered sequence of tasks, run by a rollout, called from a task, or kept on your machines by a baseline.</td></tr>
             <tr><td>Automation</td><td><code>automations/</code></td><td>A trigger (event or schedule) bound to a task or playbook and a target, run automatically on a set of hosts.</td></tr>
           </tbody>
         </table>
@@ -3458,7 +3725,7 @@ vigil login --url https://vigil.example.com</pre></div>
           <tbody>
             <tr><td><span class="api-method m-post">POST</span></td><td><code>/api/v1/tasks/definitions/{id}/deploy/</code></td><td>Deploy a signed task definition to one or more hosts (requires TOTP)</td></tr>
             <tr><td><span class="api-method m-post">POST</span></td><td><code>/api/v1/tasks/result/</code></td><td>Agent reports task execution result (agent-only)</td></tr>
-            <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/history/?page=N</code></td><td>Paginated task history (50/page, polled by the History tab)</td></tr>
+            <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/history/?page=N&amp;q=words</code></td><td>Paginated task history (50/page, polled by the History tab), searched with <code>q</code></td></tr>
             <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/community/</code></td><td>Community tasks from the GitHub catalog (server-cached 10 min; <code>?refresh=1</code> busts the cache)</td></tr>
             <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/community/{kind}/</code></td><td>As above for <code>tasks</code>, <code>playbooks</code> or <code>automations</code>; cached per kind</td></tr>
             <tr><td><span class="api-method m-get">GET</span></td><td><code>/api/v1/tasks/community/{kind}/{file}/plan/</code></td><td>What forking this item would create, and what you already have. Creates nothing</td></tr>
@@ -3637,6 +3904,7 @@ vigil login --url https://vigil.example.com</pre></div>
     <option value="tags">Host tagging</option>
     <option value="alerts">Alerts and notifications</option>
     <option value="jackil">Jackil helpdesk</option>
+    <option value="vigil">Backups, passwords and devices</option>
     <option value="hunts">Hunts</option>
     <option value="vuln">Vulnerability scanning</option>
   </select>
@@ -3743,7 +4011,7 @@ vigil login --url https://vigil.example.com</pre></div>
 </div></details>
 <details class="action" id="action-check_service" data-group="service" data-risk="low" data-keywords="check_service service_name expect"><summary><code class="action-name">check_service</code><span class="risk risk-low">low</span><span class="action-label">Check service status</span><span class="action-required">service_name</span></summary><div class="action-body">
 <p class="prose">Read-only. Reports whether the service is active; fails the step only when expect is set and the service is not in that state.</p>
-<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>service_name</code></td><td><span class="param-req">required</span></td><td>Service name as the host&#x27;s init system knows it.</td></tr><tr><td><code>expect</code></td><td><span class="param-opt">optional</span></td><td>State to check for. The step fails if the service is not in it.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>service_name</code></td><td><span class="param-req">required</span></td><td>Service name as the host&#x27;s init system knows it.</td></tr><tr><td><code>expect</code></td><td><span class="param-opt">optional</span></td><td>active (or running), or inactive (or stopped). The step fails if the service is not in that state; without it, the step only reports.</td></tr></tbody></table></div>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>active</code></td><td>bool</td><td>True when systemd reports the unit active.</td></tr><tr><td><code>state</code></td><td>str</td><td>The raw systemctl is-active word (active, inactive, failed, …).</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Check that nginx is running</span>
 <span class="hl-key">description</span>: <span class="hl-string">Check service status on the hosts you dispatch this to.</span>
@@ -3994,7 +4262,7 @@ vigil login --url https://vigil.example.com</pre></div>
       <span class="hl-key">config</span>: <span class="hl-string">&quot;{\&quot;admin\&quot;: {\&quot;listen\&quot;: \&quot;unix//var/lib/vigil-edge/admin.sock\&quot;}, \&quot;apps\&quot;: {\&quot;http\&quot;: {\&quot;servers\&quot;: {\&quot;vigil-https\&quot;: {\&quot;listen\&quot;: [\&quot;:443\&quot;], \&quot;routes\&quot;: [{\&quot;match\&quot;: [{\&quot;host\&quot;: [\&quot;api.example.com\&quot;]}], \&quot;handle\&quot;: [{\&quot;handler\&quot;: \&quot;reverse_proxy\&quot;, \&quot;upstreams\&quot;: [{\&quot;dial\&quot;: \&quot;media-jellyfin:8096\&quot;}]}]}}]}}}}&quot;</span></pre></div>
 </div></details>
 <details class="action" id="action-container_update" data-group="container" data-risk="standard" data-keywords="container_update container_name health_wait_seconds"><summary><code class="action-name">container_update</code><span class="risk risk-std">standard</span><span class="action-label">Update a container, roll back if the new build is unhealthy</span><span class="action-required">container_name</span></summary><div class="action-body">
-<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>container_name</code></td><td><span class="param-req">required</span></td><td>Container name as Docker reports it, not the image.</td></tr><tr><td><code>health_wait_seconds</code></td><td><span class="param-opt">optional</span></td><td></td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>container_name</code></td><td><span class="param-req">required</span></td><td>Container name as Docker reports it, not the image.</td></tr><tr><td><code>health_wait_seconds</code></td><td><span class="param-opt">optional</span></td><td>How long the new container gets to become healthy before Vigil puts the old image back (10 to 3600, default 120).</td></tr></tbody></table></div>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>updated</code></td><td>bool</td><td>True when the container was recreated on a new image.</td></tr><tr><td><code>healthy</code></td><td>bool</td><td>True when the container passed its healthcheck within the wait.</td></tr><tr><td><code>rolled_back</code></td><td>bool</td><td>True when a failed healthcheck put the old image back.</td></tr><tr><td><code>via</code></td><td>str</td><td>How it got there: recreate, none (already current), or pull.</td></tr><tr><td><code>old_image_id</code></td><td>str</td><td>Image id the container ran before.</td></tr><tr><td><code>new_image_id</code></td><td>str</td><td>Image id the container runs now.</td></tr><tr><td><code>old_image_digest</code></td><td>str</td><td>Digest of the image before; empty when the pull failed to resolve one.</td></tr><tr><td><code>new_image_digest</code></td><td>str</td><td>Digest of the image now; what a rollback would return to.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Update a container, roll back if the new build is unhealthy</span>
 <span class="hl-key">description</span>: <span class="hl-string">Update a container, roll back if the new build is unhealthy on the hosts you dispatch this to.</span>
@@ -4270,7 +4538,7 @@ vigil login --url https://vigil.example.com</pre></div>
     <span class="hl-key">type</span>: <span class="hl-string">app_inventory</span></pre></div>
 </div></details>
 <details class="action" id="action-app_install" data-group="apps" data-risk="standard" data-keywords="app_install app source version"><summary><code class="action-name">app_install</code><span class="risk risk-std">standard</span><span class="action-label">Install an app</span><span class="action-required">app</span></summary><div class="action-body">
-<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>app</code></td><td><span class="param-req">required</span></td><td></td></tr><tr><td><code>source</code></td><td><span class="param-opt">optional</span></td><td>Source address or CIDR the rule applies to.</td></tr><tr><td><code>version</code></td><td><span class="param-opt">optional</span></td><td></td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>app</code></td><td><span class="param-req">required</span></td><td>The package id, as the Apps page or the host&#x27;s package manager shows it.</td></tr><tr><td><code>source</code></td><td><span class="param-opt">optional</span></td><td>Source address or CIDR the rule applies to.</td></tr><tr><td><code>version</code></td><td><span class="param-opt">optional</span></td><td>Install exactly this version. Leave it out for the newest one.</td></tr></tbody></table></div>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>installed_version</code></td><td>str</td><td>The version the host now reports for the app, or empty when the source does not report one.</td></tr><tr><td><code>source</code></td><td>str</td><td>Which source the agent acted on — the requested one, or the host&#x27;s own package manager when no source was given.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Install openssl</span>
 <span class="hl-key">description</span>: <span class="hl-string">&quot;Act on one app by the id the Apps page shows, on the hosts you dispatch this to.&quot;</span>
@@ -4282,7 +4550,7 @@ vigil login --url https://vigil.example.com</pre></div>
       <span class="hl-key">app</span>: <span class="hl-string">openssl</span></pre></div>
 </div></details>
 <details class="action" id="action-app_upgrade" data-group="apps" data-risk="standard" data-keywords="app_upgrade app source"><summary><code class="action-name">app_upgrade</code><span class="risk risk-std">standard</span><span class="action-label">Upgrade an app (or every outdated app)</span><span class="action-required">none</span></summary><div class="action-body">
-<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>app</code></td><td><span class="param-opt">optional</span></td><td></td></tr><tr><td><code>source</code></td><td><span class="param-opt">optional</span></td><td>Source address or CIDR the rule applies to.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>app</code></td><td><span class="param-opt">optional</span></td><td>The package id to upgrade. Leave it out to upgrade every outdated app.</td></tr><tr><td><code>source</code></td><td><span class="param-opt">optional</span></td><td>Source address or CIDR the rule applies to.</td></tr></tbody></table></div>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>upgraded</code></td><td>int</td><td>How many apps the upgrade moved: one when an app was named, otherwise how many stopped being outdated.</td></tr><tr><td><code>failed</code></td><td>int</td><td>How many apps the upgrade reported as failing (0 — a failed upgrade fails the step).</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Upgrade an app (or every outdated app)</span>
 <span class="hl-key">description</span>: <span class="hl-string">Upgrade an app (or every outdated app) on the hosts you dispatch this to.</span>
@@ -4292,7 +4560,7 @@ vigil login --url https://vigil.example.com</pre></div>
     <span class="hl-key">type</span>: <span class="hl-string">app_upgrade</span></pre></div>
 </div></details>
 <details class="action" id="action-app_uninstall" data-group="apps" data-risk="standard" data-keywords="app_uninstall app source"><summary><code class="action-name">app_uninstall</code><span class="risk risk-std">standard</span><span class="action-label">Uninstall an app</span><span class="action-required">app</span></summary><div class="action-body">
-<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>app</code></td><td><span class="param-req">required</span></td><td></td></tr><tr><td><code>source</code></td><td><span class="param-opt">optional</span></td><td>Source address or CIDR the rule applies to.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>app</code></td><td><span class="param-req">required</span></td><td>The package id, as the Apps page shows it.</td></tr><tr><td><code>source</code></td><td><span class="param-opt">optional</span></td><td>Source address or CIDR the rule applies to.</td></tr></tbody></table></div>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>removed</code></td><td>bool</td><td>True when the app is no longer in the inventory the host reported after the removal.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Uninstall openssl</span>
 <span class="hl-key">description</span>: <span class="hl-string">&quot;Act on one app by the id the Apps page shows, on the hosts you dispatch this to.&quot;</span>
@@ -4906,6 +5174,182 @@ vigil login --url https://vigil.example.com</pre></div>
       <span class="hl-key">key</span>: <span class="hl-string">disk-cleanup</span></pre></div>
 </div></details>
 </div>
+<div class="action-group" data-group="vigil">
+<h4 class="action-group-title">Backups, passwords and devices</h4>
+<p class="action-group-note">What the pages of these features do, as a step. The agent reports the step, and Vigil then does the work for whoever started the task, who needs the same role as on the page. The step fails, with the reason, when it could not be started. How the work itself ends shows on the feature&#x27;s page.</p>
+<details class="action" id="action-run_backup" data-group="vigil" data-risk="high" data-keywords="run_backup backup"><summary><code class="action-name">run_backup</code><span class="risk risk-high">high</span><span class="action-label">Run a backup</span><span class="action-required">backup</span></summary><div class="action-body">
+<p class="prose">Starts a backup you made on the Backups page. Vigil raises an alert if it fails.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>backup</code></td><td><span class="param-req">required</span></td><td>The backup&#x27;s name, as the Backups page shows it for this machine.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Back up before the update</span>
+<span class="hl-key">description</span>: <span class="hl-string">Run a backup on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">run-backup</span>
+    <span class="hl-key">type</span>: <span class="hl-string">run_backup</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">backup</span>: <span class="hl-string">Finance share</span></pre></div>
+</div></details>
+<details class="action" id="action-restore_backup" data-group="vigil" data-risk="high" data-keywords="restore_backup backup target"><summary><code class="action-name">restore_backup</code><span class="risk risk-high">high</span><span class="action-label">Restore a backup</span><span class="action-required">backup</span></summary><div class="action-body">
+<p class="prose">Puts the newest copy beside the folder in use, never over it.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>backup</code></td><td><span class="param-req">required</span></td><td>The backup&#x27;s name, as the Backups page shows it. Its newest copy is restored beside what is in use now, never over it.</td></tr><tr><td><code>target</code></td><td><span class="param-opt">optional</span></td><td>The new folder to restore to, for a backup of one folder. Leave it out for a folder beside the old one.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Restore the finance share</span>
+<span class="hl-key">description</span>: <span class="hl-string">Restore a backup on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">restore-backup</span>
+    <span class="hl-key">type</span>: <span class="hl-string">restore_backup</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">backup</span>: <span class="hl-string">Finance share</span></pre></div>
+</div></details>
+<details class="action" id="action-rotate_password" data-group="vigil" data-risk="high" data-keywords="rotate_password account"><summary><code class="action-name">rotate_password</code><span class="risk risk-high">high</span><span class="action-label">Change a local admin password</span><span class="action-required">account</span></summary><div class="action-body">
+<p class="prose">Vigil makes the password, sends it sealed and keeps it on the Credentials page.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>account</code></td><td><span class="param-req">required</span></td><td>The account, one that Vigil looks after on this machine (Credentials page).</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">New admin password after a repair</span>
+<span class="hl-key">description</span>: <span class="hl-string">Change a local admin password on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">rotate-password</span>
+    <span class="hl-key">type</span>: <span class="hl-string">rotate_password</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">account</span>: <span class="hl-string">vigil-admin</span></pre></div>
+</div></details>
+<details class="action" id="action-collect_recovery_keys" data-group="vigil" data-risk="low" data-keywords="collect_recovery_keys"><summary><code class="action-name">collect_recovery_keys</code><span class="risk risk-low">low</span><span class="action-label">Collect the recovery keys</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">BitLocker, FileVault or LUKS. The keys are kept encrypted in Vigil.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Collect the disk recovery keys</span>
+<span class="hl-key">description</span>: <span class="hl-string">Collect the recovery keys on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">collect-recovery-keys</span>
+    <span class="hl-key">type</span>: <span class="hl-string">collect_recovery_keys</span></pre></div>
+</div></details>
+<details class="action" id="action-rotate_recovery_keys" data-group="vigil" data-risk="high" data-keywords="rotate_recovery_keys"><summary><code class="action-name">rotate_recovery_keys</code><span class="risk risk-high">high</span><span class="action-label">Change the recovery keys</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">Makes new ones and keeps those in Vigil, so a key somebody has seen stops working.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">New disk recovery keys</span>
+<span class="hl-key">description</span>: <span class="hl-string">Change the recovery keys on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">rotate-recovery-keys</span>
+    <span class="hl-key">type</span>: <span class="hl-string">rotate_recovery_keys</span></pre></div>
+</div></details>
+<details class="action" id="action-disable_account" data-group="vigil" data-risk="high" data-keywords="disable_account username"><summary><code class="action-name">disable_account</code><span class="risk risk-high">high</span><span class="action-label">Turn a local account off</span><span class="action-required">username</span></summary><div class="action-body">
+<p class="prose">It cannot sign in any more. Nothing of it is deleted.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>username</code></td><td><span class="param-req">required</span></td><td>The local account. Vigil never turns off the last admin account of a machine.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Turn off an account of someone who left</span>
+<span class="hl-key">description</span>: <span class="hl-string">Turn a local account off on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">disable-account</span>
+    <span class="hl-key">type</span>: <span class="hl-string">disable_account</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">username</span>: <span class="hl-string">deploy</span></pre></div>
+</div></details>
+<details class="action" id="action-enable_account" data-group="vigil" data-risk="high" data-keywords="enable_account username"><summary><code class="action-name">enable_account</code><span class="risk risk-high">high</span><span class="action-label">Turn a local account on</span><span class="action-required">username</span></summary><div class="action-body">
+<p class="prose">The account can sign in again with the password it had.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>username</code></td><td><span class="param-req">required</span></td><td>The local account to turn back on.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Turn an account back on</span>
+<span class="hl-key">description</span>: <span class="hl-string">Turn a local account on on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">enable-account</span>
+    <span class="hl-key">type</span>: <span class="hl-string">enable_account</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">username</span>: <span class="hl-string">deploy</span></pre></div>
+</div></details>
+<details class="action" id="action-check_baseline" data-group="vigil" data-risk="low" data-keywords="check_baseline baseline"><summary><code class="action-name">check_baseline</code><span class="risk risk-low">low</span><span class="action-label">Check a baseline</span><span class="action-required">baseline</span></summary><div class="action-body">
+<p class="prose">Only looks. What is different shows on the Baselines tab.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>baseline</code></td><td><span class="param-req">required</span></td><td>The baseline&#x27;s name, as the Baselines tab shows it. It has to cover this machine.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Check the laptop baseline</span>
+<span class="hl-key">description</span>: <span class="hl-string">Check a baseline on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">check-baseline</span>
+    <span class="hl-key">type</span>: <span class="hl-string">check_baseline</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">baseline</span>: <span class="hl-string">Windows laptops</span></pre></div>
+</div></details>
+<details class="action" id="action-fix_baseline" data-group="vigil" data-risk="high" data-keywords="fix_baseline baseline"><summary><code class="action-name">fix_baseline</code><span class="risk risk-high">high</span><span class="action-label">Put a baseline right</span><span class="action-required">baseline</span></summary><div class="action-body">
+<p class="prose">Runs the baseline&#x27;s playbook again, or lets the agent correct what a check found.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>baseline</code></td><td><span class="param-req">required</span></td><td>The baseline&#x27;s name, as the Baselines tab shows it. It has to cover this machine.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Put the laptop baseline right</span>
+<span class="hl-key">description</span>: <span class="hl-string">Put a baseline right on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">fix-baseline</span>
+    <span class="hl-key">type</span>: <span class="hl-string">fix_baseline</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">baseline</span>: <span class="hl-string">Windows laptops</span></pre></div>
+</div></details>
+<details class="action" id="action-scan_benchmark" data-group="vigil" data-risk="high" data-keywords="scan_benchmark"><summary><code class="action-name">scan_benchmark</code><span class="risk risk-high">high</span><span class="action-label">Scan against the CIS benchmark</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">The score and every rule show on the Compliance page.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Scan against the CIS benchmark</span>
+<span class="hl-key">description</span>: <span class="hl-string">Scan against the CIS benchmark on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">scan-benchmark</span>
+    <span class="hl-key">type</span>: <span class="hl-string">scan_benchmark</span></pre></div>
+</div></details>
+<details class="action" id="action-lock_device" data-group="vigil" data-risk="high" data-keywords="lock_device message"><summary><code class="action-name">lock_device</code><span class="risk risk-high">high</span><span class="action-label">Lock a lost device</span><span class="action-required">message</span></summary><div class="action-body">
+<p class="prose">Locks every session, shows the message and restarts. Unlock it with unlock_device.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>message</code></td><td><span class="param-req">required</span></td><td>What the locked screen says, such as whom to call. The machine restarts.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Lock a lost laptop</span>
+<span class="hl-key">description</span>: <span class="hl-string">Lock a lost device on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">lock-device</span>
+    <span class="hl-key">type</span>: <span class="hl-string">lock_device</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">message</span>: <span class="hl-string">&quot;This laptop is lost. Please call 555 0134.&quot;</span></pre></div>
+</div></details>
+<details class="action" id="action-unlock_device" data-group="vigil" data-risk="high" data-keywords="unlock_device"><summary><code class="action-name">unlock_device</code><span class="risk risk-high">high</span><span class="action-label">Unlock a device</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">Puts back exactly what the lock changed.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Unlock a laptop that was found</span>
+<span class="hl-key">description</span>: <span class="hl-string">Unlock a device on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">unlock-device</span>
+    <span class="hl-key">type</span>: <span class="hl-string">unlock_device</span></pre></div>
+</div></details>
+<details class="action" id="action-request_wipe" data-group="vigil" data-risk="high" data-keywords="request_wipe"><summary><code class="action-name">request_wipe</code><span class="risk risk-high">high</span><span class="action-label">Ask for a device to be wiped</span><span class="action-required">none</span></summary><div class="action-body">
+<p class="prose">Windows only. Nothing is erased until a second admin approves it on the machine&#x27;s page. Only in a task you run by hand.</p>
+<p class="action-noparams">This action takes no params.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Ask for a stolen laptop to be wiped</span>
+<span class="hl-key">description</span>: <span class="hl-string">Ask for a device to be wiped on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">high</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">request-wipe</span>
+    <span class="hl-key">type</span>: <span class="hl-string">request_wipe</span></pre></div>
+</div></details>
+<details class="action" id="action-wake_host" data-group="vigil" data-risk="low" data-keywords="wake_host host"><summary><code class="action-name">wake_host</code><span class="risk risk-low">low</span><span class="action-label">Wake a machine</span><span class="action-required">host</span></summary><div class="action-body">
+<p class="prose">A machine on the same network sends the packet.</p>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>host</code></td><td><span class="param-req">required</span></td><td>The name of the machine to wake. This step can run on any machine that is on.</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>requested</code></td><td>bool</td><td>Always true once Vigil was asked.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
+<div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Wake the office PC</span>
+<span class="hl-key">description</span>: <span class="hl-string">Wake a machine on the hosts you dispatch this to.</span>
+<span class="hl-key">risk</span>: <span class="hl-string">low</span>
+<span class="hl-key">actions</span>:
+  - <span class="hl-key">id</span>: <span class="hl-string">wake-host</span>
+    <span class="hl-key">type</span>: <span class="hl-string">wake_host</span>
+    <span class="hl-key">params</span>:
+      <span class="hl-key">host</span>: <span class="hl-string">desk-02</span></pre></div>
+</div></details>
+</div>
 <div class="action-group" data-group="hunts">
 <h4 class="action-group-title">Hunts</h4>
 <p class="action-group-note">Read-only discovery: the walk runs in a low-priority thread with hard result and timeout caps, and scans a targeted scope by default — the whole disk only when you ask for it. Nothing on the host changes.</p>
@@ -4985,7 +5429,7 @@ vigil login --url https://vigil.example.com</pre></div>
 </div></details>
 <details class="action" id="action-hunt_registry" data-group="hunts" data-risk="low" data-keywords="hunt_registry key value data view max_results timeout stays_open"><summary><code class="action-name">hunt_registry</code><span class="risk risk-low">low</span><span class="action-label">Hunt: registry keys and values</span><span class="action-required">key</span></summary><div class="action-body">
 <p class="prose">Windows only. Reads the registry for keys and values — here, the DisplayName of every installed product in the 64-bit Uninstall tree, filtered to Java.</p>
-<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>key</code></td><td><span class="param-req">required</span></td><td>Registry key path with an HKLM, HKCU or HKU root; a final wildcard segment adds each direct subkey. Single-quote it in YAML so the backslashes stay literal.</td></tr><tr><td><code>value</code></td><td><span class="param-opt">optional</span></td><td>Glob on value names; when absent the matching keys themselves are reported.</td></tr><tr><td><code>data</code></td><td><span class="param-opt">optional</span></td><td></td></tr><tr><td><code>view</code></td><td><span class="param-opt">optional</span></td><td></td></tr><tr><td><code>max_results</code></td><td><span class="param-opt">optional</span></td><td>Stop after this many matches (default 500, at most 5000).</td></tr><tr><td><code>timeout</code></td><td><span class="param-opt">optional</span></td><td>Seconds before the walk stops early (default 120, at most 600).</td></tr><tr><td><code>stays_open</code></td><td><span class="param-opt">optional</span></td><td>How long the hunt waits for hosts that never check in, before they show as did not report (default 7 days; &#x27;&lt;n&gt;m&#x27;, &#x27;&lt;n&gt;h&#x27;, &#x27;&lt;n&gt;d&#x27; or seconds; 1 hour to 30 days).</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>key</code></td><td><span class="param-req">required</span></td><td>Registry key path with an HKLM, HKCU or HKU root; a final wildcard segment adds each direct subkey. Single-quote it in YAML so the backslashes stay literal.</td></tr><tr><td><code>value</code></td><td><span class="param-opt">optional</span></td><td>Glob on value names; when absent the matching keys themselves are reported.</td></tr><tr><td><code>data</code></td><td><span class="param-opt">optional</span></td><td>Only values whose data matches this text or glob (* ?).</td></tr><tr><td><code>view</code></td><td><span class="param-opt">optional</span></td><td>64 (default) or 32: which half of the registry to look in on 64-bit Windows.</td></tr><tr><td><code>max_results</code></td><td><span class="param-opt">optional</span></td><td>Stop after this many matches (default 500, at most 5000).</td></tr><tr><td><code>timeout</code></td><td><span class="param-opt">optional</span></td><td>Seconds before the walk stops early (default 120, at most 600).</td></tr><tr><td><code>stays_open</code></td><td><span class="param-opt">optional</span></td><td>How long the hunt waits for hosts that never check in, before they show as did not report (default 7 days; &#x27;&lt;n&gt;m&#x27;, &#x27;&lt;n&gt;h&#x27;, &#x27;&lt;n&gt;d&#x27; or seconds; 1 hour to 30 days).</td></tr></tbody></table></div>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>matched</code></td><td>bool</td><td>True when at least one key or value matched.</td></tr><tr><td><code>count</code></td><td>int</td><td>How many keys and values matched (the cap when truncated).</td></tr><tr><td><code>truncated</code></td><td>bool</td><td>True when the walk stopped early at max_results or the timeout.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Find hosts with Java in their Uninstall keys</span>
 <span class="hl-key">description</span>: <span class="hl-string">&quot;Hunt the Windows registry, on the hosts you dispatch this to.&quot;</span>
@@ -5002,7 +5446,7 @@ vigil login --url https://vigil.example.com</pre></div>
 </div></details>
 <details class="action" id="action-hunt_content" data-group="hunts" data-risk="standard" data-keywords="hunt_content pattern name paths scope max_file_size return max_results timeout stays_open"><summary><code class="action-name">hunt_content</code><span class="risk risk-std">standard</span><span class="action-label">Hunt: text inside files</span><span class="action-required">pattern</span></summary><div class="action-body">
 <p class="prose">Scans file contents for a regex. By default a match reports which files matched and on which lines; return: text also carries the matched substrings, which makes the step high risk and is audit-logged on Business.</p>
-<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>pattern</code></td><td><span class="param-req">required</span></td><td>Regular expression searched inside file contents.</td></tr><tr><td><code>name</code></td><td><span class="param-opt">optional</span></td><td>File-name glob matched against the base name (default *).</td></tr><tr><td><code>paths</code></td><td><span class="param-opt">optional</span></td><td>Comma-separated roots to walk instead of the scope.</td></tr><tr><td><code>scope</code></td><td><span class="param-opt">optional</span></td><td>targeted (default: install and home directories) or full (every filesystem root).</td></tr><tr><td><code>max_file_size</code></td><td><span class="param-opt">optional</span></td><td></td></tr><tr><td><code>return</code></td><td><span class="param-opt">optional</span></td><td></td></tr><tr><td><code>max_results</code></td><td><span class="param-opt">optional</span></td><td>Stop after this many matches (default 500, at most 5000).</td></tr><tr><td><code>timeout</code></td><td><span class="param-opt">optional</span></td><td>Seconds before the walk stops early (default 120, at most 600).</td></tr><tr><td><code>stays_open</code></td><td><span class="param-opt">optional</span></td><td>How long the hunt waits for hosts that never check in, before they show as did not report (default 7 days; &#x27;&lt;n&gt;m&#x27;, &#x27;&lt;n&gt;h&#x27;, &#x27;&lt;n&gt;d&#x27; or seconds; 1 hour to 30 days).</td></tr></tbody></table></div>
+<div class="table-wrap"><table class="param-table"><thead><tr><th>Param</th><th></th><th>Meaning</th></tr></thead><tbody><tr><td><code>pattern</code></td><td><span class="param-req">required</span></td><td>Regular expression searched inside file contents.</td></tr><tr><td><code>name</code></td><td><span class="param-opt">optional</span></td><td>File-name glob matched against the base name (default *).</td></tr><tr><td><code>paths</code></td><td><span class="param-opt">optional</span></td><td>Comma-separated roots to walk instead of the scope.</td></tr><tr><td><code>scope</code></td><td><span class="param-opt">optional</span></td><td>targeted (default: install and home directories) or full (every filesystem root).</td></tr><tr><td><code>max_file_size</code></td><td><span class="param-opt">optional</span></td><td>Skip files larger than this many bytes (default 10 MiB, at most 100 MiB).</td></tr><tr><td><code>return</code></td><td><span class="param-opt">optional</span></td><td>lines (default): the line numbers. match: only that the file matches. text: the matching text too, which makes the task high risk.</td></tr><tr><td><code>max_results</code></td><td><span class="param-opt">optional</span></td><td>Stop after this many matches (default 500, at most 5000).</td></tr><tr><td><code>timeout</code></td><td><span class="param-opt">optional</span></td><td>Seconds before the walk stops early (default 120, at most 600).</td></tr><tr><td><code>stays_open</code></td><td><span class="param-opt">optional</span></td><td>How long the hunt waits for hosts that never check in, before they show as did not report (default 7 days; &#x27;&lt;n&gt;m&#x27;, &#x27;&lt;n&gt;h&#x27;, &#x27;&lt;n&gt;d&#x27; or seconds; 1 hour to 30 days).</td></tr></tbody></table></div>
 <div class="table-wrap"><table class="param-table"><thead><tr><th>Output</th><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td><code>status</code></td><td>str</td><td>ok or skipped, as a later step sees it (a failed step stops the task).</td></tr><tr><td><code>matched</code></td><td>bool</td><td>True when at least one file matched.</td></tr><tr><td><code>count</code></td><td>int</td><td>How many files matched (the cap when truncated).</td></tr><tr><td><code>truncated</code></td><td>bool</td><td>True when the walk stopped early at max_results or the timeout.</td></tr></tbody></table></div><p class="prose">Read one later as <code>${{ steps.&lt;id&gt;.result.&lt;field&gt; }}</code>.</p>
 <div class="code-block"><div class="code-label">YAML</div><button class="copy-btn" type="button">Copy</button><pre><span class="hl-key">name</span>: <span class="hl-string">Find hosts with a leaked token in a config</span>
 <span class="hl-key">description</span>: <span class="hl-string">&quot;Hunt for text inside files, on the hosts you dispatch this to.&quot;</span>

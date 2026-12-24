@@ -33,7 +33,7 @@ MAX_OPTIONS = 200
 #: The config each field type takes beyond the common keys; the pickers, whose
 #: value comes from this install, take nothing at all — not even a default.
 TYPE_CONFIG: dict[str, frozenset[str]] = {
-    "text": frozenset({"min_length", "max_length", "regex", "default"}),
+    "text": frozenset({"min_length", "max_length", "regex", "multiline", "default"}),
     "number": frozenset({"min", "max", "default"}),
     "duration": frozenset({"min", "max", "default"}),
     "choice": frozenset({"options", "labels", "default"}),
@@ -41,6 +41,7 @@ TYPE_CONFIG: dict[str, frozenset[str]] = {
     "bool": frozenset({"default"}),
     "host": frozenset(),
     "hosts": frozenset(),
+    "machines": frozenset(),
     "site": frozenset(),
     "tag": frozenset(),
     "credential": frozenset(),
@@ -175,6 +176,8 @@ _REGEX_WORK = 200_000_000
 
 
 def _validate_text(field: dict, path: str) -> None:
+    if not isinstance(field.get("multiline", False), bool):
+        _fail(f"{path}.multiline", "must be true or false")
     min_length = _whole_number(field, "min_length", f"{path}.min_length", 0)
     max_length = _whole_number(field, "max_length", f"{path}.max_length", 1)
     if min_length is not None and max_length is not None and min_length > max_length:

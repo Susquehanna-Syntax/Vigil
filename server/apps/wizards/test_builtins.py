@@ -45,9 +45,9 @@ class _Case(TestCase):
         #: What a person must answer; everything else has a default.
         self.needed = {
             "patch-window": {"tag": "servers"},
-            "full-disk-cleanup": {"cleanup": str(self.task.pk)},
+            "full-disk-cleanup": {"logs": True, "own": str(self.task.pk)},
             "install-an-app": {"app_name": "VLC", "winget_id": "VideoLAN.VLC", "package": "vlc"},
-            "scheduled-reboot": {"tag": "servers", "reboot": str(self.task.pk)},
+            "scheduled-reboot": {"machines": {"target": "tags", "target_tags": ["servers"]}},
             "new-starter-workstation": {"username": "sam", "admin": True, "extra": "htop"},
         }
 
@@ -81,8 +81,12 @@ class BuiltinTests(_Case):
                           policy.window_hours, policy.reboot, policy.patch_enabled),
                          (["servers"], "2", "*", 4, "in_window", True))
         clean = Automation.objects.get(trigger="event")
-        self.assertEqual((clean.event, clean.target, clean.allow_high_risk, clean.task_definition),
-                         ("alert_sent", "event_host", False, self.task))
+        self.assertEqual((clean.event, clean.target, clean.allow_high_risk, clean.min_severity, clean.match_text),
+                         ("alert_sent", "event_host", False, "critical", "disk"))
+        ran = [s.definition for s in clean.playbook.steps.order_by("order")]
+        self.assertEqual([d.parsed_spec["actions"][0]["type"] for d in ran],
+                         ["clear_temp_files", "clear_docker_logs", "clear_temp_files"])
+        self.assertEqual((ran[0].parsed_spec["actions"][0]["params"], ran[2]), ({"older_than_days": 7}, self.task))
         reboot = Automation.objects.get(trigger="schedule")
         self.assertEqual((reboot.cron_hour, reboot.cron_dow, reboot.target_tags,
                           reboot.allow_high_risk), ("3", "0", ["servers"], True))
@@ -90,18 +94,6 @@ class BuiltinTests(_Case):
         self.assertEqual([a["id"] for a in starter.parsed_spec["actions"]],
                          ["account", "sudo", "install-libreoffice", "install-keepassxc",
                           "install-extra"])
-
-    def test_a_disk_alert_is_what_the_cleanup_matches(self):
-        from apps.automations import conditions
-        rendered = render_template(*self._parts("full-disk-cleanup"),
-                                   self.needed["full-disk-cleanup"], self.admin)
-        clean, error = conditions.validate(rendered["conditions"])
-        self.assertFalse(error)
-        self.assertEqual([c["field"] for c in clean], ["rule", "severity"])
-
-    def _parts(self, slug):
-        wizard = Wizard.objects.get(slug=slug)
-        return wizard.template, wizard.steps
 
     def test_every_machine_when_no_tag_is_given(self):
         seen = self.post("patch-window", "preview", {})
@@ -115,6 +107,7 @@ class BuiltinTests(_Case):
 
     def test_the_reboot_wizard_asks_for_a_code_and_records_no_failure(self):
         refused = self.post("scheduled-reboot", "create", self.needed["scheduled-reboot"])
+        self.assertTrue(self.post("scheduled-reboot", "preview", self.needed["scheduled-reboot"]).json()["needs_code"])
         self.assertEqual(refused.status_code, 401)
         self.assertTrue(refused.json()["needs_totp"])
         self.assertFalse(Automation.objects.exists())

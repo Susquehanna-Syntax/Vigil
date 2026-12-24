@@ -2,6 +2,7 @@
 
 from drf_spectacular.utils import extend_schema
 
+from .. import vigil_steps
 from ._common import *  # noqa: F401,F403
 from ._ingest import *  # noqa: F401,F403
 from ._sequence import *  # noqa: F401,F403
@@ -86,6 +87,9 @@ def task_result(request):
         task.result_output = output
         task.result_data = _clean_step_results(steps)
         task.completed_at = now()
+        # May turn the result into a failure: a step whose work Vigil could not start.
+        vigil_steps.carry_out(task)
+        new_state = task.state
         task.save()
         from apps.baselines.results import record_baseline_results
         record_baseline_results(task)

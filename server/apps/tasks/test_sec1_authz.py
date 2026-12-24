@@ -299,6 +299,17 @@ class MixedRunTrimTests(Sec1Base):
         row = next(r for r in rows if r["name_snapshot"] == "mixed run")
         self.assertEqual((row["host_count"], row["state"]), (1, "completed"))
 
+    def test_the_search_does_not_tell_how_other_sites_did(self):
+        def found(words):
+            rows = self.client.get("/api/v1/tasks/runs/", {"q": words}).json()
+            return rows["count"], [r["name_snapshot"] for r in rows["results"]]
+        for words in ("partial", "failed", "mixed partial", "mixed failed"):
+            self.assertEqual(found(words), (0, []), words)
+        for words in ("completed", "mixed", "mixed completed"):
+            self.assertEqual(found(words), (1, ["mixed run"]), words)
+        self.client.force_login(_user("root3", Role.ADMIN))
+        self.assertEqual(found("mixed partial"), (1, ["mixed run"]))
+
     def test_fleet_admin_sees_the_whole_run(self):
         self.client.force_login(_user("root2", Role.ADMIN))
         body = self.client.get(f"/api/v1/tasks/runs/{self.run.id}/").json()

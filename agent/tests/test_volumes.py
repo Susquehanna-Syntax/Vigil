@@ -54,6 +54,12 @@ sys.exit(subprocess.run(([box] if box else []) + [program, *words]).returncode)
 """
 
 
+def _bytes_file(data: bytes):
+    import io
+
+    return io.BytesIO(data)
+
+
 def _bytes_reader(data: bytes):
     import io
 

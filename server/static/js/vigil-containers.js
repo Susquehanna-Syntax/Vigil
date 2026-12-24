@@ -429,10 +429,10 @@ function _ctrActs(c, target, live) {
       buttons.push(inMenu(`data-ctr-rollback data-image="${escAttr(c.previous_image)}"`, t('Roll back'), t('Go back to {image}', { image: c.previous_image })));
     }
     // Pause and kill have no task behind them, so they are there only when live.
-    if (live && running) buttons.push(inMenu('data-ctr-op="pause"', t('Pause')), inMenu('data-ctr-op="kill"', t('Kill')));
-    buttons.push(inMenu('data-ctr-remove', t('Remove permanently'), t('Delete it from the host, with its history here')));
+    if (live && running) buttons.push(inMenu('data-ctr-op="pause"', t('Pause')), inMenu('data-danger data-ctr-op="kill"', t('Kill')));
+    buttons.push(inMenu('data-danger data-ctr-remove', t('Remove permanently'), t('Delete it from the host, with its history here')));
   }
-  return `<div class="ctr-acts">${buttons.join('')}<button class="btn btn-xs btn-outline" data-ctr-dots aria-haspopup="menu" aria-expanded="false" aria-label="${escAttr(t('More actions for {name}', { name: c.name || '' }))}">⋯</button></div>`;
+  return `<div class="ctr-acts">${buttons.join('')}<button class="btn btn-xs btn-outline" data-more-dots aria-haspopup="menu" aria-expanded="false" aria-label="${escAttr(t('More actions for {name}', { name: c.name || '' }))}">⋯</button></div>`;
 }
 
 /** A button's width by its words: rows share them, so each is measured once.
@@ -465,72 +465,8 @@ function _ctrFit() {
   }
 }
 let _ctrFitTimer = null;
-window.addEventListener('resize', () => { clearTimeout(_ctrFitTimer); _ctrFitTimer = setTimeout(_ctrFit, 80); _ctrCloseMenu(); });
+window.addEventListener('resize', () => { clearTimeout(_ctrFitTimer); _ctrFitTimer = setTimeout(_ctrFit, 80); });
 
-/* The menu holds copies of the hidden buttons, so the page's own click handlers
-   act on them. It hangs off <body>: a table cell would cut it off. */
-/** @type {{el: HTMLElement, dots: HTMLElement, top: number}|null} */
-let _ctrMenu = null;
-
-function _ctrCloseMenu() {
-  if (!_ctrMenu) return;
-  const { el, dots } = _ctrMenu;
-  _ctrMenu = null;
-  const focused = el.contains(document.activeElement);
-  el.remove();
-  dots.setAttribute('aria-expanded', 'false');
-  if (focused) dots.focus({ preventScroll: true });
-}
-
-function _ctrOpenMenu(dots) {
-  _ctrCloseMenu();
-  const el = document.createElement('div');
-  el.className = 'ctr-menu';
-  el.setAttribute('role', 'menu');
-  for (const button of dots.parentElement.children) {
-    if (!button.hidden || button === dots) continue;
-    const item = button.cloneNode(true);
-    item.hidden = false;
-    item.className = 'ctr-menu-item';
-    item.setAttribute('role', 'menuitem');
-    el.appendChild(item);
-  }
-  document.body.appendChild(el);
-  const at = dots.getBoundingClientRect();
-  const below = at.bottom + 4 + el.offsetHeight <= window.innerHeight;
-  el.style.top = `${below ? at.bottom + 4 : Math.max(4, at.top - 4 - el.offsetHeight)}px`;
-  el.style.left = `${Math.max(4, at.right - el.offsetWidth)}px`;
-  dots.setAttribute('aria-expanded', 'true');
-  _ctrMenu = { el, dots, top: at.top };
-  // Closed before the page's handlers run, so one that moves the focus has the last word.
-  el.addEventListener('click', _ctrCloseMenu);
-  el.addEventListener('keydown', (ev) => {
-    const items = /** @type {HTMLElement[]} */ ([...el.children]);
-    const i = items.indexOf(/** @type {HTMLElement} */ (document.activeElement));
-    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: -1 }[ev.key];
-    if (to !== undefined) {
-      ev.preventDefault();
-      items[(to + items.length) % items.length].focus();
-    } else if (ev.key === 'Escape' || ev.key === 'Tab') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      _ctrCloseMenu();
-    }
-  });
-  /** @type {HTMLElement} */ (el.firstElementChild).focus();
-}
-delegateClick('[data-ctr-dots]', (dots) => {
-  if (_ctrMenu && _ctrMenu.dots === dots) _ctrCloseMenu();
-  else _ctrOpenMenu(dots);
-});
-document.addEventListener('click', (ev) => {
-  const target = /** @type {HTMLElement} */ (ev.target);
-  if (_ctrMenu && !target.closest('[data-ctr-dots]')) _ctrCloseMenu();
-});
-// The menu does not follow its row, so it goes when the row does.
-document.addEventListener('scroll', () => {
-  if (_ctrMenu && Math.abs(_ctrMenu.dots.getBoundingClientRect().top - _ctrMenu.top) > 8) _ctrCloseMenu();
-}, true);
 
 function _ctrIsRunning(c) { return (c.state || '').toLowerCase() === 'running'; }
 

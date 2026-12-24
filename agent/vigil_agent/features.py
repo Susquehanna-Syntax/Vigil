@@ -115,7 +115,7 @@ SSH_KEYS = "ssh_keys"
 # After the constants: a probe module that grows to ask about features must not
 # find this one half-initialised.
 from . import engine_probe, rustdesk
-from .config import VOLUME_ACTIONS
+from .config import FOLDER_ACTIONS, VOLUME_ACTIONS
 
 
 def _systemd_running() -> bool:
@@ -134,7 +134,8 @@ def advertised(config=None) -> tuple[str, ...]:
     ``docker_live`` is added when *config* allows live Docker and an engine
     answers right now. ``rustdesk`` (issue #97) is added when agent.yml turned
     it on and this system can ask the person at the screen. ``volume_backup`` and
-    ``volume_restore`` are added on a host with an engine whose agent.yml allows them.
+    ``volume_restore`` are added on a host with an engine whose agent.yml allows them, ``folder_backup`` and
+    ``folder_restore`` on any host whose agent.yml does.
 
     ``signed_pq`` (pq.2) is added when this ``cryptography`` can check an
     ML-DSA-65 signature. An agent that advertised it and could not verify would
@@ -160,6 +161,8 @@ def advertised(config=None) -> tuple[str, ...]:
     names += tuple(action for action, flag in VOLUME_ACTIONS.items()
                    if getattr(config, flag, False) and config.task_allowed(action)
                    and engine_probe.available())
+    names += tuple(action for action, flag in FOLDER_ACTIONS.items()
+                   if getattr(config, flag, False) and config.task_allowed(action))
     if rustdesk.offered(config):
         names += ("rustdesk",)
     if verify.pq_available():

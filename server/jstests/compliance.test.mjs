@@ -1,99 +1,91 @@
-// The Compliance page (cis.2d): what the fleet's benchmark scores mean, which
-// rules are excused, and when that stops being true. These five helpers make
-// every one of those decisions — a score is stored as a fraction, an exception
-// as an instant, a rule id as 60 characters of XCCDF — and the page renders
-// whatever they answer, so the reading is testable without a browser.
-import { test } from 'node:test';
+// The Compliance page: what it says about a score, a rule and an exception.
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
 import { load } from './harness.mjs';
 
-const w = load('vigil-utils.js', 'vigil-compliance.js');
+const { window: page } = load('vigil-utils.js', 'vigil-nav.js', 'vigil-table.js', 'vigil-steps.js', 'vigil-target.js', 'vigil-cards.js', 'vigil-baselines.js', 'vigil-compliance.js');
 
-const EXC = (over) => ({
-  id: 'e1', rule_id: 'xccdf_org.ssgproject.content_rule_sshd_disable_root_login',
-  os: 'any', host: 'h1', hostname: 'web-01', tags: [], reason: 'Jump host bans root SSH',
-  expires_at: null, active: true, created_by: 'dana', ...over,
+const plain = (x) => JSON.parse(JSON.stringify(x));
+const cells = (columns, row) => columns.map((c) => c.html(row)).join('|');
+const days = (n) => new Date(Date.now() + n * 86400000).toISOString();
+const RULE = 'xccdf_org.ssgproject.content_rule_sshd_disable_root_login';
+const host = (more) => ({ host_id: 'h1', hostname: 'web-1', os: 'linux', score: 0.6667, counts: { fail: 3 }, failed: 3, excepted_count: 0, scanned_at: days(-1), refusal: null, ...more });
+const rule = (more) => ({ rule_id: RULE, title: 'No root over SSH', severity: 'high', failed: 2, excepted: 1, passed: 7, unchecked: 0, ...more });
+const exception = (more) => ({ id: 'e1', rule_id: RULE, host: 'h1', hostname: 'web-1', tags: [], reason: 'Jump host', expires_at: days(200), active: true, created_by: 'dana', ...more });
+
+test('a score is a percentage, and a machine without one is not a bad one', () => {
+  assert.deepEqual([0.6667, 1, 0, null].map((s) => page.complianceScore(s)), ['66.7%', '100%', '0%', '—']);
+  assert.match(cells(page.complianceHostColumns(), host()), /data-compl-host="h1">web-1<[^]*warn">66\.7%/);
+  const never = cells(page.complianceHostColumns(), host({ score: null, scanned_at: null, refusal: 'needs agent 2027.1' }));
+  assert.match(never, /not scanned[^]*needs agent 2027\.1[^]*never/);
+  const score = page.complianceHostColumns().find((c) => c.key === 'score');
+  assert.ok(score.sort(host({ score: null })) > score.sort(host({ score: 1 })), 'machines without a score come last');
 });
 
-test('a fraction score reads as a percentage, and a missing one says nothing', () => {
-  assert.equal(w._complPct(0.6667), '66.7');
-  assert.equal(w._complPct(1), '100');
-  assert.equal(w._complPct(0.5), '50');
-  assert.equal(w._complPct(0), '0');
-  // A scan that assessed nothing has no score, which is not the same as zero.
-  assert.equal(w._complPct(null), '—');
+test('a rule has its title and its short name, and says on how many machines it fails', () => {
+  assert.equal(page.complianceRuleName(RULE), 'sshd_disable_root_login');
+  assert.equal(page.complianceRuleName('WIN-L1-0012'), 'WIN-L1-0012');
+  assert.match(cells(page.complianceRuleColumns(), rule()), /No root over SSH<[^]*sshd_disable_root_login[^]*bad">High[^]*2 machines\|1 machine\|7 machines\|—/);
+  assert.match(cells(page.complianceRuleColumns({ hosts: false }), rule({ result: 'fail', excepted: true, exception_expires_at: '2027-03-01' })), /Excused until/);
 });
 
-test('the score tiers go rose to mint as the score climbs', () => {
-  assert.equal(w._complScoreColor(1), 'compl-c-mint');
-  assert.equal(w._complScoreColor(0.95), 'compl-c-mint');
-  assert.equal(w._complScoreColor(0.9), 'compl-c-sky');
-  assert.equal(w._complScoreColor(0.8), 'compl-c-lemon');
-  assert.equal(w._complScoreColor(0.6), 'compl-c-peach');
-  assert.equal(w._complScoreColor(0.2), 'compl-c-rose');
+test('what a rule found is in words, and only failures count as failing', () => {
+  const word = (row) => cells([page.complianceHostStateColumns().at(-1)], row).replace(/<[^>]+>/g, '');
+  const states = ['pass', 'fail', 'notchecked', 'notapplicable', 'error'];
+  assert.deepEqual(states.map((result) => word({ result })), ['Passes', 'Fails', 'Has to be checked by hand', 'Not for this machine', 'Could not be checked']);
+  assert.deepEqual(states.filter((result) => page.complianceFails({ result })), ['fail']);
+  assert.deepEqual(['compliant', 'drift', 'n/a', '', null].map((state) => word({ state })), ['Passes', 'Fails', 'Not for this machine', 'Not checked yet', 'Not checked yet']);
 });
 
-test('a rule id reads as its name, with the prefix kept out of the table', () => {
-  assert.equal(w._complRuleName('xccdf_org.ssgproject.content_rule_sshd_disable_root_login'),
-    'sshd_disable_root_login');
-  // A Windows/macOS rule id has no XCCDF prefix at all — show it whole rather
-  // than guess at a boundary that is not there.
-  assert.equal(w._complRuleName('WIN-L1-0012'), 'WIN-L1-0012');
-  assert.equal(w._complRuleName(''), '');
+const own = (more) => ({ id: 'o1', kind: 'service', params: { name: 'sshd', state: 'stopped' }, os: 'linux', baseline: 'b1', baseline_name: 'No SSH', enabled: true, hosts: 5, passed: 2, failed: 1, ...more });
+
+test('a rule of your own reads as a sentence, and says where it does not hold', () => {
+  assert.match(cells(page.complianceOwnColumns(), own()), /data-compl-own="o1">sshd is stopped<[^]*No SSH<[^]*1 machine\|2 machines\|2 machines/);
+  assert.match(cells(page.complianceOwnHostColumns(), own({ state: 'drift', observed: { state: 'running' } })), /bad">Fails<[^]*state: running/);
+  const one = { host_id: 'h1', hostname: 'web-1', refusal: null, scan: null, rules: [] };
+  assert.match(page.complianceHostHtml(one, [own()]), /Your own rules[^]*id="compl-one-own"/);
+  assert.doesNotMatch(page.complianceHostHtml(one), /compl-one-own/);
 });
 
-test('an exception counts down in days, and a past one is negative', () => {
-  const in3 = new Date(Date.now() + 3 * 86400000).toISOString();
-  assert.equal(w._complDaysLeft(in3), 3);
-  const gone = new Date(Date.now() - 2 * 86400000).toISOString();
-  assert.ok(w._complDaysLeft(gone) <= -1, 'an expired grant reads as overdue');
-  // No expiry and an unreadable one both say "unknown" rather than "forever":
-  // an exception always has a date, so a row without one is a bug worth seeing.
-  assert.equal(w._complDaysLeft(null), null);
-  assert.equal(w._complDaysLeft('not a date'), null);
+test('an exception says when it ends, and warns in its last two weeks', () => {
+  assert.match(page.complianceUntilHtml(exception({ expires_at: days(5) })), /warn">5 days left/);
+  assert.doesNotMatch(page.complianceUntilHtml(exception()), /warn/);
+  assert.match(page.complianceUntilHtml(exception({ active: false })), /ended/);
+  assert.match(cells(page.complianceExceptionColumns(), exception({ host: null, hostname: '', tags: ['build', 'lab'] })), /Tagged build or lab/);
 });
 
-test('an exception expiring this fortnight is warned about, not just dated', () => {
-  const soon = new Date(Date.now() + 5 * 86400000).toISOString();
-  assert.ok(w._excRowHtml(EXC({ expires_at: soon })).includes('chip-lemon'));
-  const later = new Date(Date.now() + 200 * 86400000).toISOString();
-  const row = w._excRowHtml(EXC({ expires_at: later }));
-  assert.ok(!row.includes('chip-lemon'), 'a grant with months left is not a warning');
-  assert.ok(row.includes(later.slice(0, 10)), 'and it prints the day it ends');
-  assert.ok(w._excRowHtml(EXC({ expires_at: later, active: false })).includes('expired'));
+test('the search takes every word', () => {
+  const rows = [host(), host({ hostname: 'db-1', os: 'windows' })];
+  const found = (text) => page.complianceFound(rows, text, (h) => `${h.hostname} ${h.os}`).map((h) => h.hostname).join();
+  assert.deepEqual(['', 'WEB', 'db win', 'db linux'].map(found), ['web-1,db-1', 'web-1', 'db-1', '']);
 });
 
-test('an exception row shows its host or its tags, never both', () => {
-  assert.ok(w._excRowHtml(EXC({ hostname: 'web-01' })).includes('web-01'));
-  const tagged = w._excRowHtml(EXC({ hostname: '', host: null, tags: ['build', 'linux'] }));
-  assert.ok(tagged.includes('>build<') && tagged.includes('>linux<'));
+test('the page of a machine says why it cannot be scanned', () => {
+  const one = { host_id: 'h1', hostname: 'web-1', refusal: 'needs agent 2027.1', scan: null, rules: [] };
+  assert.match(page.complianceHostHtml(one), /Not scanned yet[^]*cannot be scanned now: needs agent 2027\.1/);
+  const scan = { score: 0.5, counts: { pass: 4, fail: 4, notchecked: 2, notapplicable: 1 }, excepted_count: 1, omitted_rules: 0, finished_at: days(-1) };
+  assert.match(page.complianceHostHtml({ ...one, refusal: null, scan }), /50%[^]*Passed<[^]*>4<[^]*>3</);
 });
 
-test('agent-reported text reaches the row as text, not markup', () => {
-  // rule ids and reasons are agent output or free text; a row that interpolated
-  // either raw is the XSS this page has to not be.
-  const evil = '<img src=x onerror=alert(1)>';
-  const row = w._excRowHtml(EXC({ rule_id: evil, reason: evil }));
-  assert.ok(!row.includes('<img'), 'the tag itself never survives');
-  assert.ok(row.includes('&lt;img'), 'and it shows up escaped, so it is still readable');
+test('an exception covers machines or tags, never both', () => {
+  const v = page.complianceExceptionValues({ rules: [RULE], hosts: ['h1', 'h2'] });
+  Object.assign(v, { reason: ' Jump host ', until: '2027-06-01', tags: ['build'] });
+  assert.deepEqual(plain(page.complianceExceptionBody(v, RULE)), { rule_id: RULE, reason: 'Jump host', expires_at: '2027-06-01', hosts: ['h1', 'h2'] });
+  assert.match(page.complianceExceptionSentence(v), /sshd_disable_root_login will not count on 2 machines until/);
+  v.target = 'tags';
+  assert.deepEqual(plain(page.complianceExceptionBody(v, RULE).tags), ['build']);
+  assert.ok(!('hosts' in page.complianceExceptionBody(v, RULE)));
 });
 
-test('only someone who may grant one is offered Revoke', () => {
-  w.$('complState.mayGrant = true');
-  assert.ok(w._excRowHtml(EXC({})).includes('revokeComplianceException'));
-  w.$('complState.mayGrant = false');
-  assert.ok(!w._excRowHtml(EXC({})).includes('revokeComplianceException'),
-    'a Viewer reads the exception and cannot withdraw it');
-  w.$('complState.mayGrant = true');
-});
-
-test('re-rendering the host picker keeps one click handler, so a pick fires once', () => {
-  const list = w.document.createElement('div');
-  const hosts = [{ id: 'h1', hostname: 'web-01', status: 'online' }];
-  let picks = 0;
-  // The search box re-renders on every keystroke.
-  for (const q of ['', 'w', 'we', 'web']) w._renderPickList(list, hosts, q, () => { picks += 1; });
-  const row = { dataset: { complHost: 'h1' } };
-  list.dispatchEvent({ type: 'click', target: { closest: () => row } });
-  assert.equal(picks, 1);
+test('names from agents and reasons from people are text', () => {
+  const evil = '<img src=x onerror=alert(1)>"><b>';
+  const html = cells(page.complianceHostColumns(), host({ host_id: evil, hostname: evil, refusal: evil }))
+    + cells(page.complianceRuleColumns(), rule({ rule_id: evil, title: evil, severity: evil }))
+    + cells(page.complianceExceptionColumns(), exception({ rule_id: evil, hostname: evil, reason: evil, created_by: evil }))
+    + page.complianceRuleHtml({ rule_id: evil, title: evil, severity: evil, hosts: [] })
+    + cells(page.complianceOwnColumns(), own({ id: evil, params: { name: evil }, baseline_name: evil }))
+    + cells(page.complianceOwnHostColumns(), own({ state: evil, observed: { found: evil } }))
+    + page.complianceHostHtml({ host_id: evil, hostname: evil, refusal: evil, scan: null, rules: [] });
+  assert.doesNotMatch(html, /<img|"><b>/);
 });

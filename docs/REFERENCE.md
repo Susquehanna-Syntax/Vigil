@@ -532,7 +532,7 @@ actions:
 
 ### Available actions
 
-All 53 primitives are defined in `server/apps/tasks/spec.py` and executed in `agent/vigil_agent/executor.py`. `run_command` and `execute_script` require `full_control` mode; all others require `managed` or higher.
+The most used ones are below; the wiki's action reference has every one, with an example. They are defined in `server/apps/tasks/registry.py` and executed in `agent/vigil_agent/executor.py`. `run_command` and `execute_script` require `full_control` mode; all others require `managed` or higher.
 
 **Service management**
 
@@ -674,6 +674,40 @@ again when the tags are applied.
 | `update_agent` | — | `platform` |
 
 `update_agent` replaces the agent executable, so the server stamps the verified SHA-256 of each platform binary into the signed task — TLS alone is not proof enough for that swap.
+
+**Backups, passwords and devices** (2027.1)
+
+| Action | Params | Optional | Risk |
+|---|---|---|---|
+| `run_backup` | `backup` | — | high |
+| `restore_backup` | `backup` | `target` | high |
+| `rotate_password` | `account` | — | high |
+| `collect_recovery_keys` | — | — | low |
+| `rotate_recovery_keys` | — | — | high |
+| `disable_account`, `enable_account` | `username` | — | high |
+| `check_baseline` | `baseline` | — | low |
+| `fix_baseline` | `baseline` | — | high |
+| `scan_benchmark` | — | — | high |
+| `lock_device` | `message` | — | high |
+| `unlock_device`, `request_wipe` | — | — | high |
+| `wake_host` | `host` | — | low |
+
+These do what the page of the feature does, through the same code
+(`server/apps/tasks/vigil_steps.py`). The agent only reports the step; the server
+then starts the work for the person who started the task, or who made the playbook's
+automation. That person needs the same role as on the page. If Vigil can't start it,
+the step fails and the task's output says why. The step is done once the work has
+started: a backup or a password change ends later, and its own page shows how.
+
+- `restore_backup` puts the newest copy beside what is in use, never over it.
+- What asks for a two-factor code on its page is high risk here, so a task asks for one
+  too, and a playbook or automation needs **Allow high-risk steps**.
+- `request_wipe` only asks. A second admin approves it on the machine's page. It works
+  only in a task an admin runs by hand, never in a playbook, automation or rollout.
+- Params can use `inputs`, but not the result of an earlier step: Vigil goes by the
+  task it signed, never by what an agent reports.
+- A host in managed mode needs the step in its allowlist, next to what the agent needs
+  for the work itself.
 
 **Reprovisioning** (see [`docs/reprovisioning.md`](reprovisioning.md))
 
@@ -864,20 +898,20 @@ Vigil implements RFC 6238 TOTP natively. Task deployments require a 6-digit TOTP
 
 Task deploys are blocked until enrolled. TOTP can be disabled from Settings (requires a current code).
 
-### High-risk steps in a baseline
+### High-risk steps in a playbook
 
-A baseline dispatches **unattended**, on every host that matches it at
-enrollment. Run by hand, a high-risk task costs a TOTP code and a 60-second
-delay with somebody watching; in a baseline there is nobody to prompt. So
-baselines refused high-risk definitions outright.
+A baseline or an automation runs its playbook **unattended**, on every host it
+covers. Run by hand, a high-risk task costs a TOTP code and a 60-second
+delay with somebody watching; in a playbook there is nobody to prompt. So
+playbooks refused high-risk definitions outright.
 
-Since 2026.7.3 that is a per-baseline opt-in — **Allow high-risk steps in this
-baseline**, off by default. Ticking it costs a fresh TOTP code, and that one
-confirmation authorizes every future dispatch of that baseline, the same
-bargain baseline creation already makes for standard-risk steps. Unticking it
+Since 2026.7.3 that is a per-playbook opt-in — **Allow high-risk steps in this
+playbook**, off by default. Ticking it costs a fresh TOTP code, and that one
+confirmation authorizes every future dispatch of that playbook, the same
+bargain playbook creation already makes for standard-risk steps. Unticking it
 costs nothing: withdrawing an authorization needs no authorization.
-Duplicating a baseline does not inherit the flag — the original's code
-authorized that baseline, not a copy of it.
+Duplicating a playbook does not inherit the flag — the original's code
+authorized that playbook, not a copy of it.
 
 **`update_agent` stays excluded whatever the flag says.** It replaces the
 executable that enforces the agent's own allowlist, so it keeps the human and
@@ -1255,7 +1289,7 @@ about on a multi-GPU host.
 | `GET` `PUT` `DELETE` | `/api/v1/tasks/definitions/{id}/` | Read / update / delete a definition |
 | `POST` | `/api/v1/tasks/definitions/{id}/fork/` | Fork a community template |
 | `POST` | `/api/v1/tasks/definitions/{id}/deploy/` | Deploy across hosts (requires TOTP) |
-| `GET` | `/api/v1/tasks/history/?page=N` | Paginated task history feed (50/page, polled by the History tab) |
+| `GET` | `/api/v1/tasks/history/?page=N&q=words` | Paginated task history feed (50/page, polled by the History tab), searched with `q` |
 | `GET` | `/api/v1/tasks/runs/{id}/` | Run detail with per-host step status |
 
 > The legacy single-action dispatch endpoint (`POST /api/v1/tasks/`) was removed in 2026.1.9 — it bypassed the TOTP gate. Use the definition-deploy endpoint instead. Community publish/unpublish endpoints were also removed; the community catalog now lives on GitHub (see [Community catalog](#community-catalog)).

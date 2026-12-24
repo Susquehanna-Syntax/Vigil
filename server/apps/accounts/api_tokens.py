@@ -75,9 +75,7 @@ DENYLIST_URL_NAMES = frozenset(
         # Fleet local-account reads and mutations are part of the same
         # credential-bearing accounts surface as users and MFA.
         "accounts-local",
-        "accounts-local-disable",
-        "accounts-local-enable",
-        "accounts-local-delete",
+        "accounts-local-change",
         # Phase 109.2 mounted the minting surface under the reserved names: a
         # read grant that could mint, rotate or revoke a token is no read grant.
         "personal-token-list",

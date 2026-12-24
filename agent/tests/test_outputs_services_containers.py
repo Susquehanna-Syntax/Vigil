@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vigil_agent import executor
+from vigil_agent.actions import services
 from vigil_agent.config import AgentConfig
 
 
@@ -153,6 +154,27 @@ class ContainerOutputTests(unittest.TestCase):
         self.assertEqual(executor._clear_docker_logs({"container_name": "web"}, _config()).data,
                          {"truncated": False})
         self.assertEqual(executor._clear_docker_logs({}, _config()).data, {"truncated": False})
+
+
+
+class CheckServiceTests(unittest.TestCase):
+    """The words every example uses are systemd's own, and used to be ignored."""
+
+    def check(self, expect, state):
+        with patch.object(services.subprocess, "run", return_value=SimpleNamespace(stdout=f"{state}\n", returncode=0)):
+            return services._check_service({"service_name": "nginx", "expect": expect}, None)
+
+    def test_it_fails_when_the_service_is_not_as_expected(self):
+        for expect, state in (("active", "inactive"), ("running", "failed"), ("inactive", "active")):
+            with self.subTest(expect=expect, state=state), self.assertRaisesRegex(RuntimeError, "expected"):
+                self.check(expect, state)
+        for expect, state in (("active", "active"), ("stopped", "inactive"), ("", "inactive")):
+            with self.subTest(expect=expect, state=state):
+                self.assertEqual(self.check(expect, state).data["state"], state)
+
+    def test_a_state_it_does_not_know_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "active or inactive"):
+            self.check("enabled", "active")
 
 
 if __name__ == "__main__":

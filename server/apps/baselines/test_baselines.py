@@ -145,10 +145,11 @@ class BaselineApiTests(_Case):
         self.assertEqual([t.host_id for t in Task.objects.filter(action="baseline_check")], [self.host.pk])
         self.assertEqual(self.report("compliant", "drift", observed={"present": True}), 2)
         row = self.client.get(f"{URL}{made['id']}/").json()
-        self.assertEqual((row["compliant"], row["checked"]), (1, 2))
+        self.assertEqual((row["good"], row["hosts"]), (0, 2))
         hosts = {h["hostname"]: h for h in self.client.get(f"{URL}{made['id']}/results/").json()["hosts"]}
         self.assertEqual(set(hosts), {"web-1", "web-2"})
         self.assertTrue(hosts[old.hostname]["needs_agent"])
+        self.assertEqual((hosts["web-1"]["state"], hosts[old.hostname]["state"]), ("drift", "unknown"))
         self.assertEqual({r["state"] for r in hosts["web-1"]["results"]}, {"compliant", "drift"})
 
     def test_a_rule_that_stays_keeps_its_results(self):
@@ -158,13 +159,33 @@ class BaselineApiTests(_Case):
         after = self.client.patch(f"{URL}{made['id']}/", {
             "rules": [{**OLD_FILE, "params": {"path": "/tmp/other"}}, FIREWALL]}, format="json").json()
         self.assertEqual(after["rules"][1]["id"], kept["id"])
-        self.assertEqual((after["compliant"], after["checked"]), (1, 1))
+        self.assertEqual((after["good"], after["hosts"]), (1, 1))
 
     def test_a_host_it_no_longer_covers_does_not_count(self):
         made = self.make()
         self.report("compliant", "drift")
         after = self.client.patch(f"{URL}{made['id']}/", {"target_tags": ["lab"]}, format="json").json()
-        self.assertEqual(after["checked"], 0)
+        self.assertEqual(after["hosts"], 0)
+
+    def test_each_check_says_where_it_holds(self):
+        _host("web-2", tags=["office"])
+        _host("lab-1", tags=["lab"])
+        made = self.make()
+        self.report("compliant", "drift", observed={"present": True})
+        rows = self.client.get(f"{URL}rules/").json()["results"]
+        self.assertEqual([(r["kind"], r["passed"], r["failed"], r["hosts"]) for r in rows],
+                         [("firewall_enabled", 1, 0, 2), ("file_absent", 0, 1, 2)])
+        self.assertEqual({r["baseline"] for r in rows}, {made["id"]})
+        [firewall, old_file] = self.client.get(f"{URL}rules/?host={self.host.pk}").json()["results"]
+        self.assertEqual((firewall["state"], old_file["state"], old_file["observed"]),
+                         ("compliant", "drift", {"present": True}))
+        for name, rules in (("web-2", [None, None]), ("lab-1", [])):
+            other = Host.objects.get(hostname=name)
+            answer = self.client.get(f"{URL}rules/?host={other.pk}").json()["results"]
+            self.assertEqual([r["state"] for r in answer], rules)
+        viewer, _ = _client("viewer", Role.VIEWER)
+        self.assertEqual(viewer.get(f"{URL}rules/").status_code, 403)
+        self.assertEqual(self.client.get(f"{URL}rules/?host=nonsense").status_code, 400)
 
     def test_check_now_does_not_queue_twice(self):
         made = self.make()
@@ -304,7 +325,7 @@ class EnforceTests(_Case):
         self.fixed(fix)
         self.assertEqual(self.alerts(), [])
         row = self.client.get(f"{URL}{self.made['id']}/").json()
-        self.assertEqual((row["compliant"], row["checked"]), (2, 2))
+        self.assertEqual((row["good"], row["hosts"]), (1, 1))
         [change] = self.changes()
         self.assertEqual((change["hostname"], change["before"], change["error"]), ("web-1", {"present": True}, ""))
 

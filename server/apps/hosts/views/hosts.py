@@ -177,10 +177,10 @@ def host_detail(request, host_id):
             return Response({"error": "Administrator access required"}, status=status.HTTP_403_FORBIDDEN)
         from apps.stacks.backups import kept_backups
 
-        if kept := kept_backups(policy__stack__host=host):
+        if kept := kept_backups(policy__host=host):
             return Response(
-                {"error": f"{kept} volume backup(s) of this host's stacks could not be opened any "
-                 "more. Download what you need, then delete the stacks' backup policies first"},
+                {"error": f"{kept} backup(s) of this host could not be opened any more. Download "
+                 "what you need, then delete its backups on the Backups page first"},
                 status=status.HTTP_409_CONFLICT)
         hostname = host.hostname
         host.delete()

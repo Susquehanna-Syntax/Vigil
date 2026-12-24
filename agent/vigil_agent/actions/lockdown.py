@@ -39,10 +39,9 @@ from ..executor import _SAFE_NAME, _SAFE_USERNAME, ActionOutput
 
 logger = logging.getLogger("vigil.lockdown")
 
-#: The local admin the accounts work (acct.2) rotates. Locking it out is how
-#: a lock becomes an outage, so it is always kept. The server names it in the
-#: task (``managed_admin``, from the host's LocalAdminPolicy); without one
-#: these are acct.2's defaults.
+#: The local admins whose passwords Vigil keeps. Locking them out is how a lock
+#: becomes an outage, so they are always left open. The server names them in the
+#: task (``managed_admins``); without any, this one is.
 DEFAULT_MANAGED_ADMIN = {"win32": "Administrator", "darwin": "vigiladmin",
                          "linux": "vigiladmin"}
 
@@ -130,13 +129,13 @@ def _require_matching_platform(state: dict) -> str:
 # ── message sanitising ──────────────────────────────────────────────────────
 
 
-def _managed_admin(params: dict) -> str:
-    name = str(params.get("managed_admin") or "").strip()
-    if not name:
-        return DEFAULT_MANAGED_ADMIN.get(sys.platform, "vigiladmin")
-    if not _SAFE_NAME.match(name):
-        raise ValueError("managed_admin is not a valid account name")
-    return name
+def _managed_admins(params: dict) -> list[str]:
+    names = params.get("managed_admins") or [DEFAULT_MANAGED_ADMIN.get(sys.platform, "vigiladmin")]
+    if not isinstance(names, list):
+        raise ValueError("managed_admins is not a list")
+    # Only ever compared with the accounts found here, so an odd name is no reason
+    # to leave a stolen machine open.
+    return [str(name) for name in names]
 
 
 def _lock_message(params: dict) -> str:
@@ -191,7 +190,7 @@ def _password_status(username: str) -> str | None:
 
 def _lock_linux(message: str, config: AgentConfig, state: dict) -> None:
     for name in _linux_human_accounts():
-        if name == state["managed_admin"]:
+        if name in state["managed_admins"]:
             continue
         if not _SAFE_USERNAME.match(name):
             logger.warning("Skipping account with an unvalidatable name: %r", name)
@@ -290,9 +289,9 @@ def _lock_darwin(message: str, config: AgentConfig, state: dict) -> None:
     admins = _macos_admin_names()
     for name in _macos_human_accounts():
         # "disable non-admin logins" is the whole rule; root is filtered by
-        # the uid floor and the managed admin is an admin anyway. Naming the
+        # the uid floor and a managed admin is an admin anyway. Naming the
         # exclusion keeps it true if an acct.2 admin is ever demoted.
-        if name == state["managed_admin"] or name in admins:
+        if name in state["managed_admins"] or name in admins:
             continue
         if not _SAFE_USERNAME.match(name):
             logger.warning("Skipping account with an unvalidatable name: %r", name)
@@ -400,9 +399,9 @@ def _lock_win32(message: str, config: AgentConfig, state: dict) -> None:
     _windows_lock_sessions()
 
     for name in _windows_enabled_accounts():
-        # "every local account except the Vigil-managed local admin, when
+        # "every local account except the Vigil-managed local admins, when
         # present" — a name that is absent is simply never in the list.
-        if name.lower() == state["managed_admin"].lower():
+        if name.lower() in {kept.lower() for kept in state["managed_admins"]}:
             continue
         if not _SAFE_NAME.match(name):
             logger.warning("Skipping account with an unvalidatable name: %r", name)
@@ -449,7 +448,7 @@ def _device_lock(params: dict, config: AgentConfig) -> str:
         raise ValueError(
             "device_lock requires allow_device_lock: true in agent.yml")
     message = _lock_message(params)
-    managed_admin = _managed_admin(params)
+    managed_admins = _managed_admins(params)
 
     state_file = _state_path(config)
     if state_file.exists():
@@ -461,7 +460,7 @@ def _device_lock(params: dict, config: AgentConfig) -> str:
         "platform": sys.platform,
         "locked_at": int(time.time()),
         "message": message,
-        "managed_admin": managed_admin,
+        "managed_admins": managed_admins,
         "locked_users": [],
         "skipped_users": [],
         "previous": {},

@@ -25,6 +25,8 @@
  *  ('task' | 'playbook' | 'machine' | 'rollout_target') or anything at all
  *  when the caller supplies its own `items`, which openPicker never fetches. */
 /** @typedef {{type: string, title?: string, onSelect: PickerOnSelect, allowAdd?: boolean, items?: PickerItem[], ineligible?: (item: PickerItem) => string|null|undefined}} PickerOpts */
+/** Rows drawn at once: with a thousand machines the rest is found by typing. */
+const PICKER_SHOWN = 100;
 /** @type {PickerOpts|null} */
 let _pickerState = null;
 /** A row of /api/v1/tasks/definitions/, as far as the picker and the in-modal editor read it. */
@@ -140,7 +142,7 @@ async function _loadPickerData(type) {
     } else if (type === 'playbook') {
       const bl = await apiJson('/api/v1/playbooks/');
       _pickerItems = bl.map((/** @type {PlaybookRow} */ b) => ({ key: b.name, name: b.name,
-        meta: tn('{n} step', '{n} steps', b.steps.length) + (b.enabled ? '' : ' · ' + t('auto-enroll off')),
+        meta: tn('{n} step', '{n} steps', b.steps.length),
         editable: true, raw: b }));
     } else {
       const hosts = await apiJson('/api/v1/status-pages/hosts/');
@@ -165,23 +167,24 @@ function _renderPickerList(q) {
     list.innerHTML = `<div class="picker-empty">${escHtml(_pickerItems.length ? t('No matches.') : nothing)}</div>`;
     return;
   }
-  list.innerHTML = items.map((/** @type {PickerItem} */ i, /** @type {number} */ idx) => {
+  const rest = items.length - PICKER_SHOWN;
+  list.innerHTML = items.slice(0, PICKER_SHOWN).map((/** @type {PickerItem} */ i, /** @type {number} */ idx) => {
     // Some contexts can't accept every item (e.g. high-risk tasks while
     // building a playbook) — show them greyed with the reason, not hidden.
     const why = _pickerState.ineligible ? _pickerState.ineligible(i) : null;
     return `
     <div class="picker-row${why ? ' picker-row-disabled' : ''}" data-key="${escAttr(String(i.key))}">
       <div class="picker-row-main">
-        <span class="picker-row-name">${escHtml(i.name)}${i.risk ? ` <span class="risk-badge risk-${escHtml(i.risk)}">${escHtml(i.risk)}</span>` : ''}</span>
+        <span class="picker-row-name"><button class="name-link" type="button" data-pick-sel="${idx}" ${why ? 'disabled' : ''}>${escHtml(i.name)}</button>${i.risk ? ` <span class="risk-badge risk-${escHtml(i.risk)}">${escHtml(i.risk)}</span>` : ''}</span>
         <span class="picker-row-meta">${escHtml(i.meta || '')}${why ? `${i.meta ? ' · ' : ''}<span class="picker-why">${escHtml(why)}</span>` : ''}</span>
       </div>
-      <div class="picker-row-actions">
-        ${i.editable ? `<button class="btn btn-sky btn-xs" data-pick-edit="${idx}">${escHtml(t('Edit'))}</button>` : ''}
-        <button class="btn btn-accent btn-xs" data-pick-sel="${idx}" ${why ? `disabled title="${escAttr(why)}"` : ''}>${escHtml(t('Select'))}</button>
-      </div>
+      ${i.editable ? `<div class="picker-row-actions"><button class="btn btn-outline btn-xs" type="button" data-pick-edit="${idx}">${escHtml(t('Edit'))}</button></div>` : ''}
     </div>`;
-  }).join('');
-  list.querySelectorAll('[data-pick-sel]').forEach((/** @type {HTMLElement} */ b) => b.addEventListener('click', () => {
+  }).join('') + (rest > 0 ? `<div class="picker-empty">${escHtml(t('{n} more. Type to narrow it down.', { n: rest }))}</div>` : '');
+  // The whole row picks it; the name is the button, for the keyboard.
+  list.querySelectorAll('.picker-row:not(.picker-row-disabled)').forEach((/** @type {HTMLElement} */ row) => row.addEventListener('click', (ev) => {
+    if (/** @type {HTMLElement} */ (ev.target).closest('[data-pick-edit]')) return;
+    const b = /** @type {HTMLElement} */ (row.querySelector('[data-pick-sel]'));
     const item = items[+b.dataset.pickSel];
     closePicker();
     _pickerState.onSelect(item);
@@ -373,6 +376,23 @@ function inputsFormRead(container) {
     else values[id] = ctrl.value;
   }
   return { values, error };
+}
+
+/** What a task or playbook asks for when it runs. @param {string} kind task or playbook @param {string|number} id
+ *  @returns {Promise<DeclaredInput[]>} */
+async function declaredInputs(kind, id) {
+  if (kind === 'playbook') return (await apiJson(`/api/v1/playbooks/${id}/`)).inputs || [];
+  return (await apiJson(`/api/v1/tasks/definitions/${id}/`)).parsed_spec?.inputs || [];
+}
+
+/** The same form inside a step of openSteps(). Once something in it is changed, v.inputs has
+ *  its values; v.inputsWrong says what is still missing. @param {HTMLElement} box @param {DeclaredInput[]} declared @param {any} v */
+function inputsInStep(box, declared, v) {
+  inputsFormMount(box, declared, v.inputs);
+  v.inputsWrong = inputsFormRead(box).error;
+  const read = () => { const now = inputsFormRead(box); v.inputs = now.values; v.inputsWrong = now.error; };
+  box.addEventListener('input', read);
+  box.addEventListener('change', read);
 }
 
 /* ═══ In-modal task editor ═══════════════════════════════════════════════ */

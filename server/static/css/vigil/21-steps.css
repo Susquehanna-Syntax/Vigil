@@ -1,0 +1,193 @@
+/* Dialogs that ask one thing at a time (vigil-steps.js), and the parts pages share:
+   names as links, facts, notes. Colours, radii and fonts come from the tokens. */
+
+.modal:has(.steps-body) { width: min(760px, calc(100vw - 32px)); max-width: none; }
+/* The same look for a dialog that was already in the page (pageDialog). */
+.modal.is-paged:not(.modal-full) { width: min(820px, calc(100vw - 32px)); max-width: none; height: auto; max-height: 90vh; overflow: hidden auto; }
+.is-paged .steps-path { flex-shrink: 0; }
+[data-form-step] > .steps-lead { margin: 0 0 16px; }
+
+/* A full page: a dialog that needs all the room (the playbook editor). It can be minimised. */
+.modal.modal-full {
+  inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none;
+  border: 0; border-radius: 0; transform: none; display: flex; flex-direction: column;
+}
+.modal.modal-full.open, .modal.modal-full.open.recede { transform: none; }
+.modal-full > [data-form-step] { flex: 1 0 auto; width: 100%; }
+.modal-full > [data-form-step]:not(.is-roomy) { max-width: 820px; margin-inline: auto; }
+.modal-full > .steps-path, .modal-full > .steps-error { width: 100%; max-width: 1180px; margin-inline: auto; flex-shrink: 0; }
+.modal-full > .modal-title { flex-shrink: 0; }
+/* The flow chart takes the whole page. */
+.modal-full > .is-roomy:not([hidden]), .is-roomy > .bl-field { display: flex; flex-direction: column; }
+.is-roomy > .bl-field { flex: 1; margin-bottom: 0; }
+.is-roomy .bl-flow { flex: 1; align-items: stretch; min-height: min(60vh, 520px); }
+.flow-lead { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 13px; color: var(--text-2); }
+.is-roomy .bl-editor-steps { display: flex; flex-direction: column; min-width: 0; margin: 0; }
+.is-roomy .bl-editor-steps .fcv { flex: 1; height: auto !important; resize: none; }
+.is-roomy .bl-inspector { max-height: none; }
+.modal-full > .modal-actions { position: sticky; bottom: -32px; margin: 24px -32px -32px; padding: 16px 32px; background: var(--s1); border-top: 1px solid var(--border); flex-shrink: 0; }
+
+.steps-path { list-style: none; display: flex; gap: 6px; margin: 0 0 24px; padding: 0; overflow-x: auto; }
+.steps-path li { flex: 1 0 110px; min-width: 0; }
+.steps-path button {
+  width: 100%; height: 100%; text-align: left; padding: 10px 14px; border: 0; cursor: pointer;
+  border-radius: var(--r-md); background: var(--s2); color: var(--text-1);
+  font: inherit; font-size: 14px; font-weight: 600;
+}
+.steps-path button span { display: block; font-size: 12px; font-weight: 400; color: var(--text-3); }
+.steps-path button[aria-current] { background: var(--grp); color: var(--on-accent); }
+.steps-path button[aria-current] span { color: var(--on-accent); }
+.steps-body { display: grid; gap: 16px; min-width: 0; margin-bottom: 24px; }
+.steps-body > *, .steps-pair > * { min-width: 0; margin: 0; }
+/* A lone button keeps its own width. */
+.steps-body > .btn { justify-self: start; }
+.steps-lead { color: var(--text-2); max-width: 65ch; }
+.steps-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 16px; }
+.steps-error {
+  margin-bottom: 16px; padding: 10px 14px; border-radius: var(--r-md); overflow-wrap: anywhere;
+  background: rgba(var(--rgb-rose), var(--tint-a)); color: var(--rose-ink);
+}
+
+.field-help { margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: var(--text-3); }
+.empty-hint { color: var(--text-3); }
+.pick-control { text-align: left; cursor: pointer; }
+
+.choice-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+/* Four sit two by two, not three and one. */
+.choice-tiles:has(> :nth-child(4):last-child) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.choice-tile {
+  display: block; position: relative; padding: 16px 18px; cursor: pointer; min-width: 0;
+  border: 2px solid transparent; border-radius: var(--r-lg); background: var(--s2);
+}
+.choice-tile input { position: absolute; opacity: 0; }
+.choice-tile b { display: block; margin-bottom: 4px; font-size: 15px; }
+.choice-tile span { font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+.choice-tile:hover { background: var(--s3); }
+.choice-tile:has(:checked) { border-color: var(--grp); }
+.choice-tile:has(:focus-visible) { outline: 2px solid var(--grp-ink); outline-offset: 2px; }
+
+button.choice-tile { display: flex; flex-direction: column; color: inherit; font: inherit; text-align: left; }
+.choice-tiles:has(> .suggestion) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+
+/* What a page does, in three short steps. */
+.how-steps { list-style: none; counter-reset: how; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin: 0 0 8px; padding: 0; }
+.how-steps li { counter-increment: how; position: relative; padding: 14px 18px 14px 50px; border-radius: var(--r-lg); background: var(--s1); }
+.how-steps li::before { content: counter(how); position: absolute; left: 18px; top: 12px; font-size: 20px; font-weight: 600; color: var(--grp-ink); }
+.how-steps b { display: block; margin-bottom: 2px; font-size: 14px; }
+.how-steps span { font-size: 13px; color: var(--text-2); }
+
+.more-options summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--grp-ink); }
+.more-options[open] summary { margin-bottom: 14px; }
+
+/* The name of a thing opens it. */
+.name-link {
+  padding: 0; border: 0; background: none; cursor: pointer; text-align: left;
+  font: inherit; font-weight: 600; color: var(--grp-ink); overflow-wrap: anywhere;
+}
+.name-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.back-link { margin-bottom: 12px; }
+.page-header .right { display: flex; flex-wrap: wrap; gap: 8px; }
+.back-link::before { content: '←'; margin-right: 6px; }
+
+.facts { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 10px 24px; margin: 0; font-size: 14px; }
+.facts dt { color: var(--text-3); }
+.facts dd { margin: 0; }
+.facts-card { background: var(--s1); border: 0; border-radius: var(--r-lg); padding: 22px; margin-bottom: 24px; }
+.page-note { padding: 14px 18px; margin-bottom: 20px; border-radius: var(--r-md); background: rgba(var(--rgb-grp), var(--tint-a)); }
+.section-title { font-size: 16px; font-weight: 600; margin: 28px 0 12px; }
+.wrap-any { overflow-wrap: anywhere; }
+.row-actions { white-space: nowrap; }
+
+/* Which machines something applies to (vigil-target.js). */
+.tag-choices { display: flex; flex-wrap: wrap; gap: 8px; max-height: 220px; overflow-y: auto; }
+.tag-choice {
+  padding: 7px 14px; border: 0; border-radius: 999px; cursor: pointer;
+  background: var(--s2); color: var(--text-1); font: inherit; font-size: 13px;
+}
+.tag-choice:hover { background: var(--s3); }
+.tag-choice[aria-pressed=true] { background: var(--grp); color: var(--on-accent); }
+.many-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0 8px; color: var(--text-2); font-size: 13px; }
+.many-list { max-height: min(46vh, 380px); overflow-y: auto; margin-bottom: 16px; }
+.many-choice { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: var(--r-sm); cursor: pointer; font-size: 14px; }
+.many-choice:hover { background: var(--s2); }
+.many-choice small { margin-left: auto; color: var(--text-3); font-size: 12px; text-align: right; }
+
+/* Boxes to tick, each with a line about it. */
+.check-rows { display: grid; gap: 12px; margin-top: 8px; }
+.check-rows .setting-check { align-items: flex-start; }
+.check-rows b, .check-rows .field-help { display: block; margin: 0; }
+
+/* Sorting and ticking rows (vigil-table.js). */
+.sort-by { padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; white-space: nowrap; }
+.sort-by::after { content: '↕'; margin-left: 6px; opacity: 0.35; }
+[aria-sort] .sort-by { color: var(--text-1); }
+[aria-sort] .sort-by::after { content: '↑'; opacity: 1; }
+[aria-sort=descending] .sort-by::after { content: '↓'; }
+.table-roomy .tick-cell { width: 44px; min-width: 0; padding-right: 0; }
+.table-roomy tr > .tick-cell + * ~ :last-child { text-align: left; }
+.pick-bar {
+  position: fixed; right: 36px; bottom: 24px; z-index: 20;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 18px;
+  border: 1px solid var(--border); border-radius: var(--r-md); background: var(--s2);
+}
+.pick-bar[hidden] { display: none; }
+/* A menu in the bar has no room below. */
+.pick-bar .opens-up .ack-menu { top: auto; bottom: 100%; margin: 0 0 6px; }
+.pick-bar .field-hint { margin: 0 2px 0 -4px; }
+.pick-bar > span:first-child { margin-right: 6px; font-size: 13px; color: var(--text-2); }
+/* Room to scroll the last rows clear of the bar. */
+.page:has(.pick-bar:not([hidden])) { padding-bottom: 110px; }
+@media (max-width: 860px) { .pick-bar { left: 84px; right: 16px; bottom: 16px; } }
+
+.tick-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; margin-bottom: 14px; }
+.tick-line label { margin: 0; }
+
+/* What a fix is about, next to how it is done. */
+.fix-about { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 16px; align-items: start; }
+.fix-about .section-title, .view-head .section-title { margin: 0 0 12px; }
+.view-head .section-title { margin-bottom: 0; }
+.plain-steps { margin: 0; padding-left: 20px; color: var(--text-2); font-size: 14px; line-height: 1.6; }
+.plain-steps li + li { margin-top: 8px; }
+.chip-line { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+
+/* How much of something is in place (vigil-baselines.js). */
+.in-place { display: grid; gap: 6px; min-width: 140px; }
+.in-place progress { appearance: none; width: 100%; height: 8px; border: 0; border-radius: 999px; background: var(--s3); overflow: hidden; }
+.in-place progress::-webkit-progress-bar { background: var(--s3); }
+.in-place progress::-webkit-progress-value { background: var(--mint); }
+.in-place progress::-moz-progress-bar { background: var(--mint); }
+.plain-list { margin: 0; padding: 0; list-style: none; font-size: 14px; }
+.plain-list li + li { margin-top: 10px; }
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 4px 16px; }
+
+/* A last, rarely used action under a page, kept clear of what is above it. */
+.page-end { margin-top: 28px; }
+
+/* The builder. */
+#builder-one { max-width: 1180px; margin-inline: auto; }
+.builder-body { display: grid; gap: 16px; min-width: 0; margin-bottom: 24px; }
+.builder-body > * { min-width: 0; }
+.builder-body .facts-card { margin-bottom: 0; }
+.builder-body .facts-card > .section-title:first-child { margin-top: 0; }
+.builder-say { grid-template-columns: minmax(0, 1fr) auto; }
+.builder-say + .field-help { margin-bottom: 14px; }
+/* The cards of the Tasks page, as buttons that add a step. */
+.builder-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.builder-card { align-items: stretch; font: inherit; color: inherit; text-align: left; }
+.builder-card .def-card-title, .builder-card .def-card-desc { white-space: normal; }
+.builder-card .def-card-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.builder-card .def-card-meta { flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 10px; }
+.builder-when { display: grid; gap: 14px; }
+.builder-when > *, .builder-body .section-title { margin-top: 0; margin-bottom: 0; }
+.builder-body > .btn { justify-self: start; }
+.builder-body .view-head { margin: 0; }
+.builder-step > * + * { margin-top: 14px; }
+.builder-step .form-group { margin-bottom: 0; }
+#builder-one .page-header { flex-wrap: wrap; gap: 16px; }
+.builder-steps { list-style: none; display: grid; gap: 26px; margin: 0; padding: 0; }
+.builder-step { position: relative; }
+.builder-step + .builder-step::before { content: ''; position: absolute; left: 30px; top: -26px; width: 2px; height: 26px; background: var(--s4); }
+.builder-wrong { margin: 12px 0 0; font-size: 13px; color: var(--rose-ink); }
+.builder-draft { display: inline-flex; align-items: center; }
+
+.page-header .right .btn { white-space: nowrap; }

@@ -33,11 +33,11 @@ class CheckinDeliveryTests(TestCase):
     def test_advertising_agent_gets_every_matching_rule(self):
         host = _host("dlv-a", features=["log_ship"])
         LogShipRule.objects.create(
-            name="r1", scope=LogShipRule.Scope.ALL, enabled=True,
+            name="r1", target="all", enabled=True,
             sources=["journald"], streams=["nginx*"], min_severity=3,
             exclude_patterns=["healthcheck"], max_lines_per_minute=500)
         LogShipRule.objects.create(
-            name="r2", scope=LogShipRule.Scope.ALL, enabled=True,
+            name="r2", target="all", enabled=True,
             sources=["syslog"], streams=["ssh*"], min_severity=5,
             exclude_patterns=["noisy"], max_lines_per_minute=200)
         payload = self.checkin(host)["log_ship"]
@@ -50,9 +50,9 @@ class CheckinDeliveryTests(TestCase):
 
     def test_a_wildcard_rule_stays_beside_the_narrow_one(self):
         host = _host("dlv-b", features=["log_ship"])
-        LogShipRule.objects.create(name="narrow", scope=LogShipRule.Scope.ALL,
+        LogShipRule.objects.create(name="narrow", target="all",
                                    enabled=True, sources=["journald"], streams=["x"])
-        LogShipRule.objects.create(name="wide", scope=LogShipRule.Scope.ALL,
+        LogShipRule.objects.create(name="wide", target="all",
                                    enabled=True, sources=[], streams=[])
         payload = self.checkin(host)["log_ship"]
         self.assertEqual([r["sources"] for r in payload["rules"]], [["journald"], []])
@@ -60,10 +60,10 @@ class CheckinDeliveryTests(TestCase):
     def test_disabled_and_nonmatching_rules_are_omitted(self):
         host = _host("dlv-c", features=["log_ship"])
         other = _host("dlv-other")
-        LogShipRule.objects.create(name="off", scope=LogShipRule.Scope.ALL,
+        LogShipRule.objects.create(name="off", target="all",
                                    enabled=False, sources=["journald"], streams=[])
-        LogShipRule.objects.create(name="notmine", scope=LogShipRule.Scope.HOST,
-                                   enabled=True, target_host=other,
+        LogShipRule.objects.create(name="notmine", target="hosts",
+                                   enabled=True, target_hosts=[str(other.pk)],
                                    sources=["syslog"], streams=[])
         payload = self.checkin(host)["log_ship"]
         self.assertEqual(payload["rules"], [])

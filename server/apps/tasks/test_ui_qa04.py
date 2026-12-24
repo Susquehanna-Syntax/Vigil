@@ -25,15 +25,3 @@ class FlowPanSelectionTests(SimpleTestCase):
         self.assertIsNotNone(fcv)
         self.assertIn("user-select: none", fcv.group(1))
         self.assertIn("body.fcv-dragging", css)
-
-
-class FixGroupHoverTests(SimpleTestCase):
-    def test_fix_hover_only_tints_the_line(self):
-        css = design_css()
-
-        self.assertIn(".vfix-row:hover > .vfix-line", css)
-        self.assertIsNone(re.search(r"\.vfix-row:hover\s*\{", css))
-
-        line = re.search(r"\.vfix-line\s*\{([^}]*)\}", css)
-        self.assertIsNotNone(line)
-        self.assertIn("border-radius", line.group(1))

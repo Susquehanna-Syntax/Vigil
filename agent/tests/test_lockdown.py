@@ -168,7 +168,7 @@ class LinuxLockUnlockTests(unittest.TestCase):
     def test_unlock_after_a_partial_lock_keeps_etc_issue(self):
         # The lock died after usermod, before it recorded /etc/issue.
         (Path(self.tmp.name) / "device_lock_state.json").write_text(json.dumps({
-            "version": 1, "platform": "linux", "managed_admin": "vigiladmin",
+            "version": 1, "platform": "linux", "managed_admins": ["vigiladmin"],
             "locked_users": ["alice"], "skipped_users": [], "previous": {}}))
         self._unlock(FakeRun())
         self.assertEqual(self.issue.read_text(), "Debian GNU/Linux 12\\n \\l\n")
@@ -415,26 +415,26 @@ class WindowsLockUnlockTests(unittest.TestCase):
             "Administrator",
             [c[2] for c in self.runs.argv_starting_with(["net", "user"])])
 
-    def test_the_task_names_the_managed_admin(self):
+    def test_the_task_names_every_managed_admin(self):
         with patch.object(executor, "_run", self.runs):
-            lockdown._device_lock({"message": "x", "managed_admin": "Bob"},
+            lockdown._device_lock({"message": "x", "managed_admins": ["bob", "Administrator"]},
                                   _config(self.tmp.name,
                                           allow_device_lock=True))
         disabled = [c[2] for c in self.runs.argv_starting_with(["net", "user"])]
-        self.assertEqual(disabled, ["Administrator", "Alice"])
+        self.assertEqual(disabled, ["Alice"])
 
-    def test_an_unsafe_managed_admin_name_is_refused(self):
-        with patch.object(executor, "_run", self.runs), \
-                self.assertRaises(ValueError):
-            lockdown._device_lock({"message": "x", "managed_admin": "a b; c"},
+    def test_an_odd_managed_admin_name_does_not_stop_the_lock(self):
+        with patch.object(executor, "_run", self.runs):
+            lockdown._device_lock({"message": "x", "managed_admins": ["Help Desk", "_ops", "a b; c"]},
                                   _config(self.tmp.name,
                                           allow_device_lock=True))
-        self.assertEqual(self.runs.calls, [])
+        self.assertIn(["net", "user", "Alice", "/active:no"], self.runs.calls)
+        self.assertFalse([c for c in self.runs.calls if "a b; c" in c])
 
     def test_unlock_after_a_partial_lock_leaves_the_notice_alone(self):
         # The lock died after disabling Alice, before any legal notice change.
         (Path(self.tmp.name) / "device_lock_state.json").write_text(json.dumps({
-            "version": 1, "platform": "win32", "managed_admin": "Administrator",
+            "version": 1, "platform": "win32", "managed_admins": ["Administrator"],
             "locked_users": ["Alice"], "skipped_users": [], "previous": {}}))
         runs = FakeRun()
         with patch.object(executor, "_run", runs):

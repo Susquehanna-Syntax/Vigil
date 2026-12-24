@@ -225,29 +225,27 @@ function openSendFile(hostId, folder = '/tmp') {
   const m = smallDialog('files-send', t('Send a file'), `<form>
     <label class="form-group"><span class="form-label">${escHtml(t('File'))}</span><input class="form-control" type="file" name="file" required></label>
     <label class="form-group"><span class="form-label">${escHtml(t('Folder on the host'))}</span><input class="form-control mono" name="folder" value="${escAttr(folder)}" pattern="/.*" required></label>
-    <div class="form-group"><span class="form-label">${escHtml(t('Hosts'))}</span>
-      <input type="search" class="form-control" data-files-filter placeholder="${escAttr(t('Filter hosts'))}" aria-label="${escAttr(t('Filter hosts'))}">
-      <div class="files-hosts">${hosts.map((h) => `<label class="form-check"><input type="checkbox" name="hosts" value="${escAttr(h.id)}" ${h.id === hostId ? 'checked' : ''}> <span>${escHtml(h.hostname)}</span></label>`).join('')
-        || escHtml(t('No host can take files yet. They need agent 2027.1.'))}</div></div>
+    <div class="form-group"><span class="form-label" id="files-send-hosts">${escHtml(t('Machines'))}</span>
+      ${hosts.length ? '<button class="form-control pick-control" type="button" id="files-send-pick" aria-labelledby="files-send-hosts files-send-pick"></button>'
+        : `<p class="field-help">${escHtml(t('No host can take files yet. They need agent 2027.1.'))}</p>`}</div>
     <details class="files-more"><summary>${escHtml(t('Owner and permissions'))}</summary>
       <label class="form-group"><span class="form-label">${escHtml(t('Mode'))}</span><input class="form-control mono" name="mode" placeholder="0644" pattern="0?[0-7]{3,4}"></label>
       <label class="form-group"><span class="form-label">${escHtml(t('Owner'))}</span><input class="form-control mono" name="owner" autocomplete="off"></label>
       <label class="form-group"><span class="form-label">${escHtml(t('Group'))}</span><input class="form-control mono" name="group" autocomplete="off"></label></details>
     <div class="confirm-actions"><button class="btn btn-mint btn-sm" type="submit">${escHtml(t('Send'))}</button></div></form>`);
   const form = /** @type {HTMLFormElement} */ (m.modal.querySelector('form'));
-  const filter = /** @type {HTMLInputElement} */ (form.querySelector('[data-files-filter]'));
-  filter.oninput = () => form.querySelectorAll('.files-hosts label').forEach((label) => {
-    /** @type {HTMLElement} */ (label).hidden = !label.textContent.toLowerCase().includes(filter.value.trim().toLowerCase());
-  });
-  form.onsubmit = (event) => { event.preventDefault(); _sendFile(m, form); };
+  const pick = /** @type {HTMLElement|null} */ (form.querySelector('#files-send-pick'));
+  const ready = hosts.some((h) => h.id === hostId) ? [hostId] : [];
+  const machines = pick ? machinesField(pick, hosts, ready) : () => [];
+  form.onsubmit = (event) => { event.preventDefault(); _sendFile(m, form, machines()); };
   m.open();
 }
 
-async function _sendFile(m, form) {
+/** @param {any} m @param {HTMLFormElement} form @param {string[]} hosts */
+async function _sendFile(m, form, hosts) {
   const values = new FormData(form);
-  const hosts = values.getAll('hosts');
   const file = /** @type {File} */ (values.get('file'));
-  if (!hosts.length) { showToast(t('Tick at least one host.'), 'error'); return; }
+  if (!hosts.length) { showToast(t('Choose at least one machine.'), 'error'); return; }
   const submit = /** @type {HTMLButtonElement} */ (form.querySelector('[type=submit]'));
   submit.disabled = true;
   submit.textContent = t('Uploading…');

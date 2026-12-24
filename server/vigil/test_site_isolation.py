@@ -158,6 +158,7 @@ WIZARDS = ("one library for the whole install; a wizard holds no site's data, an
 
 ALLOWLIST = {
     "api/v1/backups/<uuid:job_id>/report": "a backup tool reporting in; the job's own token is the access control",
+    "api/v1/builder/drafts/<uuid:draft_id>/": "your own drafts only, whatever the site",
     "api/v1/ssh-keys/<uuid:set_id>/": "a key set reaches hosts by tag on every site; install admins only",
     "api/v1/health/": "unauthenticated liveness probe; carries no rows",
     "api/v1/playbooks/library/<str:template_id>/use/": "a bundled template, identical for every site",
@@ -236,6 +237,8 @@ ALLOWLIST = {
     "api/v1/accounts/security-keys/assert/": "the caller's own second factor",
     "api/v1/instance-settings/": "instance-wide; one value shared by every site",
     "api/v1/instance-settings/test/": "instance-wide; one value shared by every site",
+    "api/v1/backups/stores/": "instance-wide; a storage place is offered to every site, by name",
+    "api/v1/backups/stores/<uuid:store_id>/": "instance-wide; only a full admin can use it",
     "api/v1/instance-settings/backups/": "instance-wide; one backup of the whole install",
     "api/v1/instance/upgrade/": "instance-wide; the upgrade wizard reads the whole install",
     "api/v1/instance/upgrade/fix/": "instance-wide; the upgrade wizard fixes the whole install",
@@ -342,13 +345,15 @@ ROUTE_FILLERS = {
         "domain_id": lambda o: o["edge_domain"].id},
     "api/v1/stacks/<uuid:stack_id>/domains/<uuid:domain_id>/auth/<str:username>/": {
         "domain_id": lambda o: o["edge_domain"].id, "username": "ops"},
-    "api/v1/stacks/<uuid:stack_id>/backups/<uuid:policy_id>/": {
+    "api/v1/backups/plans/<uuid:policy_id>/": {
         "policy_id": lambda o: o["backup"].policy_id},
-    "api/v1/stacks/<uuid:stack_id>/backups/<uuid:policy_id>/run/": {
+    "api/v1/backups/plans/<uuid:policy_id>/files/": {
         "policy_id": lambda o: o["backup"].policy_id},
-    "api/v1/stacks/<uuid:stack_id>/backups/files/<uuid:backup_id>/restore/": {
+    "api/v1/backups/plans/<uuid:policy_id>/run/": {
+        "policy_id": lambda o: o["backup"].policy_id},
+    "api/v1/backups/files/<uuid:backup_id>/restore/": {
         "backup_id": lambda o: o["backup"].id},
-    "api/v1/stacks/<uuid:stack_id>/backups/files/<uuid:backup_id>/download/": {
+    "api/v1/backups/files/<uuid:backup_id>/download/": {
         "backup_id": lambda o: o["backup"].id},
     # Ship rules are not in the fixture; a definite-absent id keeps the walk
     # honest (404 vs 404 for a site-scoped detail that never existed here).

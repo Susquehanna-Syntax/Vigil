@@ -95,23 +95,18 @@ const _BAND_TONES = ['rose', 'lavender', 'mint', 'peach', 'sky', 'lemon', 'coral
 
 //: The colour of a dialog's header: its own data-tone, else rose when its main
 //: action is destructive, else the data-tone of whatever opened it, else the
-//: page's sidebar group ("page"). A dialog opened over another gets none: one
-//: band at a time, so the colour still belongs to the dialog underneath.
-function bandTone(own, danger, lent, nested) {
-  if (nested) return '';
+//: page's sidebar group ("page"). A dialog opened over another takes its colour.
+function bandTone(own, danger, lent) {
   const tone = own || (danger ? 'rose' : lent);
   return _BAND_TONES.includes(tone) ? tone : 'page';
 }
 
-function _band(el, trigger, nested) {
-  const tone = bandTone(
+function _band(el, trigger, below) {
+  el.dataset.band = bandTone(
     el.dataset.tone,
     !!el.querySelector('.confirm-actions .btn-rose'),
-    trigger?.closest?.('[data-tone]')?.dataset.tone,
-    nested,
+    trigger?.closest?.('[data-tone]')?.dataset.tone || below?.dataset.band,
   );
-  if (tone) el.dataset.band = tone;
-  else delete el.dataset.band;
 }
 
 //: Bring the stack in line with the DOM: drop what closed, push what opened.
@@ -144,7 +139,7 @@ function _syncModals() {
     }
     _modalStack.push({ el, trigger: _openerOf(el) });
     _resizableInit(el);
-    _band(el, _modalStack[_modalStack.length - 1].trigger, !!below);
+    _band(el, _modalStack[_modalStack.length - 1].trigger, below?.el);
     _focusInto(el);
     changed = true;
   });
@@ -352,6 +347,8 @@ function _modalDragStart(el, grip, ev) {
 }
 
 function _resizableInit(el) {
+  // A full page has no edge to drag, but it can be put aside like a window.
+  if (el.matches('.modal-full')) { _windowChrome(el); return; }
   if (!el.matches(_RESIZABLE_SEL) || el.matches('.m-pop')) return;
 
   if (!el.dataset.resizableReady) {
@@ -463,7 +460,7 @@ function _windowChrome(el) {
   } else if (!el.dataset.popout && pop) {
     pop.remove();
   }
-  if (!title.dataset.dragReady) {
+  if (!title.dataset.dragReady && !el.matches('.modal-full')) {
     title.dataset.dragReady = '1';
     title.classList.add('modal-title-drag');
     title.addEventListener('pointerdown', ev => _windowDragStart(el, title, ev));
@@ -576,6 +573,39 @@ function _windowChipFor(el) {
   return [...dock.children].find(c => /** @type {any} */ (c)._vigilWindow === el) || null;
 }
 
+/** Put a full page aside: it waits in the dock as it is, and `back` shows what was before.
+ *  @param {string} key names the page, one chip each @param {string} title
+ *  @param {{leave: () => void, back: () => void}} go */
+function pagePark(key, title, { leave, back }) {
+  pageParked(key)?.remove();
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'modal-dock-chip';
+  chip.dataset.parked = key;
+  chip.textContent = title;
+  chip.title = t('Restore');
+  /** @type {any} */ (chip)._vigilWindow = document.body;
+  chip.addEventListener('click', () => { chip.remove(); back(); });
+  leave();
+  _windowDock().appendChild(chip);
+}
+
+/** @param {string} key @returns {HTMLElement|null} the chip of a page that was put aside */
+function pageParked(key) {
+  return document.querySelector(`#modal-dock [data-parked="${key}"]`);
+}
+
+/** Before a full page starts on something else: may what waits in the dock go?
+ *  @param {string} key @returns {Promise<boolean>} */
+async function pageFree(key) {
+  const chip = pageParked(key);
+  if (!chip) return true;
+  const name = String(chip.textContent);
+  if (!await confirmModal(t('{name} is still open, minimised. Close it, and what was not saved in it?', { name }), { danger: true, confirmText: t('Close it') })) return false;
+  chip.remove();
+  return true;
+}
+
 //: A window closed by any route goes back to an ordinary dialog, so the next
 //: open starts centred and modal.
 function _windowCleanup() {
@@ -585,6 +615,8 @@ function _windowCleanup() {
     el.classList.remove('floating', 'minimized');
     el.style.left = '';
     el.style.top = '';
+    // Left behind, this keeps the dialog under its own overlay next time.
+    el.style.zIndex = '';
     _overlayFor(el)?.classList.remove('released');
     _windowChipFor(el)?.remove();
     _windowOrder = _windowOrder.filter(w => w !== el);

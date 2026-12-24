@@ -4,6 +4,9 @@ from rest_framework import serializers
 
 from apps.aisuggest.models import AiProvider
 
+from apps.hosts.models import Host
+from apps.hosts.targets import TARGET_FIELDS, TargetSerializerMixin
+
 from .models import LogRetention, LogReview, LogShipRule
 
 
@@ -70,8 +73,7 @@ class LogsContextSerializer(serializers.Serializer):
 class LogsRuleSerializer(serializers.ModelSerializer):
     class Meta:
         model = LogShipRule
-        fields = ["id", "name", "enabled", "scope", "site_id", "target_tags",
-                  "target_host", "sources", "streams", "min_severity",
+        fields = ["id", "name", "enabled", "site_id", *TARGET_FIELDS, "sources", "streams", "min_severity",
                   "exclude_patterns", "max_lines_per_minute",
                   "created_at", "updated_at"]
         read_only_fields = ["id", "created_at", "updated_at"]
@@ -81,7 +83,7 @@ class LogsRuleListSerializer(serializers.Serializer):
     rules = LogsRuleSerializer(many=True)
 
 
-class LogsRuleWriteSerializer(serializers.ModelSerializer):
+class LogsRuleWriteSerializer(TargetSerializerMixin, serializers.ModelSerializer):
     """Create/update body. ``exclude_patterns`` must compile as regexes;
     the model's clean() says so in its answer. ``site_id`` is output only:
     the view places a new row through scoping.site_for_write, and the row
@@ -89,8 +91,7 @@ class LogsRuleWriteSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = LogShipRule
-        fields = ["name", "enabled", "scope", "site_id", "target_tags",
-                  "target_host", "sources", "streams", "min_severity",
+        fields = ["name", "enabled", "site_id", *TARGET_FIELDS, "sources", "streams", "min_severity",
                   "exclude_patterns", "max_lines_per_minute"]
         read_only_fields = ["site_id"]
 
@@ -100,8 +101,13 @@ class LogsRuleWriteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Must be a list of strings.")
         return value
 
-    def validate_target_tags(self, value):
-        return self._strings_only(value)
+    def validate_target_hosts(self, value):
+        """Hosts the writer can see, and any the rule already had."""
+        value = super().validate_target_hosts(value)
+        new = set(value) - set(getattr(self.instance, "target_hosts", ()))
+        if new - {str(pk) for pk in Host.objects.filter(pk__in=new).values_list("pk", flat=True)}:
+            raise serializers.ValidationError("A chosen machine was not found.")
+        return value
 
     def validate_sources(self, value):
         value = self._strings_only(value)

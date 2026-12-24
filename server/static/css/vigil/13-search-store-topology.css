@@ -411,4 +411,3 @@
 @media (max-width: 640px) { .modal-winbtns .modal-min, .modal-winbtns .modal-pop { display: none; } .modal-title-drag { cursor: auto; } }
 
 /* Client reports: the months sent before, in the report's dialog. */
-.client-report-sent { margin: 24px 0; }

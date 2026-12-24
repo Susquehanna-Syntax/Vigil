@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from apps.tasks.spec import ACTION_REGISTRY
 
-from .params import EXAMPLE_INPUTS, PARAM_EXAMPLES
+from .params import ACTION_PARAM_EXAMPLES, EXAMPLE_INPUTS, PARAM_EXAMPLES
 
 #: Per-action framing for the sample definition: the task name, and a sentence
 #: saying what it does. Falls back to the registry label.
@@ -90,6 +90,20 @@ EXAMPLE_TITLES: dict[str, tuple[str, str]] = {
                        "Optionally notes the recovery, sets the ticket's "
                        "status, and closes the link so the next failure "
                        "opens a fresh ticket."),
+    "run_backup": ("Back up before the update", "Starts a backup you made on the Backups page. Vigil raises an alert if it fails."),
+    "restore_backup": ("Restore the finance share", "Puts the newest copy beside the folder in use, never over it."),
+    "rotate_password": ("New admin password after a repair", "Vigil makes the password, sends it sealed and keeps it on the Credentials page."),
+    "collect_recovery_keys": ("Collect the disk recovery keys", "BitLocker, FileVault or LUKS. The keys are kept encrypted in Vigil."),
+    "rotate_recovery_keys": ("New disk recovery keys", "Makes new ones and keeps those in Vigil, so a key somebody has seen stops working."),
+    "disable_account": ("Turn off an account of someone who left", "It cannot sign in any more. Nothing of it is deleted."),
+    "enable_account": ("Turn an account back on", "The account can sign in again with the password it had."),
+    "check_baseline": ("Check the laptop baseline", "Only looks. What is different shows on the Baselines tab."),
+    "fix_baseline": ("Put the laptop baseline right", "Runs the baseline's playbook again, or lets the agent correct what a check found."),
+    "scan_benchmark": ("Scan against the CIS benchmark", "The score and every rule show on the Compliance page."),
+    "lock_device": ("Lock a lost laptop", "Locks every session, shows the message and restarts. Unlock it with unlock_device."),
+    "unlock_device": ("Unlock a laptop that was found", "Puts back exactly what the lock changed."),
+    "request_wipe": ("Ask for a stolen laptop to be wiped", "Windows only. Nothing is erased until a second admin approves it on the machine's page. Only in a task you run by hand."),
+    "wake_host": ("Wake the office PC", "A machine on the same network sends the packet."),
     "remove_tag": ("Drop a tag once a host is patched",
                    "Tags are applied server-side from the definition it signed."),
     "run_trivy_scan": ("Scan the host filesystem with Trivy",
@@ -426,5 +440,5 @@ def example_yaml(action: str) -> str:
     if params:
         lines.append("    params:")
         for param in params:
-            lines.append(f"      {param}: {PARAM_EXAMPLES[param]}")
+            lines.append(f"      {param}: {ACTION_PARAM_EXAMPLES.get((action, param)) or PARAM_EXAMPLES[param]}")
     return "\n".join(lines) + "\n"

@@ -5,12 +5,7 @@ from . import views
 
 urlpatterns = [
     path("local/", local_views.local_accounts, name="accounts-local"),
-    path("local/<uuid:host_id>/<str:username>/disable/", local_views.local_account_disable,
-         name="accounts-local-disable"),
-    path("local/<uuid:host_id>/<str:username>/enable/", local_views.local_account_enable,
-         name="accounts-local-enable"),
-    path("local/<uuid:host_id>/<str:username>/delete/", local_views.local_account_delete,
-         name="accounts-local-delete"),
+    path("local/change/", local_views.change_local_accounts, name="accounts-local-change"),
     path("capabilities/", views.capabilities_index, name="capabilities-index"),
     path("settings-access/", views.settings_access_index, name="settings-access"),
     path("users/", views.users_index, name="users-index"),

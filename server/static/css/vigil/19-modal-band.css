@@ -4,8 +4,8 @@
    A dialog's header is a solid block in the pastel of whatever opened it: the
    page's sidebar group by default, rose when the dialog's main action is
    destructive, or the data-tone of the dialog or its trigger. vigil-modal.js
-   sets data-band when the dialog opens. A dialog opened over another has none,
-   so the colour still belongs to the one underneath. Buttons keep their own
+   sets data-band when the dialog opens. A dialog opened over another takes the
+   colour of the one underneath. Buttons keep their own
    meaning: Save stays mint on any band. */
 
 [data-band] { --band: var(--grp); }

@@ -272,26 +272,7 @@ function _huntExportCsv() {
     rows.push(Array.from(tr.querySelectorAll('td')).map((/** @type {HTMLElement} */ td) => td.textContent));
   });
 
-  // RFC 4180: quote every field, double embedded quotes. Cells that would be
-  // interpreted as spreadsheet formulas get a leading ' — the exported file is
-  // for humans, and an agent-reported value must not run a formula on open.
-  /** @param {any} v @returns {string} */
-  const encode = (v) => {
-    let s = String(v ?? '');
-    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
-    return '"' + s.replace(/"/g, '""') + '"';
-  };
-  const csv = [headers, ...rows].map((r) => r.map(encode).join(',')).join('\r\n');
-
-  const blob = new Blob([csv], { type: 'text/csv' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `hunt-results-${huntResults.runId || 'run'}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  downloadCsv(`hunt-results-${huntResults.runId || 'run'}`, [headers, ...rows]);
 }
 
 document.addEventListener('DOMContentLoaded', () => {

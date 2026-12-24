@@ -35,12 +35,11 @@ function _liveNameField(source) {
   return { label: t('Service or program'), hint: t('All, or a name like nginx') };
 }
 
-/** A host in the picker, with the reason it cannot be followed if there is one.
+/** Why this host cannot be followed now, or "".
  *  @param {any} host @returns {string} */
-function _liveHostLabel(host) {
-  if (host.status !== 'online') return t('{name} (offline)', { name: host.hostname });
-  if (!host.live_logs) return t('{name} (needs agent 2027.1)', { name: host.hostname });
-  return host.hostname;
+function _liveHostRefusal(host) {
+  if (host.status !== 'online') return t('Offline');
+  return host.live_logs ? '' : t('Needs agent 2027.1');
 }
 
 /** Why a tail ended, in words. A code this page does not know is the agent's
@@ -99,13 +98,19 @@ function _liveVal(id) {
 /** @param {any[]} hosts */
 function fillLiveHosts(hosts) {
   logsLive.hosts = hosts;
-  const sel = /** @type {HTMLSelectElement|null} */ (document.getElementById('logs-live-host'));
-  if (!sel) return;
-  const ready = (h) => (_liveHostLabel(h) === h.hostname ? 0 : 1);
-  sel.innerHTML = `<option value="">${escHtml(t('Choose a host…'))}</option>`
-    + [...hosts].sort((a, b) => ready(a) - ready(b) || String(a.hostname).localeCompare(b.hostname))
-      .map((h) => `<option value="${escAttr(h.id)}">${escHtml(_liveHostLabel(h))}</option>`).join('');
-  pickLiveHost();
+  if (document.getElementById('logs-live-source')) pickLiveHost();
+}
+
+/** Choose the machine to follow. One that cannot be followed says why. */
+function chooseLiveHost() {
+  const items = logsLive.hosts.map((h) => ({ key: h.id, name: h.hostname, meta: (h.tags || []).join(', '), raw: h }));
+  items.sort((a, b) => Number(!!_liveHostRefusal(a.raw)) - Number(!!_liveHostRefusal(b.raw)));
+  openPicker({ type: 'live', title: t('Choose a machine'), allowAdd: false, items, ineligible: (item) => _liveHostRefusal(item.raw),
+    onSelect: (item) => {
+      /** @type {HTMLInputElement} */ (document.getElementById('logs-live-host')).value = String(item.key);
+      /** @type {HTMLElement} */ (document.getElementById('logs-live-pick')).textContent = item.name;
+      pickLiveHost();
+    } });
 }
 
 /** Another host may keep other logs. */

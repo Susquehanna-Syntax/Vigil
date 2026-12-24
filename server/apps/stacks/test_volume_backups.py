@@ -1,7 +1,9 @@
 """Volume backups and restores, the server's half (vbk.1, vbk.2)."""
 
 import base64
+import json
 import os
+import uuid
 import struct
 import threading
 from contextlib import contextmanager
@@ -15,7 +17,9 @@ import requests
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from django.contrib.auth import get_user_model
 from django.core import signing
-from django.test import TestCase
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase
 from django.utils.timezone import now
 from django_celery_beat.models import PeriodicTask
 from nacl.public import SealedBox
@@ -24,7 +28,7 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import Role, UserProfile
 from apps.alerts.models import Alert
-from apps.hosts.crypto import decrypt_secret
+from apps.hosts.crypto import decrypt_secret, encrypt_secret
 from apps.hosts.models import Host
 from apps.instance import offsite, sealing
 from apps.tasks.models import Task
@@ -33,7 +37,7 @@ from apps.tasks.spec import parse_and_validate
 from vigil import hooks
 
 from . import backup_views, backups
-from .models import ManagedStack, VolumeBackup, VolumeBackupPolicy, VolumeRestore
+from .models import BackupStore, ManagedStack, VolumeBackup, VolumeBackupPolicy, VolumeRestore
 
 COMPOSE = """
 services: {db: {image: postgres}, app: {image: nginx}}
@@ -89,6 +93,8 @@ class Storage:
         self._maybe("delete")
         self.files.pop(key, None)
 
+PLANS, FILES, STORES = (f"/api/v1/backups/{kind}/" for kind in ("plans", "files", "stores"))
+
 
 class Base(TestCase):
     def setUp(self):
@@ -120,6 +126,11 @@ class Base(TestCase):
             hostname=name, agent_token=f"{name}-token", status=Host.Status.ONLINE,
             mode="managed", agent_features=["volume_backup", "volume_restore"],
             agent_pubkey=base64.b64encode(bytes(self.agent_key.verify_key)).decode())
+
+    def place(self, **over):
+        return BackupStore.objects.create(**{
+            "name": "Offsite", "s3_url": "https://203.0.113.9", "s3_bucket": "own",
+            "s3_access_key": "AK2", "s3_secret_encrypted": encrypt_secret("hush"), **over})
 
     def make_user(self, name, role):
         user = get_user_model().objects.create_user(name, password="pw")
@@ -382,9 +393,9 @@ class CleaningTests(Base):
 
 
 class PageTests(Base):
-    def test_a_policy_is_checked_confirmed_and_never_shows_its_secret(self):
-        body = {"cron": "0 4 * * *", "retention": 3, "volumes": ["data"], "s3_secret": "hush",
-                "use_instance_target": False, "s3_url": "https://203.0.113.9", "s3_bucket": "own",
+    def test_a_plan_is_checked_confirmed_and_goes_to_its_storage_place(self):
+        store = self.place()
+        body = {"cron": "0 4 * * *", "retention": 3, "volumes": ["data"], "store": str(store.id),
                 "pre_hook": {"service": "db", "argv": ["pg_dump", "-f", "/x"]}}
         with self.confirmed("no code"):
             self.assertEqual(self.api.post(self.url, body, format="json").status_code, 401)
@@ -392,54 +403,49 @@ class PageTests(Base):
         with self.confirmed():
             answer = self.api.post(self.url, body, format="json")
         self.assertEqual(answer.status_code, 201, answer.content)
-        self.assertNotIn(b"hush", answer.content + self.api.get(self.url).content)
-        self.assertTrue(answer.json()["s3_secret_set"])
+        self.assertEqual(answer.json()["store_name"], "Offsite")
         policy = VolumeBackupPolicy.objects.get(pk=answer.json()["id"])
         self.good(policy)
-        self.assertEqual(self.storage.logins[-1], ("https://203.0.113.9", "own", "", "hush"))
+        self.assertEqual(self.storage.logins[-1], ("https://203.0.113.9", "own", "AK2", "hush"))
         with self.assertRaises(backups.BackupError):
             self.storage.check("127.0.0.1", 80)
         with self.confirmed():
-            moved = self.api.patch(f"{self.url}{policy.id}/", {"s3_bucket": "new"}, format="json")
-            kept = self.api.patch(f"{self.url}{policy.id}/", {"enabled": False}, format="json")
+            moved = self.api.patch(f"{PLANS}{policy.id}/", {"store": None}, format="json")
+            kept = self.api.patch(f"{PLANS}{policy.id}/", {"enabled": False}, format="json")
         self.assertEqual((moved.status_code, kept.status_code), (400, 200))
-        policy.refresh_from_db()
-        self.assertEqual(decrypt_secret(bytes(policy.s3_secret_encrypted)), "hush")
         self.assertFalse(PeriodicTask.objects.filter(name__endswith=str(policy.id)).exists())
 
     def test_the_storage_does_not_change_under_a_running_backup(self):
-        VolumeBackupPolicy.objects.update(use_instance_target=False, s3_url="https://203.0.113.9",
-                                          s3_bucket="own")
+        store = self.place()
+        VolumeBackupPolicy.objects.update(store=store)
         row = self.start(VolumeBackupPolicy.objects.get())
-        url = f"{self.url}{self.policy.id}/"
-        with self.confirmed():
-            for state, code in ((State.PENDING, 400), (State.RUNNING, 400), (State.SUCCESS, 400),
-                                (State.FAILED, 200)):
-                VolumeBackup.objects.filter(pk=row.pk).update(state=state)
-                answer = self.api.patch(url, {"s3_url": "https://203.0.113.10"}, format="json")
-                self.assertEqual(answer.status_code, code, state)
+        for state, code in ((State.PENDING, 400), (State.RUNNING, 400), (State.SUCCESS, 400),
+                            (State.FAILED, 200)):
+            VolumeBackup.objects.filter(pk=row.pk).update(state=state)
+            with self.confirmed():
+                address = self.api.patch(f"{STORES}{store.id}/", {
+                    "s3_url": "https://203.0.113.10", "s3_secret": "hush"}, format="json")
+                plan = self.api.patch(f"{PLANS}{self.policy.id}/", {"store": None}, format="json")
+            self.assertEqual((address.status_code, plan.status_code), (code, code), state)
 
     def test_what_a_policy_may_not_say(self):
-        own = {"use_instance_target": False, "s3_bucket": "own"}
         with self.confirmed():
             for bad in ({"cron": "every day"}, {"cron": "61 3 * * *"}, {"cron": "0 3 * * MON#1"},
                         {"retention": 0}, {"retention": "3"}, {"volumes": ["shared"]},
                         {"volumes": "data"}, {"enabled": "false"},
                         {"pre_hook": {"service": "nope", "argv": ["x"]}},
                         {"post_hook": {"service": "db", "argv": "rm -rf"}},
-                        {**own, "s3_url": "http://127.0.0.1:9000"},
-                        {**own, "s3_url": "http://169.254.169.254"},
-                        {**own, "s3_url": "ftp://x"}, {**own, "s3_url": ""}):
-                answer = self.api.patch(f"{self.url}{self.policy.id}/", bad, format="json")
+                        {"store": "nope"}, {"store": str(uuid.uuid4())}):
+                answer = self.api.patch(f"{PLANS}{self.policy.id}/", bad, format="json")
                 self.assertEqual(answer.status_code, 400, bad)
 
     def test_only_an_admin_with_run_rights_and_a_code(self):
         row = self.good()
-        calls = [("post", self.url), ("patch", f"{self.url}{self.policy.id}/"),
-                 ("delete", f"{self.url}{self.policy.id}/"),
-                 ("post", f"{self.url}{self.policy.id}/run/"),
-                 ("post", f"{self.url}files/{row.id}/restore/"),
-                 ("post", f"{self.url}files/{row.id}/download/")]
+        calls = [("post", self.url), ("patch", f"{PLANS}{self.policy.id}/"),
+                 ("delete", f"{PLANS}{self.policy.id}/"),
+                 ("post", f"{PLANS}{self.policy.id}/run/"),
+                 ("post", f"{FILES}{row.id}/restore/"),
+                 ("post", f"{FILES}{row.id}/download/")]
         tasks = Task.objects.count()
         viewer = APIClient()
         viewer.force_authenticate(self.make_user("eyes", Role.VIEWER))
@@ -457,14 +463,14 @@ class PageTests(Base):
 
     def test_run_now(self):
         with self.confirmed():
-            answer = self.api.post(f"{self.url}{self.policy.id}/run/", {}, format="json")
-            again = self.api.post(f"{self.url}{self.policy.id}/run/", {}, format="json")
+            answer = self.api.post(f"{PLANS}{self.policy.id}/run/", {}, format="json")
+            again = self.api.post(f"{PLANS}{self.policy.id}/run/", {}, format="json")
         self.assertEqual((answer.status_code, again.status_code), (201, 400))
         self.assertEqual(self.events[-1][0], "volume_backup_started")
 
     def test_deleting_a_policy_deletes_its_files_or_nothing(self):
         row = self.good()
-        url = f"{self.url}{self.policy.id}/"
+        url = f"{PLANS}{self.policy.id}/"
         with self.confirmed():
             self.storage.fail = {"delete": requests.ConnectionError()}
             self.assertEqual(self.api.delete(url).status_code, 400)
@@ -479,7 +485,7 @@ class PageTests(Base):
         self.good()
         self.storage.fail = {"delete": requests.ConnectionError()}
         with self.confirmed():
-            answer = self.api.delete(f"{self.url}{self.policy.id}/", {"keep_files": True},
+            answer = self.api.delete(f"{PLANS}{self.policy.id}/", {"keep_files": True},
                                      format="json")
         self.assertEqual(answer.status_code, 204)
         self.assertTrue(self.events[-1][1]["kept_files"])
@@ -492,11 +498,189 @@ class PageTests(Base):
         self.assertEqual(self.api.delete(f"/api/v1/stacks/{self.stack.id}/").status_code, 204)
 
 
+class FolderTests(Base):
+    def setUp(self):
+        super().setUp()
+        Host.objects.update(os="Debian 13", agent_features=["folder_backup", "folder_restore"])
+        self.host.refresh_from_db()
+        self.settings_now.pop("VIGIL_VOLUME_BACKUP_HELPER_IMAGE")      # folders need no image
+
+    def make(self, **over):
+        with self.confirmed():
+            return self.api.post(PLANS, {"host": str(self.host.id), "name": "Shared files",
+                                         "folders": ["/srv/shares", "/etc"], **over},
+                                 format="json")
+
+    def made(self, **over):
+        answer = self.make(**over)
+        self.assertEqual(answer.status_code, 201, answer.content)
+        return VolumeBackupPolicy.objects.get(pk=answer.json()["id"])
+
+    def test_it_says_what_is_copied_from_where_and_where_to(self):
+        self.made(store=str(self.place().id))
+        shown = next(row for row in self.api.get(PLANS).json()["plans"] if row["folders"])
+        self.assertEqual(
+            [shown[key] for key in ("name", "hostname", "folders", "stack", "store_name")],
+            ["Shared files", "nas", ["/srv/shares", "/etc"], None, "Offsite"])
+
+    def test_what_a_folder_may_be(self):
+        for bad in ([], "/srv", ["srv"], ["/srv/../etc"], ["/srv", "/srv/a"], ["/" + "a" * 300],
+                    ["C:\\x"], [7]):
+            self.assertEqual(self.make(folders=bad).status_code, 400, bad)
+        Host.objects.update(os="Windows Server 2022")
+        self.assertEqual(self.make(folders=["/srv"]).status_code, 400)
+        self.assertEqual(self.made(folders=["C:\\Shares", "D:\\"]).folders,
+                         ["C:\\Shares", "D:\\"])
+
+    def test_the_task_names_the_folders_and_opens_nothing(self):
+        task = backups.start_backup(self.made(), self.admin)
+        self.assertEqual((task.action, task.host), ("folder_backup", self.host))
+        rows = VolumeBackup.objects.filter(task=task)
+        self.assertEqual({row.volume for row in rows}, {"/srv/shares", "/etc"})
+        self.assertEqual(set(task.params), {"backups"})
+        for row, spec in ((rows.get(volume=spec["path"]), spec) for spec in task.params["backups"]):
+            key = decrypt_secret(bytes(row.key_encrypted))
+            self.assertEqual(self.opened(spec["key"]), key)
+            self.assertNotIn(key, json.dumps(task.params))
+            self.assertNotIn("shares", row.object_key)
+
+    def test_out_and_back_to_a_new_folder(self):
+        row = self.good(self.made(folders=["/etc"]))
+        url = f"{FILES}{row.id}/restore/"
+        with self.confirmed():
+            self.assertEqual(self.api.post(url, {"in_place": True}, format="json").status_code, 400)
+            self.assertEqual(self.api.post(url, {"target": "etc"}, format="json").status_code, 400)
+            answer = self.api.post(url, {}, format="json")
+        self.assertEqual(answer.status_code, 201, answer.content)
+        restore = VolumeRestore.objects.get()
+        self.assertEqual(restore.task.action, "folder_restore")
+        self.assertRegex(restore.task.params["target"], r"^/etc-restore-\d{8}-[0-9a-f]{8}$")
+        self.agent("restores", restore, "finish", {"volume": restore.target})
+        with self.confirmed():
+            chosen = self.api.post(url, {"target": "/srv/back"}, format="json")
+        self.assertEqual(chosen.json()["target"], "/srv/back")
+
+    def test_the_host_must_allow_it_and_keeps_its_backups(self):
+        plan = self.made(folders=["/etc"])
+        self.good(plan)
+        self.assertEqual(self.api.delete(f"/api/v1/hosts/{self.host.id}/").status_code, 409)
+        Host.objects.update(agent_features=["volume_backup"])
+        with self.assertRaisesMessage(backups.BackupError, "allow_folder_backup"):
+            backups.start_backup(plan, self.admin)
+
+    def test_a_failure_is_an_alert_with_the_plans_name(self):
+        row = self.start(self.made(folders=["/etc"]))
+        self.agent("backups", row, "finish", {"error": "there is no folder /etc"})
+        self.assertIn("Shared files", Alert.objects.get().message)
+
+    def test_a_host_or_stack_out_of_reach_reads_as_absent(self):
+        plan = self.made()
+        with mock.patch.object(backup_views.scoping, "host_in_scope", return_value=False):
+            self.assertEqual(self.make().status_code, 404)
+            self.assertEqual(self.make(stack=str(self.stack.id)).status_code, 404)
+            self.assertEqual(self.api.get(PLANS).json()["plans"], [])
+            self.assertEqual(self.api.get(f"{PLANS}{plan.id}/files/").status_code, 404)
+        self.assertEqual(self.make(host="nope").status_code, 404)
+
+
+class StoreTests(Base):
+    BODY = {"name": "Offsite", "s3_url": "https://203.0.113.9", "s3_bucket": "own",
+            "s3_access_key": "AK2", "s3_secret": "hush"}
+
+    def test_a_place_is_saved_and_never_shows_its_secret(self):
+        with self.confirmed():
+            answer = self.api.post(STORES, self.BODY, format="json")
+        self.assertEqual(answer.status_code, 201, answer.content)
+        listed = self.api.get(STORES)
+        self.assertNotIn(b"hush", answer.content + listed.content)
+        self.assertTrue(listed.json()["stores"][0]["s3_secret_set"])
+        self.assertTrue(listed.json()["vigil_storage"])
+        self.assertEqual(self.events[-1][0], "backup_store_changed")
+
+    def test_what_a_place_may_not_be(self):
+        self.place(name="Taken")
+        with self.confirmed():
+            for bad in ({"name": ""}, {"name": "Taken"}, {"s3_url": "http://127.0.0.1:9000"},
+                        {"s3_url": "http://169.254.169.254"}, {"s3_url": "ftp://x"},
+                        {"s3_url": ""}, {"s3_bucket": ""}):
+                answer = self.api.post(STORES, {**self.BODY, **bad}, format="json")
+                self.assertEqual(answer.status_code, 400, bad)
+
+    def test_a_stored_secret_is_not_sent_to_another_address(self):
+        store = self.place()
+        with self.confirmed():
+            moved = self.api.patch(f"{STORES}{store.id}/", {"s3_url": "https://203.0.113.66"},
+                                   format="json")
+        self.assertEqual(moved.status_code, 400)
+
+    def test_one_that_is_not_shared_is_for_full_admins(self):
+        store = self.place()
+        with self.confirmed():
+            self.assertIs(self.api.patch(f"{STORES}{store.id}/", {"shared": False},
+                                         format="json").json()["shared"], False)
+            url = f"{PLANS}{self.policy.id}/"
+            with mock.patch.object(backup_views.scoping, "is_instance_admin", return_value=False):
+                self.assertEqual(self.api.get(STORES).json()["stores"], [])
+                refused = self.api.patch(url, {"store": str(store.id)}, format="json")
+                self.assertEqual(refused.status_code, 400, refused.content)
+                # A plan that already uses it can still be changed.
+                VolumeBackupPolicy.objects.update(store=store)
+                kept = self.api.patch(url, {"store": str(store.id), "retention": 3}, format="json")
+                self.assertEqual(kept.status_code, 200, kept.content)
+
+    def test_only_a_full_admin_sets_one_up_and_others_see_its_name(self):
+        store = self.place()
+        with mock.patch.object(backup_views.scoping, "is_instance_admin", return_value=False), \
+                self.confirmed():
+            self.assertEqual(self.api.post(STORES, self.BODY, format="json").status_code, 403)
+            url = f"{STORES}{store.id}/"
+            self.assertEqual(self.api.patch(url, {}, format="json").status_code, 403)
+            self.assertEqual(self.api.delete(url).status_code, 403)
+            self.assertEqual(self.api.get(STORES).json()["stores"],
+                             [{"id": str(store.id), "name": "Offsite"}])
+        with self.confirmed("no code"):
+            self.assertEqual(self.api.post(STORES, self.BODY, format="json").status_code, 401)
+
+    def test_one_that_is_used_stays(self):
+        store = self.place()
+        VolumeBackupPolicy.objects.update(store=store)
+        with self.confirmed():
+            self.assertEqual(self.api.delete(f"{STORES}{store.id}/").status_code, 400)
+            VolumeBackupPolicy.objects.update(store=None)
+            self.assertEqual(self.api.delete(f"{STORES}{store.id}/").status_code, 204)
+
+
+class MigrationTests(TransactionTestCase):
+    def test_storage_typed_into_a_plan_becomes_a_place(self):
+        executor = MigrationExecutor(connection)
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(
+            MigrationExecutor(connection).loader.graph.leaf_nodes()))
+        executor.migrate([("stacks", "0012_volume_backups")])
+        hosts = next(node for node in executor.loader.graph.leaf_nodes() if node[0] == "hosts")
+        old = executor.loader.project_state([("stacks", "0012_volume_backups"), hosts]).apps
+        host = old.get_model("hosts", "Host").objects.create(
+            hostname="h", agent_token="t", agent_pubkey="")
+        stack = old.get_model("stacks", "ManagedStack").objects.create(
+            host=host, name="web", compose_yaml=COMPOSE)
+        plans = old.get_model("stacks", "VolumeBackupPolicy").objects
+        plain = plans.create(stack=stack)
+        own = plans.create(stack=stack, use_instance_target=False, s3_url="https://s3.x",
+                           s3_bucket="b", s3_secret_encrypted=b"sealed")
+        executor = MigrationExecutor(connection)
+        executor.migrate([("stacks", "0013_folder_backups")])
+        new = executor.loader.project_state([("stacks", "0013_folder_backups")]).apps
+        plans = new.get_model("stacks", "VolumeBackupPolicy").objects
+        self.assertEqual(plans.get(pk=plain.pk).host_id, host.pk)
+        self.assertIsNone(plans.get(pk=plain.pk).store)
+        store = plans.get(pk=own.pk).store
+        self.assertEqual((store.s3_bucket, bytes(store.s3_secret_encrypted)), ("b", b"sealed"))
+
+
 class RestoreTests(Base):
     def setUp(self):
         super().setUp()
         self.backup = self.good()
-        self.restore_url = f"{self.url}files/{self.backup.id}/restore/"
+        self.restore_url = f"{FILES}{self.backup.id}/restore/"
 
     def ask(self, **body):
         with self.confirmed():
@@ -539,12 +723,9 @@ class RestoreTests(Base):
         Host.objects.update(agent_features=["volume_backup"])
         self.assertIn("allow_volume_restore", self.ask().json()["detail"])
 
-    def test_only_a_good_backup_of_this_stack(self):
-        other = ManagedStack.objects.create(host=self.host, name="b", compose_yaml=COMPOSE)
+    def test_only_a_good_backup(self):
         with self.confirmed():
-            self.assertEqual(self.api.post(
-                f"/api/v1/stacks/{other.id}/backups/files/{self.backup.id}/restore/").status_code,
-                404)
+            self.assertEqual(self.api.post(f"{FILES}{uuid.uuid4()}/restore/").status_code, 404)
         VolumeBackup.objects.update(state=State.FAILED)
         self.assertEqual(self.ask().status_code, 404)
         self.backup.refresh_from_db()
@@ -568,7 +749,7 @@ class RestoreTests(Base):
         self.storage.open = lambda key: source
         if url is None:
             with self.confirmed():
-                url = self.api.post(f"{self.url}files/{self.backup.id}/download/").json()["url"]
+                url = self.api.post(f"{FILES}{self.backup.id}/download/").json()["url"]
         return (client or self.api).get(url), source
 
     def test_a_download_is_the_decrypted_file(self):
@@ -589,7 +770,7 @@ class RestoreTests(Base):
     def test_the_address_is_for_one_person_one_file_and_two_minutes(self):
         self.download(b"")
         with self.confirmed():
-            url = self.api.post(f"{self.url}files/{self.backup.id}/download/").json()["url"]
+            url = self.api.post(f"{FILES}{self.backup.id}/download/").json()["url"]
         other = APIClient()
         other.force_authenticate(self.make_user("boss2", Role.ADMIN))
         self.assertEqual(self.download(b"", other, url)[0].status_code, 403)

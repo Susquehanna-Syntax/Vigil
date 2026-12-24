@@ -20,8 +20,8 @@ class VulnEvidenceDocsTests(SimpleTestCase):
         for anchor in ("vuln-fix-groups", "vuln-matcher", "vuln-evidence", "vuln-remediation-by-fix"):
             self.assertIn(f'id="{anchor}"', section)
         for word in ("one row per group", "OSV.dev", "CISA KEV", "FIRST EPSS", "import_vuln_data",
-                     "sync_vuln_data", "match_vulns", "urgent", "file evidence", "Deploy fix",
-                     "Suggest mitigations", "source</em> name"):
+                     "sync_vuln_data", "match_vulns", "urgent", "file evidence", "Fix all machines",
+                     "Suggest what to do instead", "source</em> name"):
             self.assertIn(word, section)
         for anchor in re.findall(r'href="#([a-z-]+)"', section):
             self.assertIn(f'id="{anchor}"', text, anchor)

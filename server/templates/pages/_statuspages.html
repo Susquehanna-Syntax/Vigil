@@ -1,10 +1,16 @@
-{% load i18n %}<section class="page" id="page-statuspages">
-  <div class="page-header">
-    <div>
-      <div class="page-title">{% blocktranslate %}Status <span>Pages</span>{% endblocktranslate %}</div>
-      <div class="page-sub">{% translate "Public, shareable status pages for your hosts. The first page is free; branding and extra per-site pages are Business." %}</div>
+{% load i18n %}
+{# Status pages: the list, and a page for each one. #}
+{# Logic: static/js/vigil-statuspages.js | API: /api/v1/status-pages/ #}
+<section class="page" id="page-statuspages">
+  <div id="status-all">
+    <div class="page-header">
+      <div>
+        <div class="page-title">{% blocktranslate %}Status <span>Pages</span>{% endblocktranslate %}</div>
+        <div class="page-sub">{% translate "A public page that says whether your machines are up. Hand the link to a client, or put it on a screen. The first page is free; more pages and your own branding are Business." %}</div>
+      </div>
+      <div class="right"><button class="btn btn-accent btn-sm" type="button" data-act="newStatusPage">{% translate "New status page" %}</button></div>
     </div>
-    <button class="btn btn-accent" id="sp-new-btn">{% translate "New status page" %}</button>
+    <div id="status-list"></div>
   </div>
-  <div id="sp-list" class="sp-list"></div>
+  <div id="status-one" hidden></div>
 </section>

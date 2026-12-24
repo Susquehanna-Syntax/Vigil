@@ -14,6 +14,8 @@ class Wizard(models.Model):
     """A reusable steps + template pair. Global, like task definitions."""
 
     class Target(models.TextChoices):
+        #: A playbook and what runs it, as the builder makes them (plans.py).
+        PLAN = "plan", "Playbook and what runs it"
         TASK = "task", "Task definition"
         AUTOMATION = "automation", "Automation"
         UPDATE_POLICY = "update_policy", "Update policy"

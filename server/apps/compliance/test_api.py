@@ -119,6 +119,31 @@ class ScanNowEndpointTests(TestCase):
         self.assertFalse(Task.objects.filter(action="cis_scan").exists())
 
 
+class ScanManyTests(TestCase):
+    def setUp(self):
+        self.client.force_login(_admin())
+        self.one, self.two = _host("one"), _host("two")
+        self.old = _host("old", features=[])
+
+    def _post(self, hosts, confirmed=True):
+        with patch("apps.accounts.totp.require_totp_confirmation",
+                   return_value=None if confirmed else "TOTP code required"):
+            return self.client.post("/api/v1/compliance/scan/", {"hosts": hosts, "totp": "123456"},
+                                    content_type="application/json")
+
+    def test_one_code_starts_them_all_and_names_the_ones_that_cannot(self):
+        body = self._post([str(self.one.pk), str(self.two.pk), str(self.old.pk)]).json()
+        self.assertEqual((body["started"], [s["hostname"] for s in body["skipped"]]), (2, ["old"]))
+        self.assertEqual(Task.objects.filter(action="cis_scan").count(), 2)
+
+    def test_nothing_starts_without_a_code_or_with_a_host_that_is_not_there(self):
+        self.assertEqual(self._post([str(self.one.pk)], confirmed=False).status_code, 401)
+        self.assertEqual(self._post([str(self.one.pk), "11111111-1111-1111-1111-111111111111"]).status_code, 404)
+        for wrong in ([], ["x"], "x", [str(self.one.pk)] * 1001):
+            self.assertEqual(self._post(wrong).status_code, 400)
+        self.assertFalse(Task.objects.filter(action="cis_scan").exists())
+
+
 class ReadEndpointTests(TestCase):
     def setUp(self):
         from apps.compliance.ingest import ingest_report
@@ -139,13 +164,13 @@ class ReadEndpointTests(TestCase):
         resp = self.client.get("/api/v1/compliance/?host=not-a-uuid")
         self.assertEqual(resp.status_code, 400)
 
-    def test_the_fleet_view_reports_the_average_and_the_worst(self):
+    def test_the_fleet_view_reports_the_average_and_every_host(self):
         resp = self.client.get("/api/v1/compliance/fleet/")
         body = resp.json()
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(body["scanned_hosts"], 1)
         self.assertEqual(body["average_score"], 0.5)  # 1 pass / (1 pass + 1 fail)
-        self.assertEqual([w["hostname"] for w in body["worst"]], ["read-01"])
+        self.assertEqual([h["hostname"] for h in body["hosts"]], ["read-01"])
 
     def test_an_unscanned_host_lowers_nothing_and_says_why(self):
         _host("never-scanned", features=[])
@@ -167,6 +192,23 @@ class ReadEndpointTests(TestCase):
         body = self.client.get(f"/api/v1/compliance/hosts/{self.host.id}/").json()
         self.assertEqual([r["rule_id"] for r in body["rules"]], ["zzz_high", "aaa_low"])
         self.assertNotIn("notchecked", [r["result"] for r in body["rules"]])
+
+    def test_every_rule_that_was_applied_can_be_read(self):
+        host = f"/api/v1/compliance/hosts/{self.host.id}/"
+        applied = self.client.get(host + "?all=1").json()["rules"]
+        self.assertEqual({r["rule_id"] for r in applied}, {r["rule_id"] for r in json.loads(SCAN_BODY)["rules"]})
+        self.assertGreater(len(applied), len(self.client.get(host).json()["rules"]))
+        rows = {r["rule_id"]: r for r in self.client.get("/api/v1/compliance/rules/?all=1").json()["rules"]}
+        self.assertEqual(set(rows), {r["rule_id"] for r in applied})
+        for rule in applied:
+            row = rows[rule["rule_id"]]
+            place = {"pass": "passed", "fail": "failed"}.get(rule["result"], "unchecked")
+            self.assertEqual({name: row[name] for name in ("passed", "failed", "unchecked", "excepted")},
+                             {"passed": 0, "failed": 0, "unchecked": 0, "excepted": 0, place: 1})
+            url = f"/api/v1/compliance/rules/hosts/?rule={rule['rule_id']}"
+            [found] = self.client.get(url + "&all=1").json()["hosts"]
+            self.assertEqual((found["hostname"], found["result"]), ("read-01", rule["result"]))
+            self.assertEqual(len(self.client.get(url).json()["hosts"]), int(rule["result"] == "fail"))
 
     def test_the_host_detail_carries_the_refusal_and_the_features(self):
         old = _host("stale-01", features=[])

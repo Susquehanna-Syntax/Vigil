@@ -54,9 +54,9 @@ def to_yaml(automation, *, author: str = "", created=None) -> str:
     export, it is an unrepresentable one, and emitting it anyway would produce
     a file that quietly targets whatever host it lands next to.
     """
-    if automation.target == "host":
+    if automation.target in ("host", "hosts"):
         raise ContentYamlError(
-            "This automation targets one specific host, which cannot be shared "
+            "This automation targets specific hosts, which cannot be shared "
             "— a host id means nothing on someone else's server. Switch it to "
             "tags or all before submitting.")
     if automation.event_host_id:
@@ -235,9 +235,9 @@ def parse(text: str) -> dict[str, Any]:
 
     target = require_str(raw, "target", _WHAT, max_len=12, required=False,
                          default="event_host") or "event_host"
-    if target == "host":
+    if target in ("host", "hosts"):
         raise ContentYamlError(
-            f"{_WHAT}: 'target: host' names one machine by id and cannot be "
+            f"{_WHAT}: 'target: {target}' names machines by id and cannot be "
             f"shared. Use 'tags' or 'all'.")
     if target not in _PORTABLE_TARGETS:
         raise ContentYamlError(

@@ -197,6 +197,9 @@ def dashboard(request, open_pane=""):
         "is_admin": role_of(request.user) in (Role.ADMIN, OWNER),
         "remote_control": bool(setting("RUSTDESK_ENABLED")) and can(request.user, None, "hosts", "shell"),
         "is_instance_admin": scoping.is_instance_admin(request.user),
+        # What the Compliance page offers; its API refuses the rest.
+        "compliance_can_scan": can(request.user, None, "tasks", "run"),
+        "compliance_can_except": can(request.user, None, "policies", "edit"),
         "wizards_can_run": can(request.user, None, "wizards", "run"),
     })
 
@@ -245,6 +248,8 @@ urlpatterns = [
     path("login/verify/", login_mfa.verify_view, name="login-verify"),
     path("login/verify/key/options/", login_mfa.key_options_view, name="login-verify-key-options"),
     path("login/verify/key/", login_mfa.key_view, name="login-verify-key"),
+    path("login/passkey/options/", login_mfa.passkey_options_view, name="login-passkey-options"),
+    path("login/passkey/", login_mfa.passkey_view, name="login-passkey"),
     path("logout/", logout_view, name="logout"),
     path("admin/", admin.site.urls),
     path("api/schema/", SpectacularAPIView.as_view(), name="api-schema"),
@@ -320,6 +325,7 @@ urlpatterns = [
     path("api/v1/escrow/", include("apps.escrow.urls")),
     path("api/v1/local-admin/", include("apps.localadmin.urls")),
     path("api/v1/ssh-keys/", include("apps.sshkeys.urls")),
+    path("api/v1/builder/", include("apps.builder.urls")),
     path("api/v1/backups/", include("apps.backups.urls")),
     # Staged file transfer (issue #98 phase 1): upload once, push the same
     # bytes to many hosts through per-host tickets.

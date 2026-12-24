@@ -5,12 +5,13 @@ from __future__ import annotations
 import logging
 
 from celery import shared_task
+from django.db.models import F
 
 from vigil import scoping
 from vigil.locks import advisory_lock
 
 from .models import LocalAdminPolicy
-from .rotation import RotationRefused, due, policy_for, refusal, rotate, settle
+from .rotation import RotationRefused, due, held, policies_for, refusal, rotate, settle
 
 logger = logging.getLogger(__name__)
 
@@ -26,16 +27,24 @@ def rotate_due():
         for host in Host.objects.filter(local_admin_secrets__state__in=("pending", "unconfirmed")).distinct():
             settle(host)
         policies = list(LocalAdminPolicy.objects.filter(enabled=True))
+        waiting = {p.pk for p in policies if held(p)}
         queued = 0
-        for host in Host.objects.filter(agent_allow_local_admin=True) if policies else ():
-            policy = policy_for(host, policies)
-            if policy is None or refusal(host) or not due(host, policy):
+        hosts = (Host.objects.filter(agent_allow_local_admin=True).order_by(F("last_checkin").desc(nulls_last=True))
+                 .prefetch_related("local_admin_secrets") if policies else ())
+        for host in hosts:
+            if refusal(host):
                 continue
-            try:
-                rotate(host)
-                queued += 1
-            except RotationRefused as exc:
-                logger.info("local admin: %s: %s", host.hostname, exc)
-            except Exception:
-                logger.exception("local admin: could not queue a change for %s", host.hostname)
+            for account, policy in policies_for(host, policies).items():
+                if policy.pk in waiting or not due(host, account, policy):
+                    continue
+                try:
+                    rotate(host, policy)
+                    queued += 1
+                except RotationRefused as exc:
+                    logger.info("local admin: %s: %s", host.hostname, exc)
+                except Exception:
+                    logger.exception("local admin: could not queue a change for %s", host.hostname)
+                else:
+                    if policy.proven_at is None:
+                        waiting.add(policy.pk)      # one machine first
         return f"{queued} new local admin password(s) queued"

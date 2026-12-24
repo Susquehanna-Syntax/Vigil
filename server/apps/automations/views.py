@@ -1,3 +1,5 @@
+import uuid
+
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -8,6 +10,7 @@ from rest_framework.response import Response
 from apps.accounts.permissions import IsAdmin
 from apps.playbooks.models import Playbook
 from apps.hosts.models import Host
+from apps.tasks.registry import only_by_hand
 from apps.tasks.models import TaskDefinition
 from vigil import scoping
 from vigil.hooks import KNOWN_EVENTS
@@ -71,6 +74,7 @@ def _row(a: Automation) -> dict:
         "inputs": a.inputs or {},
         "target": a.target, "target_tags": a.target_tags,
         "target_host": str(a.target_host_id) if a.target_host_id else None,
+        "target_hosts": a.target_hosts,
         "last_run": a.last_run.isoformat() if a.last_run else None,
         "run_count": a.run_count,
     }
@@ -261,6 +265,13 @@ def _apply_target(a: Automation, data) -> str | None:
     if "target_host" in data:
         a.target_host = (Host.objects.filter(pk=data["target_host"]).first()
                          if data["target_host"] else None)
+    if "target_hosts" in data:
+        try:
+            a.target_hosts = sorted({str(uuid.UUID(str(one))) for one in data["target_hosts"] or []})
+        except (TypeError, ValueError):
+            return "target_hosts must be a list of host ids"
+    if a.target == Automation.Target.HOSTS and not a.target_hosts:
+        return "choose at least one host"
     return None
 
 
@@ -288,7 +299,7 @@ def _validate_automation(a: Automation, wanted_playbook) -> str | None:
     return None
 
 
-def _apply(a: Automation, data) -> str | None:
+def apply_fields(a: Automation, data) -> str | None:
     """Set fields from *data*; returns an error string or None.
 
     Deliberately does NOT set allow_high_risk: that one is 2FA-guarded and goes
@@ -305,6 +316,8 @@ def _apply(a: Automation, data) -> str | None:
     if err := _apply_action(a, data):
         return err
     _apply_task_definition(a, data)
+    if a.task_definition is not None and (err := only_by_hand(a.task_definition)):
+        return f"{a.task_definition.name}: {err}"
     if err := _apply_task_auto_sync(a, data):
         return err
     wanted_playbook = _apply_playbook(a, data)
@@ -335,7 +348,7 @@ def automation_index(request):
         return denied
     a = Automation(created_by=request.user, trigger=request.data.get("trigger", "event"),
                    action_kind=request.data.get("action_kind", "task"))
-    err = _apply(a, request.data)
+    err = apply_fields(a, request.data)
     if err:
         return Response({"detail": err}, status=400)
     if denied := _high_risk_gate(request, a, request.data.get("allow_high_risk")):
@@ -371,7 +384,7 @@ def automation_detail(request, automation_id):
         _disable_task(a)
         a.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
-    err = _apply(a, request.data)
+    err = apply_fields(a, request.data)
     if err:
         return Response({"detail": err}, status=400)
     if denied := _high_risk_gate(request, a, request.data.get("allow_high_risk")):
@@ -554,7 +567,7 @@ def automation_from_yaml(request):
         data["playbook_name"] = playbook.name
 
     created = automation._state.adding
-    if err := _apply(automation, data):
+    if err := apply_fields(automation, data):
         return Response({"detail": err}, status=400)
     # Keep the catalog's identity, for the same reason playbooks do.
     if parsed.get("uid"):

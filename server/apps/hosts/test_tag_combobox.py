@@ -24,7 +24,9 @@ class TagComboboxTests(SimpleTestCase):
         self.assertNotIn('id="detail-tag-add"', self.base)
 
     def test_inventory_tags_cannot_be_added_by_hand(self):
-        self.assertIn("const _RESERVED_TAG = /^(os|os_family|pkg|arch|agent):/i;", self.tags)
+        target = (Path(__file__).resolve().parents[2] / "static/js/vigil-target.js").read_text()
+        self.assertIn("const RESERVED_TAG = /^(os|os_family|pkg|arch|agent):/i;", target)
+        self.assertIn("!RESERVED_TAG.test(typed)", target)
         body = self.tags[self.tags.index("function attachTagCombobox("):self.tags.index("/* ── Wiring")]
         self.assertIn("disabled: true", body)
         self.assertIn("escHtml(o.name)", body)

@@ -39,6 +39,18 @@ To report something new: read it in `Readings.gather()`, send it in the agent's 
 5. The result comes to `server/apps/tasks/views/agent.py` `task_result()`. What a result changes besides its own row is in `server/apps/tasks/views/_ingest.py`.
 
 A new action needs a function in `agent/vigil_agent/actions/`, an entry in `server/apps/tasks/registry.py`, and its rules in `server/apps/tasks/spec/`.
+Its form in the builder comes from that entry and from the hints in `server/apps/tasks/wiki_actions/params.py`; no page has to change.
+
+**Whatever a page does to a machine, a task can do too.** Backups, passwords, device locks and the like need secrets that must never be in a task. For those, the task only names what to do, and `server/apps/tasks/vigil_steps.py` `carry_out()` starts it on the server, through the same function the page calls. `server/apps/tasks/test_vigil_steps.py` fails when the agent learns something no task can use.
+
+## From an idea to something that runs
+
+1. The builder (`server/static/js/vigil-builder.js`) collects one plan: what, in which order, on which machines, when.
+2. `server/apps/builder/plan.py` `read()` checks it and lists every problem. `server/apps/builder/make.py` `make()` turns it into the things below.
+3. A **playbook** is tasks in an order: `server/apps/playbooks/models.py` `dispatch_to_host()`.
+4. A **baseline** keeps a playbook on its machines: `server/apps/baselines/targeting.py` `dispatch_baseline()` checks, `server/apps/baselines/apply.py` `fix_now()` puts right.
+5. An **automation** runs one on a schedule or an event: `server/apps/automations/engine.py`.
+6. A **wizard** asks questions and fills in the same plan: `server/apps/wizards/plans.py`.
 
 ## An alert
 
@@ -51,6 +63,13 @@ A new action needs a function in `agent/vigil_agent/actions/`, an entry in `serv
 1. `server/templates/pages/` has one template per page, such as `_client_reports.html`.
 2. The script with the same name fills it: `server/static/js/vigil-client-reports.js`.
 3. The script calls an address in `server/vigil/urls.py`, which leads to a view in one of the apps.
+
+Pages are made of a few shared parts:
+
+* Lists that sort, search and select: `server/static/js/vigil-table.js` `listTable()`.
+* Making something step by step: `server/static/js/vigil-steps.js`. Choosing machines: `server/static/js/vigil-target.js` `chooseMachines()`.
+* A dialog with a search: `server/static/js/vigil-pickers.js` `openPicker()`.
+* Dropdowns, dates and the site page: `server/static/js/shared/`. Jackil has the same files; they come from the design-language repo, so change them there.
 
 [UI-STANDARDS.md](UI-STANDARDS.md) has the rules for how a page looks.
 

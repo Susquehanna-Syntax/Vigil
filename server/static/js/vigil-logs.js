@@ -1,11 +1,12 @@
 // @ts-check
 // vigil-logs.js
 // Owns: the Logs page — search with filters and infinite scroll, the line
-//   side panel with its context lines, NDJSON export, the selection that
-//   feeds the AI stub, and the Rules tab (shipping rules and retention).
+//   side panel with its context lines, NDJSON export and the selection that
+//   feeds the AI analysis. The rules are in vigil-logs-rules.js.
 // HTML: templates/pages/_logs.html
 // Depends on: vigil-utils.js (apiJson, escHtml, escAttr, fetchAllHosts,
-//   confirmModal, showToast, t, tn), vigil-modal.js (the dialog and panel
+//   showToast, delegateClick, t, tn), vigil-pickers.js (openPicker), vigil-host-cards.js
+//   (openHostPage), vigil-modal.js (the dialog and panel
 //   classes it watches), vigil-nav.js (navigateTo).
 //
 // SECURITY: every value here came from a monitored host or from a user typing
@@ -140,16 +141,24 @@ function _logsTime(iso) {
  *  @param {any} entry @param {boolean} picked @returns {string} */
 function _logsRowHtml(entry, picked) {
   const chip = _logsSevChip(entry.severity);
+  const host = _logsHostLabel(entry), from = [_logsSourceName(entry.source), entry.stream].filter(Boolean).join(' · ');
   return `<tr class="logs-row${picked ? ' is-selected' : ''}" data-act="openLogLine" data-a1="${escAttr(entry.id)}">`
     + `<td class="logs-col-pick"><input type="checkbox" aria-label="${escAttr(t('Select line'))}"`
     + ` data-act="pickLogLine" data-a1="${escAttr(entry.id)}" data-a2="$event"${picked ? ' checked' : ''}></td>`
     + `<td><button type="button" class="logs-open mono" data-act="openLogLine" data-a1="${escAttr(entry.id)}">${escHtml(_logsTime(entry.ts))}</button></td>`
-    + `<td class="logs-col-host">${escHtml(_logsHostLabel(entry))}</td>`
-    + `<td class="logs-col-source">${escHtml(entry.source || '')}`
-    + `<div class="logs-meta">${escHtml(entry.stream || '')}</div></td>`
+    + `<td class="logs-col-host">${entry.host ? `<button type="button" class="name-link" data-act="openHostPage" data-a1="${escAttr(entry.host)}">${escHtml(host)}</button>` : escHtml(host)}</td>`
     + `<td><span class="chip ${chip.cls}">${escHtml(chip.label)}</span></td>`
-    + `<td><div class="logs-message">${escHtml(entry.message || '')}</div></td>`
+    + `<td><div class="logs-message">${escHtml(entry.message || '')}</div><div class="logs-meta">${escHtml(from)}</div></td>`
     + '</tr>';
+}
+
+/** @param {string} source @returns {string} */
+function _logsSourceName(source) {
+  if (source === 'journald') return t('System journal');
+  if (source === 'syslog') return t('Log file');
+  if (source === 'eventlog') return t('Windows event log');
+  if (source === 'container') return t('Container');
+  return source === 'vigil' ? t('Vigil itself') : source || '';
 }
 
 /** A 400 body, {field: message | [message]}, as one message per field.
@@ -165,28 +174,6 @@ function _logsFieldErrors(body) {
     out[name] = first;
   }
   return out;
-}
-
-/** The POST/PUT body of a rule from the form's values. The site is sent only
- *  for a site rule: the server takes the row's site from the writer otherwise.
- *  @param {Record<string, any>} form @returns {Record<string, any>} */
-function _logsRuleBody(form) {
-  const lines = (text) => String(text || '').split('\n').map((s) => s.trim()).filter(Boolean);
-  const body = {
-    name: String(form.name || '').trim(),
-    enabled: !!form.enabled,
-    scope: form.scope,
-    target_tags: form.scope === 'tags'
-      ? String(form.tags || '').split(',').map((s) => s.trim()).filter(Boolean) : [],
-    target_host: form.scope === 'host' && form.host ? form.host : null,
-    sources: [].concat(form.sources || []),
-    streams: lines(form.streams),
-    min_severity: Number(form.min_severity),
-    exclude_patterns: lines(form.exclude_patterns),
-    max_lines_per_minute: Number(form.max_lines_per_minute),
-  };
-  if (form.scope === 'site') body.site_id = form.site || null;
-  return body;
 }
 
 /* ── Page state ──────────────────────────────────────────────────────── */
@@ -214,8 +201,8 @@ const logsState = {
   analysis: /** @type {Record<string, any>} */ ({}),
   analysisSeq: 0,
   filtersLoaded: false,
-  sitesOn: false,
-  rules: /** @type {Map<string, any>} */ (new Map()),
+  hosts: /** @type {any[]} */ ([]),
+  sites: /** @type {any[]} */ ([]),
 };
 
 /** The filter bar as state. A custom range is typed as local time and goes
@@ -331,15 +318,17 @@ function changeLogsRange(sel) {
   if (sel.value !== 'custom') runLogsSearch();
 }
 
-function resetLogsFilters() {
-  for (const id of ['logs-host', 'logs-site', 'logs-tag', 'logs-source', 'logs-stream', 'logs-severity', 'logs-q']) {
-    const el = /** @type {HTMLInputElement} */ (document.getElementById(id));
-    if (el) el.value = '';
+function _logsClearFilters() {
+  for (const id of ['logs-host', 'logs-site', 'logs-tag']) setLogsPick(id, '');
+  for (const id of ['logs-source', 'logs-stream', 'logs-severity', 'logs-q']) {
+    /** @type {HTMLInputElement} */ (document.getElementById(id)).value = '';
   }
-  const range = /** @type {HTMLSelectElement} */ (document.getElementById('logs-range'));
-  if (range) range.value = '1h';
-  const custom = document.getElementById('logs-custom');
-  if (custom) custom.hidden = true;
+  /** @type {HTMLSelectElement} */ (document.getElementById('logs-range')).value = '1h';
+  /** @type {HTMLElement} */ (document.getElementById('logs-custom')).hidden = true;
+}
+
+function resetLogsFilters() {
+  _logsClearFilters();
   runLogsSearch();
 }
 
@@ -755,269 +744,69 @@ async function showLogContext(id) {
 
 /* ── Pickers, sites and AI: read once per visit ──────────────────────── */
 
+/** What a filter's picker offers, with "any" at the top.
+ *  @param {string} kind machine, site or tag @param {string} none @returns {PickerItem[]} */
+function _logsPickItems(kind, none) {
+  const any = { key: '', name: none };
+  if (kind === 'site') return [any, ...logsState.sites.map((s) => ({ key: s.id, name: s.name }))];
+  if (kind === 'tag') {
+    const tags = new Set(logsState.hosts.flatMap((h) => h.tags || []));
+    return [any, ...[...tags].sort().map((tag) => ({ key: tag, name: tag }))];
+  }
+  return [any, ...logsState.hosts.map((h) => ({ key: h.id, name: h.hostname, meta: (h.tags || []).join(', ') }))];
+}
+
+/** Put a value in a filter and its name on the button beside it.
+ *  @param {string} id of the hidden field @param {string} value */
+function setLogsPick(id, value) {
+  const field = /** @type {HTMLInputElement|null} */ (document.getElementById(id));
+  const button = /** @type {HTMLElement|null} */ (document.querySelector(`[data-logs-pick="${id}"]`));
+  if (!field || !button) return;
+  field.value = value;
+  const found = _logsPickItems(String(button.dataset.kind), String(button.dataset.none)).find((i) => String(i.key) === value);
+  button.textContent = found ? found.name : value;
+}
+
+delegateClick('[data-logs-pick]', (button) => {
+  const id = String(button.dataset.logsPick), kind = String(button.dataset.kind);
+  const title = kind === 'site' ? t('Choose a site') : kind === 'tag' ? t('Choose a tag') : t('Choose a machine');
+  openPicker({ type: kind, title, allowAdd: false, items: _logsPickItems(kind, String(button.dataset.none)),
+    onSelect: (item) => {
+      setLogsPick(id, String(item.key));
+      if (button.closest('#logs-filters')) runLogsSearch();
+    } });
+});
+
 async function _logsFillFilters() {
   if (logsState.filtersLoaded) return;
   logsState.filtersLoaded = true;
-  const hosts = await fetchAllHosts();
-  const hostSel = /** @type {HTMLSelectElement|null} */ (document.getElementById('logs-host'));
-  const ruleHost = /** @type {HTMLSelectElement|null} */ (document.getElementById('logs-rule-host'));
-  const tags = new Set();
-  const options = hosts.map((h) => {
-    const opt = document.createElement('option');
-    opt.value = h.id;
-    opt.textContent = h.hostname;
-    return opt;
-  });
-  for (const h of hosts) for (const tag of (h.tags || [])) tags.add(String(tag));
-  for (const sel of [hostSel, ruleHost]) {
-    if (!sel) continue;
-    if (sel === ruleHost) {
-      const blank = document.createElement('option');
-      blank.value = '';
-      blank.textContent = t('Choose a host…');
-      sel.appendChild(blank);
-    }
-    for (const opt of options) sel.appendChild(opt.cloneNode(true));
-  }
-  fillLiveHosts(hosts);
-  const tagList = document.getElementById('logs-tag-list');
-  if (tagList) {
-    tagList.innerHTML = [...tags].sort().map((tag) => `<option value="${escAttr(tag)}"></option>`).join('');
-  }
-  await _logsFillSites();
-  await loadLogsAnalyses();
-  // The rules may have been drawn before the host names were known.
-  renderLogRules();
-}
-
-/** Sites exist only where the sites app is installed. Without it the site
- *  filter and the rule's site choice stay hidden. */
-async function _logsFillSites() {
-  let sites = [];
-  try {
-    const rows = await apiJson('/api/v1/sites/');
-    sites = Array.isArray(rows) ? rows : (rows.results || []);
-    logsState.sitesOn = true;
-  } catch (e) {
-    logsState.sitesOn = false;
-  }
+  const [hosts, sites] = await Promise.all([fetchAllHosts(),
+    vigilHasRoute('sites') ? apiJson('/api/v1/sites/').catch(() => []) : []]);
+  logsState.hosts = [...hosts].sort((a, b) => String(a.hostname).localeCompare(b.hostname));
+  logsState.sites = (sites.results || sites).filter((/** @type {any} */ s) => !s.is_global);
   const group = document.getElementById('logs-site-group');
-  if (group) group.hidden = !logsState.sitesOn;
-  const scopeSite = /** @type {HTMLOptionElement|null} */ (document.getElementById('logs-rule-scope-site'));
-  if (scopeSite) scopeSite.hidden = !logsState.sitesOn;
-  for (const id of ['logs-site', 'logs-rule-site']) {
-    const sel = document.getElementById(id);
-    if (!sel) continue;
-    for (const s of sites) {
-      const opt = document.createElement('option');
-      opt.value = s.id;
-      opt.textContent = s.name;
-      sel.appendChild(opt);
-    }
-  }
+  if (group) group.hidden = !logsState.sites.length;
+  fillLiveHosts(logsState.hosts);
+  await loadLogsAnalyses();
 }
 
-/* ── Rules tab ───────────────────────────────────────────────────────── */
+/** Searches most people try first. @type {Record<string, {severity?: string, q?: string}>} */
+const LOGS_READY_SEARCHES = {
+  errors: { severity: '3' },
+  signins: { q: 'Failed password' }, // i18n-ignore: what sshd writes
+  memory: { q: 'Out of memory' }, // i18n-ignore: what the kernel writes
+  disk: { q: 'No space left' }, // i18n-ignore: what every system writes
+};
 
-/** Who a rule applies to, in words. */
-function _logsScopeText(rule) {
-  if (rule.scope === 'tags') return t('Tags: {tags}', { tags: (rule.target_tags || []).join(', ') });
-  if (rule.scope === 'host') {
-    const opt = /** @type {HTMLSelectElement|null} */ (document.getElementById('logs-rule-host'));
-    const found = opt ? [...opt.options].find((o) => o.value === rule.target_host) : null;
-    return found ? found.textContent : t('One host');
-  }
-  if (rule.scope === 'site') return t('One site');
-  return t('Every host');
-}
-
-async function loadLogRules() {
-  try {
-    const body = await apiJson('/api/v1/logs/rules/');
-    logsState.rules = new Map((body.rules || []).map((r) => [r.id, r]));
-    renderLogRules();
-  } catch (e) {
-    showToast(e.message, 'error');
-  }
-}
-
-function renderLogRules() {
-  const body = document.getElementById('logs-rule-rows');
-  if (!body) return;
-  const rules = [...logsState.rules.values()];
-  body.innerHTML = rules.map((r) => {
-    const chip = _logsSevChip(r.min_severity);
-    const sources = (r.sources || []).length ? r.sources.join(', ') : t('All sources');
-    const state = r.enabled ? `<span class="chip chip-mint">${escHtml(t('On'))}</span>`
-      : `<span class="chip chip-muted">${escHtml(t('Off'))}</span>`;
-    return '<tr>'
-      + `<td>${escHtml(r.name)}</td>`
-      + `<td class="logs-col-scope">${escHtml(_logsScopeText(r))}</td>`
-      + `<td class="logs-col-sources">${escHtml(sources)}</td>`
-      + `<td><span class="chip ${chip.cls}">${escHtml(chip.label)}</span></td>`
-      + `<td>${state}</td>`
-      + '<td><div class="logs-rule-actions">'
-      + `<button type="button" class="btn btn-outline btn-xs" data-act="openLogRule" data-a1="${escAttr(r.id)}">${escHtml(t('Edit'))}</button> `
-      + `<button type="button" class="btn btn-rose btn-xs" data-act="deleteLogRule" data-a1="${escAttr(r.id)}">${escHtml(t('Delete'))}</button>`
-      + '</div></td></tr>';
-  }).join('');
-  const empty = document.getElementById('logs-rules-empty');
-  if (empty) empty.hidden = rules.length > 0;
-}
-
-/** Show each field's own message beside it; a message that is not about a
- *  field goes under the form.
- *  @param {Record<string, any>} errors */
-function _logsShowRuleErrors(errors) {
-  const form = document.getElementById('logs-rule-form');
-  if (!form) return;
-  for (const el of form.querySelectorAll('[data-field-error]')) el.textContent = '';
-  const formError = document.getElementById('logs-rule-error');
-  if (formError) formError.textContent = '';
-  for (const [field, message] of Object.entries(errors)) {
-    if (field === '_form') {
-      if (formError) formError.textContent = message;
-      continue;
-    }
-    const slot = form.querySelector(`[data-field-error="${field}"]`);
-    if (slot) slot.textContent = message; else if (formError) formError.textContent = message;
-  }
-}
-
-function _logsRuleModal(open) {
-  for (const id of ['logs-rule-overlay', 'logs-rule-modal']) {
-    const el = document.getElementById(id);
-    if (el) el.classList.toggle('open', open);
-  }
-}
-
-/** @param {string} [id] a rule to edit, or none for a new one */
-function openLogRule(id) {
-  const form = /** @type {HTMLFormElement|null} */ (document.getElementById('logs-rule-form'));
-  if (!form) return;
-  const rule = id ? logsState.rules.get(id) : null;
-  const val = (name, value) => { const el = /** @type {HTMLInputElement} */ (document.getElementById(name)); if (el) el.value = value; };
-  const check = (name, value) => { const el = /** @type {HTMLInputElement} */ (document.getElementById(name)); if (el) el.checked = value; };
-  document.getElementById('logs-rule-title').textContent = rule ? t('Edit shipping rule') : t('New shipping rule');
-  val('logs-rule-id', rule ? rule.id : '');
-  val('logs-rule-name', rule ? rule.name : '');
-  check('logs-rule-enabled', rule ? !!rule.enabled : true);
-  val('logs-rule-scope', rule ? rule.scope : 'all');
-  val('logs-rule-site', rule && rule.site_id ? rule.site_id : '');
-  val('logs-rule-tags', rule ? (rule.target_tags || []).join(', ') : '');
-  val('logs-rule-host', rule && rule.target_host ? rule.target_host : '');
-  val('logs-rule-streams', rule ? (rule.streams || []).join('\n') : '');
-  val('logs-rule-min', String(rule ? rule.min_severity : 6));
-  val('logs-rule-exclude', rule ? (rule.exclude_patterns || []).join('\n') : '');
-  val('logs-rule-rate', String(rule ? rule.max_lines_per_minute : 600));
-  for (const box of form.querySelectorAll('input[name="logs-rule-source"]')) {
-    const input = /** @type {HTMLInputElement} */ (box);
-    input.checked = !!rule && (rule.sources || []).includes(input.value);
-  }
-  _logsShowRuleErrors({});
-  changeLogRuleScope(/** @type {HTMLSelectElement} */ (document.getElementById('logs-rule-scope')));
-  _logsRuleModal(true);
-}
-
-function closeLogRule() {
-  _logsRuleModal(false);
-}
-
-/** Show only the target field the chosen scope needs.
- *  @param {HTMLSelectElement} sel */
-function changeLogRuleScope(sel) {
-  const scope = sel.value;
-  const show = (id, on) => { const el = document.getElementById(id); if (el) el.hidden = !on; };
-  show('logs-rule-site-group', scope === 'site' && logsState.sitesOn);
-  show('logs-rule-tags-group', scope === 'tags');
-  show('logs-rule-host-group', scope === 'host');
-}
-
-/** Read the rule form into the shape the API takes.
- *  @returns {Record<string, any>} */
-function _logsReadRuleForm() {
-  const val = (id) => /** @type {HTMLInputElement} */ (document.getElementById(id)).value;
-  const sources = [...document.querySelectorAll('input[name="logs-rule-source"]')]
-    .filter((box) => /** @type {HTMLInputElement} */ (box).checked)
-    .map((box) => /** @type {HTMLInputElement} */ (box).value);
-  return {
-    name: val('logs-rule-name'),
-    enabled: /** @type {HTMLInputElement} */ (document.getElementById('logs-rule-enabled')).checked,
-    scope: val('logs-rule-scope'),
-    site: val('logs-rule-site'),
-    tags: val('logs-rule-tags'),
-    host: val('logs-rule-host'),
-    sources,
-    streams: val('logs-rule-streams'),
-    min_severity: val('logs-rule-min'),
-    exclude_patterns: val('logs-rule-exclude'),
-    max_lines_per_minute: val('logs-rule-rate'),
-  };
-}
-
-/** @param {SubmitEvent|Event} [ev] */
-async function saveLogRule(ev) {
-  if (ev && ev.preventDefault) ev.preventDefault();
-  const id = /** @type {HTMLInputElement} */ (document.getElementById('logs-rule-id')).value;
-  const url = id ? `/api/v1/logs/rules/${encodeURIComponent(id)}/` : '/api/v1/logs/rules/';
-  const save = /** @type {HTMLButtonElement|null} */ (document.getElementById('logs-rule-save'));
-  if (save) save.disabled = true;
-  try {
-    await apiJson(url, { method: id ? 'PUT' : 'POST', body: JSON.stringify(_logsRuleBody(_logsReadRuleForm())) });
-    _logsRuleModal(false);
-    showToast(t('Rule saved'), 'success');
-    loadLogRules();
-  } catch (e) {
-    _logsShowRuleErrors(e.status === 400 ? _logsFieldErrors(e.body) : { _form: e.message });
-  } finally {
-    if (save) save.disabled = false;
-  }
-}
-
-/** @param {string} id */
-async function deleteLogRule(id) {
-  const rule = logsState.rules.get(id);
-  const ok = await confirmModal(
-    t('Delete the rule "{name}"? Lines it already kept stay where they are.', { name: rule ? rule.name : '' }),
-    { title: t('Delete rule'), confirmText: t('Delete'), danger: true });
-  if (!ok) return;
-  try {
-    await apiJson(`/api/v1/logs/rules/${encodeURIComponent(id)}/`, { method: 'DELETE' });
-    loadLogRules();
-  } catch (e) {
-    showToast(e.message, 'error');
-  }
-}
-
-/* ── Retention ───────────────────────────────────────────────────────── */
-
-async function loadLogRetention() {
-  try {
-    const body = await apiJson('/api/v1/logs/retention/');
-    const input = /** @type {HTMLInputElement} */ (document.getElementById('logs-retention-days'));
-    if (input) input.value = String(body.days);
-  } catch (e) {
-    showToast(e.message, 'error');
-  }
-}
-
-/** Only an administrator of the whole install gets the button; the server
- *  refuses anyone else, and that reason lands beside the field.
- *  @param {Event} [ev] */
-async function saveLogRetention(ev) {
-  if (ev && ev.preventDefault) ev.preventDefault();
-  const input = /** @type {HTMLInputElement} */ (document.getElementById('logs-retention-days'));
-  const error = document.getElementById('logs-retention-error');
-  if (error) error.textContent = '';
-  try {
-    const body = await apiJson('/api/v1/logs/retention/', { method: 'PUT', body: JSON.stringify({ days: Number(input.value) }) });
-    input.value = String(body.days);
-    showToast(t('Retention saved'), 'success');
-  } catch (e) {
-    /** @type {Record<string, string>} */
-    const fields = e.status === 400 ? _logsFieldErrors(e.body) : { _form: e.message };
-    if (error) error.textContent = fields.days || fields._form || t('Could not save retention.');
-  }
+/** @param {string} key */
+function runReadySearch(key) {
+  const search = LOGS_READY_SEARCHES[key];
+  _logsClearFilters();
+  const set = (/** @type {string} */ id, /** @type {string} */ value) => { /** @type {HTMLInputElement} */ (document.getElementById(id)).value = value; };
+  set('logs-range', '24h');
+  set('logs-severity', search.severity || '');
+  set('logs-q', search.q || '');
+  runLogsSearch();
 }
 
 /* ── Page entry, infinite scroll and navigation ──────────────────────── */
@@ -1026,7 +815,7 @@ async function saveLogRetention(ev) {
  *  has it, and search on the first visit. */
 function loadLogsPage() {
   _logsFillFilters();
-  if (document.getElementById('logs-rule-rows')) loadLogRules();
+  loadLogRules();
   if (document.getElementById('logs-retention-form')) loadLogRetention();
   loadLogReviews();
   if (!logsState.visited) {

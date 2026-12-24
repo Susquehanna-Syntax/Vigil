@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './harness.mjs';
 
-const w = load('vigil-utils.js', 'vigil-logs.js', 'vigil-logs-reviews.js');
+const w = load('vigil-utils.js', 'vigil-nav.js', 'vigil-logs.js', 'vigil-logs-reviews.js');
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const cron = (text) => {
   const [a, b, c, d, e] = text.split(' ');
