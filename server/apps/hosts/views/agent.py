@@ -11,7 +11,24 @@ from ..api_schema import (HostsCheckinBodySerializer, HostsCheckinSerializer,
 from ..device_checks import signed_check_list, store_check_results
 from ..discovery import signed_scan, store_scan_result
 from ..hostnames import is_valid_hostname
+from ..versions import agent_supported
 from ._common import *  # noqa: F401,F403
+
+
+def _agent_support(agent_version: str) -> dict:
+    """The supported-agent window this server declares, and where the agent
+    reporting ``agent_version`` sits in it (issue #67).
+
+    Keyed to each check-in because an agent may be mid-self-update: what it
+    runs is whatever its latest report said. Below the minimum an agent is
+    flagged; nothing here refuses a task — see docs/wire-protocol.md.
+    """
+    from django.conf import settings
+
+    minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or ""
+    current = getattr(settings, "VIGIL_AGENT_VERSION", "") or ""
+    return {"minimum": minimum, "current": current,
+            "supported": agent_supported(agent_version, minimum)}
 
 
 #: The outcomes an agent may report for a self-update (agent update_guard).
@@ -41,6 +58,24 @@ AGENT_UPDATE_REPORT_WINDOW = timedelta(hours=24)
 
 #: The prefix of the alert a rolled-back update raises; also how the alert is found again.
 AGENT_UPDATE_ROLLBACK_ALERT = "Agent update rolled back:"
+
+
+def _register_agent_key(request, existing):
+    """This register's Ed25519 key (issue #66), as (base64, id) or None.
+
+    Nothing enforces a key in this phase; the server stores what arrives. A host
+    that already has one on file keeps it: re-registering with a different key is
+    refused rather than silently moving every future signature to another
+    identity. Returns (key, None) or (None, error Response).
+    """
+    incoming = host_agent_key(request.data.get("public_key"))
+    if incoming and existing and existing.agent_pubkey \
+            and incoming[0] != existing.agent_pubkey:
+        return None, Response(
+            {"error": "agent key already registered; rotate with a signed request"},
+            status=409,
+        )
+    return incoming, None
 
 
 def _record_agent_update_outcome(host, outcome: dict) -> None:
@@ -169,8 +204,14 @@ def register(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    # Idempotent: if the token already exists, return current status
+    # Idempotent: if the token already exists, return current status. The
+    # agent's own Ed25519 key (issue #66) is checked against what is on file
+    # before anything is written: a request that cannot be honoured changes
+    # nothing. Nothing enforces a key in this phase — the server only stores.
     existing = Host.objects.by_token(token).first()
+    incoming_key, key_error = _register_agent_key(request, existing)
+    if key_error is not None:
+        return key_error
     if existing:
         # An agent upgraded into this release backfills its own row on next
         # start; a changed machine_id means this token now belongs to another
@@ -194,6 +235,13 @@ def register(request):
         machine_id=machine_id,
         status=Host.Status.PENDING,
         tags=seed_tags,
+        # A host that enrols with a key has had one since its first boot, so
+        # the check-in window is already shut behind it. One that arrives with
+        # no key leaves the window open for the upgraded agent to walk through.
+        agent_pubkey=incoming_key[0] if incoming_key else "",
+        agent_key_id=incoming_key[1] if incoming_key else "",
+        agent_key_registered_at=now() if incoming_key else None,
+        agent_key_enrol_open=incoming_key is None,
     )
     return Response(
         {"id": str(host.id), "status": host.status},
@@ -221,6 +269,11 @@ def checkin(request):
         )
 
     data = request.data
+
+    # The agent's Ed25519 key (issue #66): a first key may be enrolled here,
+    # once, and only while this host's window is open. Nothing enforces a
+    # signature in this phase.
+    enrol_agent_key(host, data)
 
     # Update host metadata from the payload
     host.last_checkin = now()
@@ -580,6 +633,21 @@ def checkin(request):
                 continue
             eligible.append(task)
 
+    # host.agent_features already holds this body's list (ingest above), or the
+    # last one reported when the body has none.
+    body_features = set(host.agent_features or [])
+    # An agent that understands v2 gets a signature over the dispatch time and
+    # its own identity too (SEC-4), and refuses anything less. One that also
+    # understands ML-DSA gets a second signature over those very same bytes —
+    # hybrid, not replaceable.
+    signed_v2 = "signed_v2" in body_features
+    # The `{"pq", "sig"}` statement for this response — Ed25519 signs it, and
+    # deterministically, so computing it once per check-in is the whole cost. It
+    # is None whenever there is no PQ key to bind (an install with no signing
+    # seed), which is what keeps such a server's response unchanged.
+    binding = pq_key_statement() if "signed_pq" in body_features else None
+    signed_pq = bool(signed_v2 and binding is not None)
+
     tasks_payload = []
     if eligible:
         # Snapshot a single dispatch timestamp so every task in this checkin
@@ -587,9 +655,6 @@ def checkin(request):
         # the agent receives.
         dispatch_ts = now()
         dispatch_iso = dispatch_ts.isoformat()
-        # An agent that understands v2 gets a signature over the dispatch time
-        # and its own identity too (SEC-4), and refuses anything less.
-        signed_v2 = "signed_v2" in set(host.agent_features or [])
         for task in eligible:
             if signed_v2:
                 signature = sign_task_v2(task, dispatch_iso, host.token_fingerprint)
@@ -607,6 +672,8 @@ def checkin(request):
                     "nonce": task.nonce,
                     "signature": signature,
                     **({"sig_v": 2} if signed_v2 else {}),
+                    **({"sig_pq": sign_task_pq(task, dispatch_iso, host.token_fingerprint)}
+                       if signed_pq else {}),
                     "ttl_seconds": task.ttl_seconds,
                     # ``dispatched_at`` is what the agent uses for TTL — it
                     # represents when the signed payload went on the wire, so
@@ -632,20 +699,25 @@ def checkin(request):
             "public_key": get_public_key_b64(),
             # While a rotation is under way: the next key, signed by the
             # active one, which the agent checks before it holds the key.
-            **({"key_rotation": statement} if (statement := rotation_statement()) else {}),
+            **({"key_rotation": statement}
+               if (statement := rotation_statement(include_pq=signed_pq)) else {}),
+            # The server's PQ key, bound to the Ed25519 key above by signature:
+            # only for an agent that asked, so no peer sees a field it cannot read.
+            **({"public_key_pq": binding} if signed_pq else {}),
             "tasks": tasks_payload,
             # Fallback connection points (QA-52), signed for this agent (QA-54b)
             # because a relay carries this response too: "relays" is the ordered
             # list, "direct" whether the dashboard itself still accepts agents,
             # and "relays_sig" what proves neither was written by the relay.
-            **signed_relay_list(host.token_fingerprint),
+            **signed_relay_list(host.token_fingerprint, signed_pq=signed_pq),
             # S9: the device checks this poller is handed, signed for this agent.
-            **(signed_check_list(host) if host.agent_poller else {}),
+            **(signed_check_list(host, signed_pq=signed_pq) if host.agent_poller else {}),
             # S9 06b: the discovery scan this poller is handed, signed for it.
-            **(signed_scan(host) if host.agent_poller else {}),
+            **(signed_scan(host, signed_pq=signed_pq) if host.agent_poller else {}),
             # The agent resends its software list when this differs from its
             # own digest. "" when the server holds nothing for this host.
             "software_digest": snapshot.digest if snapshot else "",
+            "agent_support": _agent_support(host.agent_version),
         }
     )
 

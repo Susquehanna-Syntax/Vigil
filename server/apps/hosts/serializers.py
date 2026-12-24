@@ -17,6 +17,12 @@ class HostSerializer(serializers.ModelSerializer):
     #: serializer context, so a list pays one query, not one per row; absent
     #: context (agent-facing payloads, unit callers) means not pinned.
     pinned = serializers.SerializerMethodField()
+    #: False when the reported agent sits below the window this server release
+    #: declares (`VIGIL_AGENT_MIN_SUPPORTED`, issue #67). A host that never
+    #: reported a version is False too; the UI tells those two apart by
+    #: whether `agent_version` is present, and says "version unknown" rather
+    #: than "Update required" for it.
+    agent_supported = serializers.SerializerMethodField()
 
     class Meta:
         model = Host
@@ -38,6 +44,13 @@ class HostSerializer(serializers.ModelSerializer):
             "agent_runs_as_root",
             "agent_update",
             "agent_outdated",
+            "agent_supported",
+            # This host's Ed25519 key identity (issue #66). Read-only, and the
+            # public key itself is deliberately not exposed: an admin decides
+            # whether a machine is signed by the key they enrolled from its id
+            # and the date it arrived — 66.7's drawer does not need the bytes.
+            "agent_key_id",
+            "agent_key_registered_at",
             "reboot_required",
             "last_checkin",
             "created_at",
@@ -59,6 +72,15 @@ class HostSerializer(serializers.ModelSerializer):
     def get_pinned(self, obj) -> bool:
         ids = self.context.get("pinned_host_ids")
         return obj.id in ids if ids is not None else False
+
+    def get_agent_supported(self, obj) -> bool:
+        """The window's verdict for this host; unknown counts as unsupported."""
+        from django.conf import settings
+
+        from .versions import agent_supported
+
+        minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or ""
+        return agent_supported(obj.agent_version or "", minimum)
 
     def _site(self, obj):
         return (self.context.get("host_sites") or {}).get(obj.id)

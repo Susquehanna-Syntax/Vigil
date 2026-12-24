@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from django.db.models import Q
 from django.utils.timezone import now
 
+from vigil import pqsign
 from vigil.scoping import site_id_of
 from vigil.signing import get_signing_key
 
@@ -416,7 +417,7 @@ def _ssh_wire_params(check: DeviceCheck) -> dict | None:
     return params
 
 
-def signed_check_list(host: Host) -> dict:
+def signed_check_list(host: Host, *, signed_pq: bool = False) -> dict:
     entries = []
     for c in checks_for(host):
         params = check_params_for(c)
@@ -427,10 +428,15 @@ def signed_check_list(host: Host) -> dict:
     payload = {"v": 1, "type": "check-list", "agent": host.token_fingerprint,
                "issued": int(time.time()),
                "checks": entries}
+    canonical = json.dumps(payload, sort_keys=True).encode()
     signature = base64.b64encode(
-        get_signing_key().sign(json.dumps(payload, sort_keys=True).encode()).signature
+        get_signing_key().sign(canonical).signature
     ).decode()
-    return {"checks": payload["checks"], "checks_issued": payload["issued"], "checks_sig": signature}
+    body = {"checks": payload["checks"], "checks_issued": payload["issued"],
+            "checks_sig": signature}
+    if signed_pq:
+        pqsign.add_pq_signature(body, "checks", canonical, pqsign.CTX_CHECKS)
+    return body
 
 
 def _number_or_none(value):

@@ -179,6 +179,8 @@ ALLOWLIST = {
     "api/v1/accounts/capabilities/": "the caller's own role",
     "api/v1/accounts/session/": "the caller's own session",
     "api/v1/accounts/session/activity/": "the caller's own session",
+    "api/v1/accounts/tokens/<uuid:token_id>/": "the caller's own personal token",
+    "api/v1/accounts/tokens/<uuid:token_id>/regenerate/": "the caller's own personal token",
     "api/v1/accounts/totp/": "the caller's own second factor",
     "api/v1/accounts/totp/enroll/": "the caller's own second factor",
     "api/v1/accounts/totp/enroll/confirm/": "the caller's own second factor",

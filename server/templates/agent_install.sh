@@ -400,6 +400,22 @@ LockPersonality=yes"
     echo "  Switch to monitor mode to run it unprivileged."
   fi
 
+  # A one-file build unpacks its bundle under $TMPDIR at every start. /tmp is
+  # noexec on some hosts and endpoint tools watch it, so unpack under the
+  # agent data dir instead (issue #72). 0700: the folder holds the agent's own
+  # code and only the service account runs it. The agent never cleans it up;
+  # PyInstaller removes its own _MEI* folders. It belongs to the account the
+  # service runs as and no other: a root agent must never run code from a
+  # folder an unprivileged user owns, even one left by an earlier monitor-mode
+  # install.
+  mkdir -p /var/lib/vigil-agent/tmp
+  chmod 700 /var/lib/vigil-agent/tmp
+  if [ "$RUN_AS" = "User=vigil-agent" ]; then
+    chown vigil-agent:root /var/lib/vigil-agent/tmp
+  else
+    chown root:root /var/lib/vigil-agent/tmp
+  fi
+
   cat > /etc/systemd/system/vigil-agent.service << EOF
 [Unit]
 Description=Vigil Monitoring Agent
@@ -411,6 +427,7 @@ Type=simple
 ExecStart=/usr/local/bin/vigil-agent
 Restart=always
 RestartSec=10
+Environment=TMPDIR=/var/lib/vigil-agent/tmp
 ${RUN_AS}
 ${HARDENING}
 ${PROXY_LINES}

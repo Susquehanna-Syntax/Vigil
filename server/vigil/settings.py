@@ -160,6 +160,15 @@ VIGIL_LICENSE_REFRESH = os.environ.get("VIGIL_LICENSE_REFRESH", "true").strip().
 # ---------------------------------------------------------------------------
 CIVIL_URL = os.environ.get("CIVIL_URL", "")
 CIVIL_APP_SLUG = os.environ.get("CIVIL_APP_SLUG", "vigil")
+#: Turn on once Civil carries a state claim in its handoff tokens; then a token
+#: without one is refused.
+CIVIL_REQUIRE_TOKEN_STATE = os.environ.get(
+    "CIVIL_REQUIRE_TOKEN_STATE", "false").lower() in ("1", "true", "yes")
+#: Turn on once Civil publishes its post-quantum key (Civil pq.1); then a token
+#: is refused while no ML-DSA key is cached. The signature itself is required as
+#: soon as a PQ key IS cached, with or without this setting.
+CIVIL_REQUIRE_PQ = os.environ.get("CIVIL_REQUIRE_PQ", "false").lower() in (
+    "1", "true", "yes")
 
 # AI suggestion call timeout — local BYO endpoints can be slow (cold loads).
 VIGIL_AI_TIMEOUT_SECONDS = int(os.environ.get("VIGIL_AI_TIMEOUT_SECONDS", "300"))
@@ -449,6 +458,16 @@ REST_FRAMEWORK = {
     # agents use their own Bearer scheme (apps.hosts.authentication), not
     # DRF tokens.
     "DEFAULT_AUTHENTICATION_CLASSES": [
+        # A personal read-only token ("Bearer vpt_…", #109), and it must be
+        # the FIRST class: DRF stops at the first authenticator that answers,
+        # and a presented-but-invalid vpt_ must be refused outright rather
+        # than fall through to the session riding along on the same request
+        # (the house doctrine, see jackil.integration_auth). It answers only
+        # for its own prefix, so sessions and every existing request fall
+        # straight through to the classes below, unchanged — including the
+        # 403-anonymous behaviour, kept by a context-sensitive
+        # authenticate_header.
+        "apps.accounts.api_tokens.PersonalTokenAuthentication",
         "rest_framework.authentication.SessionAuthentication",
         # A Business scoped API key ("Bearer vsk_…") on the general API. It
         # answers only for its own prefix, so agent tokens and the Jackil
@@ -458,7 +477,24 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
+        # The token's read-only contract (see vigil.urls' note beside the
+        # denylist in apps/accounts/api_tokens.py). The authentication class
+        # applies the same check to views that override this list.
+        "apps.accounts.api_tokens.ReadOnlyTokenPermission",
     ],
+    "DEFAULT_THROTTLE_CLASSES": [
+        "apps.accounts.api_tokens.PersonalTokenThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        # Per token, decided on #109: comfortably above any dashboard's poll
+        # rate, far below what a person's session traffic needs.
+        "personal_token": "600/min",
+        # Per account, on the endpoints that mint (create and regenerate).
+        # Ten tokens is the ceiling on what may exist, so this is nowhere near
+        # a person naming their dashboards — it is the loop that fills the
+        # account with tokens nobody can identify, or spends a stolen session.
+        "personal_token_create": "5/min",
+    },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
     "DEFAULT_SCHEMA_CLASS": "vigil.schema.VigilAutoSchema",
@@ -663,6 +699,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "alerts.check_outdated_agents",
         "schedule": 3600.0,  # every hour
     },
+    "check-agent-window": {
+        "task": "alerts.check_agent_window",
+        "schedule": 3600.0,  # every hour — the supported-agent window (issue #67)
+    },
     "expire-stale-tasks": {
         "task": "tasks.expire_stale_tasks",
         "schedule": 600.0,  # every 10 minutes — sweep wedged DISPATCHED tasks
@@ -811,6 +851,31 @@ def _detect_agent_version() -> str:
 
 
 VIGIL_AGENT_VERSION = _detect_agent_version()
+
+
+def _env_agent_min_supported(default: str) -> str:
+    """The support-window minimum (issue #67), honouring an env override.
+
+    Unlike VIGIL_AGENT_VERSION — where reading the environment is what let a
+    stale compose default pin a whole fleet to a months-old agent — this one
+    is honoured on purpose. There is no build-time source to detect a window
+    from; it is whatever the release declares, and an override exists for
+    tests and self-hosters who deliberately keep an old agent.
+
+    An empty override falls back so VIGIL_AGENT_MIN_SUPPORTED= in compose
+    does not erase the declared window.
+    """
+    return os.environ.get("VIGIL_AGENT_MIN_SUPPORTED", "").strip() or default
+
+
+#: The lowest agent version this server release supports: the agent two minor
+#: releases back, so the window covers the current release and the two before
+#: it. Below the window an agent is flagged and alerted but keeps working —
+#: the window refuses no task; the specific safety gates
+#: (`_REBOOT_GATE_MIN_AGENT_VERSION`, the feature gate) stay deliberately
+#: independent of this number. Bump one line per release alongside the agent;
+#: check-in reports it to every agent as `agent_support`.
+VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.15.0")
 
 #: True when an operator still has VIGIL_AGENT_VERSION set. It is deliberately
 #: ignored now — honouring it is what let a stale compose default pin the whole

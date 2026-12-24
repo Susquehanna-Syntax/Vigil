@@ -118,6 +118,32 @@
       })();
       </script>
 
+      {# Logic: static/js/vigil-settings.js (loadPersonalTokens / createPersonalToken) #}
+      <div class="section-label set-label-far">{% translate "API token" %}</div>
+      <div class="totp-card" id="personal-tokens-card">
+        <div class="totp-sub">
+          {% blocktranslate %}A read-only token for Home Assistant, n8n, Grafana and anything else
+          that only needs to look. It reads as your account does, and it can never
+          write, never reach a credential, and never manage another token.
+          Copy a new one now: Vigil keeps only a hash, so it cannot be shown again.{% endblocktranslate %}
+        </div>
+        <div class="totp-key-error" id="personal-tokens-note" hidden></div>
+        <div id="personal-tokens-list"></div>
+        <div class="totp-actions totp-actions-below">
+          <input type="text" class="form-control" id="personal-token-name" maxlength="80"
+                 aria-label='{% translate "Token name" %}'
+                 placeholder='{% translate "What reads with this token?" %}'>
+          <select class="form-control" id="personal-token-expiry" aria-label='{% translate "Token expiry" %}'>
+            <option value="">{% translate "Never expires" %}</option>
+            <option value="30">{% translate "Expires in 30 days" %}</option>
+            <option value="90">{% translate "Expires in 90 days" %}</option>
+            <option value="365">{% translate "Expires in 365 days" %}</option>
+          </select>
+          <button class="btn btn-sky btn-sm" id="personal-token-create-btn"
+                  data-act="createPersonalToken">{% translate "Create token" %}</button>
+        </div>
+      </div>
+
       <div class="section-label set-label-far">{% translate "Sign-in sessions" %}</div>
       <div class="is-group" data-group="sessions"></div>
 
