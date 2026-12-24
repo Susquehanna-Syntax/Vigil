@@ -66,6 +66,23 @@ class LinuxPendingTests(TestCase):
         ingest_software(self.host, payload(digest_of(*[i["id"] + i["version"] + i["latest"]
                                                          for i in items]), list(items)))
 
+    def test_brew_formula_and_cask_become_pending_rows(self):
+        self._report(item("brew", "curl", "curl", "8.4.0", "8.5.0"),
+                     item("brew", "firefox", "Firefox", "130.0", "131.0"),
+                     item("brew", "wget", "wget", "1.25", "1.25"))
+        rows = {p.key: p for p in PendingUpdate.objects.filter(host=self.host)}
+        self.assertEqual(set(rows), {"curl", "firefox"},
+                         "a brew formula and a cask, both outdated")
+        self.assertEqual((rows["curl"].kind, rows["curl"].version), ("linux", "8.5.0"))
+        self.assertEqual({r.classification for r in rows.values()}, {"brew"},
+                         "the brew source survives into the row")
+
+    def test_linux_rows_and_brew_do_not_mix_wrongly(self):
+        self._report(item("dpkg", "curl", "curl", "8.4", "8.5"))
+        self._report(item("brew", "curl", "curl", "2.0", "2.1"))
+        keys = set(PendingUpdate.objects.values_list("key", flat=True))
+        self.assertEqual(keys, {"curl"})
+
     def test_outdated_since_and_linux_rows(self):
         self._report(item("dpkg", "curl", "curl", "8.4", "8.5"),
                      item("dpkg", "vim", "vim", "9.0", "9.0"),

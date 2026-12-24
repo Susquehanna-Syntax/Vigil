@@ -20,6 +20,14 @@ class HostsHostSerializer(serializers.Serializer):
                   "important, reboot_required. Null means it never counted, which "
                   "is not the same as zero.")
     windows_updates_at = serializers.DateTimeField(allow_null=True)
+    security_posture = serializers.DictField(
+        allow_null=True,
+        help_text="Antivirus, disk encryption and local administrators as the "
+                  "agent last probed them (av, encryption, local_admins). Null "
+                  "means never reported, which is neither compliant nor failed.")
+    security_posture_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When the last usable posture section arrived.")
     container_engines = serializers.ListField(
         child=serializers.DictField(), allow_null=True,
         help_text="Engines the agent found; null until an agent reports.")
@@ -67,6 +75,31 @@ class HostsHostSerializer(serializers.Serializer):
     pinned = serializers.BooleanField(
         help_text="True when the requesting user pinned this host (GitHub #81); "
                   "a payload rendered with no request context reports false.")
+
+    #: Only the single-host read answers this; the list leaves it out.
+    #: Free-form on purpose: it mirrors what the lock.1b agent reported.
+    lost_mode = serializers.DictField(
+        required=False, allow_null=True,
+        help_text="Lost-device state for the drawer banner: locked, locked_at, "
+                  "skipped_users (accounts the lock left enabled), wipe_pending "
+                  "(a request awaiting a second admin) and wipe_request "
+                  "({id, requester, expires_at} for that request, or null).")
+    #: Single-host read only, like lost_mode: the drawer picks its
+    #: lost-device controls from these (lock.1c).
+    agent_features = serializers.ListField(
+        child=serializers.CharField(), required=False,
+        help_text="Feature strings the agent advertised at check-in, e.g. device_lock.")
+    agent_allow_device_lock = serializers.BooleanField(
+        required=False,
+        help_text="Whether this host's agent accepts device lock and unlock (agent.yml).")
+    agent_allow_device_wipe = serializers.BooleanField(
+        required=False,
+        help_text="Whether this host's agent accepts a remote wipe (agent.yml).")
+    lost_device_permissions = serializers.DictField(
+        child=serializers.BooleanField(), required=False,
+        help_text="What the requesting user may do from the lost-device controls, "
+                  "by the endpoints' own checks: drive (lock and unlock), wipe "
+                  "(request a wipe) and approve (approve another admin's pending wipe).")
 
 
 class HostsDeletedSerializer(serializers.Serializer):
@@ -170,6 +203,52 @@ class HostsDeviceWriteSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False)
 
 
+class HostsLifecycleSerializer(serializers.Serializer):
+    """One host's asset record, as ``HostLifecycleSerializer`` renders it.
+
+    A host nobody has recorded anything for answers with the defaults."""
+
+    host = serializers.CharField()
+    serial = serializers.CharField(
+        help_text="``HostInventory.service_tag`` — what the agent reported, read "
+                  "through for display. Empty when the inventory has none, and "
+                  "never stored on the lifecycle record.")
+    purchase_date = serializers.DateField(allow_null=True)
+    warranty_end = serializers.DateField(allow_null=True)
+    warranty_provider = serializers.CharField(
+        help_text="'manual', a vendor, 'other', or empty when nothing has "
+                  "filled the warranty date yet.")
+    assigned_user = serializers.CharField()
+    state = serializers.CharField()
+    state_label = serializers.CharField(help_text="The human name of the state.")
+    notes = serializers.CharField()
+    warranty_checked_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the vendor lookup last answered — "
+                                   "always null until that lookup ships.")
+    warranty_status = serializers.CharField(
+        help_text="What the vendor lookup last said — empty until it ships.")
+    updated_at = serializers.DateTimeField(
+        allow_null=True, help_text="Null until somebody saves the record.")
+
+
+class HostsLifecycleWriteSerializer(serializers.Serializer):
+    """The PUT body. A key left out keeps the value it has; null clears a date.
+
+    ``state`` and ``warranty_provider`` are checked against their fixed lists,
+    so a name outside one is refused rather than stored."""
+
+    purchase_date = serializers.DateField(required=False, allow_null=True)
+    warranty_end = serializers.DateField(required=False, allow_null=True)
+    warranty_provider = serializers.CharField(
+        required=False, help_text="One of: manual, dell, lenovo, hp, apple, "
+                                  "framework, microsoft, other. Left empty with a "
+                                  "warranty date, it becomes manual.")
+    assigned_user = serializers.CharField(required=False)
+    state = serializers.CharField(required=False,
+                                  help_text="One of: in_stock, deployed, retiring, retired.")
+    notes = serializers.CharField(required=False)
+
+
 class HostsValidationErrorSerializer(serializers.Serializer):
     """DRF's field errors: a key per rejected field with its messages.
 
@@ -252,9 +331,52 @@ class HostsTotpSerializer(serializers.Serializer):
                   "from a WebAuthn assertion.")
 
 
+class HostsBulkApproveSerializer(serializers.Serializer):
+    """A batch approve: up to 500 pending host ids behind one TOTP check."""
+
+    host_ids = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="1-500 pending host ids; more than 500 is refused as a whole.")
+    totp_code = serializers.CharField(
+        required=False,
+        help_text="The current 6-digit code, or a one-time `wa_…` key token.")
+
+
+class HostsBulkApproveResultSerializer(serializers.Serializer):
+    """What came in, and what did not."""
+
+    approved = serializers.ListField(
+        child=serializers.DictField(child=serializers.CharField()))
+    skipped = serializers.ListField(
+        child=serializers.DictField(child=serializers.CharField()))
+
+
 class HostsTaskQueuedSerializer(serializers.Serializer):
     status = serializers.CharField(help_text='"queued" or "already_queued".')
     task_id = serializers.CharField()
+
+
+class HostsWakeViaSerializer(serializers.Serializer):
+    host_id = serializers.CharField()
+    hostname = serializers.CharField(help_text="The peer that will send the packet.")
+    task_id = serializers.CharField()
+
+
+class HostsWakeSerializer(serializers.Serializer):
+    """The outcome of a Wake request. ``status`` is ``sent`` when at least one
+    peer took the packet and ``no_peer`` when nothing could send it; on
+    ``no_peer`` ``reason`` carries the machine code and ``message`` the operator
+    sentence, and ``via`` is empty."""
+
+    status = serializers.CharField(help_text='"sent" or "no_peer".')
+    reason = serializers.CharField(
+        allow_null=True, required=False,
+        help_text="no_mac, no_subnet, no_wol_agent or no_shared_subnet; null when sent.")
+    message = serializers.CharField()
+    via = serializers.ListField(child=HostsWakeViaSerializer(), allow_empty=True)
+    watch_minutes = serializers.IntegerField(
+        allow_null=True, required=False,
+        help_text="How long to watch for a check-in after a successful send.")
 
 
 class HostsErrorSerializer(serializers.Serializer):
@@ -397,6 +519,10 @@ class HostsCheckinBodySerializer(serializers.Serializer):
     inventory = serializers.DictField(required=False)
     software = serializers.DictField(required=False)
     windows_updates = serializers.DictField(required=False)
+    security_posture = serializers.DictField(
+        required=False,
+        help_text="Hourly posture snapshot; sections an agent omits keep the "
+                  "value the server already has.")
     windows_update_list = serializers.DictField(required=False)
     container_engines = serializers.ListField(child=serializers.DictField(), required=False)
     docker_containers = serializers.ListField(child=serializers.DictField(), required=False)
@@ -424,11 +550,16 @@ class HostsRegisterSerializer(serializers.Serializer):
                                                  "Ed25519 public key.")
     key_id = serializers.CharField(required=False,
                                    help_text="First 16 hex of SHA-256 over those bytes.")
+    enroll_key = serializers.CharField(
+        required=False,
+        help_text="Optional reusable enrollment key (issue #99). Absent or "
+                  "empty means the old per-host flow; an invalid one is 403.")
 
 
 class HostsRegisterResponseSerializer(serializers.Serializer):
-    """The host's id and its status, which is ``pending`` until an admin
-    approves it — an already-known token answers 200 with the same shape."""
+    """The host's id and its status — ``pending`` until an admin approves
+    it, ``online`` at once under an auto-approve enrollment key; an
+    already-known token answers 200 with the same shape."""
 
     id = serializers.CharField()
     status = serializers.CharField()
@@ -554,6 +685,11 @@ class HostsContainerSerializer(serializers.Serializer):
     host = serializers.CharField()
     host_hostname = serializers.CharField()
     outdated = serializers.BooleanField()
+    update_policy = serializers.DictField(
+        allow_null=True,
+        help_text="The auto-update policy covering this container ({name, mode, "
+                  "needs_agent}); null when none does.",
+    )
 
 
 class HostsStackSerializer(serializers.Serializer):
@@ -977,3 +1113,43 @@ class HostsTagSerializer(serializers.Serializer):
     #: Whether *this* user may rename or delete it, so the page offers only
     #: what the server will allow.
     can_change = serializers.BooleanField(required=False)
+
+
+class HostsLockRequestSerializer(serializers.Serializer):
+    """Lost-mode lock: the message the agent shows at the login screen, and
+    the code the gate consumes."""
+
+    message = serializers.CharField(
+        help_text="Shown on the locked device's login screen.")
+    totp = serializers.CharField(
+        required=False,
+        help_text="The current 6-digit code, or a one-time `wa_…` key token.")
+
+
+class HostsUnlockSerializer(serializers.Serializer):
+    """Leaving lost mode takes nothing but the code."""
+
+    totp = serializers.CharField(required=False)
+
+
+class HostsWipeApprovalSerializer(serializers.Serializer):
+    """The wipe request: 2FA plus the hostname typed out as the rebuild
+    dialog asks for it — a wrong name is refused before the code is spent."""
+
+    confirm_hostname = serializers.CharField(
+        help_text="Exactly the host's hostname; a mismatch costs no code.")
+    totp = serializers.CharField(required=False)
+
+
+class HostsWipeRequestedSerializer(serializers.Serializer):
+    status = serializers.CharField(help_text='"pending_approval".')
+    approval_id = serializers.CharField(
+        help_text="Give this to a second admin: POST wipe/approve/<id>/.")
+    expires_at = serializers.CharField(help_text="ISO timestamp, 24 hours out.")
+
+
+
+class HostsDockerLiveSerializer(serializers.Serializer):
+    """Whether a host's Containers page can use the live socket (dx.2)."""
+    live = serializers.BooleanField()
+    reason = serializers.ChoiceField(choices=["", "offline", "agent_unsupported"])

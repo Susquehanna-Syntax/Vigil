@@ -2,6 +2,7 @@ import json
 import logging
 import operator as op
 from datetime import timedelta
+from uuid import UUID
 
 from celery import shared_task
 from django.conf import settings
@@ -27,9 +28,11 @@ GROUP_MIN = 3
 from apps.hosts.models import Host
 from apps.instance.config import setting
 from apps.metrics.models import MetricPoint
+from apps.services.models import ServiceRequirement, ServiceWatchState
+from apps.services.requirements import requirement_hosts
 
-from .models import Alert, AlertRule, DeviceAlert
-from .notifications import dispatch_alert_notification, dispatch_offline_group
+from .models import Alert, AlertRule, DeviceAlert, NotificationChannel
+from .notifications import dispatch_alert_notification, dispatch_offline_group, renotify
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +185,49 @@ def _series_text(labels):
     )
 
 
+def _rule_has_scope(rule) -> bool:
+    """Does *rule* narrow its hosts at all? All three fields empty means the
+    rule applies to every host, exactly as it did before scope existed."""
+    return bool(rule.target_tags) or rule.target_site_id is not None \
+        or rule.target_hosts.exists()
+
+
+def hosts_in_scope(rule, hosts):
+    """The *hosts* a rule applies to.
+
+    A host is in scope when every non-empty ``target_*`` on the rule accepts
+    it: it is named in ``target_hosts`` (or none are named), it carries at
+    least one of ``target_tags`` (or none are set — the match is "any"), and
+    it lives in ``target_site_id`` (or that is null). All three empty is every
+    host, reproducing the pre-scope behaviour exactly.
+
+    A host that leaves the rule's scope while its alert is FIRING has that
+    alert AUTO-RESOLVED. That is not done here — this answers only which hosts
+    a rule applies to; ``_evaluate_alert_rules`` resolves the stragglers.
+    """
+    hosts = list(hosts)
+    if not _rule_has_scope(rule):
+        return hosts
+
+    scoping.prime_site_ids(hosts)
+    target_host_ids = set(rule.target_hosts.values_list("pk", flat=True))
+    wanted_tags = {str(t).lower() for t in rule.target_tags}
+    site_id = rule.target_site_id
+
+    out = []
+    for host in hosts:
+        if target_host_ids and host.pk not in target_host_ids:
+            continue
+        if wanted_tags:
+            names = {str(t).lower() for t in (host.tags or [])}
+            if not names & wanted_tags:
+                continue
+        if site_id is not None and scoping.site_id_of(host) != site_id:
+            continue
+        out.append(host)
+    return out
+
+
 @shared_task(name="alerts.evaluate_alert_rules")
 @scoping.system_job(reason="background job: alert rules are evaluated for every site's hosts")
 def evaluate_alert_rules():
@@ -221,7 +267,7 @@ def _evaluate_alert_rules():
     resolved = 0
 
     for rule in rules:
-        for host in online_hosts:
+        for host in hosts_in_scope(rule, online_hosts):
             is_breaching, value, labels = _check_rule(rule, host, current_time)
 
             # Check for existing firing/acknowledged alert for this rule+host
@@ -295,7 +341,189 @@ def _evaluate_alert_rules():
                 logger.info("Alert resolved: %s on %s", rule.name, host.hostname)
                 dispatch_alert_notification(existing, event="resolved")
 
+        # A host that dropped out of this rule's scope while its alert was
+        # FIRING is resolved here: the loop above only ever visits hosts still
+        # in scope, so nothing else would close the row. Only FIRING is
+        # touched — an acknowledged alert stays acknowledged until it is dealt
+        # with, as a recovered metric also leaves it. Empty-scope rules resolve
+        # nothing, because no host is ever out of their scope.
+        if _rule_has_scope(rule):
+            stragglers = Alert.objects.filter(
+                rule=rule, state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+            ).select_related("host")
+            in_scope = {h.pk for h in hosts_in_scope(rule, [a.host for a in stragglers])}
+            for alert in stragglers:
+                if alert.host_id in in_scope:
+                    continue
+                alert.state = Alert.State.RESOLVED
+                alert.resolved_at = current_time
+                alert.save(update_fields=["state", "resolved_at"])
+                resolved += 1
+                logger.info("Alert auto-resolved (host left scope): %s on %s",
+                            rule.name, alert.host.hostname)
+                dispatch_alert_notification(alert, event="resolved")
+
     return f"Evaluated {rules.count()} rules × {online_hosts.count()} hosts: {fired} fired, {resolved} resolved"
+
+
+def _service_alert_source_key(req_id, host_id) -> str:
+    """The alert's dedup key: one problem, this requirement on this host.
+
+    ``service:`` plus two UUIDs runs past ``Alert.source_key``, and an over-long
+    key is rejected on insert, so the page never lands. Cap to the column: the
+    requirement id sits inside the prefix and the host is a separate query
+    filter, so the tail that falls off never merges two distinct episodes.
+    """
+    key = f"service:{req_id}:{host_id}"
+    return key[:Alert._meta.get_field("source_key").max_length]
+
+
+def _alerted_requirement(alert):
+    """The requirement id a service alert's key names, or None when the key is
+    not one of ours. A task's raise_alert step picks its own key, and that may
+    start with ``service:`` too."""
+    try:
+        req_id = UUID(alert.source_key.split(":")[1])
+    except (IndexError, ValueError):
+        return None
+    ours = alert.source_key == _service_alert_source_key(req_id, alert.host_id)
+    return req_id if ours else None
+
+
+def _close_unwatched_service_alerts(current_time) -> int:
+    """Resolve open service alerts nothing will look at again: the requirement
+    was deleted or turned off, or its tags or site no longer cover the host. A
+    host that is only offline or in maintenance keeps its alert."""
+    closed = 0
+    covered: dict[UUID, set] = {}
+    open_alerts = Alert.objects.filter(
+        rule__isnull=True, source_key__startswith="service:",
+        state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+    ).select_related("host")
+    for alert in open_alerts:
+        req_id = _alerted_requirement(alert)
+        if req_id is None:
+            continue
+        if req_id not in covered:
+            req = ServiceRequirement.objects.filter(pk=req_id, enabled=True).first()
+            covered[req_id] = set(requirement_hosts(req).values_list("pk", flat=True)) if req else set()
+        if alert.host_id in covered[req_id]:
+            continue
+        alert.state = Alert.State.RESOLVED
+        alert.resolved_at = current_time
+        alert.save(update_fields=["state", "resolved_at"])
+        closed += 1
+        logger.info("Service alert closed, no longer watched: %s", alert.message)
+        dispatch_alert_notification(alert, event="resolved")
+    return closed
+
+
+def _open_service_alert(req, host):
+    return Alert.objects.filter(
+        host=host,
+        source_key=_service_alert_source_key(req.id, host.id),
+        state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+    ).first()
+
+
+@shared_task(name="alerts.evaluate_service_requirements")
+@scoping.system_job(reason="background job: service requirements are evaluated for every site's hosts")
+def evaluate_service_requirements():
+    """Periodic task (#101): page when a required service is not running.
+
+    Not a rule — it has no metric threshold, only "the agent last said this
+    service was down, and it has been down past the grace period". Serialized
+    against itself like the rule evaluator, and it only ever trusts a fresh
+    ``service/running`` point: no point is unknown, not "stopped", so a host
+    that stopped phoning home (or never had the feature) never pages from here.
+    """
+    with advisory_lock("alerts.evaluate_service_requirements") as acquired:
+        if not acquired:
+            return "alerts.evaluate_service_requirements already running — skipped"
+        return _evaluate_service_requirements()
+
+
+def _evaluate_service_requirements():
+    from .maintenance import hosts_in_maintenance
+
+    current_time = now()
+    fired = 0
+    resolved = _close_unwatched_service_alerts(current_time)
+    judged = []  # state rows of the pairs this pass could look at
+
+    for req in ServiceRequirement.objects.filter(enabled=True):
+        hosts = (requirement_hosts(req)
+                 .filter(status=Host.Status.ONLINE)
+                 .filter(_not_in_maintenance()))
+        skip = hosts_in_maintenance(hosts)
+        if skip:
+            hosts = hosts.exclude(pk__in=skip)
+        # Only a host whose agent can report service state can be judged from it.
+        hosts = [h for h in hosts if "service_watch" in (h.agent_features or [])]
+        if not hosts:
+            continue
+
+        judged.extend(ServiceWatchState.objects.filter(
+            requirement=req, host__in=hosts).values_list("pk", flat=True))
+
+        # Read back at least the lookback window, so a point exactly grace old
+        # is still the latest answer rather than "no data".
+        since = current_time - timedelta(seconds=max(req.grace_seconds, 120))
+
+        for host in hosts:
+            latest = MetricPoint.objects.filter(
+                host=host, category="service", metric="running",
+                labels__name=req.name, time__gte=since,
+            ).order_by("-time").first()
+            if latest is None:
+                continue  # unknown — a silent agent must not look "not running"
+
+            state, _created = ServiceWatchState.objects.get_or_create(
+                requirement=req, host=host)
+
+            if latest.value == 0:
+                if state.down_since is None:
+                    state.down_since = current_time
+                    state.save(update_fields=["down_since"])
+                down_for = (current_time - state.down_since).total_seconds()
+                # First seen down: record it, but hold the page until the grace
+                # period has passed. Already-open means already paged — do not
+                # page again while the same episode lasts.
+                if down_for >= req.grace_seconds and _open_service_alert(req, host) is None:
+                    alert = Alert.objects.create(
+                        host=host,
+                        rule=None,
+                        state=Alert.State.FIRING,
+                        severity=req.severity,
+                        metric_value=latest.value,
+                        message=f"Service {req.name} is not running on {host.hostname}",
+                        source_key=_service_alert_source_key(req.id, host.id),
+                    )
+                    fired += 1
+                    logger.info("Service alert fired: %s on %s (down %.0fs)",
+                                req.name, host.hostname, down_for)
+                    dispatch_alert_notification(alert, event="firing")
+            else:
+                # Running again: clear the down clock and close any open alert.
+                if state.down_since is not None:
+                    state.down_since = None
+                    state.save(update_fields=["down_since"])
+                open_alert = _open_service_alert(req, host)
+                if open_alert is not None:
+                    open_alert.state = Alert.State.RESOLVED
+                    open_alert.resolved_at = current_time
+                    open_alert.save(update_fields=["state", "resolved_at"])
+                    resolved += 1
+                    logger.info("Service alert resolved: %s on %s", req.name, host.hostname)
+                    dispatch_alert_notification(open_alert, event="resolved")
+
+    # A pair nobody could look at (host offline or in maintenance, requirement
+    # off) starts its grace period over when it comes back.
+    ServiceWatchState.objects.filter(
+        down_since__isnull=False, down_since__lt=current_time,
+    ).exclude(pk__in=judged).update(down_since=None)
+
+    return f"Evaluated service requirements: {fired} fired, {resolved} resolved"
 
 
 @shared_task(name="alerts.evaluate_device_alerts")
@@ -336,6 +564,62 @@ def expire_acknowledgements():
         dispatch_alert_notification(alert, event="firing")
 
     return f"{count} acknowledgements expired"
+
+
+@shared_task(name="alerts.renotify_unacknowledged")
+@scoping.system_job(reason="background job: unacknowledged alerts are re-notified on every site")
+def renotify_unacknowledged():
+    """Re-send the notice of every alert still FIRING and unacknowledged.
+
+    Issue #95 phase 2: a notice went out once, and an operator who never saw it
+    got nothing more until the condition resolved. Only the channels that set
+    ``renotify_minutes`` hear again — every channel of an install that set
+    nothing behaves exactly as before, which is why this needs no flag.
+
+    An acknowledgement is the operator saying "I have this", so it holds the
+    re-sends; a timed one that lapsed re-fires through
+    ``expire_acknowledgements``, and the interval starts again from that
+    notice. So does an alert held back by a parent's outage or a maintenance
+    window: its first notice is still owed, so it has no interval running.
+    """
+    with advisory_lock("alerts.renotify_unacknowledged") as acquired:
+        if not acquired:
+            return "alerts.renotify_unacknowledged already running — skipped"
+        return _renotify_unacknowledged()
+
+
+def _renotify_unacknowledged():
+    from django.db.models import Q
+
+    current = now()
+    # The common install sets no interval anywhere: one query and out.
+    if not NotificationChannel.objects.filter(
+            enabled=True, renotify_minutes__isnull=False).exists():
+        return "0 alerts re-notified"
+
+    sent = 0
+    firing = list(Alert.objects.filter(
+        state=Alert.State.FIRING,
+        notified_at__isnull=False,
+    ).filter(Q(acknowledged_until__isnull=True) | Q(acknowledged_until__lt=current)
+     ).select_related("host", "rule"))
+
+    from .maintenance import hosts_in_maintenance
+    skip = hosts_in_maintenance([a.host for a in firing])
+    for alert in firing:
+        if alert.host_id in skip:
+            continue
+        # Counted once per alert: how many channels heard it is their business.
+        sent += 1 if renotify(alert, current) else 0
+
+    for device_alert in DeviceAlert.objects.filter(
+            state=DeviceAlert.State.FIRING,
+            notified_at__isnull=False).select_related("device"):
+        # A device is not a host: no maintenance window and no timed
+        # acknowledgement covers it, so its state is the whole story.
+        sent += 1 if renotify(device_alert, current) else 0
+
+    return f"{sent} alerts re-notified"
 
 
 @shared_task(name="alerts.mark_stale_hosts_offline")

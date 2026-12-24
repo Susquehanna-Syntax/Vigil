@@ -110,11 +110,15 @@ INSTALLED_APPS = [
     "apps.software",
     "apps.catalog",
     "apps.policies",
+    "apps.services",
     "apps.stacks",
+    "apps.escrow",
     "apps.reports",
     "apps.relays",
     "apps.remote",
     "apps.agentprofiles",
+    "apps.compliance",
+    "apps.filetransfer",
 ]
 
 # Business features: the vigil-business package (commercial license, its own
@@ -133,6 +137,10 @@ if BUSINESS_API_KEYS:
     INSTALLED_APPS += ["apps_business.apikeys"]
 if BUSINESS_WEBHOOKS:
     INSTALLED_APPS += ["apps_business.webhooks"]
+#: Added in 2027.1.0: scheduled client-facing health reports (issue #105).
+BUSINESS_CLIENT_REPORTS = BUSINESS_INSTALLED and _find_spec("apps_business.clientreports") is not None
+if BUSINESS_CLIENT_REPORTS:
+    INSTALLED_APPS += ["apps_business.clientreports"]
 #: Added in 2026.17.0 (S9 08): SSH config backup keeps what device_config_fetched hands it.
 BUSINESS_CONFIG_BACKUP = BUSINESS_INSTALLED and _find_spec("apps_business.configbackup") is not None
 if BUSINESS_CONFIG_BACKUP:
@@ -223,6 +231,7 @@ TEMPLATES = [
                 "django.contrib.messages.context_processors.messages",
                 "apps.licensing.context_processors.license_banners",
                 "vigil.context_processors.scope_banners",
+                "vigil.context_processors.upgrade_banner",
                 "apps.civilsso.context_processors.civil",
             ],
         },
@@ -319,6 +328,21 @@ MEDIA_ROOT = BASE_DIR / "media"
 # rather than browsers, and should sit on a volume an operator can size
 # independently of the rest of the app's uploads.
 VIGIL_IMAGE_ROOT = os.environ.get("VIGIL_IMAGE_ROOT", "/var/lib/vigil/images")
+#: The image the managed edge proxy (dom.1) runs on each host. Set it to a
+#: registry mirror or a different pin; keep it a real pull spec — the edge
+#: stack's compose embeds it verbatim.
+VIGIL_EDGE_CADDY_IMAGE = os.environ.get("VIGIL_EDGE_CADDY_IMAGE", "caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7")
+#: DNS provider modules the configured edge image was built with. The stock
+#: caddy:2 image has none, so this is empty unless VIGIL_EDGE_CADDY_IMAGE
+#: points at a build from edge/Dockerfile (then list what it was built with,
+#: e.g. "cloudflare,route53,digitalocean,hetzner"). A DNS-01 route on a
+#: provider missing here shows "needs edge image with <provider>".
+VIGIL_EDGE_CADDY_DNS_PROVIDERS = [p.strip() for p in
+                                  os.environ.get("VIGIL_EDGE_CADDY_DNS_PROVIDERS", "").split(",")
+                                  if p.strip()]
+#: Address registered with the ACME CA for automatic certificates. Blank lets
+#: Caddy ask for one on first issuance (and the mail stays on the host).
+VIGIL_EDGE_ACME_EMAIL = os.environ.get("VIGIL_EDGE_ACME_EMAIL", "").strip()
 #: Where the nightly backup writes its archives (apps/instance/backup.py): a
 #: volume of its own, mounted only into the worker.
 VIGIL_BACKUP_DIR = os.environ.get("VIGIL_BACKUP_DIR", "/var/lib/vigil/backups")
@@ -328,6 +352,12 @@ VIGIL_BACKUP_DIR = os.environ.get("VIGIL_BACKUP_DIR", "/var/lib/vigil/backups")
 #: is to catch a mistake, not to police legitimate images.
 VIGIL_MAX_IMAGE_BYTES = int(os.environ.get(
     "VIGIL_MAX_IMAGE_BYTES", str(16 * 1024 ** 3)))
+
+#: Largest file an operator may stage for a push (issue #98). The staged
+#: blob lives in MEDIA_ROOT, so this is a MEDIA_ROOT sizing question. 0
+#: lifts the ceiling; the agent caps a single file at 2 GiB regardless.
+VIGIL_FILE_TRANSFER_MAX_BYTES = int(os.environ.get(
+    "VIGIL_FILE_TRANSFER_MAX_BYTES", str(2 * 1024 ** 3)))
 
 # Where Django spools a multipart upload above FILE_UPLOAD_MAX_MEMORY_SIZE
 # (ISO uploads for apps.reprovision.views.image_upload always are — the
@@ -550,6 +580,14 @@ VIGIL_GUACD_ADDR = os.environ.get("VIGIL_GUACD_ADDR", "")
 VIGIL_RDP_BRIDGE_HOST = os.environ.get("VIGIL_RDP_BRIDGE_HOST", "web")
 # Where guacd writes recordings, as seen inside the guacd container.
 VIGIL_RDP_RECORDING_PATH = os.environ.get("VIGIL_RDP_RECORDING_PATH", "/recordings")
+# RustDesk remote control (issue #97). Optional and off by default: the relay
+# container only runs under --profile rustdesk (docs/rustdesk.md), and while
+# RUSTDESK_ENABLED is false no RustDesk endpoint or agent instruction is
+# offered. Read at call time through apps.instance.config, so the settings
+# page changes them without a restart.
+RUSTDESK_ENABLED = os.environ.get("RUSTDESK_ENABLED", "false").lower() in ("1", "true", "yes")
+RUSTDESK_RELAY_HOST = os.environ.get("RUSTDESK_RELAY_HOST", "")
+RUSTDESK_RELAY_KEY = os.environ.get("RUSTDESK_RELAY_KEY", "")
 CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", "redis://localhost:6379/0")
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
@@ -614,6 +652,12 @@ CELERY_BEAT_SCHEDULE = {
         # restart.
         "schedule": 3600.0,
     },
+    "upgrade-waves": {
+        "task": "instance.upgrade_waves_tick",
+        # Every minute. The runner reads what the agents reported and moves
+        # each live wave's batch along; with no wave running it does nothing.
+        "schedule": 60.0,
+    },
     "refresh-license": {
         "task": "licensing.refresh",
         # Every six hours. It only calls out when a license is new, not yet
@@ -630,6 +674,10 @@ CELERY_BEAT_SCHEDULE = {
     "evaluate-alert-rules": {
         "task": "alerts.evaluate_alert_rules",
         "schedule": 60.0,  # every 60 seconds
+    },
+    "evaluate-service-requirements": {
+        "task": "alerts.evaluate_service_requirements",
+        "schedule": 60.0,  # every 60 seconds — #101 service-not-running checks
     },
     "sweep-remote-sessions": {
         "task": "remote.sweep_stale",
@@ -650,6 +698,12 @@ CELERY_BEAT_SCHEDULE = {
     "expire-alert-acknowledgements": {
         "task": "alerts.expire_acknowledgements",
         "schedule": 60.0,  # every 60 seconds — re-fire lapsed timed acks promptly
+    },
+    "renotify-unacknowledged": {
+        "task": "alerts.renotify_unacknowledged",
+        # Every 60 seconds so a channel's minutes are met close enough; the
+        # task is a single query and returns when no channel sets an interval.
+        "schedule": 60.0,
     },
     "mark-stale-hosts-offline": {
         "task": "alerts.mark_stale_hosts_offline",
@@ -695,6 +749,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "alerts.check_docker_image_updates",
         "schedule": 600.0,  # every 10 minutes
     },
+    "container-auto-update-sweep": {
+        "task": "stacks.container_auto_update_sweep",
+        "schedule": 300.0,  # every 5 minutes — windowed auto-updates (upd.1)
+    },
     "check-outdated-agents": {
         "task": "alerts.check_outdated_agents",
         "schedule": 3600.0,  # every hour
@@ -713,7 +771,22 @@ CELERY_BEAT_SCHEDULE = {
     },
     "check-db-disk-usage": {
         "task": "metrics.check_db_disk_usage",
-        "schedule": 3600.0,  # every hour — storage safety valve (self-monitoring)
+        # every hour — storage safety valve (self-monitoring)
+        "schedule": 3600.0,
+    },
+    "weekly-compliance-scans": {
+        "task": "compliance.weekly_scans",
+        # Hourly, like the nightly backup: each pass decides for itself whether
+        # a tag's window is open now and which hosts missed it, so editing
+        # VIGIL_COMPLIANCE_SCHEDULES needs no restart and a host that was
+        # offline through Sunday 02:00 is scanned later that day.
+        "schedule": 3600.0,
+    },
+    "collect-recovery-keys": {
+        "task": "escrow.weekly_collect",
+        # Weekly (esc.1b). Hosts whose agent never advertised recovery_escrow
+        # or never set allow_recovery_escrow are skipped inside the task.
+        "schedule": 7 * 86400.0,
     },
 }
 
@@ -766,6 +839,39 @@ VIGIL_SESSION_MAX_HOURS = int(os.environ.get("VIGIL_SESSION_MAX_HOURS", "12"))
 #: the value of this table is the long trend. 0 disables pruning.
 VIGIL_SCORE_HISTORY_RETENTION_DAYS = int(os.environ.get(
     "VIGIL_SCORE_HISTORY_RETENTION_DAYS", "730"))
+
+# ---------------------------------------------------------------------------
+# Compliance: the weekly CIS benchmark scan (2027.1)
+# ---------------------------------------------------------------------------
+#: Off means a fleet nobody benchmarks, which is what an operator who has not
+#: opted in expects; "Scan now" still works either way.
+VIGIL_COMPLIANCE_SCHEDULE_ENABLED = os.environ.get(
+    "VIGIL_COMPLIANCE_SCHEDULE_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+
+#: Per-tag scan windows, defaulting to weekly (Sunday 02:00–05:59 local). Days
+#: are the task language's own — names (`"sun"`) or indices 0..6, Monday first.
+#: A JSON object of per-tag windows, read from the environment variable:
+#:   VIGIL_COMPLIANCE_SCHEDULES='{"build": {"days": ["sat"], "start_hour": 22}}'
+#: A tag absent here keeps the weekly default; a malformed entry is logged and
+#: ignored by apps.compliance.schedule rather than stopping the fleet's scans.
+#: Bad JSON in this one variable must not take the whole dashboard down, so an
+#: unparseable value falls back to "no per-tag settings" with a log line.
+def _compliance_schedules() -> dict:
+    import json
+
+    raw = os.environ.get("VIGIL_COMPLIANCE_SCHEDULES", "")
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        logging.getLogger("vigil.settings").warning(
+            "ignoring VIGIL_COMPLIANCE_SCHEDULES: not a JSON object")
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+VIGIL_COMPLIANCE_SCHEDULES = _compliance_schedules()
 
 # Storage safety valve — metrics.check_db_disk_usage logs WARNING/ERROR when the
 # database trends toward the disk limit. Set to 0 to disable a threshold.

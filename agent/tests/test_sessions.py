@@ -38,8 +38,10 @@ WAKE_URL = "https://vigil.example.com/api/v1/agent/wake"
 
 
 def _config(**kwargs) -> AgentConfig:
+    # These tests are about shells and RDP; the live docker kind (on by default)
+    # has its own tests in test_docker_live.
     base = {"server_url": "https://vigil.example.com", "agent_token": TOKEN,
-            "mode": "full_control"}
+            "mode": "full_control", "allow_live_docker": False}
     base.update(kwargs)
     return AgentConfig(**base)
 
@@ -237,8 +239,10 @@ class CheckTicketTests(unittest.TestCase):
 class AllowedTests(unittest.TestCase):
     def test_monitor_mode_refuses_everything_even_with_both_flags(self):
         cfg = _config(mode="monitor", allow_remote_shell=True, allow_remote_desktop=True)
-        for kind in sessions.KINDS:
+        for kind in ("shell", "container", "rdp"):
             self.assertFalse(sessions.allowed(cfg, kind), kind)
+        # A live docker session still opens in monitor mode: reads only (dx.1).
+        self.assertTrue(sessions.allowed(_config(mode="monitor", allow_live_docker=True), "docker"))
 
     def test_the_shell_flag_opens_shells_and_container_shells_but_no_rdp(self):
         cfg = _config(mode="managed", allow_remote_shell=True)
@@ -253,7 +257,7 @@ class AllowedTests(unittest.TestCase):
 
     def test_nothing_is_allowed_by_default(self):
         cfg = _config()
-        for kind in sessions.KINDS:
+        for kind in ("shell", "container", "rdp"):
             self.assertFalse(sessions.allowed(cfg, kind), kind)
 
 
@@ -396,7 +400,7 @@ class _Flag:
 class _AlreadyStarted:
     """A session thread that is alive and never finishes."""
 
-    def __init__(self, config, ticket):
+    def __init__(self, config, ticket, **_kwargs):
         self.ticket = ticket
 
     def start(self):

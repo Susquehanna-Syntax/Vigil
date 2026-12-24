@@ -127,11 +127,18 @@ class Host(models.Model):
     # agent new enough to report it checks in — unknown, which is not "refuses".
     agent_allowlist = models.JSONField(null=True, blank=True)
     agent_allow_reprovision = models.BooleanField(default=False)
+    # lock.1b: the same local opt-in for the lost-device actions. Written only
+    # by the agent's check-in, like every other allow_* flag.
+    agent_allow_device_lock = models.BooleanField(default=False)
+    agent_allow_device_wipe = models.BooleanField(default=False)
     # QA-56: what the agent opted into on its own machine. Only the agent's
     # check-in writes these, so the dashboard can never open a shell on a host
     # whose operator did not turn the feature on locally.
     agent_allow_remote_shell = models.BooleanField(default=False)
     agent_allow_remote_desktop = models.BooleanField(default=False)
+    # esc.1b: the same local opt-in for recovery-key escrow (agent.yml
+    # allow_recovery_escrow). Written only from the agent's check-in.
+    agent_allow_recovery_escrow = models.BooleanField(default=False)
     # Whether the agent's process runs as root, as it last reported it (QA-08):
     # None until an agent new enough to report it checks in.
     agent_runs_as_root = models.BooleanField(null=True, blank=True)
@@ -187,6 +194,14 @@ class Host(models.Model):
     #: Null until an agent reports; [] is never stored (no engine = absent key).
     container_engines = models.JSONField(null=True, blank=True)
     windows_updates_at = models.DateTimeField(null=True, blank=True)
+
+    #: Antivirus, disk encryption and local administrators as the agent last
+    #: probed them (103.1): {"av"?, "encryption"?, "local_admins"?}. Null
+    #: means never reported, which the UI shows as "not reported" — never as
+    #: compliant or failed. A section an agent omits keeps its previous value,
+    #: so a macOS host does not erase its last AV report by existing.
+    security_posture = models.JSONField(null=True, blank=True)
+    security_posture_at = models.DateTimeField(null=True, blank=True)
 
     #: When the agent last sent a docker_containers payload — including an
     #: empty one. Distinguishes "this host currently runs no containers" from
@@ -310,11 +325,63 @@ class HostInventory(models.Model):
     bios_date = models.CharField(max_length=50, blank=True)
     system_timezone = models.CharField(max_length=80, blank=True)
     disks = models.JSONField(default=list, blank=True)
+    #: [{name, mac, ipv4, prefix, broadcast}] — per-interface addressing for
+    #: Wake-on-LAN (2027.1 wol.1a): the server matches a sleeping host's last
+    #: known subnet against these rows to pick an online peer that can reach it.
+    interfaces = models.JSONField(default=list, blank=True)
     custom_columns = models.JSONField(default=dict, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return f"Inventory: {self.host.hostname}"
+
+
+class HostLifecycle(models.Model):
+    """What an operator knows about a host as an asset: bought, covered,
+    assigned, and where it stands in its life.
+
+    The agent cannot report any of this, so the row is made by the first save
+    and edited by hand from the host's Lifecycle card. The serial is
+    deliberately absent: the agent already reports it as
+    ``HostInventory.service_tag``, and a second copy is a second truth to keep
+    in step. ``warranty_status`` and ``warranty_checked_at`` are filled by the
+    vendor lookup (Business), which nothing writes yet.
+    """
+
+    objects = SiteScopedManager(path="host__", app="hosts")
+
+    class State(models.TextChoices):
+        IN_STOCK = "in_stock", "In Stock"
+        DEPLOYED = "deployed", "Deployed"
+        RETIRING = "retiring", "Retiring"
+        RETIRED = "retired", "Retired"
+
+    class Provider(models.TextChoices):
+        MANUAL = "manual", "Entered by hand"
+        DELL = "dell", "Dell"
+        LENOVO = "lenovo", "Lenovo"
+        HP = "hp", "HP"
+        APPLE = "apple", "Apple"
+        FRAMEWORK = "framework", "Framework"
+        MICROSOFT = "microsoft", "Microsoft"
+        OTHER = "other", "Other"
+
+    host = models.OneToOneField(Host, on_delete=models.CASCADE, related_name="lifecycle")
+    purchase_date = models.DateField(null=True, blank=True)
+    warranty_end = models.DateField(null=True, blank=True)
+    #: Who the warranty date came from: typed in, or which vendor's lookup
+    #: filled it (phase 2).
+    warranty_provider = models.CharField(max_length=40, choices=Provider.choices, blank=True)
+    assigned_user = models.CharField(max_length=200, blank=True,
+                                     help_text="A name or an email address.")
+    state = models.CharField(max_length=20, choices=State.choices, default=State.DEPLOYED)
+    notes = models.TextField(blank=True)
+    warranty_checked_at = models.DateTimeField(null=True, blank=True)
+    warranty_status = models.CharField(max_length=20, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Lifecycle: {self.host.hostname} ({self.state})"
 
 
 class DockerContainer(models.Model):
@@ -986,3 +1053,38 @@ class SigningKeyEpoch(models.Model):
 
     def __str__(self):
         return f"{self.public_key[:12]}... from {self.effective_at:%Y-%m-%d %H:%M}"
+
+
+class DangerousActionApproval(models.Model):
+    """A request for an irreversible action that a second admin must confirm
+    (lock.1b) — today only ``device_wipe``.
+
+    A wipe destroys the machine, so one admin's 2FA is not enough: the request
+    stands until *another* admin approves it, and lapses unapproved after
+    ``expires_at`` (24 hours from the request). The requester approving their
+    own request is refused in the view, never by a constraint here, so the
+    refusal can explain itself.
+    """
+
+    requester = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                  related_name="dangerous_action_requests")
+    approver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                 null=True, blank=True, related_name="dangerous_action_approvals")
+    host = models.ForeignKey(Host, on_delete=models.CASCADE, related_name="dangerous_approvals")
+    action = models.CharField(max_length=50)
+    created_at = models.DateTimeField(auto_now_add=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.action} on {self.host_id} by {self.requester_id}"
+
+    @property
+    def pending(self) -> bool:
+        """Still waiting on a second admin: approved is over, and a passed
+        expiry can never be revived by approving it late."""
+        from django.utils import timezone
+        return self.approved_at is None and timezone.now() < self.expires_at

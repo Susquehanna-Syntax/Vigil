@@ -138,15 +138,60 @@ def _record_agent_update_outcome(host, outcome: dict) -> None:
         ).update(state=_Alert.State.RESOLVED, resolved_at=now())
 
 
+def _resolve_enrollment_key(raw: str):
+    """The live EnrollmentKey for a presented plaintext key, else None.
+
+    Shape, hash lookup and liveness in one go: every miss answers the same
+    403 at the caller, so the response never says which part failed.
+    """
+    import hashlib
+
+    from apps.agentprofiles.models import EnrollmentKey
+    from ..models import TOKEN_RE
+
+    if not raw or not TOKEN_RE.match(raw):
+        return None
+    key = EnrollmentKey.objects.filter(
+        token_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest()).first()
+    if key is None or key.revoked_at is not None:
+        return None
+    if key.expires_at is not None and key.expires_at <= now():
+        return None
+    return key
+
+
+def _claim_enrollment_key(key) -> bool:
+    """Consume one use of the key; False when the row no longer allows it.
+
+    A fleet installs in parallel, so the claim is a conditional UPDATE and
+    its rowcount is the lock: two hosts can never share the last use of a
+    capped key, the same way EnrollConfig claims its one-time token.
+    """
+    from django.db.models import F, Q
+
+    from apps.agentprofiles.models import EnrollmentKey
+
+    return EnrollmentKey.objects.filter(
+        pk=key.pk, revoked_at__isnull=True,
+    ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now())).filter(
+        Q(max_uses__isnull=True) | Q(uses__lt=F("max_uses")),
+    ).update(uses=F("uses") + 1) == 1
+
+
 @scoping.system_view(reason="agent enrolment: a new host registers with no user")
 @extend_schema(request=HostsRegisterSerializer, responses={
     201: HostsRegisterResponseSerializer, 200: HostsRegisterResponseSerializer,
-    400: HostsErrorSerializer})
+    400: HostsErrorSerializer, 403: HostsErrorSerializer})
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([_RegisterRateThrottle])
 def register(request):
-    """Register a new agent. Creates a pending Host awaiting admin approval."""
+    """Register a new agent. Creates a pending Host awaiting admin approval.
+
+    ``enroll_key`` (issue #99) is optional and additive: an old agent sends
+    nothing and behaves exactly as before. A live key claims one use and, if
+    it is an auto-approve key, the host skips the queue.
+    """
     token = request.data.get("agent_token", "").strip()
     hostname = request.data.get("hostname", "").strip()
 
@@ -224,6 +269,22 @@ def register(request):
             status=status.HTTP_200_OK,
         )
 
+    # Only a new host needs its key. An agent registers on every start with
+    # whatever agent.yml holds, so the hosts a key enrolled returned above
+    # and keep working after the key is revoked or runs out.
+    enroll_key_raw = str(request.data.get("enroll_key") or "").strip()
+    enrollment_key = None
+    if enroll_key_raw:
+        enrollment_key = _resolve_enrollment_key(enroll_key_raw)
+        if enrollment_key is None:
+            return Response({"error": "enrollment key is not valid"},
+                            status=status.HTTP_403_FORBIDDEN)
+
+    # If the claim loses a race, nothing was created.
+    if enrollment_key is not None and not _claim_enrollment_key(enrollment_key):
+        return Response({"error": "enrollment key is not valid"},
+                        status=status.HTTP_403_FORBIDDEN)
+
     seed_tags = _normalize_tags(_namespace_agent_tags(request.data.get("tags")))
 
     host = Host.objects.create(
@@ -243,6 +304,22 @@ def register(request):
         agent_key_registered_at=now() if incoming_key else None,
         agent_key_enrol_open=incoming_key is None,
     )
+
+    if enrollment_key is not None:
+        # The key's site lands the host there only with the sites feature
+        # licensed; on Community the row stays unassigned and carries the
+        # key's name as a provenance tag instead.
+        from vigil.licensing import has_feature
+        if enrollment_key.site_id and has_feature("sites"):
+            scoping.place(host, enrollment_key.site_id)
+        else:
+            host.tags = _normalize_tags(host.tags + [f"key:{enrollment_key.name}"])
+            host.save(update_fields=["tags"])
+        if enrollment_key.auto_approve:
+            # Fleet installs skip the queue, but not the approve path.
+            from .hosts import _approve_host
+            host, _ = _approve_host(request, host, approved_by=None)
+
     return Response(
         {"id": str(host.id), "status": host.status},
         status=status.HTTP_201_CREATED,
@@ -346,6 +423,13 @@ def checkin(request):
         host.agent_allow_remote_shell = data["allow_remote_shell"]
     if isinstance(data.get("allow_remote_desktop"), bool):
         host.agent_allow_remote_desktop = data["allow_remote_desktop"]
+    # lock.1b: the lost-device opt-ins, booleans only, same rule as above.
+    if isinstance(data.get("allow_device_lock"), bool):
+        host.agent_allow_device_lock = data["allow_device_lock"]
+    if isinstance(data.get("allow_device_wipe"), bool):
+        host.agent_allow_device_wipe = data["allow_device_wipe"]
+    if isinstance(data.get("allow_recovery_escrow"), bool):
+        host.agent_allow_recovery_escrow = data["allow_recovery_escrow"]
     # Absent means an agent too old to report it (or Windows) — keep what we knew.
     if isinstance(data.get("runs_as_root"), bool):
         host.agent_runs_as_root = data["runs_as_root"]
@@ -454,6 +538,22 @@ def checkin(request):
         inv.system_timezone = (inv_payload.get("system_timezone") or "")[:80]
         disks = inv_payload.get("disks") or []
         inv.disks = disks if isinstance(disks, list) else []
+        runtime = inv_payload.get("runtime")
+        if isinstance(runtime, dict):
+            # mig.2: the agent's runtime block lives in the inventory's
+            # free-form JSON rather than a new column. The wizard reads it
+            # back; an agent too old to send it simply leaves the last value.
+            persistent = runtime.get("data_dir_persistent")
+            custom = dict(inv.custom_columns or {})
+            custom["runtime"] = {
+                "container": bool(runtime.get("container")),
+                "data_dir_persistent": persistent if isinstance(persistent, bool) else None,
+            }
+            inv.custom_columns = custom
+        # WOL peer picking (2027.1 wol.1a): per-interface MAC/IPv4/prefix/
+        # broadcast. Absent on an old agent → empty, so a host never keeps
+        # rows for interfaces it no longer has.
+        inv.interfaces = _wol_interfaces(inv_payload.get("interfaces"))
         inv.save()
 
         # Auto-classified tags — sync os:/os_family:/pkg:/arch: values
@@ -480,6 +580,12 @@ def checkin(request):
         }
         host.windows_updates_at = now()
         host.save(update_fields=["windows_updates", "windows_updates_at"])
+    # Security posture (103.1): absent keeps the stored snapshot; a section
+    # that is present replaces its previous value. Merge rules live in the
+    # ingest module, which re-applies the caps to untrusted input.
+    if "security_posture" in data:
+        from apps.hosts.security_posture import ingest_security_posture
+        ingest_security_posture(host, data.get("security_posture"))
     engines = data.get("container_engines")
     if isinstance(engines, list):
         clean = []
@@ -655,7 +761,12 @@ def checkin(request):
         # the agent receives.
         dispatch_ts = now()
         dispatch_iso = dispatch_ts.isoformat()
+        from apps.escrow.tasks import wire_params
+
         for task in eligible:
+            # A sealed credential opens only here, into the in-memory params
+            # that are signed and sent; the row keeps the sealed form.
+            task.params = wire_params(task, host)
             if signed_v2:
                 signature = sign_task_v2(task, dispatch_iso, host.token_fingerprint)
             else:
@@ -693,6 +804,17 @@ def checkin(request):
     from apps.relays.models import signed_relay_list
 
     snapshot = SoftwareSnapshot.objects.filter(host=host).first()
+
+    # #101: the service names this host must report as ``service/running``
+    # points. Sent only to an agent that advertised the feature, so an old agent
+    # never sees a key it would ignore, and a host that drops the feature stops
+    # being watched. Absent otherwise rather than an empty list.
+    service_watch = None
+    if "service_watch" in (host.agent_features or []):
+        from apps.services.requirements import requirements_for_host
+        # The agent ignores a longer list whole, so the first 200 beat none.
+        service_watch = sorted({r.name for r in requirements_for_host(host)})[:200]
+
     return Response(
         {
             "status": "ok",
@@ -718,6 +840,7 @@ def checkin(request):
             # own digest. "" when the server holds nothing for this host.
             "software_digest": snapshot.digest if snapshot else "",
             "agent_support": _agent_support(host.agent_version),
+            **({"service_watch": service_watch} if service_watch is not None else {}),
         }
     )
 

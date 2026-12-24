@@ -289,6 +289,7 @@ from .actions.containers import (  # noqa: E402,F401
     _clear_docker_logs,
     _container_image_id,
     _container_rollback,
+    _container_update,
     _docker_compose_down,
     _docker_compose_up,
     _docker_inspect,
@@ -317,6 +318,9 @@ from .actions.docker_resources import (  # noqa: E402,F401
     _volume_prune,
     _volume_remove,
 )
+from .actions.escrow import recovery_keys_collect  # noqa: E402,F401
+from .actions.edge import _edge_apply  # noqa: E402,F401
+from .actions.filetransfer import _fetch_file  # noqa: E402,F401
 from .actions.files import (  # noqa: E402,F401
     _copy_file,
     _create_directory,
@@ -346,6 +350,11 @@ from .actions.jackil import (  # noqa: E402,F401
     _jackil_note,
     _jackil_resolve,
     _jackil_ticket,
+)
+from .actions.lockdown import (  # noqa: E402,F401
+    _device_lock,
+    _device_unlock,
+    _device_wipe,
 )
 from .actions.logs import _container_logs  # noqa: E402,F401
 from .actions.packages import (  # noqa: E402,F401
@@ -419,7 +428,9 @@ from .actions.tags_scans import (  # noqa: E402,F401
     _tag_names,
     _trivy_db_update,
 )
+from .actions.cis import _cis_scan  # noqa: E402,F401
 from .actions.winupdate import _windows_update_install, _windows_update_scan  # noqa: E402,F401
+from .actions.wol import _wake_on_lan  # noqa: E402,F401
 
 # ═════════════════════════════════════════════════════════════════════════════
 # DISPATCH TABLE
@@ -453,6 +464,7 @@ _HANDLERS: dict[str, callable] = {
     "request_nessus_scan": _request_nessus_scan,
     "request_network_scan": _request_network_scan,
     "run_trivy_scan": _run_trivy_scan,
+    "cis_scan": _cis_scan,
     "trivy_db_update": _trivy_db_update,
     "hunt_file": _hunt_file,
     "hunt_package": _hunt_package,
@@ -470,7 +482,9 @@ _HANDLERS: dict[str, callable] = {
     "stack_deploy": _stack_deploy,
     "stack_remove": _stack_remove,
     "stack_read": _stack_read,
+    "edge_apply": _edge_apply,
     "container_rollback": _container_rollback,
+    "container_update": _container_update,
     "docker_disk_usage": _docker_disk_usage,
     "image_remove": _image_remove,
     "image_prune": _image_prune,
@@ -481,6 +495,7 @@ _HANDLERS: dict[str, callable] = {
     "clear_docker_logs": _clear_docker_logs,
     # File / directory operations
     "write_file": _write_file,
+    "fetch_file": _fetch_file,
     "create_directory": _create_directory,
     "delete_path": _delete_path,
     "copy_file": _copy_file,
@@ -532,6 +547,9 @@ _HANDLERS: dict[str, callable] = {
     "delete_cron_job": _delete_cron_job,
     # Self-management
     "update_agent": _update_agent,
+    # Wake-on-LAN (2027.1 wol.1a): wake a peer on this agent's subnet. Harmless
+    # — 102 public bytes to a UDP port — so an ordinary allowlistable action.
+    "wake_on_lan": _wake_on_lan,
     # Reprovisioning. The three destructive ones are gated on
     # allow_reprovision by AgentConfig.task_allowed, never by mode or the
     # allowlist — see config.REPROVISION_ACTIONS.
@@ -539,6 +557,14 @@ _HANDLERS: dict[str, callable] = {
     "reprovision_stage": _reprovision_stage,
     "reprovision_commit": _reprovision_commit,
     "reprovision_cleanup": _reprovision_cleanup,
+    # Lost device (lock.1a). Gated the same way, on allow_device_lock and
+    # allow_device_wipe — see config.DEVICE_LOCK_ACTIONS.
+    "device_lock": _device_lock,
+    "device_unlock": _device_unlock,
+    "device_wipe": _device_wipe,
+    # esc.1a: named as the server's task action names it, not with the module's
+    # underscore-private convention — this handler is a public entry point.
+    "recovery_keys_collect": recovery_keys_collect,
 }
 
 

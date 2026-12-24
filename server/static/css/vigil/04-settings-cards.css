@@ -52,6 +52,9 @@
 .enroll-hostname { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
 .enroll-meta { font-size: 12px; color: var(--text-3); }
 .enroll-actions { display: flex; gap: 8px; }
+.enroll-bulk { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; font-size: 13px; color: var(--text-2); }
+.enroll-select-all { display: flex; align-items: center; gap: 7px; }
+.enroll-pick { accent-color: var(--mint); width: 15px; height: 15px; flex: none; }
 
 /* ═══════════════════════════════════════════
    AGENT TABLE (Settings)

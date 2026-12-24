@@ -59,4 +59,12 @@
         <div class="alert-list" id="alerts-list-resolved"></div>
       </div>
 
+      {# Alert rules (issue #96). Logic: static/js/vigil-alerts.js | API: GET/POST /api/v1/alerts/rules/, GET/PATCH .../<id>/ #}
+      <div class="section-label set-label-far">{% translate "Alert rules" %}</div>
+      <div class="totp-card">
+        <p class="totp-sub">{% blocktranslate %}The thresholds that raise alerts. A rule with no scope applies to every host; narrow one to a site or to hosts carrying a tag.{% endblocktranslate %}</p>
+        <div id="rules-list"><p class="muted">{% translate "Loading…" %}</p></div>
+        <button class="btn btn-accent btn-sm" data-act="addAlertRule">{% translate "New rule" %}</button>
+      </div>
+
     </section>

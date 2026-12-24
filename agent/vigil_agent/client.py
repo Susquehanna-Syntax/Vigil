@@ -100,11 +100,13 @@ def _post(config: AgentConfig, url: str, payload: dict,
 
 
 def _get(config: AgentConfig, url: str, params=None,
-         timeout=_TIMEOUT, **kwargs) -> requests.Response:
-    """GET *url*, signed over the path and query as they will be sent."""
+         timeout=_TIMEOUT, extra_headers=None, **kwargs) -> requests.Response:
+    """GET *url*, signed over the path and query as they will be sent.
+    *extra_headers* go along unsigned."""
     path, body = _wire(config, requests.Request("GET", url, params=params))
     return requests.get(url, params=params, timeout=timeout,
-                        headers=_auth_headers(config, "GET", path, body), **kwargs)
+                        headers={**(extra_headers or {}),
+                                 **_auth_headers(config, "GET", path, body)}, **kwargs)
 
 
 def agent_request_headers(config: AgentConfig, method: str, url: str,
@@ -158,6 +160,10 @@ def register(config: AgentConfig) -> dict:
     }
     if config.tags:
         payload["tags"] = list(config.tags)
+    # Additive (issue #99): sent only when the config carries a key, so an
+    # agent without one registers exactly as before, against an old server too.
+    if config.enroll_key:
+        payload["enroll_key"] = config.enroll_key
     url = f"{config.server_url}/api/v1/register"
     resp = requests.post(url, json=payload, timeout=_TIMEOUT)
     resp.raise_for_status()
@@ -182,6 +188,7 @@ def checkin(
     poller: bool | None = None,
     check_results: list[dict] | None = None,
     scan_result: dict | None = None,
+    security_posture: dict | None = None,
 ) -> dict:
     """Send metrics and receive tasks. Returns the full server response."""
     payload = {
@@ -193,11 +200,20 @@ def checkin(
         **_checkin_agent_fields(config),
         "mode": config.mode,
         "metrics": metrics,
-        "features": list(advertised()),
+        "features": list(advertised(config)),
         # What this agent will run, so the server can warn before a deploy to
         # a host whose allowlist refuses the task (M7). Empty is meaningful.
         "allowlist": sorted(config.allowlist),
         "allow_reprovision": bool(config.allow_reprovision),
+        # Lost-device switches (lock.1a), same contract as reprovision: the
+        # server only offers lock/wipe UI for hosts whose own config arms
+        # them; the agent re-checks locally regardless of what it said here.
+        "allow_device_lock": bool(config.allow_device_lock),
+        "allow_device_wipe": bool(config.allow_device_wipe),
+        # Same contract as the flags either side of it: reported so the
+        # dashboard can hide an escrow button this host would refuse (esc.1a).
+        # The agent re-checks its own config on every task regardless.
+        "allow_recovery_escrow": bool(config.allow_recovery_escrow),
         # What this host will open for a human, per its own config (QA-57).
         # Reported so the dashboard can hide the buttons a host refuses; the
         # agent re-checks every ticket locally regardless of what it said here.
@@ -268,6 +284,11 @@ def checkin(
         payload["check_results"] = check_results
     if scan_result is not None:
         payload["scan_result"] = scan_result
+    # AV / disk encryption / local admins, once per slow refresh (103.1).
+    # Same contract: absent means "nothing new to store", so the server keeps
+    # the posture it already has.
+    if security_posture:
+        payload["security_posture"] = security_posture
     url = f"{config.server_url}/api/v1/checkin"
     resp = _post(config, url, payload)
     resp.raise_for_status()
@@ -353,6 +374,20 @@ def fetch_stack_env(config: AgentConfig, ticket: str) -> str:
     return str(resp.json().get("env") or "")
 
 
+def fetch_edge_dns(config: AgentConfig, ticket: str) -> dict:
+    """Redeem an edge_apply's one-time DNS ticket (dom.2) for the provider
+    token map. The tokens never ride in the task itself."""
+    url = f"{config.server_url}/api/v1/agent/edge-dns/{ticket}/"
+    resp = _get(config, url)
+    if resp.status_code != 200:
+        raise RuntimeError(f"the server would not hand over the DNS tokens "
+                           f"({resp.status_code}) — the ticket is used or expired; apply again")
+    dns = resp.json().get("dns")
+    if not isinstance(dns, dict):
+        raise TypeError("the server's DNS ticket answer carried no token map")
+    return dns
+
+
 #: A Git stack's packed source folder (the server caps it at 20 MB).
 MAX_STACK_SOURCE_BYTES = 20 * 1024 * 1024
 
@@ -370,6 +405,27 @@ def fetch_stack_source(config: AgentConfig, ticket: str) -> bytes:
             body += chunk
             if len(body) > MAX_STACK_SOURCE_BYTES:
                 raise RuntimeError("the stack's source is larger than an agent accepts")
+    return bytes(body)
+
+
+def fetch_file_chunk(config: AgentConfig, ticket: str, start: int, end: int) -> bytes:
+    """One piece of a staged file (issue #98): a Range request against a
+    one-time ticket. The server answers 206 with exactly these bytes, and
+    the caller hashes the whole transfer against the signed sha256."""
+    url = f"{config.server_url}/api/v1/agent/file-ticket/{ticket}/"
+    with _get(config, url, stream=True,
+              extra_headers={"Range": f"bytes={start}-{end}"}) as resp:
+        if resp.status_code != 206:
+            raise RuntimeError(f"the server would not hand over this file "
+                               f"({resp.status_code}) — the ticket is used or expired")
+        want = end - start + 1
+        body = bytearray()
+        for piece in resp.iter_content(64 * 1024):
+            body += piece
+            if len(body) > want:
+                # Stop reading here: a server or relay that streams past the
+                # range asked for must not be buffered into memory.
+                raise RuntimeError(f"the server sent more than the {want}-byte chunk asked for")
     return bytes(body)
 
 

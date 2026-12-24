@@ -83,6 +83,19 @@ class PatchStepTests(TestCase):
                                         linux_updates="all"))
         self.assertEqual(every["linux_updates"]["params"], {"security_only": False})
 
+    def test_macos_shares_the_package_step(self):
+        ids = steps_by_id(make_policy(name="m", rules=[], patch_enabled=True,
+                                      deferral_days=0))
+        pkg = ids["linux_updates"]
+        self.assertIn("macos", pkg["when"])
+        self.assertIn("linux", pkg["when"], "Linux hosts keep matching the step")
+        self.assertNotIn("windows", pkg["when"])
+        self.assertEqual(pkg["type"], "run_package_updates")
+        self.assertEqual(pkg["params"], {"security_only": True},
+                         "security_only is a Linux knob; the agent ignores it elsewhere")
+        self.assertEqual(ids["windows_updates"]["when"], 'agent.os == "windows"',
+                         "no Windows step ever runs on macOS")
+
     def test_compiled_task_validates_and_is_high_risk_with_a_reboot(self):
         pending(self.host, "KB1", days_ago=10)
         UpdateDecision.objects.create(kind="windows", key="KB7", decision="declined")

@@ -12,10 +12,12 @@ Detection order (first found wins):
 All commands use subprocess with explicit argument lists (never shell=True).
 """
 
+import json
 import logging
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -60,6 +62,38 @@ def _run(cmd: list[str], timeout: int = _EXEC_TIMEOUT_LONG,
     if result.returncode not in (0, 100):  # apt returns 100 when upgrades available
         raise RuntimeError(f"Command exited {result.returncode}: {output}")
     return output
+
+
+#: Where Homebrew lives when launchd's root PATH does not include it.
+_BREW_PATHS = ("/opt/homebrew/bin/brew", "/usr/local/bin/brew")
+
+#: A macOS short name, as sudo will be handed it.
+_ACCOUNT_NAME = re.compile(r"^[a-z_][a-z0-9_.-]{0,63}$")
+
+
+def brew_argv(args: list[str]) -> list[str]:
+    """The argv for one Homebrew command.
+
+    Homebrew refuses to run as root, and the agent runs as root. As root,
+    run it as the account that owns the Homebrew install (``sudo -n -H -u``),
+    which is the account that installed it and the one brew expects. A
+    root-owned install, or an owner name that is not a plain account name,
+    is left unwrapped and fails with brew's own message.
+    """
+    path = shutil.which("brew") or next((p for p in _BREW_PATHS if os.path.exists(p)), "brew")
+    argv = [path, *args]
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or path == "brew":
+        return argv
+    try:
+        import pwd
+
+        uid = os.stat(os.path.realpath(path)).st_uid
+        owner = pwd.getpwuid(uid).pw_name if uid != 0 else ""
+    except (OSError, KeyError, ImportError):
+        return argv
+    if not owner or not _ACCOUNT_NAME.match(owner):
+        return argv
+    return ["sudo", "-n", "-H", "-u", owner, "--", *argv]
 
 
 @dataclass
@@ -123,7 +157,7 @@ class PackageManager:
                               timeout=_EXEC_TIMEOUT_SHORT).split()
                 return fields[1] if len(fields) > 1 else ""
             if self.name == "brew":
-                output = _run(["brew", "list", "--versions", package_name],
+                output = _run(brew_argv(["list", "--versions", package_name]),
                               timeout=_EXEC_TIMEOUT_SHORT).strip()
                 return output.rsplit(" ", 1)[-1] if output else ""
             if self.name == "snap":
@@ -156,7 +190,7 @@ class PackageManager:
         if self.name == "apk":
             return _run(["apk", "update", "-q"])
         if self.name == "brew":
-            return _run(["brew", "update", "--quiet"])
+            return _run(brew_argv(["update", "--quiet"]))
         if self.name == "winget":
             return _run([self._bin(), "source", "update", "--disable-interactivity"],
                         env=self._env())
@@ -180,7 +214,7 @@ class PackageManager:
         if self.name == "apk":
             return _run(["apk", "upgrade", "-q"])
         if self.name == "brew":
-            return _run(["brew", "upgrade", "--quiet"])
+            return _run(brew_argv(["upgrade", "--quiet"]))
         if self.name == "winget":
             return _run([self._bin(), "upgrade", "--all", "--disable-interactivity", "--accept-package-agreements", "--accept-source-agreements"],
                         env=self._env())
@@ -204,7 +238,7 @@ class PackageManager:
         if self.name == "apk":
             return _run(["apk", "add", "-q", pkg])
         if self.name == "brew":
-            return _run(["brew", "install", "--quiet", pkg])
+            return _run(brew_argv(["install", "--quiet", pkg]))
         if self.name == "winget":
             return _run([self._bin(), "install", pkg, "--disable-interactivity", "--accept-package-agreements", "--accept-source-agreements"], env=self._env())
         if self.name == "snap":
@@ -227,7 +261,7 @@ class PackageManager:
         if self.name == "apk":
             return _run(["apk", "del", "-q", pkg])
         if self.name == "brew":
-            return _run(["brew", "uninstall", "--quiet", pkg])
+            return _run(brew_argv(["uninstall", "--quiet", pkg]))
         if self.name == "winget":
             return _run([self._bin(), "uninstall", pkg, "--disable-interactivity"], env=self._env())
         if self.name == "snap":
@@ -250,7 +284,7 @@ class PackageManager:
         if self.name == "apk":
             return _run(["apk", "list", "--upgradable", "-q"], timeout=_EXEC_TIMEOUT_SHORT)
         if self.name == "brew":
-            return _run(["brew", "outdated", "--quiet"], timeout=_EXEC_TIMEOUT_SHORT)
+            return _run(brew_argv(["outdated", "--json=v2"]), timeout=_EXEC_TIMEOUT_SHORT)
         if self.name == "winget":
             return _run([self._bin(), "upgrade", "--disable-interactivity"], timeout=_EXEC_TIMEOUT_SHORT, env=self._env())
         if self.name == "snap":
@@ -258,6 +292,36 @@ class PackageManager:
         if self.name == "pkg":
             return _run(["pkg", "version", "-vRL="], timeout=_EXEC_TIMEOUT_SHORT)
         raise RuntimeError(f"list_upgradable not implemented for {self.name}")
+
+
+def parse_brew_outdated_json(text: str) -> dict[str, str]:
+    """``brew outdated --json=v2`` → {token: new version}.
+
+    The JSON form is the only one that covers casks as well as formulae.
+    An entry without a token or a current version, a section that is not a
+    list, and non-JSON output (an older brew, a failure printed to stdout)
+    all yield nothing rather than raising — the caller merges whatever
+    comes back.
+    """
+    try:
+        doc = json.loads(text)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    updates: dict[str, str] = {}
+    for section in ("formulae", "casks"):
+        rows = doc.get(section)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            token = str(row.get("token") or row.get("name") or "").strip()
+            version = str(row.get("current_version") or "").strip()
+            if token and version:
+                updates[token] = version
+    return updates
 
 
 def detect() -> Optional[PackageManager]:

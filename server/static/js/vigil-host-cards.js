@@ -9,7 +9,8 @@
 //   vigil-deploy.js (_deployHostCache invalidated on delete).
 // API: GET/PATCH /api/v1/hosts/{id}/, PUT/DELETE /api/v1/hosts/{id}/pin/,
 //   GET /api/v1/metrics/{id}/...,
-//   POST /api/v1/hosts/{id}/{approve,reject}/, DELETE /api/v1/hosts/{id}/
+//   POST /api/v1/hosts/{id}/{approve,reject}/, DELETE /api/v1/hosts/{id}/,
+//   POST /api/v1/hosts/{id}/{lock,unlock,wipe/request,wipe/approve/<n>}/
 
 /** @typedef {{id: string, hostname: string, os: string, ip: string, kernel: string, status: string,
  *  mode: string, modeDisplay: string, lastCheckin: string, agentVersion: string,
@@ -66,6 +67,8 @@ function openHostDetail(card) {
   // A previous host's update line must never show on the next host; the API
   // refresh below paints the real one.
   _renderDetailAgentUpdate(null);
+  _renderDetailLostMode(null);
+  _renderDetailLostDevice(null, null);
   _refreshDetailAgentVersion(d.id);
   _refreshDetailAgentSupport(d.id);
 
@@ -74,30 +77,8 @@ function openHostDetail(card) {
   const updateBtn = /** @type {HTMLElement} */ (document.getElementById('detail-update-agent-btn'));
   if (updateBtn) updateBtn.style.display = (d.mode === 'monitor') ? 'none' : '';
 
-  // Quick actions based on mode
-  const actions = /** @type {HTMLElement} */ (document.getElementById('detail-actions'));
-  if (d.mode === 'monitor') {
-    actions.innerHTML = `<div class="detail-actions-note">${escHtml(t('This host is in monitor mode — no task execution.'))}</div>`;
-  } else {
-    actions.innerHTML = `
-      <button class="btn btn-sm btn-lemon" disabled>
-        <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
-        ${escHtml(t('Restart Service'))}
-      </button>
-      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Clear Temp Files'))}</button>
-      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Run Updates'))}</button>
-      ${d.mode === 'full_control' ? `<button class="btn btn-sm btn-lemon" disabled>${escHtml(t('Reboot'))}</button>` : ''}
-      <button class="btn btn-sm btn-rose" id="detail-rebuild-btn">${escHtml(t('Rebuild OS…'))}</button>
-    `;
-    // Rebuild is offered wherever tasks run. Whether this particular agent
-    // will accept it depends on allow_reprovision in its own agent.yml, and
-    // whether this user may ask depends on the reprovision capability — the
-    // server enforces both; this button only starts the conversation.
-    const rebuildBtn = document.getElementById('detail-rebuild-btn');
-    if (rebuildBtn) {
-      rebuildBtn.onclick = () => openRebuildModal(d.id, d.hostname);
-    }
-  }
+  // Quick actions for this host's mode and state, wired here.
+  _renderDetailActions(d);
 
   // Store host identity on the panel for the delete button.
   panel.dataset.hostId = d.id;
@@ -110,12 +91,21 @@ function openHostDetail(card) {
   _renderDetailTags(d.id, (d.tags || '').split(',').filter(Boolean));
   _refreshDetailTags(d.id);
   _loadDetailDependsOn(d.id);
+  _loadDetailLifecycle(d.id);
 
   // Fetch live metrics for this host
   loadDetailMetrics(d.id);
 
   // Security score — hidden until we know the host has a summary.
   _loadDetailScore(d.id);
+
+  // Encryption (recovery-key escrow, esc.1b) — hidden for hosts whose
+  // agent never reported and for operators the API will not answer.
+  loadHostEncryption(d.id);
+
+  // AV / disk encryption / local admins — always shown; "not reported" is
+  // the honest answer for an agent too old to probe.
+  _loadDetailSecurity(d.id);
 
   // What Jackil links to this host — its own section, hidden until asked.
   loadJackilRelated('host', d.id);
@@ -195,6 +185,65 @@ function _jackilLink(url, label) {
     : text;
 }
 
+/** @param {{id: string, hostname: string, mode: string, status: string}} d @returns {void} */
+function _renderDetailActions(d) {
+  const actions = /** @type {HTMLElement} */ (document.getElementById('detail-actions'));
+  if (!actions) return;
+  if (d.mode === 'monitor') {
+    actions.innerHTML = `<div class="detail-actions-note">${escHtml(t('This host is in monitor mode — no task execution.'))}</div>`;
+  } else {
+    actions.innerHTML = `
+      <button class="btn btn-sm btn-lemon" disabled>
+        <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+        ${escHtml(t('Restart Service'))}
+      </button>
+      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Clear Temp Files'))}</button>
+      <button class="btn btn-sm btn-outline" disabled>${escHtml(t('Run Updates'))}</button>
+      ${d.mode === 'full_control' ? `<button class="btn btn-sm btn-lemon" disabled>${escHtml(t('Reboot'))}</button>` : ''}
+      <button class="btn btn-sm btn-rose" id="detail-rebuild-btn">${escHtml(t('Rebuild OS…'))}</button>
+    `;
+  }
+  // A sleeping host cannot run any task yet, but it can be woken: the packet is
+  // sent by an online neighbour, so "offline" is exactly when Wake is offered.
+  if (d.status === 'offline') {
+    actions.innerHTML += `\n      <button class="btn btn-sm btn-outline" id="detail-wake-btn">${escHtml(t('Wake'))}</button>`;
+  }
+  // Rebuild is offered wherever tasks run. Whether this particular agent will
+  // accept it depends on allow_reprovision in its own agent.yml, and whether
+  // this user may ask depends on the reprovision capability — the server
+  // enforces both; this button only starts the conversation.
+  const rebuildBtn = document.getElementById('detail-rebuild-btn');
+  if (rebuildBtn) rebuildBtn.onclick = () => openRebuildModal(d.id, d.hostname);
+  const wakeBtn = document.getElementById('detail-wake-btn');
+  if (wakeBtn) wakeBtn.onclick = () => wakeHost(d.id);
+}
+
+/** @param {string} hostId @returns {Promise<void>} */
+async function wakeHost(hostId) {
+  const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById('detail-wake-btn'));
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch(`/api/v1/hosts/${hostId}/wake/`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+    if (body.status === 'sent') {
+      const hosts = (body.via || []).map(v => v.hostname).join(', ');
+      showToast(t('Wake sent via {hosts} — watch for check-in for {minutes} minutes.',
+        { hosts, minutes: body.watch_minutes ?? 10 }), 'success');
+    } else {
+      showToast(body.message || t('No agent could send the wake packet'), 'error');
+    }
+  } catch (e) {
+    showToast(t('Wake failed: {message}', { message: e.message }), 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function forceUpdateAgent() {
   const hostId = panel.dataset.hostId;
   if (!hostId) return;
@@ -272,6 +321,8 @@ async function _refreshDetailAgentVersion(hostId) {
     _renderDetailAgentSupport(data.agent_version || '', data.agent_supported,
                               data.agent_outdated);
     _renderDetailAgentUpdate(data.agent_update || null);
+    _renderDetailLostMode(data.lost_mode || null, data.lost_device_permissions || null);
+    _renderDetailLostDevice(data.lost_mode || null, data);
   } catch { /* state-ok: the version line keeps the value painted from card data */ }
 }
 
@@ -284,6 +335,268 @@ async function _refreshDetailAgentSupport(hostId) {
   if (data === undefined) return;
   _renderDetailAgentSupport(data.agent_version || '', data.agent_supported,
                             data.agent_outdated);
+}
+
+/** The lost-device banner (lock.1b): locked now, or a wipe waiting on a
+ * second admin. Nothing here is trusted markup — the skipped account names
+ * come out of agent output and are appended as text nodes only. */
+function _renderDetailLostMode(lost, perms) {
+  const el = document.getElementById('detail-lost-mode');
+  if (!el) return;
+  const locked = Boolean(lost && lost.locked);
+  const pending = !locked && Boolean(lost && lost.wipe_pending);
+  el.classList.toggle('detail-lost-mode--locked', locked);
+  el.classList.toggle('detail-lost-mode--pending', pending);
+  if (!locked && !pending) {
+    el.hidden = true;
+    el.replaceChildren();
+    return;
+  }
+  el.hidden = false;
+  el.replaceChildren();
+  const req = (lost && lost.wipe_request) || null;
+  const line = document.createElement('p');
+  line.className = 'detail-lost-mode-line';
+  line.textContent = locked
+    ? t('Lost mode — this device is locked.')
+    : (req
+      ? t('Wipe requested by {requester}, expires {expires} — waiting for a second admin to approve.',
+        { requester: String(req.requester || ''), expires: _lostExpiresText(req.expires_at) })
+      : t('Wipe requested — waiting for a second admin to approve.'));
+  el.appendChild(line);
+  const skipped = (lost && Array.isArray(lost.skipped_users)) ? lost.skipped_users : [];
+  if (locked && skipped.length) {
+    const note = document.createElement('p');
+    note.className = 'detail-lost-mode-note';
+    note.textContent = t('Accounts the lock could not disable:');
+    el.appendChild(note);
+    for (const name of skipped) {
+      const chip = document.createElement('span');
+      chip.className = 'detail-lost-mode-user';
+      chip.textContent = String(name);
+      el.appendChild(chip);
+    }
+  }
+  if (pending && req) {
+    // 4-eyes says the admin who asked must not be the one who approves;
+    // the server enforces the same, and the admin-only rule behind it.
+    // Who may press Approve is the server's call (admin of the host's site,
+    // not the requester); everyone else sees the banner line only.
+    if (String(req.requester || '') === _lostUsername()) {
+      const note = document.createElement('p');
+      note.className = 'detail-lost-mode-note';
+      note.textContent = t('Waiting for another admin to approve this wipe.');
+      el.appendChild(note);
+    } else if (perms && perms.approve) {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-rose btn-sm detail-lost-btn detail-lost-btn--approve';
+      btn.textContent = t('Approve wipe');
+      btn.onclick = () => lostDeviceWipeApprove(req.id);
+      el.appendChild(btn);
+    }
+  }
+}
+
+/* ── Lost-device controls (lock.1c) ─────────────────────────────────────── */
+
+function _lostUsername() {
+  return String((typeof window !== 'undefined' && window.VIGIL_CONFIG
+    && window.VIGIL_CONFIG.username) || '');
+}
+
+function _lostExpiresText(iso) {
+  const d = iso ? new Date(iso) : null;
+  return d && !isNaN(d.getTime()) ? d.toLocaleString() : '';
+}
+
+/** The drawer's Lock / Unlock / Wipe controls (lock.1c), in their own
+ * section: only for a host whose agent can be driven at all (the check
+ * behind "Update"), and only as far as the agent's own check-in flags say
+ * it accepts the action. The server re-checks every precondition; a
+ * button shown anyway would only fail with the same sentence. */
+function _renderDetailLostDevice(lost, host) {
+  const section = document.getElementById('detail-lost-device-section');
+  const el = document.getElementById('detail-lost-device');
+  if (!el) return;
+  // Only for a user the server lets drive this agent (lock.1b's capability
+  // check), and only for a host that runs tasks at all.
+  const perms = (host && host.lost_device_permissions) || {};
+  const driveable = Boolean(host) && host.mode !== 'monitor' && Boolean(perms.drive);
+  if (section) section.hidden = !driveable;
+  el.replaceChildren();
+  if (!driveable) return;
+  const features = Array.isArray(host.agent_features) ? host.agent_features : [];
+  if (!features.includes('device_lock')) {
+    const p = document.createElement('p');
+    p.className = 'detail-lost-mode-note';
+    p.textContent = t('Device lock needs agent 2027.1 — this host\'s agent does not advertise device_lock.');
+    el.appendChild(p);
+    return;
+  }
+  if (!host.agent_allow_device_lock) {
+    const p = document.createElement('p');
+    p.className = 'detail-lost-mode-note';
+    p.textContent = t('The host owner must set allow_device_lock: true in agent.yml before the agent will accept a device action.');
+    el.appendChild(p);
+    return;
+  }
+  const locked = Boolean(lost && lost.locked);
+  const lockBtn = document.createElement('button');
+  lockBtn.className = 'btn btn-rose btn-sm detail-lost-btn detail-lost-btn--'
+    + (locked ? 'unlock' : 'lock');
+  lockBtn.textContent = locked ? t('Unlock device…') : t('Lock device…');
+  lockBtn.onclick = locked ? () => lostDeviceUnlock() : () => openLostLockModal();
+  el.appendChild(lockBtn);
+  if (String(host.os || '').toLowerCase().includes('windows')) {
+    if (!perms.wipe) {
+      // Wipes are admins only; a non-admin who may lock sees no wipe control.
+    } else if (lost && lost.wipe_pending) {
+      // One request at a time: the banner above carries the pending one.
+    } else if (host.agent_allow_device_wipe) {
+      const wipeBtn = document.createElement('button');
+      wipeBtn.className = 'btn btn-rose btn-sm detail-lost-btn detail-lost-btn--wipe';
+      wipeBtn.textContent = t('Wipe device…');
+      wipeBtn.onclick = () => openLostWipeModal();
+      el.appendChild(wipeBtn);
+    } else {
+      const p = document.createElement('p');
+      p.className = 'detail-lost-mode-note';
+      p.textContent = t('The agent on this host has not enabled allow_device_wipe in agent.yml — a wipe would be refused there.');
+      el.appendChild(p);
+    }
+  } else {
+    const p = document.createElement('p');
+    p.className = 'detail-lost-mode-note';
+    p.textContent = t('Remote wipe needs Windows. macOS and Linux devices can be locked, not wiped.');
+    el.appendChild(p);
+  }
+}
+
+async function _lostPost(hostId, suffix, payload, okMessage) {
+  let resp;
+  let body = {};
+  try {
+    resp = await fetch(`/api/v1/hosts/${hostId}/${suffix}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': _csrfToken() },
+      body: JSON.stringify(payload),
+    });
+    body = await resp.json().catch(() => ({}));
+  } catch (e) {
+    showToast(t('Request failed: {message}', { message: (e && e.message) || String(e) }), 'error');
+    return;
+  }
+  if (resp.status === 201) {
+    showToast(okMessage || t('Queued — the agent applies it on the next check-in'), 'success');
+    _refreshDetailAgentVersion(hostId);
+  } else if (resp.status === 409 && !body.error) {
+    // lock/unlock answer 409 with the live task rather than queue a second
+    // one; the server checked this before spending the code.
+    showToast(t('A task is already queued for this host'), 'info');
+    _refreshDetailAgentVersion(hostId);
+  } else {
+    // The one sentence every refusal carries — agent not opted in, expired
+    // approval, wrong code. Show it as the server wrote it, as text.
+    showToast(String(body.error || `HTTP ${resp.status}`), 'error');
+  }
+}
+
+async function lostDeviceUnlock() {
+  const hostId = panel.dataset.hostId;
+  if (!hostId) return;
+  const totp = await totpPrompt(t('Unlock this device and leave lost mode.'));
+  if (!totp) return;
+  await _lostPost(hostId, 'unlock/', { totp });
+}
+
+async function lostDeviceWipeApprove(approvalId) {
+  const hostId = panel.dataset.hostId;
+  if (!hostId || approvalId === undefined || approvalId === null) return;
+  const totp = await totpPrompt(t('Approve the pending wipe of this device. It cannot be undone.'));
+  if (!totp) return;
+  await _lostPost(hostId, `wipe/approve/${approvalId}/`, { totp });
+}
+
+function _lostModalShell(id, title, message, extraHtml, okText) {
+  const m = mountModal(id, { variant: 'm-pop' });
+  m.setBody(`
+    <div class="modal-title">
+      <span id="${id}-title"></span>
+      <button class="modal-close" id="${id}-x" aria-label="${escAttr(t('Close'))}">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="confirm-msg" id="${id}-msg"></div>
+    ${extraHtml}
+    <div class="confirm-actions">
+      <button class="btn btn-outline btn-sm" id="${id}-cancel">${escHtml(t('Cancel'))}</button>
+      <button class="btn btn-rose btn-sm" id="${id}-go"></button>
+    </div>`);
+  document.getElementById(`${id}-title`).textContent = title;
+  document.getElementById(`${id}-msg`).textContent = message;
+  document.getElementById(`${id}-go`).textContent = okText;
+  m.open();
+  const close = () => m.close();
+  document.getElementById(`${id}-cancel`).onclick = close;
+  document.getElementById(`${id}-x`).onclick = close;
+  return m;
+}
+
+async function openLostLockModal() {
+  const hostId = panel.dataset.hostId;
+  if (!hostId) return;
+  const m = _lostModalShell('lost-lock', t('Lock this device'),
+    t('The agent locks every session, shows this message on the locked device, and reboots it.'),
+    `<div class="form-group">
+       <label for="lost-lock-message">${escHtml(t('Message shown on the locked device'))}</label>
+       <textarea class="form-control" id="lost-lock-message" maxlength="500" rows="3"></textarea>
+     </div>`,
+    t('Lock device'));
+  const msg = /** @type {HTMLTextAreaElement} */ (document.getElementById('lost-lock-message'));
+  document.getElementById('lost-lock-go').onclick = async () => {
+    const message = String(msg.value || '').trim();
+    if (!message) {
+      showToast(t('A message is required — the agent shows it on the locked device.'), 'error');
+      return;
+    }
+    m.close();
+    // The code itself goes through the one shared prompt (vigil-utils.js) —
+    // no page grows its own code field.
+    const code = await totpPrompt(t('Confirm the lock of {hostname}.',
+      { hostname: panel.dataset.hostname || '' }));
+    if (!code) return;
+    await _lostPost(hostId, 'lock/', { message: message.slice(0, 500), totp: code });
+  };
+}
+
+async function openLostWipeModal() {
+  const hostId = panel.dataset.hostId;
+  const hostname = panel.dataset.hostname || '';
+  if (!hostId) return;
+  const m = _lostModalShell('lost-wipe', t('Request a wipe of this device'),
+    t('This destroys everything on the machine. Nothing runs until a second admin approves; until then the request stands for 24 hours.'),
+    `<div class="form-group">
+       <label for="lost-wipe-hostname">${escHtml(t('Type the hostname to confirm'))}</label>
+       <input type="text" class="form-control mono" id="lost-wipe-hostname" autocomplete="off">
+     </div>`,
+    t('Request wipe'));
+  // placeholder is a property, not interpolated markup: the hostname is
+  // agent-supplied and escHtml does not escape quotes.
+  const typedEl = /** @type {HTMLInputElement} */ (document.getElementById('lost-wipe-hostname'));
+  typedEl.placeholder = hostname;
+  document.getElementById('lost-wipe-go').onclick = async () => {
+    const typed = String(typedEl.value || '').trim();
+    if (typed !== hostname) {
+      showToast(t('Type the hostname to confirm the wipe.'), 'error');
+      return;
+    }
+    m.close();
+    const code = await totpPrompt(t('Confirm the wipe request for {hostname}.', { hostname }));
+    if (!code) return;
+    await _lostPost(hostId, 'wipe/request/', { confirm_hostname: typed, totp: code },
+      t('Wipe requested — waiting for another admin to approve'));
+  };
 }
 
 async function _renderDetailAgentVersion(reported) {
@@ -448,6 +761,123 @@ function _scoreColor(score) {
   return 'var(--mint-ink)';
 }
 
+/* ── Security posture (103.1) ─────────────────────────────────────────── */
+
+// AV, disk encryption and local admins, once per slow agent refresh. Two
+// silences read differently: a host whose agent has never reported a posture
+// shows "not reported" (never a pass or a fail), and a null inside a
+// reported snapshot shows "unknown" — an unanswered question, not a wrong
+// answer. Every value here is agent-supplied, so all of it goes in as text.
+async function _loadDetailSecurity(hostId) {
+  // The drawer is reused: until this host answers, it must not show the last one's.
+  _securityMessage('—');
+  let host = null;
+  try {
+    const resp = await fetch(`/api/v1/hosts/${hostId}/`, { credentials: 'same-origin' });
+    if (resp.ok) host = await resp.json();
+  } catch { /* state-ok: said below */ }
+  // Guard against a drawer switch while this was in flight.
+  if (panel.dataset.hostId !== String(hostId)) return;
+  if (host) _renderDetailSecurity(host);
+  else _securityMessage(t('Could not load'));
+}
+
+function _securityMessage(text) {
+  const body = document.getElementById('detail-security-body');
+  if (body) body.replaceChildren(_secLine(t('Security posture'), text));
+}
+
+function _renderDetailSecurity(host) {
+  const body = document.getElementById('detail-security-body');
+  if (!body) return;
+  body.replaceChildren();
+  const posture = host && host.security_posture;
+  if (!posture || typeof posture !== 'object') {
+    body.appendChild(_secLine(t('Security posture'), t('not reported')));
+    return;
+  }
+
+  const av = posture.av;
+  if (av && typeof av === 'object') {
+    const products = Array.isArray(av.products) ? av.products : null;
+    let state = t('unknown');
+    if (products) {
+      const on = products.filter((p) => p && p.enabled === true);
+      const unknown = products.filter((p) => p && p.enabled !== true && p.enabled !== false);
+      if (!products.length) state = t('none registered');
+      else if (on.length) state = t('on') + ' — ' + on.map((p) => String(p.name)).join(', ');
+      else if (unknown.length) state = t('unknown');
+      else state = t('off');
+    }
+    body.appendChild(_secLine(t('Antivirus'), state));
+    const defender = av.defender;
+    if (defender && typeof defender === 'object') {
+      const days = defender.signature_age_days;
+      body.appendChild(_secLine(t('Defender signatures'),
+        (typeof days === 'number' && days >= 0)
+          ? t('{days} d', { days: String(days) }) : t('unknown')));
+    }
+  } else {
+    body.appendChild(_secLine(t('Antivirus'), t('not reported')));
+  }
+
+  const enc = posture.encryption;
+  const volumes = (enc && typeof enc === 'object' && Array.isArray(enc.volumes))
+    ? enc.volumes : null;
+  if (!volumes) {
+    body.appendChild(_secLine(t('Disk encryption'), t('not reported')));
+  } else if (!volumes.length) {
+    body.appendChild(_secLine(t('Disk encryption'), t('no encrypted volumes found')));
+  } else {
+    volumes.forEach((entry) => {
+      const volume = entry || {};
+      const state = volume.protected === true ? t('protected')
+        : volume.protected === false ? t('not protected') : t('unknown');
+      const method = volume.method ? ' · ' + String(volume.method) : '';
+      body.appendChild(_secLine(t('Disk encryption'),
+        String(volume.mount || '?') + method + ' · ' + state));
+    });
+  }
+
+  const admins = posture.local_admins;
+  if (admins && typeof admins === 'object' && Array.isArray(admins.members)) {
+    body.appendChild(_secLine(t('Local admins'), String(Math.max(Number(admins.count) || 0, admins.members.length))));
+    if (admins.members.length) {
+      const details = document.createElement('details');
+      details.className = 'detail-sub-line';
+      const summary = document.createElement('summary');
+      summary.textContent = t('Names');
+      details.appendChild(summary);
+      const names = document.createElement('div');
+      names.className = 'detail-sub-line';
+      names.textContent = admins.members.map(String).join(', ');
+      details.appendChild(names);
+      body.appendChild(details);
+    }
+  } else {
+    body.appendChild(_secLine(t('Local admins'), t('not reported')));
+  }
+
+  if (host.security_posture_at) {
+    const at = new Date(host.security_posture_at);
+    body.appendChild(_secLine(t('Probed'),
+      Number.isNaN(at.getTime()) ? t('unknown') : at.toLocaleString()));
+  }
+}
+
+function _secLine(label, value) {
+  const row = document.createElement('div');
+  row.className = 'detail-sub-line';
+  const l = document.createElement('span');
+  l.textContent = label + ': ';
+  const v = document.createElement('span');
+  v.className = 'mono';
+  v.textContent = value;
+  row.appendChild(l);
+  row.appendChild(v);
+  return row;
+}
+
 const _detailTagState = { hostId: null, tags: [] };
 
 function _renderDetailTags(hostId, tags) {
@@ -561,6 +991,121 @@ async function saveDetailDependsOn(select) {
     showToast(t('Could not save: {message}', { message: e.message }), 'error');
   } finally {
     select.disabled = false;
+  }
+}
+
+/* ── Lifecycle (the drawer) ───────────────────────────────────────────── */
+
+// The record itself is not the agent's to report, so nothing about it arrives
+// with the card data: the drawer asks for it, and the fields stay hidden until
+// the answer is in hand.
+const _detailLifecycleState = { hostId: null };
+
+/** Field name → the element holding it. */
+const _LIFECYCLE_FIELDS = {
+  state: 'detail-lifecycle-state',
+  purchase_date: 'detail-lifecycle-purchase',
+  warranty_end: 'detail-lifecycle-warranty',
+  warranty_provider: 'detail-lifecycle-provider',
+  assigned_user: 'detail-lifecycle-owner',
+  notes: 'detail-lifecycle-notes',
+};
+
+/** @param {string} id */
+function _lifecycleField(id) {
+  return /** @type {HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|null} */ (document.getElementById(id));
+}
+
+/** @param {Record<string, any>} data */
+function _renderDetailLifecycle(data) {
+  for (const [key, id] of Object.entries(_LIFECYCLE_FIELDS)) {
+    const el = _lifecycleField(id);
+    if (el) el.value = data[key] == null ? '' : String(data[key]);
+  }
+}
+
+/** The "Saved …" line under the button; blank when nothing is recorded yet. */
+function _renderDetailLifecycleUpdated(data) {
+  const stamp = document.getElementById('detail-lifecycle-updated');
+  if (!stamp) return;
+  stamp.textContent = data && data.updated_at
+    ? t('Updated {when}', { when: timeAgo(data.updated_at) })
+    : '';
+}
+
+/** The inventory's serial, labelled as such: the card cannot edit it, so an
+ *  operator who finds it blank is sent to the inventory rather than to this box. */
+function _renderDetailLifecycleSerial(text, missing = false) {
+  const el = document.getElementById('detail-lifecycle-serial');
+  if (!el) return;
+  if (!text) {
+    el.textContent = missing ? t('no serial in inventory') : '';
+    return;
+  }
+  el.innerHTML = `<span class="detail-lifecycle-serial-label">${escHtml(t('Serial (from inventory)'))}</span>`
+    + `<span class="detail-lifecycle-serial-value">${escHtml(text)}</span>`;
+}
+
+async function _loadDetailLifecycle(hostId) {
+  _detailLifecycleState.hostId = hostId;
+  const fields = document.getElementById('detail-lifecycle-fields');
+  const save = /** @type {HTMLButtonElement|null} */ (document.getElementById('detail-lifecycle-save'));
+  if (!fields) return;
+  // The previous host's serial and notes never stay on screen while this one
+  // loads, and a save cannot be aimed at the host the drawer left.
+  _renderDetailLifecycleSerial('');
+  _renderDetailLifecycleUpdated(null);
+  fields.hidden = true;
+  if (save) save.disabled = true;
+  let data;
+  try {
+    data = await apiJson(`/api/v1/hosts/${hostId}/lifecycle/`);
+  } catch (e) {
+    if (_detailLifecycleState.hostId === hostId) {
+      const serial = document.getElementById('detail-lifecycle-serial');
+      if (serial) serial.textContent = t('Could not load the lifecycle record');
+    }
+    return;
+  }
+  if (_detailLifecycleState.hostId !== hostId) return;
+  // The serial is the inventory's, read-only here: an operator who finds it
+  // blank goes to the inventory, not to this card.
+  _renderDetailLifecycleSerial(data.serial ? String(data.serial) : '', !data.serial);
+  _renderDetailLifecycle(data);
+  _renderDetailLifecycleUpdated(data);
+  fields.hidden = false;
+  if (save) save.disabled = false;
+}
+
+async function saveDetailLifecycle() {
+  const hostId = _detailLifecycleState.hostId;
+  if (!hostId) return;
+  /** @type {Record<string, any>} */
+  const body = {};
+  for (const [key, id] of Object.entries(_LIFECYCLE_FIELDS)) {
+    const el = _lifecycleField(id);
+    if (!el) continue;
+    // An emptied date box means "not recorded", which the endpoint reads as
+    // null; an empty string there would be a date that is not one.
+    body[key] = (el.type === 'date' && el.value === '') ? null : el.value;
+  }
+  const save = /** @type {HTMLButtonElement|null} */ (document.getElementById('detail-lifecycle-save'));
+  if (save) save.disabled = true;
+  try {
+    const data = await apiJson(`/api/v1/hosts/${hostId}/lifecycle/`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+    showToast(t('Lifecycle saved'), 'success');
+    // The drawer may be showing another host by now; this answer is not its.
+    if (_detailLifecycleState.hostId !== hostId) return;
+    _renderDetailLifecycle(data);
+    _renderDetailLifecycleUpdated(data);
+  } catch (e) {
+    // What was typed stays in the boxes, so it can be put right and sent again.
+    showToast(t('Could not save: {message}', { message: e.message }), 'error');
+  } finally {
+    if (save && _detailLifecycleState.hostId === hostId) save.disabled = false;
   }
 }
 
@@ -746,6 +1291,54 @@ async function rejectHost(hostId, btn) {
   } catch (e) {
     showToast(t('Failed: {message}', { message: e.message }), 'error');
     btn.disabled = false;
+  }
+}
+
+/* ── Bulk approval — checkbox selection, one TOTP for the whole batch ──── */
+/** @returns {HTMLInputElement[]} */
+function _enrollPicks() {
+  return [.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('.enroll-pick'))];
+}
+
+function syncEnrollBulkBar() {
+  const boxes = _enrollPicks();
+  const picked = boxes.filter((b) => b.checked);
+  const btn = /** @type {HTMLButtonElement} */ (document.getElementById('enroll-approve-selected'));
+  if (btn) btn.disabled = picked.length === 0;
+  const all = /** @type {HTMLInputElement} */ (document.getElementById('enroll-select-all'));
+  if (all) {
+    all.checked = picked.length > 0 && picked.length === boxes.length;
+    all.indeterminate = picked.length > 0 && picked.length < boxes.length;
+  }
+}
+
+function selectAllEnrollPicks(checked) {
+  _enrollPicks().forEach((b) => { b.checked = !!checked; });
+  syncEnrollBulkBar();
+}
+
+async function approveSelectedHosts(btn) {
+  const ids = _enrollPicks().filter((b) => b.checked).map((b) => b.dataset.hostId);
+  if (!ids.length) return;
+  const totp = await totpPrompt(t('Approve {count} hosts.', { count: String(ids.length) }));
+  if (!totp) return;
+  try {
+    btn.disabled = true;
+    const res = await apiJson('/api/v1/hosts/bulk-approve/', {
+      method: 'POST',
+      body: JSON.stringify({ host_ids: ids, totp_code: totp }),
+    });
+    const approved = (res.approved || []).length;
+    const skipped = (res.skipped || []).length;
+    showToast(skipped
+      ? t('Approved {approved}, skipped {skipped}.', { approved: String(approved), skipped: String(skipped) })
+      : t('Approved {approved} hosts.', { approved: String(approved) }),
+      skipped ? 'error' : 'success');
+    document.querySelectorAll('.enroll-card').forEach((c) => { /** @type {HTMLElement} */ (c).style.opacity = '0.4'; });
+    setTimeout(() => location.reload(), 800);
+  } catch (e) {
+    showToast(t('Failed: {message}', { message: e.message }), 'error');
+    btn.disabled = !_enrollPicks().some((b) => b.checked);
   }
 }
 
@@ -1305,3 +1898,4 @@ function deleteHostFromDetailPanel(btn) {
 }
 
 document.getElementById('detail-depends-on')?.addEventListener('change', (e) => saveDetailDependsOn(/** @type {HTMLSelectElement} */ (e.target)));
+document.getElementById('detail-lifecycle-save')?.addEventListener('click', () => saveDetailLifecycle());

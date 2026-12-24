@@ -13,3 +13,14 @@ def backup_tick():
     if not due():
         return "not due"
     return run_backup().state
+
+
+@shared_task(name="instance.upgrade_waves_tick")
+@scoping.system_job(reason="background job: an upgrade wave covers the whole install")
+def upgrade_waves_tick():
+    """Beat runs this every minute: it reads the outcomes the agents left
+    (check-ins, task results, silence) and sends the next batch of each live
+    agent upgrade wave. The runner is a no-op when no wave is running."""
+    from . import wizard
+
+    return wizard.advance_runs()

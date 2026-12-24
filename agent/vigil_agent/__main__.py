@@ -9,6 +9,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import threading
@@ -844,6 +845,39 @@ def main() -> None:
     run_agent()
 
 
+# Service watch (#101): names the server pushes down in the check-in response.
+# Each reaches the service manager as one argument, never through a shell, so
+# the spaces, "$" and parentheses Windows service names use are safe; anything
+# outside this set is dropped on the floor. A leading dash is out: systemctl
+# reads "-Hsome.host" as "ask that machine instead". Matches SERVICE_NAME_RE in
+# the server's apps/services/models.py.
+_SERVICE_NAME_RE = re.compile(
+    r"[A-Za-z0-9_.@](?:[A-Za-z0-9_.@$() -]{0,118}[A-Za-z0-9_.@$()-])?")
+# The local watch list holds process names; one like "Google Chrome" is not a
+# service, so these keep to the narrower set.
+_LOCAL_SERVICE_NAME_RE = re.compile(r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,119}")
+_MAX_SERVICE_WATCH = 200
+
+
+def _service_watch_names(server_names, config) -> list[str]:
+    """The server's pushed service names, validated, unioned with the local
+    watch list — for this loop's collection only. Nothing is written back to
+    ``config`` or ``agent.yml``. A malformed list (not a list, or over-long) is
+    ignored wholesale; a malformed entry is dropped on its own."""
+    names: list[str] = []
+    if isinstance(server_names, list) and len(server_names) <= _MAX_SERVICE_WATCH:
+        for entry in server_names:
+            if (isinstance(entry, str) and _SERVICE_NAME_RE.fullmatch(entry)
+                    and entry not in names):
+                names.append(entry)
+    for entry in (getattr(config, "process_watch", None) or []):
+        # A process name that cannot be a service name has no state to report.
+        if (isinstance(entry, str) and _LOCAL_SERVICE_NAME_RE.fullmatch(entry)
+                and entry not in names):
+            names.append(entry)
+    return names
+
+
 def run_agent() -> None:
     """The check-in loop. Called directly by main(), or on a worker thread by
     the Windows service host."""
@@ -917,24 +951,43 @@ def run_agent() -> None:
     docker_refresh_after = 0.0    # monotonic deadline; 0 → check now
     software_refresh_after = 0.0  # monotonic deadline; 0 → collect now
     network_refresh_after = 0.0   # monotonic deadline; 0 → collect now
+    posture_refresh_after = 0.0   # monotonic deadline; 0 → probe now
     server_software_digest: str | None = None  # the digest the server holds
+    server_service_watch = None  # last check-in's pushed service names (#101)
     last_software_sent = 0.0      # monotonic; underpins the resend-every-24h rule
     last_inventory: dict | None = None
     _cached_docker_metrics: list[dict] = []
     docker_payload_pending = False  # fresh results awaiting a successful checkin
     while not _shutdown:
         try:
-            metrics = collector.collect_all(config)
+            metrics = collector.collect_all(
+                config,
+                service_names=_service_watch_names(server_service_watch, config),
+            )
             inventory_payload = None
             if time.monotonic() >= inventory_refresh_after:
                 try:
-                    last_inventory = collector.collect_inventory()
+                    last_inventory = collector.collect_inventory(config.data_dir)
                 except Exception:
                     logger.exception("Inventory collection failed")
                     last_inventory = None
                 # Always send on the first refresh; otherwise hourly.
                 inventory_refresh_after = time.monotonic() + 3600
                 inventory_payload = last_inventory
+            # Security posture (103.1): AV, disk encryption and local admins
+            # move on patch-tuesday timescales — an hourly probe is plenty,
+            # and like the inventory the fresh snapshot rides exactly one
+            # check-in. The collector never raises, but a broken probe module
+            # must not end the loop either.
+            security_posture_payload = None
+            if time.monotonic() >= posture_refresh_after:
+                try:
+                    posture = collector.collect_security_posture()
+                except Exception:
+                    logger.exception("Security posture collection failed")
+                    posture = None
+                posture_refresh_after = time.monotonic() + 3600
+                security_posture_payload = posture or None
             if collector.consume_docker_recheck():
                 docker_refresh_after = 0.0
             if time.monotonic() >= docker_refresh_after:
@@ -1007,7 +1060,8 @@ def run_agent() -> None:
                            update_list=update_list, engines=engines,
                            network=network_payload, agent_update=update_report,
                            check_results=check_results,
-                           scan_result=scan_result: client.checkin(
+                           scan_result=scan_result,
+                           posture=security_posture_payload: client.checkin(
                         config, metrics,
                         inventory=inventory,
                         docker_containers=containers,
@@ -1021,6 +1075,7 @@ def run_agent() -> None:
                         agent_update=agent_update,
                         check_results=check_results,
                         scan_result=scan_result,
+                        security_posture=posture,
                     ),
                 )
             except Exception:
@@ -1039,6 +1094,9 @@ def run_agent() -> None:
             probation.checkin_succeeded(reported=update_report is not None)
             docker_payload_pending = False
             server_software_digest = response.get("software_digest")
+            # Names for next loop's service points; validated when used, never
+            # persisted, so a host that drops the list stops reporting them.
+            server_service_watch = response.get("service_watch")
             if software_payload is not None:
                 last_software_sent = time.monotonic()
 

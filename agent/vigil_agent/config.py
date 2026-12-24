@@ -34,15 +34,41 @@ REPROVISION_ACTIONS = frozenset({
     "reprovision_cleanup",
 })
 
+#: Lost-device controls (lock.1a). Gated like the reprovision actions — by
+#: their own flags in agent.yml and by nothing else: locking a laptop out
+#: (device_lock, device_unlock) or wiping one (device_wipe) must stay out
+#: of what full_control promises a server.
+DEVICE_LOCK_ACTIONS = frozenset({"device_lock", "device_unlock"})
+DEVICE_WIPE_ACTIONS = frozenset({"device_wipe"})
+
+#: Reading a disk-encryption recovery key out of the machine is a different
+#: kind of risky from wiping it: nothing is destroyed, but the key unlocks the
+#: data wherever the backup travels. Same reasoning as REPROVISION_ACTIONS —
+#: full_control means "any action the server asks for", and handing over the
+#: keys to this machine's encrypted volumes must never be inside that promise.
+#: A compromised server cannot escrow a key on a host whose local config did
+#: not opt in (esc.1a).
+RECOVERY_ACTIONS = frozenset({
+    "recovery_keys_collect",
+})
+
 #: Real actions that are never allowlistable, and why they are refused.
 #: run_command is arbitrary command execution — full_control only, enforced
 #: again in the executor as defence in depth. The three destructive
-#: reprovision actions are granted by allow_reprovision instead.
+#: reprovision actions are granted by allow_reprovision instead, and the
+#: lost-device actions by allow_device_lock / allow_device_wipe, and
+#: recovery_keys_collect by allow_recovery_escrow.
 _NEVER_ALLOWLISTABLE = {
     "run_command",
     "reprovision_stage",
     "reprovision_commit",
     "reprovision_cleanup",
+    "device_lock",
+    "device_unlock",
+    "device_wipe",
+    # esc.1a: same carve-out as the destructive reprovision trio — never
+    # allowlistable, and refused unless this host's agent.yml grants it.
+    "recovery_keys_collect",
 }
 
 _ALL_ACTIONS = {
@@ -58,12 +84,13 @@ _ALL_ACTIONS = {
     "update_container", "docker_compose_up", "docker_compose_down",
     "stack_restart", "stack_update", "container_logs", "stack_deploy", "stack_remove",
     "stack_read", "container_rollback",
+    "edge_apply", "container_update",
     "docker_disk_usage", "image_remove", "image_prune", "volume_remove", "volume_prune",
     "network_remove", "network_prune",
     "clear_docker_logs", "check_docker_updates",
     # File / directory operations
     "write_file", "create_directory", "delete_path",
-    "copy_file", "move_file", "set_permissions",
+    "copy_file", "move_file", "set_permissions", "fetch_file",
     # Package management
     "install_package", "remove_package", "update_package",
     "run_package_updates",
@@ -103,6 +130,10 @@ _ALL_ACTIONS = {
     # Vulnerability scanning
     "request_nessus_scan", "request_network_scan",
     "run_trivy_scan", "trivy_db_update",
+    # Compliance benchmarking — read-only, so allowlistable like a hunt. The
+    # scan runs the distro's own SCAP content and reports results; nothing on
+    # the host is changed, which is why it needs no opt-in flag of its own.
+    "cis_scan",
     # Hunts (read-only)
     "hunt_file", "hunt_package", "hunt_process", "hunt_port", "hunt_service",
     "hunt_registry", "hunt_content",
@@ -110,6 +141,10 @@ _ALL_ACTIONS = {
     # accept signed self-update tasks (the binary digest rides inside
     # the Ed25519-signed payload).
     "update_agent",
+    # Wake-on-LAN (2027.1 wol.1a): wakes a *peer* on this agent's subnet with
+    # a magic packet — harmless, so an ordinary allowlistable action like
+    # reboot, no risk flag needed. Gated by the wol_sender feature advertise.
+    "wake_on_lan",
     # Reprovisioning readiness probe — read-only, so it belongs in an
     # allowlist like any other low-risk action. The three destructive
     # reprovision actions are deliberately NOT here: they are not
@@ -178,6 +213,10 @@ DEFAULT_CONFIG_PATHS = _default_config_paths()
 class AgentConfig:
     server_url: str
     agent_token: str
+    # Reusable enrollment key (issue #99): lets a fleet register against one
+    # admin-minted key instead of one approval per host. Sent at register only,
+    # and only when set — an empty value keeps today's registration unchanged.
+    enroll_key: str = ""
     # Addresses to move to when server_url stops answering (QA-54b), in the
     # order the agent should try them. The dashboard's own list arrives signed
     # at check-in and is appended after these; see vigil_agent.failover.
@@ -189,11 +228,26 @@ class AgentConfig:
     # Permit this machine to be remotely wiped and reinstalled. NOT implied
     # by full_control — see REPROVISION_ACTIONS above.
     allow_reprovision: bool = False
+    # Lost-device controls (lock.1a). NOT implied by full_control either:
+    # locking this laptop out or wiping it must be this file's decision,
+    # never the server's. See DEVICE_LOCK_ACTIONS / DEVICE_WIPE_ACTIONS.
+    allow_device_lock: bool = False
+    allow_device_wipe: bool = False
+    # Hand this machine's disk-encryption recovery keys to the server (esc.1a).
+    # Read strictly — only a real `true` in agent.yml sets it, see load_config.
+    # Its own flag because wiping a disk and releasing the key that unlocks it
+    # are different risks an operator may accept on different hosts.
+    allow_recovery_escrow: bool = False
     # Live sessions (QA-57). Off unless *this file* says otherwise; the server
     # can ask for a session but can never make one possible. Monitor mode is
     # monitoring only, and ignores both flags whatever they are set to.
     allow_remote_shell: bool = False
     allow_remote_desktop: bool = False
+    # The live Docker channel (dx.1). On by default, unlike the shells: a host
+    # with an engine that can be reached gets a live view of it, and only the
+    # actions its mode/allowlist already permits can be *done* through it.
+    # Anything but an explicit ``false`` in this file leaves it on.
+    allow_live_docker: bool = True
     remote_shell_user: str = "root"
     # Only 127.0.0.1 is ever dialled; this says which port to knock on there.
     remote_desktop_port: int = 3389
@@ -269,7 +323,10 @@ class AgentConfig:
                 "These are real actions, deliberately excluded because they "
                 "grant too much: run_command executes arbitrary commands and "
                 "needs mode: full_control; the destructive reprovision "
-                "actions need allow_reprovision: true.",
+                "actions need allow_reprovision: true; the lost-device "
+                "actions need allow_device_lock: true or "
+                "allow_device_wipe: true; recovery_keys_collect needs "
+                "allow_recovery_escrow: true.",
                 sorted(not_allowlistable))
         if unknown:
             logger.warning(
@@ -321,12 +378,38 @@ class AgentConfig:
     def remote_desktop_allowed(self) -> bool:
         return self.allow_remote_desktop and self.mode != "monitor"
 
+    @property
+    def live_docker_allowed(self) -> bool:
+        """Whether this host serves a live Docker session at all — reads
+        included. A monitor-mode agent still answers those, so this is the
+        config flag alone."""
+        return bool(self.allow_live_docker)
+
+    @property
+    def live_docker_mutations(self) -> bool:
+        """Whether a live Docker session may mutate anything here: monitoring
+        only keeps the reads open and the writes closed."""
+        return self.allow_live_docker and self.mode != "monitor"
+
     def task_allowed(self, action: str) -> bool:
         if action in REPROVISION_ACTIONS:
             # Checked before mode so no later branch can grant it: not
             # full_control, not the allowlist — this flag and nothing else.
             # Monitor mode still executes nothing at all.
             return self.allow_reprovision and self.mode != "monitor"
+        if action in DEVICE_LOCK_ACTIONS:
+            # Same rule as reprovision: only the host owner's flag, and
+            # device_unlock shares it because it undoes what that flag
+            # armed. Monitor mode still executes nothing at all.
+            return self.allow_device_lock and self.mode != "monitor"
+        if action in DEVICE_WIPE_ACTIONS:
+            return self.allow_device_wipe and self.mode != "monitor"
+        if action in RECOVERY_ACTIONS:
+            # Same carve-out for recovery-key escrow (esc.1a): the local flag
+            # is the only thing that grants it, so full_control mode cannot be
+            # turned into a key exfiltration by a server that stopped being
+            # trusted.
+            return self.allow_recovery_escrow and self.mode != "monitor"
         if self.mode == "monitor":
             return False
         if self.mode == "full_control":
@@ -355,6 +438,25 @@ def _warn_permissions(path: Path) -> None:
             )
     except OSError:
         pass
+
+
+#: What turns the live Docker view off in agent.yml. Everything else — an
+#: absent key, a stray word, ``true`` — leaves it on (dx.1).
+LIVE_DOCKER_OFF = frozenset({"false", "no", "off", "0", "n"})
+
+
+def _live_docker_on(value) -> bool:
+    """Whether agent.yml's ``allow_live_docker`` asks for the live view.
+
+    The YAML scalars that mean no (``no``, ``off``, ``n``) are already False by
+    the time PyYAML hands them over, so both shapes are checked."""
+    if value is None or value is False:
+        return False
+    if isinstance(value, str) and value.strip().lower() in LIVE_DOCKER_OFF:
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value != 0
+    return True
 
 
 def _fallback_urls(value, server_url: str) -> list[str]:
@@ -438,12 +540,44 @@ def load_config(path: Path | None = None) -> AgentConfig:
         token_generated = True
         logger.info("Generated new agent token")
 
+    # Optional, unlike agent_token: a host installed without one registers as
+    # it always has — through the pending queue.
+    enroll_key = str(raw.get("enroll_key") or "").strip()
+
     mode = raw.get("mode", "managed")
     allow_reprovision = bool(raw.get("allow_reprovision", False))
+    # #89's strict rule, applied to the lost-device switches: only an
+    # unquoted true arms them. A templated `allow_device_lock: "false"` is
+    # a string, and a truthy string must not lock this machine out. An
+    # unusable value stays off and says so rather than refusing to start.
+    raw_device_lock = raw.get("allow_device_lock", False)
+    allow_device_lock = raw_device_lock is True
+    if not isinstance(raw_device_lock, bool):
+        logger.warning(
+            "allow_device_lock must be true or false (unquoted); got %r — "
+            "lost-device lock stays off",
+            raw_device_lock,
+        )
+    raw_device_wipe = raw.get("allow_device_wipe", False)
+    allow_device_wipe = raw_device_wipe is True
+    if not isinstance(raw_device_wipe, bool):
+        logger.warning(
+            "allow_device_wipe must be true or false (unquoted); got %r — "
+            "remote wipe stays off",
+            raw_device_wipe,
+        )
+    # Not reprovision's loose bool(): a quoted "false" is a string, and a
+    # truthy string must not release this machine's recovery keys.
+    allow_recovery_escrow = raw.get("allow_recovery_escrow") is True
     # Only a real `true` turns a session kind on: a quoted "false" is a string,
     # and a truthy string must not open a shell on this machine.
     allow_remote_shell = raw.get("allow_remote_shell") is True
     allow_remote_desktop = raw.get("allow_remote_desktop") is True
+    # Inverted on purpose (dx.1): the live Docker view is what an operator
+    # expects to see on a host with containers, so only an explicit refusal in
+    # this file turns it off — false, "no", 0 and None included. Anything else
+    # stays on; refusing a read-only view is never the safe direction.
+    allow_live_docker = _live_docker_on(raw.get("allow_live_docker", True))
     poller = raw.get("poller") is True
     remote_shell_user = str(raw.get("remote_shell_user") or "root")
     # RDP listens on 3389 (Windows, and xrdp on Linux); a Mac's Screen Sharing
@@ -492,10 +626,15 @@ def load_config(path: Path | None = None) -> AgentConfig:
         fallback_urls=fallback_urls,
         primary_url=server_url,
         agent_token=agent_token,
+        enroll_key=enroll_key,
         mode=mode,
         allow_reprovision=allow_reprovision,
+        allow_device_lock=allow_device_lock,
+        allow_device_wipe=allow_device_wipe,
+        allow_recovery_escrow=allow_recovery_escrow,
         allow_remote_shell=allow_remote_shell,
         allow_remote_desktop=allow_remote_desktop,
+        allow_live_docker=allow_live_docker,
         poller=poller,
         remote_shell_user=remote_shell_user,
         remote_desktop_port=remote_desktop_port,

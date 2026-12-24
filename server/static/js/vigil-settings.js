@@ -421,9 +421,14 @@ document.addEventListener('DOMContentLoaded', () => {
       if (item.dataset.pane === 'images' && typeof loadOSImages === 'function') {
         loadOSImages();
       }
+      // The upgrade wizard runs its checks on reveal for the same reason, and
+      // reattaches to any agent wave still in flight (mig.3).
+      if (item.dataset.pane === 'upgrade' && typeof loadUpgradeWizard === 'function') {
+        loadUpgradeWizard();
+      }
       // Same reasoning for the instance-settings panes: an admin-only fetch
       // that also tells the caller which scanner credentials exist.
-      if (['scanners', 'jackil', 'email', 'retention', 'display'].includes(item.dataset.pane)
+      if (['scanners', 'jackil', 'remote', 'email', 'retention', 'display'].includes(item.dataset.pane)
           && typeof loadInstanceSettings === 'function') {
         loadInstanceSettings();
       }
@@ -436,10 +441,14 @@ document.addEventListener('DOMContentLoaded', () => {
       if (item.dataset.pane === 'api' && typeof loadApiPane === 'function') {
         loadApiPane();
       }
+      if (item.dataset.pane === 'enroll-keys' && typeof loadEnrollmentKeys === 'function') {
+        loadEnrollmentKeys();
+      }
       // Relays too: the list is admin-only, and it polls while you look at it.
       if (item.dataset.pane === 'relays' && typeof loadRelays === 'function') loadRelays();
       if (item.dataset.pane === 'notifications' && typeof loadChannels === 'function') loadChannels();
       if (item.dataset.pane === 'notifications' && typeof loadMaintenance === 'function') loadMaintenance();
+      if (item.dataset.pane === 'notifications' && typeof loadServices === 'function') loadServices();
       // The account pane holds the security-keys card (QA-65); it is also what
       // refreshTotpStatus() loads, and that runs on page load from the monitor.
       if (item.dataset.pane === 'identity') loadSecurityKeys();

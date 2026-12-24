@@ -6,6 +6,7 @@ host that cannot read ``/proc/cpuinfo`` or reach ``dmidecode`` still gets an
 inventory row with the fields it could fill.
 """
 
+import ipaddress
 import platform
 import re
 from pathlib import Path
@@ -15,12 +16,16 @@ from ._common import psutil, shutil, subprocess
 from .disks import _is_real_disk
 
 
-def collect_inventory() -> dict:
+def collect_inventory(data_dir: str | Path | None = None) -> dict:
     """Best-effort hardware inventory snapshot.
 
     Returns a dict with whatever information could be gathered. Fields that
     require root or privileged access (DMI reads can on some distros) fall
     back to "" / 0. The server stores this verbatim alongside the host.
+
+    *data_dir* is this agent's configured data directory, asked for by the
+    runtime block; the agent loop always passes it, and the fallback is the
+    config default.
     """
     inv: dict = {}
     try:
@@ -137,7 +142,10 @@ def collect_inventory() -> dict:
         inv["system_timezone"] = ""
 
     inv["mac_addresses"] = _read_mac_addresses()
+    # WOL peer picking (2027.1 wol.1a): per-interface MAC/IPv4/prefix/broadcast.
+    inv["interfaces"] = _read_interfaces()
     inv["disks"] = _read_disks()
+    inv["runtime"] = runtime_report(data_dir)
 
     return inv
 
@@ -164,7 +172,19 @@ def _read_dmi_field(filenames: list[str]) -> str:
 
 def _read_mac_addresses() -> dict[str, str]:
     """Return {iface: mac} for every non-loopback interface psutil reports."""
-    out: dict[str, str] = {}
+    return {row["name"]: row["mac"] for row in _read_interfaces() if row["mac"]}
+
+
+def _read_interfaces() -> list[dict]:
+    """Per-interface WOL addressing: MAC, IPv4, prefix length and broadcast.
+
+    The server's Wake-on-LAN peer picker (2027.1 wol.1a) matches a sleeping
+    host's last known subnet against these rows, so the broadcast address is
+    reported as well — psutil gives it on Linux and Windows; elsewhere it is
+    the arithmetic answer for the prefix. Empty when nothing could be read;
+    hosts on an old agent simply carry no rows.
+    """
+    out: list[dict] = []
     try:
         addrs = psutil.net_if_addrs()
     except Exception:
@@ -172,15 +192,56 @@ def _read_mac_addresses() -> dict[str, str]:
     for iface, entries in addrs.items():
         if iface == "lo":
             continue
+        mac = ""
+        ipv4 = broadcast = ""
+        netmask = ""
         for entry in entries:
             # AF_LINK on macOS, AF_PACKET on Linux — both expose .address
             fam_name = getattr(entry.family, "name", str(entry.family))
-            if "PACKET" in fam_name or "LINK" in fam_name:
-                mac = (entry.address or "").lower()
-                if re.fullmatch(r"[0-9a-f:]{17}", mac) and mac != "00:00:00:00:00:00":
-                    out[iface] = mac
-                    break
+            if not mac and ("PACKET" in fam_name or "LINK" in fam_name):
+                candidate = (entry.address or "").lower()
+                if re.fullmatch(r"[0-9a-f:]{17}", candidate) \
+                        and candidate != "00:00:00:00:00:00":
+                    mac = candidate
+            elif not ipv4 and "INET" in fam_name and not fam_name.endswith("6"):
+                candidate = (entry.address or "").strip()
+                try:
+                    ipaddress.ip_address(candidate)
+                except ValueError:
+                    continue
+                ipv4 = candidate
+                netmask = (entry.netmask or "").strip()
+                broadcast = (getattr(entry, "broadcast", "") or "").strip()
+        if not (mac or ipv4):
+            continue
+        prefix_len = _prefix_length(netmask)
+        out.append({
+            "name": iface,
+            "mac": mac,
+            "ipv4": ipv4,
+            "prefix": prefix_len,
+            "broadcast": broadcast or _broadcast_for(ipv4, netmask),
+        })
     return out
+
+
+def _prefix_length(netmask: str) -> int | None:
+    """A dotted netmask as a CIDR length, or None when it isn't one."""
+    try:
+        return ipaddress.IPv4Network(f"0.0.0.0/{netmask}").prefixlen
+    except ValueError:
+        return None
+
+
+def _broadcast_for(ipv4: str, netmask: str) -> str:
+    """The subnet's directed broadcast, or "" when either part is unusable."""
+    if not ipv4 or not netmask:
+        return ""
+    try:
+        return str(ipaddress.IPv4Network(f"{ipv4}/{netmask}", strict=False)
+                   .broadcast_address)
+    except ValueError:
+        return ""
 
 
 def _read_disks() -> list[dict]:
@@ -247,5 +308,97 @@ def _normalize_arch(machine: str) -> str:
     if m in ("i386", "i686", "x86"):
         return "i386"
     return m or ""
+
+
+# ---------------------------------------------------------------------------
+# Runtime report (mig.2)
+# ---------------------------------------------------------------------------
+
+#: What a container leaves in /proc/1/cgroup. runc reports one of these lines
+#: for pid 1; a systemd host's "0::/init.scope" never matches.
+_CONTAINER_MARKERS = ("docker", "containerd", "kubepods")
+
+#: Same default as AgentConfig.data_dir; the agent loop always passes its own.
+_DEFAULT_DATA_DIR = "/var/lib/vigil-agent"
+
+
+def runtime_report(data_dir: str | Path | None = None,
+                   proc_root: Path = Path("/proc"),
+                   dockerenv: Path = Path("/.dockerenv")) -> dict:
+    """The inventory's ``runtime`` block for the 2027.1 upgrade wizard.
+
+    Outside a container ``data_dir_persistent`` is null: on a host the data
+    directory is plain disk, and that is not the question the wizard asks.
+    """
+    if not in_container(dockerenv, proc_root / "1" / "cgroup"):
+        return {"container": False, "data_dir_persistent": None}
+    mountinfo = _read_text(proc_root / "self" / "mountinfo")
+    return {"container": True,
+            "data_dir_persistent": data_dir_persistent(
+                str(data_dir or _DEFAULT_DATA_DIR), mountinfo)}
+
+
+def in_container(dockerenv: Path, cgroup: Path) -> bool:
+    """``/.dockerenv`` or a container manager's line in pid 1's cgroup."""
+    if dockerenv.exists():
+        return True
+    text = _read_text(cgroup)
+    return any(marker in text for marker in _CONTAINER_MARKERS)
+
+
+def data_dir_persistent(data_dir: str, mountinfo: str) -> bool | None:
+    """False when *data_dir* sits on the container's root overlay mount.
+
+    The longest mount point that prefixes *data_dir* is the mount it lives
+    on; only ``/`` with fstype ``overlay`` — the storage driver's own layer —
+    means the directory dies with the container. An unreadable mountinfo
+    answers None, which the wizard treats as "not this problem".
+    """
+    target = _unescape_mount(str(data_dir))
+    best_mount, best_fstype = "", ""
+    for line in mountinfo.splitlines():
+        parts = line.split()
+        if len(parts) < 7:
+            continue
+        # mountinfo puts a variable-length run of optional fields between
+        # the mount options and the fstype, closed by a bare "-".
+        try:
+            sep = parts.index("-", 6)
+        except ValueError:
+            fstype = parts[6]
+        else:
+            if sep + 1 >= len(parts):
+                continue
+            fstype = parts[sep + 1]
+        mount_point = _unescape_mount(parts[4])
+        if not _is_prefix_mount(mount_point, target):
+            continue
+        if len(mount_point) > len(best_mount):
+            best_mount, best_fstype = mount_point, fstype
+    if not best_mount:
+        return None
+    return not (best_mount == "/" and best_fstype == "overlay")
+
+
+def _is_prefix_mount(mount: str, target: str) -> bool:
+    """True when *target* is on *mount* — whole path segments only."""
+    if mount == "/":
+        return True
+    return target == mount or target.startswith(mount.rstrip("/") + "/")
+
+
+def _unescape_mount(text: str) -> str:
+    """Undo the octal escapes mountinfo uses inside mount points."""
+    for escaped, char in (("\\040", " "), ("\\011", "\t"),
+                          ("\\012", "\n"), ("\\134", "\\")):
+        text = text.replace(escaped, char)
+    return text
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(errors="replace")
+    except OSError:
+        return ""
 
 

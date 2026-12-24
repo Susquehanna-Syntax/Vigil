@@ -62,6 +62,11 @@ patch release fixes things. Business-only items say so; everything else is in ev
   reinstalled or updated by the installer**, because the agent never rewrites its own unit file. An agent running
   from an unpack folder it cannot write or execute logs one warning at start-up. Windows and macOS are unchanged.
 
+**Upgrades**
+- Fresh installs run 16 squashed migrations in place of 154 for tasks, hosts, playbooks, vulnerabilities, automations
+  and alerts. Existing installs upgrade as before. The replaced migration files stay in 2027.1 and are removed in
+  2027.2, so upgrade to 2027.1 before 2027.2.
+
 ## 2026.16.0
 
 **Jackil integration** (every edition)

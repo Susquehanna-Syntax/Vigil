@@ -168,6 +168,7 @@ class AccountsCapabilitiesSerializer(serializers.Serializer):
     alerts = serializers.ListField(child=serializers.CharField(), required=False)
     statuspages = serializers.ListField(child=serializers.CharField(), required=False)
     reprovision = serializers.ListField(child=serializers.CharField(), required=False)
+    policies = serializers.ListField(child=serializers.CharField(), required=False)
 
 
 class AccountsSessionRemainingSerializer(serializers.Serializer):
@@ -192,6 +193,7 @@ class AccountsSettingsAccessSerializer(serializers.Serializer):
     display = serializers.CharField()
     retention = serializers.CharField()
     relays = serializers.CharField()
+    remote = serializers.CharField()
     distribution = serializers.CharField()
     images = serializers.CharField()
     license = serializers.CharField()
