@@ -1288,9 +1288,14 @@ def _fire_version_alert(host, message: str) -> str:
 
 
 def _resolve_version_alert(alert) -> str:
-    alert.state = Alert.State.RESOLVED
-    alert.resolved_at = now()
-    alert.save(update_fields=["state", "resolved_at"])
+    # Claimed in one statement: the hourly job and a recheck may both get here,
+    # and only one of them may send the notice.
+    claimed = Alert.objects.filter(
+        pk=alert.pk, state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+    ).update(state=Alert.State.RESOLVED, resolved_at=now())
+    if not claimed:
+        return ""
+    alert.refresh_from_db()
     logger.info("Alert resolved: %s", alert.message)
     dispatch_alert_notification(alert, event="resolved")
     return "resolved"
@@ -1377,19 +1382,25 @@ def _sync_window_alert(host, minimum: str) -> str:
 @shared_task(name="alerts.recheck_agent_version")
 @scoping.system_job(reason="background job: one host's version alerts after its agent changed version")
 def recheck_agent_version(host_id):
-    """Both version alerts for one host, right after its agent changed version:
-    an upgraded machine must not look outdated until the next hourly check."""
+    """Close one host's version alerts if its new agent version ends them: an
+    upgraded machine must not look outdated until the next hourly check.
+
+    It never opens one. The agent says which version it runs, so one that
+    changed its story at every check-in could page somebody each time."""
+    from apps.hosts.versions import agent_supported
+
     host = Host.objects.filter(pk=host_id, status=Host.Status.ONLINE).first()
-    if host is None:
-        return "no such host online"
-    # The hourly jobs hold these while they look at the same alerts.
-    with advisory_lock("alerts.check_outdated_agents") as acquired:
-        if acquired and (current := getattr(settings, "VIGIL_AGENT_VERSION", "")):
-            _sync_outdated_alert(host, current)
-    with advisory_lock("alerts.check_agent_window") as acquired:
-        if acquired and (minimum := getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "")):
-            _sync_window_alert(host, minimum)
-    return f"checked {host.hostname}"
+    if host is None or _version_key(host.agent_version) is None:
+        return "nothing to check"
+    current = getattr(settings, "VIGIL_AGENT_VERSION", "")
+    minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "")
+    over = []
+    if current and not _is_older(host.agent_version, current):
+        over.append(AGENT_OUTDATED_ALERT_PREFIX)
+    if minimum and agent_supported(host.agent_version, minimum):
+        over.append(AGENT_WINDOW_ALERT_PREFIX)
+    alerts = [alert for prefix in over if (alert := _open_version_alert(host, prefix))]
+    return f"{sum(_resolve_version_alert(a) == 'resolved' for a in alerts)} resolved"
 
 
 def _check_agent_window():

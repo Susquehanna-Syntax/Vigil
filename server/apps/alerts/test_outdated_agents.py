@@ -237,22 +237,34 @@ class RecheckAfterUpgradeTests(TestCase):
     def test_a_check_in_on_the_same_version_queues_nothing(self):
         self.assertEqual(self._checkin("2026.15.0"), [])
 
-    def test_an_upgrade_that_is_still_behind_keeps_the_alert_with_its_new_version(self):
+    def test_an_upgrade_that_is_still_behind_keeps_its_alert(self):
         from .tasks import recheck_agent_version
 
         check_outdated_agents()
         self._checkin("2026.17.0")
         recheck_agent_version(str(self.host.pk))
-        alert = Alert.objects.get(host=self.host, message__startswith="Agent outdated:")
-        self.assertEqual(alert.state, Alert.State.FIRING)
-        self.assertIn("is running v2026.17.0 (current: v2027.1.0-rc1)", alert.message)
+        self.assertEqual(self._open(), ["Agent outdated"])
+
+    def test_an_agent_that_keeps_changing_its_version_pages_nobody(self):
+        from unittest import mock
+
+        from .tasks import recheck_agent_version
+
+        check_outdated_agents()
+        with mock.patch("apps.alerts.tasks.dispatch_alert_notification") as sent:
+            for version in ("2027.1.0-rc1", "2026.15.0") * 3:
+                self._checkin(version)
+                recheck_agent_version(str(self.host.pk))
+        self.assertEqual([call.kwargs["event"] for call in sent.call_args_list], ["resolved"])
+        self.assertEqual(self._open(), [])
 
     def test_a_host_that_is_gone_or_waiting_for_approval_is_left_alone(self):
         from .tasks import recheck_agent_version
 
-        Host.objects.filter(pk=self.host.pk).update(status=Host.Status.PENDING)
+        check_outdated_agents()
+        Host.objects.filter(pk=self.host.pk).update(
+            status=Host.Status.PENDING, agent_version="2027.1.0-rc1")
         recheck_agent_version(str(self.host.pk))
-        self.assertEqual(self._open(), [])
-        self.host.delete()
+        self.assertEqual(self._open(), ["Agent outdated"])
         self.assertEqual(recheck_agent_version("00000000-0000-0000-0000-000000000000"),
-                         "no such host online")
+                         "nothing to check")
