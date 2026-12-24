@@ -332,20 +332,28 @@ def _evaluate_alert_rules():
                 logger.info("Alert fired: %s on %s (value=%.2f)", rule.name, host.hostname, value)
                 dispatch_alert_notification(alert, event="firing")
 
-            elif not is_breaching and existing and existing.state == Alert.State.FIRING:
-                # Auto-resolve — metric recovered
+            elif (not is_breaching and existing
+                  and existing.state in (Alert.State.FIRING,
+                                         Alert.State.ACKNOWLEDGED)):
+                # Auto-resolve — metric recovered. An acknowledged alert
+                # resolves too: leaving it acknowledged kept it blocking new
+                # alerts for this rule/host, and when a timed ack lapsed
+                # expire_acknowledgements re-fired it and paged "firing" for a
+                # condition that had cleared long ago. acknowledged_until goes
+                # with the state so no expiry outlives the alert;
+                # acknowledged_at stays as the record of who acked.
                 existing.state = Alert.State.RESOLVED
                 existing.resolved_at = current_time
-                existing.save(update_fields=["state", "resolved_at"])
+                existing.acknowledged_until = None
+                existing.save(update_fields=["state", "resolved_at",
+                                             "acknowledged_until"])
                 resolved += 1
                 logger.info("Alert resolved: %s on %s", rule.name, host.hostname)
                 dispatch_alert_notification(existing, event="resolved")
 
-        # A host that dropped out of this rule's scope while its alert was
-        # FIRING is resolved here: the loop above only ever visits hosts still
-        # in scope, so nothing else would close the row. Only FIRING is
-        # touched — an acknowledged alert stays acknowledged until it is dealt
-        # with, as a recovered metric also leaves it. Empty-scope rules resolve
+        # A host that dropped out of this rule's scope while its alert was open
+        # is resolved here: the loop above only ever visits hosts still in
+        # scope, so nothing else would close the row. Empty-scope rules resolve
         # nothing, because no host is ever out of their scope.
         if _rule_has_scope(rule):
             stragglers = Alert.objects.filter(

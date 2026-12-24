@@ -115,6 +115,7 @@ empty".
 | `poller` | boolean | Whether this agent's own `agent.yml` says `poller: true`. Only the check-in writes it; the dashboard never does. A poller is handed device checks (section 4, Device checks). Agents from 2026.17 always send it. Absent keeps the stored value. |
 | `check_results` | list of object | Results of the device checks this poller ran since its last check-in: at most 500, each `{"check": "<uuid>", "ok": bool, "latency_ms": number or null, "detail": string, "at": ISO 8601 time, ...}`. Sent only when there are results (agents from 2026.17). Results for a check the server did not hand this poller are dropped. `detail` is kept to 300 characters; other keys are kept as `extra` (scalars only, at most 20). |
 | `features` | list of string | Task-language features this agent understands (`signed_v2`, `signed_pq`, `relevant`, …). The server will not dispatch what the agent cannot read; see section 4 for what `signed_v2` and `signed_pq` do. A check-in that omits the key keeps what the host last reported. |
+| `features_more` | list of string | The features past the first 20. Servers before 2027.1 take a `features` list longer than 20 for a corrupt one and keep none of it, so an agent never sends more there. A newer server reads both as one list. Left out when there are no more. |
 | `reboot_required` | boolean | Absent means too old to report; an explicit `false` writes. |
 | `agent_update` | object | How a self-update ended, sent on each check-in until one carrying it succeeds: `state` (`confirmed`, `rolled_back` or `not_applied`), `from_version`, `to_version`, `running` (the version now running) and `reason`. Absent on every other check-in. The server stores it for display with its own timestamp and decides nothing from it. |
 | `tags` | list of string | Namespaced under `agent:*` on the way in. |
@@ -182,6 +183,39 @@ reports the window to every agent on every check-in as `agent_support`:
 - An agent newer than `current` is supported: a server rollback must not
   brand a fleet ahead of itself as outdated.
 
+### A check-in that arrives late (a relay's replay)
+
+A relay whose uplink is down answers the agent itself with
+`{"status": "queued", "tasks": []}` and keeps the check-in on disk (`relay/README.md`).
+When the uplink comes back it sends what it buffered, adding one top-level frame
+key of its own, `"replayed": true`; the frame on disk is unchanged, so a queue an
+older relay wrote replays just the same. The dashboard's link turns that key into
+one header on the request it makes upstream, `X-Vigil-Replayed: 1`, written after
+its own attestation — and because it drops every `X-Vigil-*` the agent wrote
+before writing any of its names, an agent cannot claim its own check-in was
+buffered.
+
+The reply nobody is waiting for would otherwise be read as a live check-in: every
+PENDING task signed and marked dispatched to arrive at no one (and expired later
+as if it had run), `last_checkin` moved to now so an OFFLINE host reads ONLINE on
+news from whenever it was recorded, and its offline alert resolved. So a replayed
+check-in stores its `metrics` — those are the host's own readings, taken when the
+agent really did sample them — and changes nothing else about the host: no task
+dispatch, no `last_checkin`, no `status`, no metadata. It answers 200 with
+`{"status": "ok", "tasks": []}` — the two keys of a check-in reply above, with no
+task in it; the relay throws that away and the agent keeps the `queued` answer it
+was given.
+
+A signed check-in is usually older than the
+signature window by the time it is replayed. For a replayed check-in only, the
+server skips that time limit; the signature and its nonce are still checked.
+
+Nothing here needs both ends at once. An older relay sends no `replayed` key, so a
+new server sees an ordinary live check-in; a new relay talking to an older server
+sends a frame key and a header that server ignores, so it behaves as it does
+today. The agent is unchanged and notices nothing: the wire between agent and
+relay, and the reply it reads, are exactly what they were.
+
 ## 3. Task envelope
 
 A task handed out at check-in (`HostsTaskSerializer`):
@@ -192,12 +226,12 @@ A task handed out at check-in (`HostsTaskSerializer`):
 | `host_id` | string | The host this task was created for; a v2 signature binds it to the receiving agent instead. |
 | `action` | string | Action name from the server's action registry. |
 | `params` | object | Action parameters. |
-| `nonce` | string | Unique per task. Makes a signed payload unrepeatable: replaying an old task is a signature failure. |
+| `nonce` | string | Unique per task, and covered by the signature. The agent remembers every nonce it has accepted or refused until the task could no longer pass its TTL check (measured from the later of its own clock and `dispatched_at`), and refuses a task whose nonce it has seen. |
 | `signature` | string | Base64 Ed25519 over the canonical payload — section 4. An agent rejects a task whose signature does not verify with its pinned key. |
 | `sig_v` | integer, optional | `2`, and only for an agent that advertised `signed_v2`. Its absence on a v2-advertising agent means the envelope was not signed as v2 — reject it. |
 | `sig_pq` | string, optional | Base64 ML-DSA-65 over **the same canonical payload** as `signature`, present only for an agent that advertised `signed_pq` (section 4). |
 | `ttl_seconds` | integer | How long the task may sit before the agent must refuse it. |
-| `dispatched_at` | date-time | When the signed payload went on the wire. Current agents time the TTL from this, so a task that waited days for a schedule window is still processable. |
+| `dispatched_at` | date-time | When the signed payload went on the wire. Current agents time the TTL from this, so a task that waited days for a schedule window is still processable. Agents refuse a dispatch time more than 10 minutes ahead of their own clock. |
 | `created_at` | date-time | Kept for agents predating `dispatched_at`; do not use it as a freshness proof. |
 
 ## 4. Signing
@@ -465,7 +499,10 @@ The server (`server/apps/hosts/agent_signature.py`) refuses a signature more tha
 300 s from its clock, records each nonce per key for 600 s after the signature
 verifies, and answers 401 with one of: `malformed signature`, `unknown key id`,
 `agent key not registered`, `timestamp outside window`, `nonce replayed`,
-`bad signature`. A request without the header is still accepted with the bearer
+`bad signature`. A host with no key on file, such as one whose agent has just been
+upgraded, registers its key with its first check-in: the signature is checked
+against the `public_key` in that body, and the key is stored if it verifies. A
+request without the header is still accepted with the bearer
 token alone during 2027.1. The conformance vector is
 `server/apps/hosts/test_fixtures/agent_sig_v1.json`, with a byte-identical copy
 in `agent/tests/fixtures/`.

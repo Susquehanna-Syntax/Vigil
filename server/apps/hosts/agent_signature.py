@@ -24,6 +24,7 @@ the agent's; the server's task-signing key in ``vigil/signing.py`` is separate.
 import base64
 import binascii
 import hashlib
+import json
 import re
 import time
 
@@ -31,6 +32,8 @@ from django.core.cache import cache
 from django.http.request import RawPostDataException
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
+
+from .models import agent_key_id, parse_agent_pubkey
 
 # Not X-Vigil-*: relays and apps/relays/link.py drop that prefix.
 HEADER_NAME = "Vigil-Agent-Signature"
@@ -114,20 +117,47 @@ def parse_header(value) -> dict | None:
     return fields
 
 
-def verify_request(request, host) -> tuple[bool, str]:
+def _first_key(request, host):
+    """The (key, id) a signed check-in brings for a host that has none yet, or
+    None. A host enrolled before agents had keys is upgraded into exactly this:
+    its agent signs from its first request, so the key can only be learned from
+    the body it signed. The signature still has to verify against it."""
+    if not host.agent_key_enrol_open:
+        return None
+    try:
+        body = json.loads(request.body)
+    except (RawPostDataException, ValueError, RecursionError):
+        return None
+    key = body.get("public_key") if isinstance(body, dict) else None
+    return (key, agent_key_id(key)) if parse_agent_pubkey(key) else None
+
+
+def verify_request(request, host, allow_late: bool = False,
+                   may_enrol: bool = False) -> tuple[bool, str]:
     """Check *request*'s agent signature against *host*'s registered key.
 
     Returns ``(True, "")`` or ``(False, reason)``. The nonce is recorded only
     after the signature verifies, so a forged request cannot use up the nonce of
-    a genuine one in flight."""
+    a genuine one in flight.
+
+    *allow_late* is for a check-in a relay buffered while its uplink was down: it
+    may be older than the window, never ahead of it, and all else still applies.
+
+    *may_enrol* is for check-in, the one request that may register a host's
+    first key (`views._common.enrol_agent_key` stores it)."""
     fields = parse_header(request.META.get(HEADER_META))
     if fields is None:
         return False, REASON_MALFORMED
-    if not host.agent_pubkey:
-        return False, REASON_NO_KEY
-    if fields["kid"] != host.agent_key_id:
+    pubkey, kid = host.agent_pubkey, host.agent_key_id
+    if not pubkey:
+        first = _first_key(request, host) if may_enrol else None
+        if first is None:
+            return False, REASON_NO_KEY
+        pubkey, kid = first
+    if fields["kid"] != kid:
         return False, REASON_UNKNOWN_KID
-    if abs(time.time() - int(fields["ts"])) > SIGNATURE_WINDOW_SECONDS:
+    age = time.time() - int(fields["ts"])
+    if age < -SIGNATURE_WINDOW_SECONDS or (age > SIGNATURE_WINDOW_SECONDS and not allow_late):
         return False, REASON_WINDOW
     try:
         body = request.body
@@ -138,7 +168,7 @@ def verify_request(request, host) -> tuple[bool, str]:
     message = canonical_bytes(request.method, request.get_full_path(), body,
                               fields["ts"], fields["nonce"])
     try:
-        VerifyKey(base64.b64decode(host.agent_pubkey)).verify(
+        VerifyKey(base64.b64decode(pubkey)).verify(
             message, base64.b64decode(fields["sig"]))
     except (BadSignatureError, binascii.Error, ValueError):
         return False, REASON_BAD_SIG

@@ -113,6 +113,74 @@ function _renderStackEnv() {
   });
 }
 
+/* ── Import a .env file ──────────────────────────────────────────────── */
+// The server's own limit for a stack's .env (apps/stacks/validation.py).
+const _ENV_FILE_MAX = 64000;
+
+/** The variables in a .env file's text, by the server's rules plus what such
+ * files commonly carry: a leading `export`, a byte-order mark, Windows line ends.
+ * A name given twice keeps its last value. Throws an Error naming the first line
+ * that cannot be used, so a file is taken whole or not at all.
+ * @param {string} text @returns {Map<string, string>} */
+function parseEnvFile(text) {
+  const vars = new Map();
+  text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/).forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) return;
+    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,127})\s*=\s*(.*)$/.exec(line);
+    if (!m) throw new Error(t('Line {n} is not KEY=value. Nothing was imported.', { n: i + 1 }));
+    const value = m[2];
+    const quote = value[0];
+    if ((quote === '"' || quote === "'") && value.indexOf(quote, 1) < 0) {
+      throw new Error(t('Line {n}: a value cannot span lines. Nothing was imported.', { n: i + 1 }));
+    }
+    vars.set(m[1], value);
+  });
+  return vars;
+}
+
+/** *rows* with *vars* filled in: a name already listed gets the file's value in
+ * place, a new one goes to the end, and blank rows are dropped.
+ * @param {StackEnvRow[]} rows @param {Map<string, string>} vars
+ * @returns {{rows: StackEnvRow[], added: number, replaced: number}} */
+function mergeEnvFile(rows, vars) {
+  const left = new Map(vars);
+  const merged = rows.filter(e => e.key.trim() || e.value).map((e) => {
+    const key = e.key.trim();
+    if (!left.has(key)) return e;
+    const value = left.get(key);
+    left.delete(key);
+    // No longer the stored value, so an empty one is saved as empty, not kept.
+    return { key, value, stored: false };
+  });
+  const replaced = vars.size - left.size;
+  left.forEach((value, key) => merged.push({ key, value, stored: false }));
+  return { rows: merged, added: left.size, replaced };
+}
+
+/** Fill the rows from a file the operator picked. It is read here and stays in
+ * the form, values hidden, until the stack is saved.
+ * @param {HTMLInputElement} input */
+async function importStackEnv(input) {
+  const file = input.files && input.files[0];
+  input.value = '';   // so picking the same file again is a change
+  if (!file) return;
+  if (file.size > _ENV_FILE_MAX) { showToast(t('That file is too large for a .env'), 'error'); return; }
+  const stack = stackEd.stack;
+  let vars;
+  try {
+    vars = parseEnvFile(await file.text());
+  } catch (e) { showToast(e.message, 'error'); return; }
+  if (stackEd.stack !== stack) return;   // another stack was opened meanwhile
+  if (!vars.size) { showToast(t('That file has no variables'), 'error'); return; }
+  const { rows, added, replaced } = mergeEnvFile(stackEd.env, vars);
+  stackEd.env = rows;
+  _renderStackEnv();
+  _markStackDirty();
+  _scheduleStackCheck();
+  showToast(t('Imported: {added} new, {replaced} replaced. Save the stack to keep them.', { added, replaced }), 'success');
+}
+
 /** @param {string} id @returns {HTMLElement} */
 function _stedEl(id) { return /** @type {HTMLElement} */ (document.getElementById(id)); }
 
@@ -1155,6 +1223,11 @@ delegateClick('[data-stack-env-add]', () => {
   _renderStackEnv();
   _markStackDirty();
   _scheduleStackCheck();
+});
+delegateClick('[data-stack-env-import]', () => _stedEl('stack-env-file').click());
+document.addEventListener('change', (ev) => {
+  const input = /** @type {HTMLInputElement} */ (ev.target);
+  if (input.id === 'stack-env-file') importStackEnv(input);
 });
 delegateClick('[data-env-remove]', (el) => {
   stackEd.env.splice(parseInt(el.dataset.envRemove, 10), 1);

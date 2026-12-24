@@ -326,6 +326,17 @@ def register(request):
     )
 
 
+#: What a check-in decides on but does not own: people, approval and key
+#: enrolment change these, so they are read again under the lock before saving.
+_DECIDED_ELSEWHERE = ("status", "tags", "agent_token", "agent_pubkey", "agent_key_id",
+                      "agent_key_registered_at", "agent_key_enrol_open")
+
+
+def _stored_values(host) -> dict:
+    """Every column of *host* as it stands on the instance, by field name."""
+    return {f.name: getattr(host, f.attname) for f in host._meta.concrete_fields}
+
+
 @scoping.system_view(reason="agent API: the caller is a host, authenticated by its agent token")
 @extend_schema(methods=["POST"], request=HostsCheckinBodySerializer,
                responses={200: HostsCheckinSerializer, 401: HostsErrorSerializer,
@@ -335,7 +346,9 @@ def register(request):
 def checkin(request):
     # A pending host checks in to reach the enrolment queue; rejected hosts
     # are answered just below.
-    host, err = authenticate_agent(request, allow_unapproved=True)
+    replayed = getattr(request, "vigil_replayed", False)
+    host, err = authenticate_agent(request, allow_unapproved=True, allow_late=replayed,
+                                   may_enrol=True)
     if err:
         return err
 
@@ -347,10 +360,22 @@ def checkin(request):
 
     data = request.data
 
-    # The agent's Ed25519 key (issue #66): a first key may be enrolled here,
-    # once, and only while this host's window is open. Nothing enforces a
-    # signature in this phase.
-    enrol_agent_key(host, data)
+    # A buffered check-in the relay is replaying after its uplink came back
+    # (issue-86). Its reply goes to nobody, so dispatching here would sign and
+    # expire tasks that never ran, and stamping last_checkin would call an
+    # offline host online on news from whenever it was recorded. The samples
+    # are still the host's own readings, so those are kept; nothing else about
+    # the host changes. Only RelayGateMiddleware can set this, and only for a
+    # request the dashboard's own link attested. `status` is "ok" rather than a
+    # word of its own because that is what HostsCheckinSerializer documents.
+    if replayed:
+        # A host still awaiting approval stores no metrics live, so none here.
+        if host.status == Host.Status.PENDING:
+            return Response({"status": "pending", "tasks": []})
+        _ingest_metrics(host, data)
+        return Response({"status": "ok", "tasks": []})
+
+    stored = _stored_values(host)
 
     # Update host metadata from the payload
     host.last_checkin = now()
@@ -454,42 +479,71 @@ def checkin(request):
         # A list of short strings the agent understands (task-language
         # features). Anything else is treated as absent: a corrupt payload
         # must not silently grant features the agent never advertised.
-        host.agent_features = _normalize_agent_features(data.get("features"))
+        host.agent_features = _normalize_agent_features(
+            data.get("features"), data.get("features_more"))
 
     # reboot_required: an ABSENT key means the agent is too old to report
     # it — leave the stored value alone. An explicit False does write.
     if data.get("reboot_required") is not None:
         host.reboot_required = bool(data["reboot_required"])
 
-    # Merge tags advertised by the agent.yml — namespaced under agent:*
-    # so a rogue agent can't impersonate operator-set tags used for
-    # deploy targeting. Server-side tags always win.
-    if "tags" in data:
-        host.tags = _normalize_tags(
-            _namespace_agent_tags(data.get("tags")), existing=host.tags
-        )
+    # Only what this check-in changed is written, over a fresh look at the
+    # fields others change too. The request read the host before doing all of
+    # the above: saving the whole row from that copy would undo an approval or
+    # a tag edit made in between, and bring back a row deleted meanwhile.
+    with transaction.atomic():
+        current = (Host.objects.select_for_update(of=("self",))
+                   .filter(pk=host.pk).only(*_DECIDED_ELSEWHERE).first())
+        if current is None:
+            # Approval folded this enrolment into the machine's earlier row,
+            # which now owns the token; the next check-in lands there.
+            return Response({"status": "pending", "tasks": []})
+        if current.status == Host.Status.REJECTED:
+            return Response({"error": "Host enrollment has been rejected"},
+                            status=status.HTTP_403_FORBIDDEN)
+        if current.agent_token != stored["agent_token"]:
+            return Response({"error": "Invalid agent token"},
+                            status=status.HTTP_401_UNAUTHORIZED)
+        for name in _DECIDED_ELSEWHERE:
+            stored[name] = getattr(current, name)
+            setattr(host, name, stored[name])
 
-    # A previously offline host that successfully checks in is back online
-    if host.status == Host.Status.OFFLINE:
-        host.status = Host.Status.ONLINE
-        from apps.alerts.models import Alert as _Alert
-        from apps.alerts.tasks import OFFLINE_PREFIX
-        # Acknowledged counts too: someone saying "I know" does not keep the
-        # alert open after the host is back. The resolved notice is owed, not
-        # sent: a slow channel must not hold up this check-in, so the
-        # stale-host job sends it (alerts.tasks._send_owed_resolutions).
-        _Alert.objects.filter(
-            host=host,
-            rule=None,
-            state__in=[_Alert.State.FIRING, _Alert.State.ACKNOWLEDGED],
-            message__startswith=OFFLINE_PREFIX,
-        ).update(state=_Alert.State.RESOLVED, resolved_at=now(), resolve_pending=True)
+        # The agent's Ed25519 key (issue #66): a first key may be enrolled here,
+        # once, and only while this host's window is open. Nothing enforces a
+        # signature in this phase.
+        enrol_agent_key(host, data)
 
-    # Auto-tag based on intrinsic facts (OS family, mode). Runs after the
-    # agent.yml merge so derived tags appear alongside operator-set ones.
-    host.tags = merge_auto_tags(host)
+        # Merge tags advertised by the agent.yml — namespaced under agent:*
+        # so a rogue agent can't impersonate operator-set tags used for
+        # deploy targeting. Server-side tags always win.
+        if "tags" in data:
+            host.tags = _normalize_tags(
+                _namespace_agent_tags(data.get("tags")), existing=host.tags
+            )
 
-    host.save()
+        # A previously offline host that successfully checks in is back online
+        if host.status == Host.Status.OFFLINE:
+            host.status = Host.Status.ONLINE
+            from apps.alerts.models import Alert as _Alert
+            from apps.alerts.tasks import OFFLINE_PREFIX
+            # Acknowledged counts too: someone saying "I know" does not keep the
+            # alert open after the host is back. The resolved notice is owed, not
+            # sent: a slow channel must not hold up this check-in, so the
+            # stale-host job sends it (alerts.tasks._send_owed_resolutions).
+            _Alert.objects.filter(
+                host=host,
+                rule=None,
+                state__in=[_Alert.State.FIRING, _Alert.State.ACKNOWLEDGED],
+                message__startswith=OFFLINE_PREFIX,
+            ).update(state=_Alert.State.RESOLVED, resolved_at=now(), resolve_pending=True)
+
+        # Auto-tag based on intrinsic facts (OS family, mode). Runs after the
+        # agent.yml merge so derived tags appear alongside operator-set ones.
+        host.tags = merge_auto_tags(host)
+
+        host.save(update_fields=sorted(
+            {name for name, value in _stored_values(host).items() if value != stored[name]}
+            | {"status", "tags", "last_checkin", "updated_at"}))
 
     # S9: results for the device checks this host polled. Stored after the save above
     # (which may have brought the host back online), so the assignment sees it as online.
@@ -660,43 +714,7 @@ def checkin(request):
         return Response({"status": "pending", "tasks": []})
 
     # Ingest metrics
-    raw_metrics = data.get("metrics", [])
-    if raw_metrics:
-        # A check-in body is whatever the machine sent, and a machine that is
-        # compromised or simply broken can send as much of it as it likes.
-        # Nothing bounded this: every entry became a row, so one host could
-        # write the database full on its own. The agent reports roughly 65
-        # metrics per check-in for an ordinary machine and a few hundred for a
-        # large one, so this ceiling is far above any honest payload and far
-        # below a useful attack.
-        if len(raw_metrics) > MAX_METRICS_PER_CHECKIN:
-            logger.warning(
-                "host %s sent %d metrics in one check-in; keeping the first %d",
-                host.hostname, len(raw_metrics), MAX_METRICS_PER_CHECKIN)
-            raw_metrics = raw_metrics[:MAX_METRICS_PER_CHECKIN]
-
-        points = []
-        for m in raw_metrics:
-            try:
-                time_val = parse_datetime(m["time"]) if m.get("time") else now()
-                points.append(
-                    MetricPoint(
-                        host=host,
-                        time=time_val or now(),
-                        # Truncated to the column widths rather than left to
-                        # raise: the model declares max_length and an
-                        # over-long value from an agent used to reach the
-                        # database and fail the whole batch.
-                        category=str(m["category"])[:50],
-                        metric=str(m["metric"])[:100],
-                        value=float(m["value"]),
-                        labels=_bounded_labels(m.get("labels")),
-                    )
-                )
-            except (KeyError, ValueError, TypeError):
-                pass  # Skip malformed metric entries silently
-        if points:
-            MetricPoint.objects.bulk_create(points)
+    _ingest_metrics(host, data)
 
     # Sign and hand off any pending tasks. Two gates apply before dispatch:
     #   1. ``not_before`` — used to space out retries by retry_delay_seconds

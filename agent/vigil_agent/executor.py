@@ -85,6 +85,13 @@ def _validate_name(value: str, label: str) -> str:
     return value
 
 
+# ── File and directory mutation helpers ─────────────────────────────────────
+
+#: Directory the parent-ownership walk starts at. Tests point it at their own
+#: temporary tree; in production it is "/".
+_PARENT_CHECK_FROM = "/"
+
+
 def _validate_path(path_str: str, label: str = "path") -> Path:
     """Resolve and validate a filesystem path. Rejects pseudo-filesystems."""
     # A blank or whitespace-only parameter resolves to its base directory
@@ -130,25 +137,189 @@ def _protected_agent_target(path: Path, config: AgentConfig) -> str | None:
     return None
 
 
-def _validate_write_path(path_str: str, config: AgentConfig) -> Path:
-    """Validate a path for write operations. Rejects sensitive files."""
-    path = _validate_path(path_str, "path")
+def _trusted_uids() -> set[int]:
+    # root, plus the agent's own user (equal to root in production).
+    return {0, os.geteuid()} if hasattr(os, "geteuid") else {0}
+
+
+def _changeable_parent(path: str, from_dir: str | None = None) -> str | None:
+    """The first existing directory above *path*, at or below
+    _PARENT_CHECK_FROM, that is not owned by a trusted uid or is
+    group/other-writable. None when every one is safe.
+
+    Deliberately modelled on composecheck.unsafe_dir but not imported from it:
+    that one is fixed to uid 0 and walks a normalised path, while an agent may
+    run as a non-root service user whose own directories are its own.
+    """
+    start = _PARENT_CHECK_FROM if from_dir is None else from_dir
+    lexical = os.path.normpath(os.path.abspath(path))
+    if not lexical.startswith(os.path.normpath(start) + "/"):
+        # The path is outside the configured start; the real filesystem's
+        # ancestors are the ones that decide, so walk from "/".
+        start = "/"
+    current = os.path.normpath(start)
+    for part in lexical[len(current):].strip("/").split("/")[:-1]:
+        current = os.path.join(current, part)
+        try:
+            st = os.lstat(current)
+        except OSError:
+            break                                        # root creates it later
+        if st.st_uid not in _trusted_uids() or st.st_mode & 0o022:
+            return current
+    return None
+
+
+def _follow_root_links(lexical: str) -> str | None:
+    """*lexical* with the symbolic links above its last part followed, or None
+    if one of them could have been made by someone other than root.
+
+    Systems ship such links themselves: /etc on macOS, /lib on Linux. A link
+    root owns, in directories only root can change, leads where root meant it to.
+    """
+    current_path = lexical
+    for _ in range(40):                                  # the kernel's own limit
+        parts = current_path.strip("/").split("/")
+        current, safe = "/", _root_only("/")
+        for i, part in enumerate(parts[:-1]):
+            step = os.path.join(current, part)
+            try:
+                st = os.lstat(step)
+            except OSError:
+                return current_path                      # nothing below it exists
+            if stat.S_ISLNK(st.st_mode):
+                if not safe or st.st_uid != 0:
+                    return None
+                current_path = os.path.normpath(
+                    os.path.join(current, os.readlink(step), *parts[i + 1:]))
+                break
+            current, safe = step, safe and _root_only(step)
+        else:
+            return current_path
+    return None
+
+
+def _root_only(directory: str) -> bool:
+    st = os.lstat(directory)
+    return st.st_uid == 0 and not st.st_mode & 0o022
+
+
+def _validate_mutation_path(path_str: str, label: str = "path",
+                            allow_user_dirs: bool = False) -> Path:
+    """For actions that change the filesystem as root.
+
+    ``_validate_path`` resolves first and checks the resolved result, which is
+    too late for an operation that then acts on that result: whoever can write
+    a directory above the target decides where the path leads by the time the
+    operation runs, and root follows it. So this one keeps the path as written
+    — absolute and normalised, not resolved — refuses anything that resolves
+    elsewhere, and refuses anything inside a directory a non-root user could
+    change. ``allow_user_dirs`` drops only the second of those two rules. Links
+    only root could have made are followed first (``_follow_root_links``).
+    """
+    if not path_str or not str(path_str).strip():
+        raise ValueError(f"{label} is required")
+    lexical = os.path.normpath(os.path.abspath(str(path_str)))
+    if os.name == "posix":
+        lexical = _follow_root_links(lexical) or lexical
+    for prefix in _BLOCKED_PREFIXES:
+        if lexical.startswith(prefix):
+            raise ValueError(f"{label} in blocked pseudo-filesystem: {lexical}")
+    # normcase: Windows paths are the same path in any case.
+    if os.path.normcase(os.path.realpath(lexical)) != os.path.normcase(lexical):
+        raise ValueError(f"{label} goes through a symbolic link: {lexical}")
+    if os.name == "posix" and not allow_user_dirs:
+        d = _changeable_parent(lexical)
+        if d is not None:
+            raise ValueError(f"{label} is inside {d}, which a non-root user can change")
+    return Path(lexical)
+
+
+def _open_nofollow(path: Path | str, flags: int, mode: int = 0o600) -> int:
+    """Open with O_NOFOLLOW, so a final component that is a symbolic link is
+    refused by the open itself instead of being written through."""
+    extra = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    return os.open(str(path), flags | extra, mode)
+
+
+def _set_mode_owner(path: Path | str, mode_str: str = "", owner: str = "",
+                    group: str = "") -> None:
+    """chmod/chown through a descriptor opened with O_NOFOLLOW, so a symbolic
+    link at the end of the path is refused by the open, not followed."""
+    if owner and not _SAFE_USERNAME.match(owner):
+        raise ValueError(f"Invalid owner: {owner!r}")
+    if group and not _SAFE_GROUP.match(group):
+        raise ValueError(f"Invalid group: {group!r}")
+    if os.name != "posix":
+        # No O_NOFOLLOW/fchown here (the Windows agent): keep the path-based
+        # calls this action has always made.
+        if mode_str:
+            os.chmod(path, _parse_octal_mode(str(mode_str)))
+        if owner or group:
+            _chown(Path(path), owner, group)
+        return
+    import grp
+    import pwd
+
+    # O_NONBLOCK: opening a named pipe would otherwise wait for a writer.
+    flags = os.O_RDONLY | os.O_NONBLOCK
+    if os.path.isdir(path):
+        # O_DIRECTORY is absent on platforms without it; the check above then
+        # relies on O_NOFOLLOW alone.
+        flags |= getattr(os, "O_DIRECTORY", 0)
+    fd = _open_nofollow(path, flags)
+    try:
+        if mode_str:
+            os.fchmod(fd, _parse_octal_mode(str(mode_str)))
+        if owner or group:
+            uid, gid = -1, -1
+            if owner:
+                uid = pwd.getpwnam(owner).pw_uid
+            if group:
+                gid = grp.getgrnam(group).gr_gid
+            os.fchown(fd, uid, gid)
+    except KeyError as exc:
+        raise ValueError(f"Unknown user or group: {exc}") from None
+    finally:
+        os.close(fd)
+
+
+def _validate_write_path(path_str: str, config: AgentConfig | None,
+                         strict: bool = False) -> Path:
+    """Validate a path for write operations. Rejects sensitive files.
+
+    ``strict`` selects the check a root action needs before it writes; see
+    _validate_mutation_path. Only the file actions ask for it. A config of
+    None is what the tests pass when they only care about the sensitive-file
+    half of the check: their paths are already resolved, so there is no data
+    directory to protect.
+    """
+    allow_user_dirs = bool(getattr(config, "file_actions_allow_user_dirs", False))
+    path = (_validate_mutation_path(path_str, "path", allow_user_dirs=allow_user_dirs)
+            if strict else _validate_path(path_str, "path"))
     path_s = str(path)
     if path_s in _SENSITIVE_WRITE_PATHS:
         raise ValueError(f"Refusing to write sensitive file: {path_s}")
     # Protect the agent's own data directory
-    data_dir_s = str(config.data_dir.resolve())
-    if path_s == data_dir_s or path_s.startswith(data_dir_s + "/"):
+    data_dir_s = "" if config is None else str(config.data_dir.resolve())
+    if data_dir_s and (path_s == data_dir_s or path_s.startswith(data_dir_s + "/")):
         raise ValueError(f"Refusing to write inside agent data directory")
-    protected = _protected_agent_target(path, config)
+    protected = _protected_agent_target(path, config) if config is not None else None
     if protected:
         raise ValueError(f"Refusing to write the agent's own {protected}: {path_s}")
     return path
 
 
-def _validate_delete_path(path_str: str, recursive: bool) -> Path:
-    """Validate a path for deletion. Rejects critical system paths."""
-    path = _validate_path(path_str, "path")
+def _validate_delete_path(path_str: str, recursive: bool,
+                          config: AgentConfig | None = None,
+                          strict: bool = False) -> Path:
+    """Validate a path for deletion. Rejects critical system paths.
+
+    ``strict`` and a config of None mean the same thing as in
+    _validate_write_path.
+    """
+    allow_user_dirs = bool(getattr(config, "file_actions_allow_user_dirs", False))
+    path = (_validate_mutation_path(path_str, "path", allow_user_dirs=allow_user_dirs)
+            if strict else _validate_path(path_str, "path"))
     path_s = str(path)
     if path_s in _UNDELETABLE_PATHS:
         raise ValueError(f"Refusing to delete protected path: {path_s}")

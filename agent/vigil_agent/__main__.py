@@ -33,7 +33,7 @@ from . import (
 )
 from .config import load_config
 from .executor import execute_action
-from .nonce_store import NonceStore
+from .nonce_store import MAX_FUTURE_SECONDS, NonceStore
 from .poller import Poller
 from .runtime import TaskRuntime
 from .verify import KeyMismatchError
@@ -199,15 +199,26 @@ def _process_task(task: dict, config, nonce_store: NonceStore, verify_key,
         _report_rejected(config, task, "Task has no valid dispatch time")
         nonce_store.record(nonce, ttl)
         return
+    sent = ref.timestamp()
+
+    # A dispatch time well past this host's clock is refused; small skew between
+    # hosts is normal. The nonce is kept for as long as the signed dispatch time
+    # could keep the task unexpired.
+    if ref > datetime.now(timezone.utc) + timedelta(seconds=MAX_FUTURE_SECONDS):
+        logger.warning("Task %s dispatch time is ahead of this host's clock — rejecting", task_id)
+        _report_rejected(config, task, "Task dispatch time is ahead of this host's clock")
+        nonce_store.record(nonce, ttl, sent)
+        return
+
     if datetime.now(timezone.utc) > ref + timedelta(seconds=ttl):
         logger.warning("Task %s has expired (TTL %ds) — rejecting", task_id, ttl)
         _report_rejected(config, task, f"Task expired (TTL {ttl}s)")
-        nonce_store.record(nonce, ttl)
+        nonce_store.record(nonce, ttl, sent)
         return
 
     # Execution — the agent validates each action against its own local
     # config.  The server sends the script; we decide what's allowed.
-    nonce_store.record(nonce, ttl)
+    nonce_store.record(nonce, ttl, sent)
 
     if isinstance(params.get("steps"), list):
         # ── Multi-step script ───────────────────────────────────────────

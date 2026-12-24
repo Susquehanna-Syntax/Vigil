@@ -457,7 +457,7 @@ async function _teValidate(yaml) {
         <div class="te-step-num">${i + 1}</div>
         <div class="te-step-body">
           <div class="te-step-title">${escHtml(a.id || ('step' + (i + 1)))} — ${escHtml(a.label || a.type)}</div>
-          <div class="te-step-action">${escHtml(a.type)}${Object.keys(a.params || {}).length ? ' · ' + Object.entries(a.params).map(([k, v]) => `${k}=${v}`).join(' ') : ''}</div>
+          <div class="te-step-action">${escHtml(a.type)}${Object.keys(a.params || {}).length ? ' · ' + escHtml(Object.entries(a.params).map(([k, v]) => `${k}=${v}`).join(' ')) : ''}</div>
         </div>
       </div>`).join('');
     // Whole task shares ONE pastel: an accent bar down the preview, not a

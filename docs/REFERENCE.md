@@ -438,8 +438,8 @@ schedule:
   window:
     start_hour: 8       # 0–23
     start_minute: 0     # 0–59, default 0
-    end_hour: 17        # inclusive through end_hour:59
-    end_minute: 0
+    end_hour: 17        # inclusive; with end_minute 0 the hour runs through :59
+    end_minute: 0       # non-zero ends the window exactly at that minute
     days: [mon, tue, wed, thu, fri]   # default: all 7
 
 # Optional: retry failed steps
@@ -493,7 +493,7 @@ the task is saved — otherwise the step would silently never run.
 hour. Use it for source builds, large image pulls, and filesystem scans on big
 volumes rather than detaching the work with `nohup` and polling for it.
 
-**Schedule windows** are evaluated in the server's `VIGIL_TIMEZONE`. Tasks outside the window stay `PENDING` and are dispatched on the next checkin that falls inside the window.
+**Schedule windows** are evaluated in the server's `VIGIL_TIMEZONE`. Tasks outside the window stay `PENDING` and are dispatched on the next checkin that falls inside the window. A window whose start is later than its end wraps past midnight; the hours after midnight then belong to the day the window opened, so a Friday-only `23:00–02:00` window covers Friday night into early Saturday, not Friday morning.
 
 **Retry** — on step failure the agent re-runs the step after `delay_seconds`, up to `attempts` times, before marking the task as failed.
 
@@ -578,6 +578,16 @@ All 53 primitives are defined in `server/apps/tasks/spec.py` and executed in `ag
 | `copy_file` | `src`, `dest` | — |
 | `move_file` | `src`, `dest` | — |
 | `set_permissions` | `path` | `owner`, `group`, `mode` |
+
+These six actions run as root, so they refuse a path that goes through a
+symbolic link (except one root made, such as `/etc` on macOS or `/lib` on Linux),
+and a path inside a directory a non-root user can write — home
+directories, `/tmp`, group-writable folders. Whoever can write such a directory
+decides where such a path leads by the time the action runs, and root follows
+it. To change a file that lives in one of those places, write it as its owner
+(`run_command` with `runuser`), target a root-owned path instead, or set
+`file_actions_allow_user_dirs: true` in that host's agent config; symlinked
+paths stay refused either way.
 
 **System**
 
@@ -1019,8 +1029,13 @@ and reinstalling the machine — is not granted by `full_control`** and cannot b
 allowlisted. It requires its own flag:
 
 ```yaml
-allow_reprovision: true   # default false, everywhere
+allow_reprovision: true   # default false, everywhere; must be unquoted
 ```
+
+Write it as an unquoted `true`/`false`. A quoted `"false"` — a common result of
+templating the file — is a string rather than a boolean, so the agent leaves
+reprovisioning off and says so in its log. That is deliberate: the flag grants a
+wipe, so it acts only on a value the agent can read as a clear yes.
 
 The authority to destroy a machine lives on that machine, so a compromised
 Vigil server cannot order a fleet to rebuild itself.

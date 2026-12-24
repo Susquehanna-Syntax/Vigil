@@ -6,8 +6,11 @@ import tests._safety_net  # noqa: F401 — the guard, even when this file is run
 
 import base64
 import json
+import os
+import stat
 import sys
 import tempfile
+import time as real_time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -105,6 +108,20 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.ran, ["check_service"])
         self.assertEqual(self.rejected[-1][1], "Replayed nonce")
 
+    def test_a_dispatch_time_far_ahead_is_refused(self):
+        """A dispatch time beyond this host's clock tolerance never executes."""
+        self._process(_task(dispatched_at=_now(3600)))
+        self.assertEqual(self.ran, [])
+        self.assertEqual(
+            self.rejected[0][1], "Task dispatch time is ahead of this host's clock")
+        self.assertTrue(self.store.seen("n1"))
+
+    def test_a_dispatch_time_slightly_ahead_still_runs(self):
+        """Skew inside the tolerance is normal between hosts — run the task."""
+        self._process(_task(dispatched_at=_now(300)))
+        self.assertEqual(self.ran, ["check_service"])
+        self.assertEqual(self.rejected, [])
+
 
 class NonceRetentionTests(unittest.TestCase):
     def test_a_nonce_is_kept_at_least_as_long_as_its_task_could_run(self):
@@ -122,6 +139,63 @@ class NonceRetentionTests(unittest.TestCase):
             with patch.object(ns.time, "time", return_value=__import__("time").time() + 1800):
                 store._prune()
             self.assertTrue(store.seen("short"))
+
+    def test_a_future_dispatch_time_extends_retention(self):
+        """A task dispatched in this agent's future is remembered that much longer."""
+        with tempfile.TemporaryDirectory() as tmp:
+            real_now = real_time.time()
+            ahead_of_this_clock = 3600
+            with patch.object(ns.time, "time", return_value=real_now):
+                store = ns.NonceStore(Path(tmp))
+                store.record("ahead", ttl_seconds=300,
+                             dispatched_at=real_now + ahead_of_this_clock)
+
+            # An hour and ten minutes on this agent's clock: past the one-hour
+            # minimum, so an entry measured from "now" is gone — but only ten
+            # minutes before the dispatch time plus its TTL run out.
+            with patch.object(ns.time, "time", return_value=real_now + 4200):
+                store._prune()
+            self.assertTrue(store.seen("ahead"))
+
+    def test_retention_still_ends(self):
+        """The extension is bounded: past dispatch + ttl + margin, forget it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            real_now = real_time.time()
+            ahead_of_this_clock = 3600
+            ttl = 300
+            with patch.object(ns.time, "time", return_value=real_now):
+                store = ns.NonceStore(Path(tmp))
+                store.record("ahead", ttl_seconds=ttl,
+                             dispatched_at=real_now + ahead_of_this_clock)
+
+            with patch.object(ns.time, "time",
+                              return_value=real_now + ahead_of_this_clock + ttl
+                              + ns._SKEW_SECONDS + 5):
+                store._prune()
+            self.assertFalse(store.seen("ahead"))
+
+    def test_save_is_atomic_and_private(self):
+        """A failed replace leaves the previous file standing, and no temp file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ns.NonceStore(Path(tmp))
+            store.record("a")
+            path = Path(tmp) / ns._NONCE_FILENAME
+
+            # Whatever fails on the way in must not touch the file already on
+            # disk — that file is the only thing between a task and a second run.
+            for breaker in (
+                patch.object(ns.os, "replace", side_effect=OSError("boom")),
+                patch.object(ns.os, "fsync", side_effect=OSError("boom")),
+            ):
+                with breaker, self.assertRaises(OSError):
+                    store.record("b")
+
+                reread = ns.NonceStore(Path(tmp))
+                self.assertTrue(reread.seen("a"))
+                self.assertFalse(reread.seen("b"))
+                self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
 
 if __name__ == "__main__":

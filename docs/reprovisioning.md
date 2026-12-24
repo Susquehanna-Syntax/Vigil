@@ -148,6 +148,11 @@ allow_reprovision: false
 `allow_reprovision` and nothing else — not mode, not the allowlist. The
 authority to wipe a machine lives on that machine.
 
+The flag is read strictly: only an unquoted `true` arms it. A quoted `"true"`
+(or a templated `"false"`, which YAML reads as a truthy string) is not a
+boolean, so the agent keeps reprovisioning off and logs a warning rather than
+acting on a value it cannot trust.
+
 The install one-liner can set it at enrolment time, so adoption is a flag, not
 a chore. The read-only `reprovision_preflight` probe is **not** covered by the
 carve-out — it changes nothing, so it behaves as an ordinary low-risk
@@ -178,6 +183,10 @@ rely on that alone, the file is made **not worth stealing**:
 
 A full interception yields a crackable password hash, public SSH keys, and a
 token that is already consumed. Not nothing; not a foothold.
+
+The install tree — the package source the installer mounts — is served under
+the same token, the same state window and the same IP pin as the answer file,
+and never advances the job.
 
 **Transport.** If `VIGIL_PUBLIC_URL` is plain HTTP, that file crosses the LAN
 in the clear. This is not hard-blocked, because that would break exactly the
@@ -396,7 +405,7 @@ so a fourth can be added without touching callers.
 |---|---|---|
 | Ubuntu | `autoinstall ds=nocloud-net;s=<base>/reprovision/answer/<tok>/` | Directory: serves `user-data` and `meta-data` |
 | Debian | `auto=true priority=critical url=<base>/reprovision/answer/<tok>` | Single preseed file |
-| RHEL | `inst.ks=<base>/reprovision/answer/<tok> inst.repo=<base>/reprovision/tree/<image_id>/` | Single kickstart file |
+| RHEL | `inst.ks=<base>/reprovision/answer/<tok> inst.repo=<base>/reprovision/tree/<tok>/` | Single kickstart file |
 
 Each renderer emits the Vigil enrolment block into the family's post-install
 stage (`late-commands`, `d-i preseed/late_command`, `%post`), invoking
@@ -450,7 +459,7 @@ GET    /api/v1/reprovision/jobs/{id}/             detail + timeline
 POST   /api/v1/reprovision/jobs/{id}/abort/       PENDING | STAGING | STAGED only
 
 GET    /reprovision/answer/<opaque>               installer-facing, unauthenticated
-GET    /reprovision/tree/<image_id>/...           installer-facing, unauthenticated
+GET    /reprovision/tree/<opaque>/...             installer-facing, unauthenticated
 POST   /api/v1/reprovision/enroll                 one-time token, throttled per IP
 ```
 

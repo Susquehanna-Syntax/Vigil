@@ -114,8 +114,11 @@ class ApprovalWindowTests(TestCase):
         self.assertGreater(task.expires_at, noon + timedelta(hours=12))
 
     def test_an_approved_task_lives_until_its_window_closes(self):
-        task = self._approve_one()
-        self.assertEqual(task.expires_at, window_close(self.policy))
+        # Inside the window the expiry counts from now, so the clock is held still.
+        during = now().replace(hour=3, minute=0, second=0, microsecond=0)
+        with mock.patch("apps.policies.compile.now", return_value=during):
+            task = self._approve_one()
+            self.assertEqual(task.expires_at, window_close(self.policy))
 
     def test_a_policy_without_an_expressible_window_keeps_the_old_expiry(self):
         self.policy.cron_hour = "*/2"

@@ -1,6 +1,7 @@
 """File and package actions report what they touched — for packages, the version now installed."""
 
-import tests._safety_net  # noqa: F401 — the guard, even when this file is run or imported on its own
+import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -8,6 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import tests._safety_net  # noqa: F401 — the guard, even when this file is run or imported on its own
 
 from vigil_agent import executor, pkg_manager
 from vigil_agent.config import AgentConfig
@@ -34,25 +37,38 @@ def _pm_run(answers):
 
 
 class FileOutputTests(unittest.TestCase):
+    def setUp(self):
+        # The file actions now refuse a path that goes through a symbolic link
+        # or sits under a directory a non-root user can change. Each fixture
+        # lives in its own 0700 directory under this test user's temporary
+        # root, whose uid counts as trusted here (see test_file_action_paths.py).
+        self._tmp_root = Path(tempfile.mkdtemp())
+        os.chmod(self._tmp_root, 0o700)
+        self.addCleanup(shutil.rmtree, self._tmp_root, True)
+        self._patcher = patch.object(executor, "_PARENT_CHECK_FROM", str(self._tmp_root))
+        self._patcher.start()
+        self.addCleanup(self._patcher.stop)
+
     def test_file_actions_report_paths(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            f = Path(tmp) / "a.txt"
-            out = executor._write_file({"path": str(f), "content": "hello"}, _config())
-            self.assertEqual(out.data, {"path": str(f), "bytes": 5})
-            d = Path(tmp) / "dir"
-            self.assertEqual(executor._create_directory({"path": str(d)}, _config()).data, {"path": str(d)})
-            c = Path(tmp) / "b.txt"
-            self.assertEqual(executor._copy_file({"src": str(f), "dest": str(c)}, _config()).data,
-                             {"src": str(f), "dest": str(c)})
-            m = Path(tmp) / "c.txt"
-            self.assertEqual(executor._move_file({"src": str(c), "dest": str(m)}, _config()).data,
-                             {"src": str(c), "dest": str(m)})
-            self.assertEqual(executor._set_permissions({"path": str(m), "mode": "0600"}, _config()).data,
-                             {"path": str(m)})
-            self.assertEqual(executor._delete_path({"path": str(m)}, _config()).data,
-                             {"path": str(m), "recursive": False})
-            self.assertEqual(executor._delete_path({"path": str(d), "recursive": True}, _config()).data,
-                             {"path": str(d), "recursive": True})
+        tmp = Path(tempfile.mkdtemp(dir=self._tmp_root))
+        os.chmod(tmp, 0o700)
+        f = tmp / "a.txt"
+        out = executor._write_file({"path": str(f), "content": "hello"}, _config())
+        self.assertEqual(out.data, {"path": str(f), "bytes": 5})
+        d = tmp / "dir"
+        self.assertEqual(executor._create_directory({"path": str(d)}, _config()).data, {"path": str(d)})
+        c = tmp / "b.txt"
+        self.assertEqual(executor._copy_file({"src": str(f), "dest": str(c)}, _config()).data,
+                         {"src": str(f), "dest": str(c)})
+        m = tmp / "c.txt"
+        self.assertEqual(executor._move_file({"src": str(c), "dest": str(m)}, _config()).data,
+                         {"src": str(c), "dest": str(m)})
+        self.assertEqual(executor._set_permissions({"path": str(m), "mode": "0600"}, _config()).data,
+                         {"path": str(m)})
+        self.assertEqual(executor._delete_path({"path": str(m)}, _config()).data,
+                         {"path": str(m), "recursive": False})
+        self.assertEqual(executor._delete_path({"path": str(d), "recursive": True}, _config()).data,
+                         {"path": str(d), "recursive": True})
 
 
 class PackageOutputTests(unittest.TestCase):

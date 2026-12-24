@@ -125,14 +125,20 @@ def _sync_host_auto_tags(host, inv: dict) -> None:
     if arch:
         derived.append(f"arch:{arch}")
 
-    user_tags = [
-        t for t in (host.tags or [])
-        if isinstance(t, str) and not t.startswith(_AUTO_TAG_PREFIXES)
-    ]
-    new_tags = sorted({*user_tags, *derived})
-    if new_tags != (host.tags or []):
-        host.tags = new_tags
-        host.save(update_fields=["tags"])
+    with transaction.atomic():
+        # The tags as they are now, not as this request first read them: an
+        # operator may have edited them meanwhile.
+        current = (Host.objects.select_for_update(of=("self",))
+                   .filter(pk=host.pk).values_list("tags", flat=True).first())
+        if current is None:
+            return
+        user_tags = [
+            t for t in current
+            if isinstance(t, str) and not t.startswith(_AUTO_TAG_PREFIXES)
+        ]
+        host.tags = sorted({*user_tags, *derived})
+        if host.tags != current:
+            host.save(update_fields=["tags"])
 
 
 # Namespace for tags the agent advertises about itself (agent.yml).
@@ -209,14 +215,24 @@ _REBOOT_GATED_PARAMS = {"notify", "defer_limit", "defer_minutes"}
 _REBOOT_GATE_MIN_AGENT_VERSION = "2026.9.0"
 
 
-def _normalize_agent_features(raw) -> list[str]:
-    """The check-in's ``features``: a list of ≤ 20 short strings.
+#: The most features one list in a check-in may name.
+MAX_AGENT_FEATURES = 64
 
-    Anything else (wrong type, non-strings, oversized entries) is treated as
-    an empty list — a corrupt payload must not grant features the agent
-    never advertised, and an honest agent's list is tiny.
+
+def _normalize_agent_features(raw, more=None) -> list[str]:
+    """The check-in's ``features`` and ``features_more``, as one list.
+
+    An agent names its first 20 in ``features`` and the rest in
+    ``features_more``: servers before 2027.1 take a longer ``features`` for a
+    corrupt one. A list that is not one of short strings counts as empty, so a
+    corrupt payload never grants what the agent did not advertise.
     """
-    if not isinstance(raw, list) or len(raw) > 20:
+    names = _feature_names(raw)
+    return names + [name for name in _feature_names(more) if name not in names]
+
+
+def _feature_names(raw) -> list[str]:
+    if not isinstance(raw, list) or len(raw) > MAX_AGENT_FEATURES:
         return []
     out = []
     for entry in raw:
@@ -825,5 +841,49 @@ def wake_offline_host(host, *, user=None, limit=3):
             "watch_minutes": wolmod.WAKE_WATCH_MINUTES, "message": message}
 
 
+def _ingest_metrics(host, data) -> None:
+    """Store the metric samples a check-in carried. Called from both the live
+    path and the replayed one (issue-86); the samples are the host's own
+    readings either way."""
+    raw_metrics = data.get("metrics", [])
+    if not raw_metrics:
+        return
+    # A check-in body is whatever the machine sent, and a machine that is
+    # compromised or simply broken can send as much of it as it likes.
+    # Nothing bounded this: every entry became a row, so one host could
+    # write the database full on its own. The agent reports roughly 65
+    # metrics per check-in for an ordinary machine and a few hundred for a
+    # large one, so this ceiling is far above any honest payload and far
+    # below a useful attack.
+    if len(raw_metrics) > MAX_METRICS_PER_CHECKIN:
+        logger.warning(
+            "host %s sent %d metrics in one check-in; keeping the first %d",
+            host.hostname, len(raw_metrics), MAX_METRICS_PER_CHECKIN)
+        raw_metrics = raw_metrics[:MAX_METRICS_PER_CHECKIN]
+
+    points = []
+    for m in raw_metrics:
+        try:
+            time_val = parse_datetime(m["time"]) if m.get("time") else now()
+            points.append(
+                MetricPoint(
+                    host=host,
+                    time=time_val or now(),
+                    # Truncated to the column widths rather than left to
+                    # raise: the model declares max_length and an
+                    # over-long value from an agent used to reach the
+                    # database and fail the whole batch.
+                    category=str(m["category"])[:50],
+                    metric=str(m["metric"])[:100],
+                    value=float(m["value"]),
+                    labels=_bounded_labels(m.get("labels")),
+                )
+            )
+        except (KeyError, ValueError, TypeError):
+            pass  # Skip malformed metric entries silently
+    if points:
+        MetricPoint.objects.bulk_create(points)
+
+
 # Every name here, private ones included, for the view modules' star import.
-__all__ = ["ACTION_FEATURES", "ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostLifecycleSerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_GATE_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "_wol_interfaces", "_wol_peer_from_host", "adopt_enrolment", "agent_key_id", "api_view", "authenticate_agent", "can", "encrypt_secret", "enrol_agent_key", "get_object_or_404", "get_public_key_b64", "host_agent_key", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_agent_pubkey", "parse_datetime", "permission_classes", "pq_key_statement", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_pq", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "wake_offline_host", "zoneinfo"]
+__all__ = ["ACTION_FEATURES", "ADConfig", "AllowAny", "AnonRateThrottle", "ContainerStack", "DockerContainer", "DockerContainerSerializer", "Host", "HostInventory", "HostInventorySerializer", "HostLifecycleSerializer", "HostNetwork", "HostSerializer", "IsAdmin", "IsAuthenticated", "MAX_CONTAINERS_PER_CHECKIN", "MAX_DOCKER_OBJECTS", "MAX_LABELS_PER_POINT", "MAX_LABEL_LENGTH", "MAX_METRICS_PER_CHECKIN", "MAX_NETWORK_ADDR", "MAX_NETWORK_CONNECTIONS", "MAX_NETWORK_INTERFACES", "MAX_NETWORK_LISTENING", "MetricPoint", "NET_DIRECTIONS", "NET_PROTOS", "PLACEHOLDER_AGENT_TOKENS", "Response", "SettingsPage", "Task", "TransportAck", "UnmanagedDevice", "UnmanagedDeviceSerializer", "_AGENT_TAG_PREFIX", "_AUTO_TAG_PREFIXES", "_FIREWALL_ACTIONS", "_MAX_HOSTNAME_LEN", "_MAX_TAGS", "_MAX_TOKEN_LEN", "_NO_CONTAINERS", "_REBOOT_GATED_PARAMS", "_REBOOT_GATE_MIN_AGENT_VERSION", "_RegisterRateThrottle", "_bounded_labels", "_container_counts", "_count_everywhere", "_edge_list", "_firewall_snapshot_dict", "_ingest_docker_resources", "_ingest_metrics", "_ingest_network", "_namespace_agent_tags", "_net_ip", "_net_items", "_net_port", "_normalize_agent_features", "_normalize_tags", "_open_outdated", "_queue_firewall_task", "_refuse_outdated_reboot", "_refuse_unsupported_features", "_rename_in_string_mirrors", "_safe_float", "_safe_int", "_sync_container_stacks", "_sync_host_auto_tags", "_tag_fits_host", "_tag_payload", "_visible_tags", "_wol_interfaces", "_wol_peer_from_host", "adopt_enrolment", "agent_key_id", "api_view", "authenticate_agent", "can", "encrypt_secret", "enrol_agent_key", "get_object_or_404", "get_public_key_b64", "host_agent_key", "ipaddress", "logger", "logging", "merge_auto_tags", "now", "parse_agent_pubkey", "parse_datetime", "permission_classes", "pq_key_statement", "replacement_candidate", "rotation_statement", "schedule_window_active", "scoping", "secrets", "sign_task", "sign_task_pq", "sign_task_v2", "status", "throttle_classes", "transaction", "version_at_least", "wake_offline_host", "zoneinfo"]

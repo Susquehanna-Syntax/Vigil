@@ -81,6 +81,28 @@ class RelayAppTest(AioHTTPTestCase):
             return exc.status
         self.fail("uplink upgraded despite a bad key")
 
+    async def offline_checkin(self) -> dict:
+        """A check-in the relay had to buffer because no uplink was up."""
+        resp = await self.client.post("/api/v1/checkin", json={"host": "h1"},
+                                      headers={"Authorization": "Bearer " + "a" * 32})
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(await resp.json(), {"status": "queued", "tasks": []})
+        queue = self.client.app[relay_uplink.QUEUES]["default"]
+        self.assertEqual(len(queue.items()), 1)
+        return queue.load(queue.items()[0])
+
+    async def reply(self, uplink, frame) -> None:
+        """Fake link's answer to a replayed frame — its body goes to nobody."""
+        await uplink.send_json(_res(frame["id"]))
+
+    async def wait_for_queue_empty(self) -> None:
+        queue = self.client.app[relay_uplink.QUEUES]["default"]
+        for _ in range(50):
+            if not queue.items():
+                break
+            await asyncio.sleep(0.05)
+        self.assertEqual(queue.items(), [])
+
     # ------------------------------------------------------------- health/UI
 
     @unittest_run_loop
@@ -139,6 +161,9 @@ class RelayAppTest(AioHTTPTestCase):
         self.assertNotIn("host", header_names)
         self.assertNotIn("content-length", header_names)
         self.assertEqual(frame["ip"], "127.0.0.1")
+        # A live request was never buffered, so it carries no replay marker: a
+        # frame written by an older relay and one sent today look the same here.
+        self.assertNotIn("replayed", frame)
         await uplink.close()
 
 
@@ -277,6 +302,10 @@ class TimeoutTest(RelayAppTest):
         msg = await asyncio.wait_for(uplink.receive_json(), 5)
         self.assertEqual(msg["t"], "req")
         self.assertEqual(msg["path"], "/api/v1/checkin")
+        # The server cannot tell a replay from a live check-in by its shape, so
+        # the relay says so; the queue itself keeps the frame as an older relay
+        # would have written it.
+        self.assertIs(msg["replayed"], True)
         self.assertIn("id", msg)
         await uplink.send_json(_res(msg["id"], status=200, body=b'{"tasks":[]}'))
 
@@ -288,6 +317,20 @@ class TimeoutTest(RelayAppTest):
         await uplink.close()
 
     @unittest_run_loop
+    async def test_replay_marks_frames_replayed(self) -> None:
+        """The buffered check-in arrives at the dashboard marked as a replay, so
+        the server records its metrics without treating it as live."""
+        frame = await self.offline_checkin()
+        self.assertNotIn("replayed", frame)
+
+        uplink = await self.connect_uplink()
+        msg = await asyncio.wait_for(uplink.receive_json(), 5)
+        self.assertEqual(msg["t"], "req")
+        self.assertIs(msg["replayed"], True)
+
+        await self.reply(uplink, msg)
+        await self.wait_for_queue_empty()
+
     async def test_newest_uplink_wins(self) -> None:
         first = await self.connect_uplink()
         second = await self.connect_uplink()

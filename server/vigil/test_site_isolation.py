@@ -168,7 +168,7 @@ ALLOWLIST = {
     "api/v1/agent/wake": "agent-token auth",
     "api/v1/reprovision/enroll": "installer by one-time token",
     "reprovision/^answer/(?P<token>[\\w\\-]+)/?(?P<filename>[\\w\\-.]*)$": "installer by one-time token",
-    "reprovision/^tree/(?P<image_id>[0-9a-fA-F\\-]+)/(?P<path>.*)$": "installer by one-time token",
+    "reprovision/^tree/(?P<token>[\\w\\-]+)/(?P<path>.*)$": "installer by one-time token",
     "agent/enroll-config/<str:token>/": "installer by one-time token",
     "agent/download/<str:platform>/": "agent binary, identical for every site",
     "agent/upload/<str:platform>/": "agent binary upload, identical for every site",

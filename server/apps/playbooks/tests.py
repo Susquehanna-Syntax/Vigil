@@ -197,7 +197,7 @@ class PlaybookApiTests(TestCase):
         step = b.steps.get()
         step.params_override = {"0": {"service_name": "postgres"}}
         step.save()
-        (_step, params, _risk, _expires), = build_playbook_steps(b, user=self.admin)
+        (_step, params, _risk, _expires, _sched), = build_playbook_steps(b, user=self.admin)
         steps = params["steps"]
         self.assertEqual(steps[0]["params"], {"service_name": "postgres"})
         self.assertEqual(steps[1]["params"], {})

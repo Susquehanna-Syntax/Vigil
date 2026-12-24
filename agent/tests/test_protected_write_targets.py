@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import tests._safety_net  # noqa: F401 — the guard, even when this file is run or imported on its own
 
@@ -28,17 +29,29 @@ def _config(tmp: Path, **kw):
             "mode": "full_control", "data_dir": tmp.parent / "elsewhere-data",
             "scripts_dir": tmp / "scripts", "config_path": tmp / "agent.yml"}
     base.update(kw)
-    (tmp / "scripts").mkdir(exist_ok=True)
+    (tmp / "scripts").mkdir(mode=0o755, exist_ok=True)
     if not (tmp / "agent.yml").exists():
         (tmp / "agent.yml").write_text("mode: full_control\n")
     return AgentConfig(**base)
 
 
+def _private_base(test: unittest.TestCase) -> Path:
+    """A folder only this user can change. The file actions also refuse anything
+    under a shared folder such as /tmp, and that check must not answer first."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    root = Path(tmp.name).resolve()
+    checked = patch.object(executor, "_PARENT_CHECK_FROM", str(root))
+    checked.start()
+    test.addCleanup(checked.stop)
+    base = root / "host"
+    base.mkdir(mode=0o755)
+    return base
+
+
 class ConfigFileTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name).resolve()
+        self.base = _private_base(self)
         self.config = _config(self.base)
         self.cfg = self.base / "agent.yml"
 
@@ -71,7 +84,9 @@ class ConfigFileTests(unittest.TestCase):
     def test_config_reached_through_a_symlink_is_refused(self):
         link = self.base / "current.yml"
         link.symlink_to(self.cfg)
-        self._refused(executor._write_file, {"path": str(link), "content": "x"})
+        with self.assertRaises(ValueError):
+            executor._write_file({"path": str(link), "content": "x"}, self.config)
+        self.assertEqual(self.cfg.read_text(), "mode: full_control\n")
 
     def test_relative_path_naming_the_config_is_refused(self):
         cwd = os.getcwd()
@@ -93,9 +108,7 @@ class ConfigFileTests(unittest.TestCase):
 
 class ScriptsDirTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name).resolve()
+        self.base = _private_base(self)
         self.config = _config(self.base)
         self.scripts = self.base / "scripts"
 
@@ -152,9 +165,7 @@ class ScriptsDirTests(unittest.TestCase):
 
 class PathParameterTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name).resolve()
+        self.base = _private_base(self)
         self.config = _config(self.base)
 
     def test_blank_path_is_refused_instead_of_resolving_to_a_directory(self):

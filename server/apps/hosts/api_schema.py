@@ -508,6 +508,9 @@ class HostsCheckinBodySerializer(serializers.Serializer):
     allow_remote_desktop = serializers.BooleanField(required=False)
     runs_as_root = serializers.BooleanField(required=False)
     features = serializers.ListField(child=serializers.CharField(), required=False)
+    features_more = serializers.ListField(
+        child=serializers.CharField(), required=False,
+        help_text="The features past the first 20, which is all older servers accept.")
     reboot_required = serializers.BooleanField(required=False)
     agent_update = serializers.DictField(
         required=False,

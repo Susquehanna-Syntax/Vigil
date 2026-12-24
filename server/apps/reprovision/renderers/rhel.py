@@ -61,7 +61,7 @@ class RhelRenderer(Renderer):
 
     def kernel_cmdline(self, job, base_url: str, answer_token: str) -> str:
         return (f"inst.ks={base_url}/reprovision/answer/{answer_token} "
-                f"inst.repo={base_url}/reprovision/tree/{job.image.id}/")
+                f"inst.repo={base_url}/reprovision/tree/{answer_token}/")
 
 
 def _netmask(prefix: str) -> str:
