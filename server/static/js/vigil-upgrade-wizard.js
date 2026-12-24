@@ -239,7 +239,7 @@ function _uwCheckCard(c) {
     card.appendChild(detail);
   }
   if (c.fix_text) card.appendChild(_uwFixBlock(c));
-  if (c.fix_id) card.appendChild(_uwApplyButton(c));
+  if (c.fix_id) card.appendChild(c.fix_id === 'upgrade_agents' ? _uwUpgradeButton(c) : _uwApplyButton(c));
   return card;
 }
 
@@ -268,6 +268,17 @@ function _uwApplyButton(c) {
   btn.className = 'btn btn-mint btn-sm';
   btn.textContent = t('Apply');
   btn.addEventListener('click', () => _uwApplyFix(c));
+  return btn;
+}
+
+/** Upgrading agents is a wave with its own dialog, not a setting to apply. */
+function _uwUpgradeButton(c) {
+  const hostIds = (c.items || []).map((/** @type {any} */ item) => item.host_id);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn btn-mint btn-sm';
+  btn.textContent = t('Upgrade {n} agents', { n: hostIds.length });
+  btn.addEventListener('click', () => _uwOpenWaveDialog(hostIds));
   return btn;
 }
 

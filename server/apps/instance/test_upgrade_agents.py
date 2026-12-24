@@ -63,6 +63,25 @@ class TheReleaseAnswersEveryAgentCheckTests(TestCase):
         self.assertEqual([i["name"] for i in result.items], ["old-01"])
 
 
+class EveryOfferedFixExistsTests(TestCase):
+    def test_a_button_is_either_a_known_fix_or_the_upgrade_dialog(self):
+        _host("old-01", agent_version="2025.1.0")
+        offered = {c.fix_id for c in upgrade.run_checks() if c.fix_id}
+        self.assertIn(upgrade.UPGRADE_AGENTS, offered)
+        self.assertLessEqual(offered, {*upgrade.FIXES, upgrade.UPGRADE_AGENTS})
+
+    def test_the_command_does_not_offer_the_dialog(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        _host("old-01", agent_version="2025.1.0")
+        out = StringIO()
+        call_command("upgrade_check", stdout=out)
+        self.assertIn("Agents without a registered key", out.getvalue())
+        self.assertNotIn("--fix upgrade_agents", out.getvalue())
+
+
 class AgentKeysTests(TestCase):
     """#66: 2027.1 tolerates bearer-only agents; 2027.2 will not."""
 

@@ -151,3 +151,18 @@ test('the download is a markdown report grouped by area', () => {
   assert.ok(md.includes('```docker\n'), 'fix text is fenced, and only when there is one');
   assert.ok(md.includes('docker pull x'));
 });
+
+/* ── what a check's button does ───────────────────────────────────────── */
+
+test('an agent check opens the upgrade dialog for its hosts; other fixes are applied', () => {
+  const opened = [];
+  const applied = [];
+  w._uwOpenWaveDialog = (/** @type {string[]} */ ids) => opened.push([...ids]);
+  w._uwApplyFix = (/** @type {any} */ c) => applied.push(c.fix_id);
+  const click = (/** @type {any} */ check) =>
+    w._uwCheckCard({ status: 'action', title: 'x', ...check }).querySelector('button').click();
+  click({ fix_id: 'upgrade_agents', items: [{ host_id: 'a' }, { host_id: 'b' }] });
+  click({ fix_id: 'keep_utc_times', items: [{ schedule: 's' }] });
+  assert.deepEqual(opened, [['a', 'b']]);
+  assert.deepEqual(applied, ['keep_utc_times']);
+});

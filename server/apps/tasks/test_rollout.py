@@ -719,9 +719,10 @@ class RolloutApiTests(TestCase):
         self.client.force_authenticate(admin)
 
         # Two codes from different TOTP steps: the replay guard burns a
-        # code for 90s, so one code cannot serve both calls.
+        # code for 90s, so one code cannot serve both calls. This step and the
+        # next: both still count if the clock moves on a step meanwhile.
         t0 = time.time()
-        halt_code = gt(a_secret, at=t0 - 30)
+        halt_code = gt(a_secret, at=t0)
         resume_code = gt(a_secret, at=t0 + 30)
 
         resp = self.client.post(

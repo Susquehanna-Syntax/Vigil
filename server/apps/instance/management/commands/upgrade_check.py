@@ -73,7 +73,7 @@ class Command(BaseCommand):
             self.stdout.write(f"    {check.detail}")
             for item in check.items:
                 self.stdout.write(f"      - {self._item(item)}")
-            if check.fix_id:
+            if check.fix_id in upgrade.FIXES:
                 self.stdout.write(f"    fix (--fix {check.fix_id})")
             if check.fix_text:
                 self._indented("fix:", check.fix_text)
