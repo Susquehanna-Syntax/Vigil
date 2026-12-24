@@ -211,6 +211,18 @@ def _default_config_paths(is_windows: bool | None = None) -> list[Path]:
 DEFAULT_CONFIG_PATHS = _default_config_paths()
 
 
+@dataclass(frozen=True)
+class RustdeskSettings:
+    """agent.yml's ``remote_rustdesk`` section (issue #97)."""
+
+    enabled: bool = False
+    #: Whether the agent may download the client itself.
+    install: bool = False
+    #: A copy of the client to use instead of the release on GitHub.
+    client_url: str = ""
+    client_sha256: str = ""
+
+
 @dataclass
 class AgentConfig:
     server_url: str
@@ -267,6 +279,9 @@ class AgentConfig:
     remote_shell_user: str = "root"
     # Only 127.0.0.1 is ever dialled; this says which port to knock on there.
     remote_desktop_port: int = 3389
+    # Attended remote control with RustDesk (issue #97). Off unless this file
+    # turns it on; see RustdeskSettings.
+    rustdesk: RustdeskSettings = field(default_factory=RustdeskSettings)
     # Polls devices of this site that cannot run an agent (S9). Only a real
     # `true` in this file turns it on; the dashboard assigns checks, never this.
     poller: bool = False
@@ -395,6 +410,10 @@ class AgentConfig:
         return self.allow_remote_desktop and self.mode != "monitor"
 
     @property
+    def rustdesk_allowed(self) -> bool:
+        return self.rustdesk.enabled and self.mode != "monitor"
+
+    @property
     def live_docker_allowed(self) -> bool:
         """Whether this host serves a live Docker session at all — reads
         included. A monitor-mode agent still answers those, so this is the
@@ -459,6 +478,19 @@ def _warn_permissions(path: Path) -> None:
 #: What turns the live Docker view off in agent.yml. Everything else — an
 #: absent key, a stray word, ``true`` — leaves it on (dx.1).
 LIVE_DOCKER_OFF = frozenset({"false", "no", "off", "0", "n"})
+
+
+def _rustdesk_settings(value) -> RustdeskSettings:
+    """agent.yml's ``remote_rustdesk``. Only a real ``true`` turns either switch on."""
+    raw = value if isinstance(value, dict) else {}
+    url = str(raw.get("client_url") or "").strip()
+    digest = str(raw.get("client_sha256") or "").strip().lower()
+    if url and not (url.startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("remote_rustdesk.client_url must be an https address and needs the "
+                         "file's SHA-256 in remote_rustdesk.client_sha256")
+    return RustdeskSettings(enabled=raw.get("enabled") is True,
+                            install=raw.get("install") is True,
+                            client_url=url, client_sha256=digest)
 
 
 def _live_docker_on(value) -> bool:
@@ -619,6 +651,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
             raw["allow_security_log"], bool):
         logger.warning("Ignoring allow_security_log=%r: this must be the "
                        "boolean true or false", raw["allow_security_log"])
+    rustdesk = _rustdesk_settings(raw.get("remote_rustdesk"))
     poller = raw.get("poller") is True
     remote_shell_user = str(raw.get("remote_shell_user") or "root")
     # RDP listens on 3389 (Windows, and xrdp on Linux); a Mac's Screen Sharing
@@ -679,6 +712,7 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allow_live_docker=allow_live_docker,
         log_ship=log_ship,
         allow_security_log=allow_security_log,
+        rustdesk=rustdesk,
         poller=poller,
         remote_shell_user=remote_shell_user,
         remote_desktop_port=remote_desktop_port,

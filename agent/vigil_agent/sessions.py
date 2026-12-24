@@ -46,7 +46,7 @@ if os.name == "posix":
 #: A session never outlives this, however long both peers stay quiet. Matches
 #: the server's own hard limit (apps/remote/ws.py).
 MAX_SECONDS = 8 * 3600
-KINDS = ("shell", "container", "rdp", "docker", "logtail", "files")
+KINDS = ("shell", "container", "rdp", "docker", "logtail", "files", "rustdesk")
 _CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 _WAKE_PATH = "/api/v1/agent/wake"
@@ -189,6 +189,8 @@ def allowed(config, kind: str) -> bool:
     """Whether this host's own config permits a session of *kind*."""
     if kind == "rdp":
         return bool(config.remote_desktop_allowed)
+    if kind == "rustdesk":
+        return bool(config.rustdesk_allowed)
     if kind == "docker":
         return bool(config.live_docker_allowed)
     if kind == "logtail":
@@ -244,6 +246,7 @@ class WakeThread(threading.Thread):
         while not self.is_shutdown():
             if not (self.config.remote_shell_allowed
                     or self.config.remote_desktop_allowed
+                    or self.config.rustdesk_allowed
                     or self.config.log_ship
                     or self._docker_live_here()):
                 # Not opted in: no request at all, so no evidence this agent
@@ -454,6 +457,12 @@ class SessionThread(threading.Thread):
             return
         if self.kind == "logtail":
             self._run_logtail()
+            return
+        if self.kind == "rustdesk":
+            # No socket: the screen goes through RustDesk's own relay.
+            from .rustdesk.session import Session
+
+            Session(self.config, self.ticket).run()
             return
         if self.kind == "files":
             self._run_files()

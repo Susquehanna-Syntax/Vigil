@@ -43,6 +43,7 @@ from ..api_schema import (
 )
 from apps.alerts.device_alerts import resolve_for_check
 from apps.alerts.tasks import _is_older, _version_key
+from .. import agent_keys
 from ..crypto import encrypt_secret
 from ..device_checks import (DEFAULT_SSH_INTERVAL, MIN_SSH_INTERVAL, device_states, ssh_private_key,
                              stored_v3_passwords, validate_interval, validate_params)
@@ -199,6 +200,8 @@ def _host_detail_payload(host, request=None):
     data["agent_allow_device_wipe"] = host.agent_allow_device_wipe
     if request is not None:
         data["lost_device_permissions"] = lost_device_permissions(request, host)
+        data["agent_key_manage"] = (IsAdmin().has_permission(request, None)
+                                    and _decision_denied(request.user, host) is None)
     return data
 
 
@@ -1195,6 +1198,8 @@ def _approve_host(request, host, approved_by):
             host.status = Host.Status.ONLINE
             host.save()
 
+        agent_keys.resolve_identity_alert(host)
+
         if host.machine_id:
             duplicates = scoping.with_sites(Host.objects.filter(
                 machine_id=host.machine_id, status=Host.Status.PENDING,
@@ -1246,6 +1251,65 @@ def host_approve(request, host_id):
     if denied:
         return denied
     return Response(HostSerializer(host).data)
+
+
+def _change_agent_key(request, host_id, action, change: str):
+    """One admin action on a host's signing key (issue #66). Gated like
+    approval, 2FA included: each decides which machine may act as this host."""
+    from apps.accounts.totp import require_totp_confirmation
+    from vigil.hooks import emit
+
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    if denied := _decision_denied(request.user, host):
+        return denied
+    if error := require_totp_confirmation(request.user, request.data):
+        return Response({"error": error}, status=status.HTTP_401_UNAUTHORIZED)
+    key_id = host.agent_key_id
+    try:
+        host = action(host.pk)
+    except agent_keys.KeyActionRefused as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
+    emit("agent_key_changed", host=host, user=request.user, change=change, key_id=key_id)
+    return Response(HostSerializer(host).data)
+
+
+_AGENT_KEY_RESPONSES = {200: HostsHostSerializer, 401: HostsErrorSerializer,
+                        403: HostsErrorSerializer, 404: HostsErrorSerializer,
+                        409: HostsErrorSerializer}
+
+
+@extend_schema(request=HostsTotpSerializer, responses=_AGENT_KEY_RESPONSES)
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+def host_agent_key_renew(request, host_id):
+    """Ask this host's agent to replace its signing key.
+
+    The agent makes a new key at its next check-in and signs the change with
+    the old one, so nothing is interrupted.
+    """
+    return _change_agent_key(request, host_id, agent_keys.request_renewal, "renewal_requested")
+
+
+@extend_schema(request=HostsTotpSerializer, responses=_AGENT_KEY_RESPONSES)
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+def host_agent_key_revoke(request, host_id):
+    """Stop accepting this host's signing key, for good.
+
+    Its live sessions are closed and the host goes back to pending. To bring it
+    back, allow a new key and approve it.
+    """
+    return _change_agent_key(request, host_id, agent_keys.revoke, "revoked")
+
+
+@extend_schema(request=HostsTotpSerializer, responses=_AGENT_KEY_RESPONSES)
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+def host_agent_key_allow(request, host_id):
+    """Let this host's next check-in store a new signing key, once."""
+    return _change_agent_key(request, host_id, agent_keys.allow_enrolment, "enrolment_allowed")
 
 
 #: Bulk approve is one TOTP check for a fleet install's whole queue; the
@@ -1336,6 +1400,7 @@ def host_reject(request, host_id):
                             status=status.HTTP_404_NOT_FOUND)
         host.status = Host.Status.REJECTED
         host.save(update_fields=["status", "updated_at"])
+        agent_keys.resolve_identity_alert(host)
 
     from vigil.hooks import emit
     emit("host_rejected", host=host, rejected_by=request.user)

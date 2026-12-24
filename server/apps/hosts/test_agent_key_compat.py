@@ -19,6 +19,7 @@ from apps.hosts.api_schema import (
     HostsCheckinBodySerializer,
     HostsRegisterSerializer,
 )
+from apps.hosts.agent_harness import HarnessAgent
 from apps.hosts.models import Host, agent_key_id
 
 TOKEN = "tok-" + "b" * 32
@@ -118,12 +119,9 @@ class NewAgentAgainstAnyServerTests(TestCase):
     def test_the_servers_id_wins_over_the_one_the_agent_claimed(self):
         """A register naming some other key's id must not get that id stored: it
         is always derived from the public key in the same body."""
-        raw = "tok-" + "d" * 32
-        resp = self.client.post(
-            "/api/v1/register",
-            {"agent_token": raw, "hostname": "liar-01", "public_key": _pubkey(),
-             "key_id": "deadbeefdeadbeef"},
-            format="json")
+        agent = HarnessAgent(self, token="tok-" + "d" * 32)
+        resp = agent.post("/api/v1/register", {
+            **agent.body(key_id="deadbeefdeadbeef"), "agent_token": agent.token})
         self.assertEqual(resp.status_code, 201, resp.content)
-        host = Host.objects.by_token(raw).get()
-        self.assertEqual(host.agent_key_id, agent_key_id(_pubkey()))
+        host = Host.objects.by_token(agent.token).get()
+        self.assertEqual(host.agent_key_id, agent.kid)

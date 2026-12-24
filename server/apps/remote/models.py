@@ -121,6 +121,8 @@ class RustdeskSession(models.Model):
     password_hash = models.CharField(max_length=64)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
+    #: When its agent last reported on it. Empty until the first report.
+    seen_at = models.DateTimeField(null=True, blank=True)
     ended_at = models.DateTimeField(null=True, blank=True)
     end_reason = models.CharField(max_length=120, blank=True, default="")
 

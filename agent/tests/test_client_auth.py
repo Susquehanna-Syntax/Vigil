@@ -1,12 +1,10 @@
-"""Every agent request the server can act on is signed (issue #66, phase 66.3).
+"""Every agent request is signed, and the token goes along only while it must
+(issue #66).
 
-The server still accepts a bearer token alone (that changes in 66.4), so what
-these tests pin down is what leaves this host before the gate goes up: the
-bearer header plus a `Vigil-Agent-Signature`, and the signature verifying over
-the exact method, wire path and body bytes `requests` (or the WebSocket
-client) will send — not whatever string the caller wrote. Registration stays
-bearer-only: the key it carries is being enrolled, so it cannot yet sign with
-it.
+What these tests pin down is what leaves this host: a `Vigil-Agent-Signature`
+that verifies over the exact method, wire path and body bytes `requests` (or the
+WebSocket client) will send, not whatever string the caller wrote, beside the
+bearer token until the server has confirmed this agent's key.
 """
 
 import base64
@@ -26,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import requests
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
-from vigil_agent import agentkey, client, sessions
+from vigil_agent import agentkey, client, sessions, verify
 from vigil_agent.config import AgentConfig
 
 TOKEN = "t" * 64
@@ -114,14 +112,79 @@ class CheckinSignatureTests(_Keyed):
         self.assertNotIn(agentkey.SIGNATURE_HEADER, headers)
 
 
-class RegisterUnsignedTests(_Keyed):
-    def test_register_carries_no_signature(self):
+class RegisterSignatureTests(_Keyed):
+    def test_register_proves_the_key_it_brings(self):
         with patch.object(client.requests, "post", return_value=self._response({"id": "h", "status": "pending"})) as post:
             client.register(self.config)
         call = post.call_args
-        self.assertNotIn(agentkey.SIGNATURE_HEADER, call.kwargs)
-        headers = call.kwargs.get("headers") or {}
-        self.assertNotIn(agentkey.SIGNATURE_HEADER, headers)
+        body = requests.Request("POST", call.args[0], json=call.kwargs["json"]).prepare().body
+        self.assertTrue(_verified(self.pubkey, call.kwargs["headers"][agentkey.SIGNATURE_HEADER],
+                                  "POST", "/api/v1/register", body))
+
+
+class ConfirmedKeyTests(_Keyed):
+    """Once the server holds the key, no request shows the token to anyone."""
+
+    def setUp(self):
+        super().setUp()
+        self.own = agentkey.identity(self.dir)
+        self.own._confirmed = agentkey.key_id(self.pubkey)
+
+    def _refusal(self, code):
+        resp = self._response()
+        resp.status_code = code
+        resp.raise_for_status.side_effect = requests.HTTPError(response=resp)
+        return resp
+
+    def _checkin(self, resp):
+        with patch.object(client.requests, "post", return_value=resp) as post:
+            try:
+                client.checkin(self.config, [])
+            except requests.HTTPError:
+                pass
+        return post.call_args
+
+    def test_no_request_carries_the_token(self):
+        call = self._checkin(self._response())
+        self.assertNotIn(TOKEN, repr(call))
+        self.assertEqual(call.kwargs["headers"][agentkey.AGENT_ID_HEADER],
+                         verify.agent_fingerprint(TOKEN))
+        headers = client.agent_request_headers(self.config, "GET", "wss://srv.example.com/ws/x")
+        self.assertNotIn(TOKEN, repr(headers))
+        self.assertIn(agentkey.SIGNATURE_HEADER, headers)
+
+    def test_it_has_nothing_to_register(self):
+        self.assertTrue(client.server_holds_our_key(self.config))
+        self.own._confirmed = ""
+        self.assertFalse(client.server_holds_our_key(self.config))
+
+    def test_no_refusal_brings_the_token_back_without_the_servers_word(self):
+        for code in (401, 401, 401, 401, 403, 500, 503):
+            self.assertNotIn(TOKEN, repr(self._checkin(self._refusal(code))))
+        self.assertTrue(client.server_holds_our_key(self.config))
+
+    def test_a_refusal_is_read_for_the_servers_word(self):
+        refusal = self._refusal(401)
+        refusal.json.return_value = {"agent_key": {"key_id": ""}}
+        with patch.object(agentkey.Identity, "learn") as learn:
+            self._checkin(refusal)
+        self.assertEqual(learn.call_args.args[0], refusal.json.return_value)
+        refusal.json.side_effect = ValueError
+        self._checkin(refusal)      # an HTML error page from a proxy
+
+    def test_an_agent_without_the_server_key_introduces_itself_again(self):
+        client.forget_confirmation(self.config)
+        self.assertFalse(client.server_holds_our_key(self.config))
+        self.assertFalse(agentkey.Identity(self.dir)._confirmed)
+
+    def test_an_unusable_key_file_means_the_token_again(self):
+        (self.dir / agentkey.AGENT_KEY_FILENAME).write_bytes(b"short")
+        headers = client._auth_headers(self.config, "GET", "/x")
+        self.assertEqual(headers, {"Authorization": f"Bearer {TOKEN}"})
+
+    def test_a_disk_error_does_not_cost_the_check_in(self):
+        with patch.object(agentkey.Identity, "learn", side_effect=OSError("disk full")):
+            client.learn_agent_key(self.config, {"agent_key": {}}, None)
 
 
 class GetSignatureTests(_Keyed):

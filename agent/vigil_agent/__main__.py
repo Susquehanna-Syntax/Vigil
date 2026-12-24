@@ -802,6 +802,17 @@ def main() -> None:
 
         sys.exit(_measure_main(sys.argv[2:]))
 
+    # The two below are not for people. They run as the person at the screen, who
+    # may not read agent.yml: the agent starts the first, Windows the second.
+    if len(sys.argv) > 1 and sys.argv[1] == "rustdesk-session":
+        from .rustdesk.helper import main as _rustdesk_main
+
+        sys.exit(_rustdesk_main())
+    if len(sys.argv) > 1 and sys.argv[1] == "rustdesk-restore":
+        from .rustdesk.helper import restore_windows
+
+        sys.exit(0 if restore_windows() else 1)
+
     # `preflight` is how a downloaded build proves itself before an update
     # swaps it in (update_guard). It needs the agent's config, nothing else.
     if len(sys.argv) > 1 and sys.argv[1] == "preflight":
@@ -926,11 +937,15 @@ def run_agent() -> None:
     outbox.configure(config.data_dir)
     endpoints = failover.Endpoints(config)
 
+    if verify.get_pinned_key(config.data_dir, config.server_public_key) is None:
+        client.forget_confirmation(config)
+
     # Register with the server
-    try:
-        client.register(config)
-    except Exception:
-        logger.exception("Registration failed — will retry on first checkin")
+    if not client.server_holds_our_key(config):
+        try:
+            client.register(config)
+        except Exception:
+            logger.exception("Registration failed — will retry on first checkin")
 
     # Only the main thread may install signal handlers. Under the Windows
     # service host this runs on a worker thread, where signal.signal() raises
@@ -1116,6 +1131,8 @@ def run_agent() -> None:
                         check_results=check_results,
                         scan_result=scan_result,
                         security_posture=posture,
+                        verify_key=verify_key,
+                        pq_key=verify.get_pq_key(config.data_dir, config.server_public_key),
                     ),
                 )
             except Exception:
@@ -1182,6 +1199,7 @@ def run_agent() -> None:
 
             # Fallback addresses, accepted only if signed for this agent
             endpoints.learn(response, verify_key, pq_key)
+            client.learn_agent_key(config, response, verify_key, pq_key)
             poller.learn(response, verify_key, pq_key)
             scanner.learn(response, verify_key, pq_key)
             shipper.learn(response, verify_key, pq_key)

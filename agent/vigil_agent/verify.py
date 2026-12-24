@@ -45,6 +45,7 @@ PQ_CTX_RELAYS = b"vigil-relays-v1"
 PQ_CTX_CHECKS = b"vigil-checks-v1"
 PQ_CTX_SCAN = b"vigil-scan-v1"
 PQ_CTX_TICKET = b"vigil-ticket-v1"
+PQ_CTX_AGENT_KEY = b"vigil-agent-key-v1"
 
 
 class KeyMismatchError(Exception):

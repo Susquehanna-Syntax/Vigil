@@ -23,13 +23,20 @@ relay is — so the server has exactly three jobs here: hand out one-time
 credentials, decide what the agent is allowed to say happened, and write it
 all down. ``RustdeskSession`` is therefore the authority on state in the same
 way ``RemoteSession`` is: the agent reports, the server records. The password
-exists in plaintext in two places and no more — the create response, and the
-signed wake ticket that goes to that one agent — which is why the row keeps
-only its SHA-256.
+leaves the server twice: in the create response, and in the wake ticket, where
+it is encrypted to that one agent's key because relays carry the ticket. The
+row keeps only its SHA-256.
+
+**Ending.** While a session lasts the agent reports ``running`` every few
+seconds, and the answer is the session's state here. That is how it learns that
+a technician ended it; a host that was revoked gets a 401 or 403 instead. An
+agent that hears neither stops by itself, and one that goes silent has its
+session ended here.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import secrets
 import string
@@ -38,6 +45,8 @@ from typing import NamedTuple
 
 from django.db.models import Q
 from django.utils.timezone import now
+from nacl.public import SealedBox
+from nacl.signing import VerifyKey
 from drf_spectacular.utils import extend_schema
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -115,13 +124,12 @@ _TRANSITIONS: dict[str, frozenset] = {
     S.ENDED: frozenset(), S.REFUSED: frozenset(),
     S.EXPIRED: frozenset(), S.FAILED: frozenset(),
 }
-#: The agent's narrower half of it. Its ``ended`` only follows a connection that
-#: really happened, so a host cannot mark a session it was never attached to as
-#: finished; cancelling a session that is still waiting for consent is the
-#: technician's decision, not the agent's.
+#: The agent's narrower half of it. Its ``ended`` follows a consent: the end user
+#: may change their mind before the technician connects. Before that their answer
+#: is ``refused``, and cancelling is the technician's.
 _AGENT_TRANSITIONS: dict[str, frozenset] = {
     S.CONSENT_PENDING: frozenset({S.CONSENTED, S.REFUSED, S.FAILED}),
-    S.CONSENTED: frozenset({S.CONNECTED, S.FAILED}),
+    S.CONSENTED: frozenset({S.CONNECTED, S.ENDED, S.FAILED}),
     S.CONNECTED: frozenset({S.ENDED, S.FAILED}),
 }
 #: States the clock may still end: nothing is on screen yet, so an unanswered
@@ -130,6 +138,10 @@ _AGENT_TRANSITIONS: dict[str, frozenset] = {
 _EXPIRABLE = (S.REQUESTED, S.CONSENT_PENDING, S.CONSENTED)
 #: The states a session can still be hung up from: waiting, agreed, or live.
 _ENDABLE = (S.CONSENT_PENDING, S.CONSENTED, S.CONNECTED)
+#: Not a step: "still going", asked every few seconds to learn the state here.
+RUNNING = "running"
+#: An agent silent for this long has lost the session, whatever it was doing.
+SILENT_AFTER = timedelta(minutes=3)
 #: The agent's words for what happened, and the state each one means here.
 AGENT_STATES = {"consented": S.CONSENTED, "refused": S.REFUSED,
                 "connected": S.CONNECTED, "ended": S.ENDED, "failed": S.FAILED}
@@ -165,6 +177,13 @@ def hashed(password: str) -> str:
     desktop credentials. Against a 12-character random draw that is enough —
     there is nothing to derive it from and nothing to brute force back into."""
     return hashlib.sha256(password.encode()).hexdigest()
+
+
+def sealed(password: str, agent_pubkey: str) -> str:
+    """*password* so that only the agent can read it. The ticket that carries it
+    is signed, not secret: every relay on the way sees it."""
+    key = VerifyKey(base64.b64decode(agent_pubkey)).to_curve25519_public_key()
+    return base64.b64encode(SealedBox(key).encrypt(password.encode())).decode()
 
 
 def _iso(moment) -> str | None:
@@ -228,20 +247,33 @@ def _expire_if_due(session: RustdeskSession, moment=None) -> RustdeskSession:
 
 
 def expire_due(moment=None) -> int:
-    """End every session whose consent window has closed. Returns how many.
+    """End every session whose consent window has closed, and every agreed one
+    whose agent went silent. Returns how many.
 
     Beat calls this from ``remote.sweep_stale``; the views expire the row in
     front of them as they read it, so a session is never shown as waiting for
-    consent after its password stopped working. CONNECTED rows are not swept:
-    an attended session that outlives its window is still somebody's screen, and
-    it ends when the host reports it ended.
+    consent after its password stopped working. The clock does not end a
+    CONNECTED row: that is somebody's screen, and it ends when its agent says so
+    or stops saying anything.
     """
     moment = moment or now()
     due = list(RustdeskSession.objects.filter(
         state__in=_EXPIRABLE, expires_at__lte=moment
     ).select_related("host", "requested_by"))
-    return sum(1 for session in due if _apply(
-        session, S.EXPIRED, reason="nobody answered in time", actor="expiry"))
+    silent = list(RustdeskSession.objects.filter(
+        state__in=(S.CONSENTED, S.CONNECTED), seen_at__lt=moment - SILENT_AFTER,
+    ).exclude(pk__in=[session.pk for session in due]).select_related("host", "requested_by"))
+    return (sum(_apply(session, S.EXPIRED, reason="nobody answered in time", actor="expiry")
+                for session in due)
+            + sum(_apply(session, S.ENDED, reason="the agent stopped reporting", actor="expiry")
+                  for session in silent))
+
+
+def end_for_host(host, reason: str) -> None:
+    """End every session on *host*. Its agent stops at its next report."""
+    for session in RustdeskSession.objects.filter(
+            host=host, state__in=_ENDABLE).select_related("host", "requested_by"):
+        _apply(session, S.ENDED, reason=reason, actor="server")
 
 
 def _visible(request, session_id) -> RustdeskSession | None:
@@ -284,6 +316,12 @@ def rustdesk_session_collection(request):
             request, host, 409, "rustdesk is not enabled on this instance",
             {"error": "RustDesk remote control is not enabled on this instance."},
             kind=FEATURE)
+    where = relay()
+    if where is None:
+        return _refused(
+            request, host, 409, "the RustDesk relay is not configured",
+            {"error": "Set the RustDesk relay address and its public key in Settings first."},
+            kind=FEATURE)
     if host.mode == Host.Mode.MONITOR:
         return _refused(request, host, 400, "host is in monitor mode",
                         {"error": "This host is in monitor mode."}, kind=FEATURE)
@@ -293,8 +331,14 @@ def rustdesk_session_collection(request):
         # and nothing else will tell the operator that.
         return _refused(
             request, host, 409, "this agent does not understand the rustdesk feature",
-            {"error": "Refused: this agent does not understand rustdesk — "
-                      "update the agent before requesting a RustDesk session."},
+            {"error": "This host does not offer RustDesk. It needs agent 2027.1 or later and "
+                      "remote_rustdesk turned on in its agent.yml."},
+            kind=FEATURE)
+    if not host.agent_pubkey:
+        return _refused(
+            request, host, 409, "the agent has no signing key on file",
+            {"error": "Vigil has no signing key for this host yet, so it cannot send the "
+                      "password safely. Try again after its next check-in."},
             kind=FEATURE)
 
     # What a shell takes, for what is a stranger's view of a desktop: a fresh
@@ -330,7 +374,9 @@ def rustdesk_session_collection(request):
            action="remote.rustdesk_requested")
     bus.push_sync(bus.WAKE_KEY.format(host_id=host.id),
                   make_ticket(session, {"rd_id": session.session_id,
-                                        "rd_password": password}))
+                                        "rd_password_sealed": sealed(password, host.agent_pubkey),
+                                        "rd_relay": where.host, "rd_key": where.key,
+                                        "rd_by": request.user.get_username()}))
     return Response({"password": password, **_row(session)}, status=201)
 
 
@@ -401,6 +447,9 @@ def agent_rustdesk_state(request, session_id):
     _expire_if_due(session)
     data = request.data if isinstance(request.data, dict) else {}
     reported = str(data.get("state") or "")
+    RustdeskSession.objects.filter(pk=session.pk).update(seen_at=now())
+    if reported == RUNNING:
+        return Response({"state": session.state})
     if reported not in AGENT_STATES:
         return Response({"error": f"unknown state {reported!r}"}, status=400)
     reason = str(data.get("reason") or "")[:120]

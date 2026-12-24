@@ -279,6 +279,20 @@ class TimeoutTest(RelayAppTest):
     # -------------------------------------------------------------- offline
 
     @unittest_run_loop
+    async def test_offline_checkins_are_queued_only_when_they_name_an_agent(self) -> None:
+        sig = f'v1 kid="{"a" * 16}" ts="1700000000" nonce="{"b" * 32}" sig="{"c" * 86}=="'
+        signed = {"Vigil-Agent-Id": "d" * 64, "Vigil-Agent-Signature": sig}
+        for headers, status in ((signed, 200),
+                                ({"Vigil-Agent-Id": "d" * 64}, 503),
+                                ({"Vigil-Agent-Signature": sig}, 503),
+                                ({**signed, "Vigil-Agent-Id": "nobody"}, 503),
+                                ({**signed, "Vigil-Agent-Signature": "v1 junk"}, 503),
+                                ({**signed, "Authorization": "Bearer short"}, 503)):
+            with self.subTest(headers=headers):
+                resp = await self.client.post("/api/v1/checkin", data=b"{}", headers=headers)
+                self.assertEqual(resp.status, status)
+
+    @unittest_run_loop
     async def test_offline_checkin_is_queued_then_replayed(self) -> None:
         # Without a well-formed agent token there is nothing worth queueing.
         resp = await self.client.post("/api/v1/checkin", json={"host": "h1"})

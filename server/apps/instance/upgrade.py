@@ -203,6 +203,13 @@ def web_service_name(text: str) -> str:
 LIMIT_VARS: tuple[str, ...] = ("VIGIL_WEB_MEM",)
 
 
+_TRUE = ("true", "1", "yes", "on")
+
+
+def _truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUE
+
+
 def _env_int(name: str) -> int | None:
     raw = os.environ.get(name, "").strip()
     try:
@@ -215,102 +222,27 @@ def _env_int(name: str) -> int | None:
 # TLS mode (#70)
 # ---------------------------------------------------------------------------
 
-#: The six variables VIGIL_TLS_MODE replaces.
-TLS_OLD_VARS = ("VIGIL_SECURE_COOKIES", "VIGIL_TRUST_PROXY", "VIGIL_SSL_REDIRECT",
-                "VIGIL_HSTS_SECONDS", "VIGIL_HSTS_INCLUDE_SUBDOMAINS",
-                "VIGIL_HSTS_PRELOAD")
-
-#: Value dropped when #70 merged, and what to use instead.
-TLS_REPLACEMENTS = {"direct": "host"}
-
-_TRUE = ("true", "1", "yes", "on")
-
-
-def _truthy(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in _TRUE
-
-
-def tls_mode_equivalent(mode: str, secure: bool, ssl_redirect: bool,
-                        trust_proxy: bool, hsts_seconds: int) -> str:
-    """The mode the old settings add up to.
-
-    ``host`` and ``proxy`` are the real answer whenever HTTPS is on at all; a
-    deployment that terminates TLS elsewhere needs ``behind``, which no subset
-    of these flags can prove, so it is left as a named judgement instead of a
-    guess. Nothing secure set means Vigil was being served over plain HTTP.
-    """
-    if mode in TLS_REPLACEMENTS:
-        return TLS_REPLACEMENTS[mode]
-    if not (secure or ssl_redirect or hsts_seconds):
-        return "off"
-    if trust_proxy:
-        return "proxy"
-    return "host or behind — which one only you know"
-
-
-def _tls_reasons(secure: bool, ssl_redirect: bool, hsts_seconds: int,
-                 include_subdomains: bool, preload: bool) -> list[str]:
-    reasons = []
-    if secure:
-        reasons.append("VIGIL_SECURE_COOKIES=true")
-    if ssl_redirect:
-        reasons.append("VIGIL_SSL_REDIRECT=true")
-    if hsts_seconds:
-        reasons.append(f"VIGIL_HSTS_SECONDS={hsts_seconds}")
-    if include_subdomains:
-        reasons.append("VIGIL_HSTS_INCLUDE_SUBDOMAINS=true")
-    if preload:
-        reasons.append("VIGIL_HSTS_PRELOAD=true")
-    return reasons
-
-
 @check("tls_mode", "server")
 def tls_mode(check_id: str) -> Check:
-    """The six HTTPS variables are one, ``VIGIL_TLS_MODE``, after #70."""
-    if not hasattr(django_settings, "VIGIL_TLS_MODE"):
-        return not_applicable(check_id, "server",
-                              "This build still has the six separate HTTPS settings.")
-
+    """Six HTTPS variables became one, ``VIGIL_TLS_MODE``. The six still work."""
     title = "HTTPS settings are now one TLS mode"
-    mode = str(getattr(django_settings, "VIGIL_TLS_MODE", "") or "").strip().lower()
-    secure = _truthy("VIGIL_SECURE_COOKIES")
-    ssl_redirect = _truthy("VIGIL_SSL_REDIRECT")
-    trust_proxy = _truthy("VIGIL_TRUST_PROXY")
-    hsts_seconds = _env_int("VIGIL_HSTS_SECONDS") or 0
-    include_subdomains = _truthy("VIGIL_HSTS_INCLUDE_SUBDOMAINS")
-    preload = _truthy("VIGIL_HSTS_PRELOAD")
-    reasons = _tls_reasons(secure, ssl_redirect, hsts_seconds,
-                           include_subdomains, preload)
+    https = django_settings.VIGIL_HTTPS
+    names = ", ".join(https.explicit)
 
-    if mode in TLS_REPLACEMENTS:
-        return Check(
-            id=check_id, area="server", title=title, status=BLOCKER,
-            detail=f"VIGIL_TLS_MODE={mode} is not a mode any more. Use "
-                   f"{TLS_REPLACEMENTS[mode]}.")
-
-    if reasons:
-        equivalent = tls_mode_equivalent(mode, secure, ssl_redirect, trust_proxy,
-                                         hsts_seconds)
-        lines = [f"VIGIL_TLS_MODE={equivalent}"] + [f"# remove {r}" for r in reasons]
-        if mode and mode != equivalent.split()[0]:
-            detail = (f"{', '.join(reasons)} are still set, and VIGIL_TLS_MODE "
-                      f"is {mode}, which does not match them.")
-        else:
-            detail = f"{', '.join(reasons)} are still set."
+    if https.warnings():
+        return Check(id=check_id, area="server", title=title, status=ACTION,
+                     detail=" ".join(https.warnings()))
+    if same := https.same_as_mode():
         return Check(
             id=check_id, area="server", title=title, status=ACTION,
-            detail=f"{detail} {len(TLS_OLD_VARS) - len(reasons)} of the "
-                   f"{len(TLS_OLD_VARS)} old settings are already cleared. "
-                   f"VIGIL_TLS_MODE={equivalent} is the same behaviour.",
-            fix_text="\n".join(lines), count=len(reasons))
-
-    if mode:
-        return Check(id=check_id, area="server", title=title, status=OK,
-                     detail=f"VIGIL_TLS_MODE={mode}; none of the six old "
-                            f"settings is set.")
-    return Check(id=check_id, area="server", title=title, status=OK,
-                 detail="Serving plain HTTP: none of the six old HTTPS settings "
-                        "is set, so nothing to carry over.")
+            detail=f"VIGIL_TLS_MODE={same} alone does what {names} do now.",
+            fix_text="\n".join([f"VIGIL_TLS_MODE={same}"]
+                               + [f"# remove {name}" for name in https.explicit]),
+            count=len(https.explicit))
+    detail = f"The TLS mode is {https.mode}."
+    if names:
+        detail += f" Your own {names} still apply."
+    return Check(id=check_id, area="server", title=title, status=OK, detail=detail)
 
 
 # ---------------------------------------------------------------------------
@@ -920,7 +852,8 @@ def _host_items(hosts) -> list[dict]:
 
 @check("agent_keys", "agents")
 def agent_keys(check_id: str) -> Check:
-    """#66: 2027.1 tolerates bearer-only agents; 2027.2 refuses them."""
+    """#66: a host with no signing key works while its token alone is accepted
+    (VIGIL_AGENT_LEGACY_BEARER), which a later release stops doing."""
     if not _agent_keys_present():
         return not_applicable(check_id, "agents",
                               "This build has no agent keys (#66); every "
@@ -935,8 +868,8 @@ def agent_keys(check_id: str) -> Check:
                             f"{AGENT_RECENT_DAYS} days has a registered key.")
     return Check(
         id=check_id, area="agents", title=title, status=ACTION,
-        detail="These agents still work in 2027.1 with their bearer token alone. "
-               "2027.2 refuses them, so upgrade them first.",
+        detail="These agents still work in 2027.1 with their token alone. A later "
+               "release refuses them, so upgrade them first.",
         fix_id="upgrade_agents", count=len(hosts), items=_host_items(hosts))
 
 
@@ -1015,8 +948,9 @@ def agent_containers_state(check_id: str) -> Check:
     if _agent_keys_present():
         # A key on file is never replaced by a check-in, so a blank container
         # comes back with one the server does not know (#66).
-        detail += (" That includes its agent key, which the server will not "
-                   "recognise when keys become required.")
+        detail += (" That includes its signing key: the server does not know the "
+                   "new one, and refuses the agent once VIGIL_AGENT_LEGACY_BEARER "
+                   "is anything but `all`.")
     data_dir = _agent_data_dir() or "<agent data dir>"
     return Check(
         id=check_id, area="agents", title=title, status=ACTION,

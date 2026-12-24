@@ -85,7 +85,8 @@ FEATURES = ("relevant", "branches", "boost", "signed_v2", "stack_source",
             "file_transfer", "file_pull",
             "container_update",
             "log_ship", "log_tail", "macos_updates",
-            "file_browse", "event_watch")
+            "file_browse", "event_watch",
+            "agent_key")
 
 #: What this host can *serve*, which changes between check-ins: see
 #: ``advertised``. The server opens a live docker session only on a host whose
@@ -96,7 +97,7 @@ DOCKER_LIVE = "docker_live"
 
 # After the constants: a probe module that grows to ask about features must not
 # find this one half-initialised.
-from . import engine_probe
+from . import engine_probe, rustdesk
 
 
 def _systemd_running() -> bool:
@@ -113,7 +114,8 @@ def advertised(config=None) -> tuple[str, ...]:
     look watched and never report.
 
     ``docker_live`` is added when *config* allows live Docker and an engine
-    answers right now.
+    answers right now. ``rustdesk`` (issue #97) is added when agent.yml turned
+    it on and this system can ask the person at the screen.
 
     ``signed_pq`` (pq.2) is added when this ``cryptography`` can check an
     ML-DSA-65 signature. An agent that advertised it and could not verify would
@@ -132,6 +134,8 @@ def advertised(config=None) -> tuple[str, ...]:
         names = tuple(name for name in names if name != "service_watch")
     if _live_docker_configured(config) and engine_probe.available():
         names += (DOCKER_LIVE,)
+    if rustdesk.offered(config):
+        names += ("rustdesk",)
     if verify.pq_available():
         names += ("signed_pq",)
     return names

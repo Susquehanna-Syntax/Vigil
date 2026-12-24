@@ -1,9 +1,9 @@
-"""Per-agent Ed25519 key storage: register and check-in (issue #66, phase 66.1).
+"""Per-agent Ed25519 key storage: register and check-in (issue #66).
 
-Nothing enforces a signature yet — this pins what the server *stores*, and the
-one-shot rule that lets an agent enrolled before keys existed get its first one
-over an ordinary check-in. Once a key is on file, only 66.6's signed rotation
-may change it: an unauthenticated register or check-in must never swap it.
+This pins what the server *stores*, and the one-shot rule that lets an agent
+enrolled before keys existed get its first one over an ordinary check-in. Only a
+key that signed the request is stored, and once one is on file neither register
+nor check-in may swap it.
 
 The id is checked against the agent's own derivation because the two sides
 compute it independently over the same bytes (``agentkey.key_id`` and
@@ -12,19 +12,45 @@ unverifiable.
 """
 import base64
 import hashlib
+import json
+import secrets
+import time
 
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from nacl.signing import SigningKey
+
+from apps.hosts import agent_signature
 from apps.hosts.models import Host, agent_key_id
+
+#: Every key these tests use, by its public half, so a request can be signed
+#: with the key it names.
+KEYS = {}
+
+
+def _pub(name: bytes) -> str:
+    key = SigningKey(hashlib.sha256(name).digest())
+    pub = base64.b64encode(bytes(key.verify_key)).decode()
+    KEYS[pub] = key
+    return pub
 
 
 def _pubkey() -> tuple[str, str]:
-    """A well-formed public key and its id, without pulling nacl into the
-    server's test suite: the shape is all the storage rule cares about."""
-    raw = hashlib.sha256(b"agent-key").digest()
-    return base64.b64encode(raw).decode(), hashlib.sha256(raw).hexdigest()[:16]
+    pub = _pub(b"agent-key")
+    return pub, hashlib.sha256(base64.b64decode(pub)).hexdigest()[:16]
+
+
+def _signed_post(client, path, payload, **headers):
+    """POST *payload*, signed with the key it carries when it carries one."""
+    body = json.dumps(payload).encode()
+    if (key := KEYS.get(payload.get("public_key"))) is not None:
+        ts, nonce = str(int(time.time())), secrets.token_hex(16)
+        headers["HTTP_VIGIL_AGENT_SIGNATURE"] = agent_signature.header_value(
+            agent_key_id(payload["public_key"]), ts, nonce,
+            agent_signature.sign(key, "POST", path, body, ts, nonce))
+    return client.post(path, data=body, content_type="application/json", **headers)
 
 
 TOKEN = "tok-" + "a" * 32
@@ -35,9 +61,8 @@ class RegisterStoresAKeyTests(TestCase):
         self.client = APIClient()
 
     def _register(self, token=TOKEN, **extra):
-        return self.client.post("/api/v1/register",
-                                {"agent_token": token, "hostname": "web-01", **extra},
-                                format="json")
+        return _signed_post(self.client, "/api/v1/register",
+                            {"agent_token": token, "hostname": "web-01", **extra})
 
     def test_a_new_host_stores_the_key_and_its_id(self):
         pubkey, key_id = _pubkey()
@@ -95,7 +120,7 @@ class RegisterStoresAKeyTests(TestCase):
     def test_an_existing_host_with_a_different_key_gets_409(self):
         stored, _ = _pubkey()
         self._register(public_key=stored)
-        other = base64.b64encode(hashlib.sha256(b"someone-elses-key").digest()).decode()
+        other = _pub(b"someone-elses-key")
         resp = self._register(public_key=other)
         self.assertEqual(resp.status_code, 409, resp.content)
         self.assertEqual(
@@ -110,7 +135,7 @@ class RegisterStoresAKeyTests(TestCase):
         be honoured changes nothing, not even the metadata beside its key."""
         stored, _ = _pubkey()
         self._register(public_key=stored, machine_id="mid-1")
-        other = base64.b64encode(hashlib.sha256(b"rotated").digest()).decode()
+        other = _pub(b"rotated")
         self._register(public_key=other, machine_id="mid-2")
         host = Host.objects.by_token(TOKEN).get()
         self.assertEqual(host.machine_id, "mid-1")
@@ -125,9 +150,8 @@ class CheckinEnrolsAKeyOnceTests(TestCase):
         self.raw = self.host.raw_agent_token
 
     def _checkin(self, **body):
-        return self.client.post("/api/v1/checkin", {"hostname": "web-01", **body},
-                                format="json",
-                                HTTP_AUTHORIZATION=f"Bearer {self.raw}")
+        return _signed_post(self.client, "/api/v1/checkin", {"hostname": "web-01", **body},
+                            HTTP_AUTHORIZATION=f"Bearer {self.raw}")
 
     def test_a_host_with_an_open_window_enrols_its_first_key(self):
         pubkey, key_id = _pubkey()
@@ -144,7 +168,7 @@ class CheckinEnrolsAKeyOnceTests(TestCase):
         first, _ = _pubkey()
         self._checkin(public_key=first)
         self.host.refresh_from_db()
-        other = base64.b64encode(hashlib.sha256(b"second").digest()).decode()
+        other = _pub(b"second")
         resp = self._checkin(public_key=other)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.host.refresh_from_db()

@@ -198,7 +198,8 @@ disk as the database is a copy, not a backup.
 | `EMAIL_PORT` | `587` | SMTP port |
 | `VIGIL_NOTIFICATION_FROM_EMAIL` | `vigil@localhost` | From address for alert emails |
 | `VIGIL_PUBLIC_URL` | — | External URL for remote access; its host/origin are auto-added to `ALLOWED_HOSTS`/`CSRF_TRUSTED_ORIGINS` |
-| `VIGIL_TRUST_PROXY` | `false` | Trust `X-Forwarded-Proto`/`Host` from a TLS-terminating proxy/tunnel |
+| `VIGIL_AGENT_LEGACY_BEARER` | `all` | What an agent's token may do without a signature: `all`, `unkeyed` (only hosts with no signing key), `checkin` (only the agent upgrade) or `off`. See [wire-protocol.md](wire-protocol.md), "Request signing" |
+| `VIGIL_TLS_MODE` | follows `VIGIL_PUBLIC_URL` | `off` (plain HTTP) or `proxy` (a proxy or tunnel ends TLS). Sets the defaults of proxy trust, Secure cookies, the redirect and HSTS; see [REMOTE-ACCESS.md](REMOTE-ACCESS.md) |
 | `TUNNEL_TOKEN` | — | Cloudflare Tunnel token for `docker compose --profile tunnel up` |
 | `VIGIL_DB_CONN_MAX_AGE` | `60` | Seconds a PostgreSQL connection is pooled and reused instead of opened per request. Health-checked before reuse, so a stale connection after a Postgres restart is replaced, not surfaced as a 500. `0` restores per-request connections. Above `600` Vigil logs a startup warning — see **Database connections** below |
 
@@ -256,7 +257,7 @@ SELECT count(*) FROM pg_stat_activity WHERE datname = 'vigil';
 
 Agents are outbound-only, so reaching Vigil from outside the LAN is just a matter
 of exposing the server at a public or overlay address. Set `VIGIL_PUBLIC_URL` to
-your external URL and `VIGIL_TRUST_PROXY=true` when a proxy terminates TLS. The
+your external URL; an `https://` one also turns on what a TLS proxy needs. The
 repo ships a `cloudflared` sidecar (`docker compose --profile tunnel up -d`) for
 Cloudflare Tunnel. Full recipes for **Cloudflare Tunnel**, **Tailscale**, and a
 generic **reverse proxy** are in [docs/REMOTE-ACCESS.md](REMOTE-ACCESS.md).
@@ -1181,7 +1182,7 @@ Two settings exist in this repo specifically because of the upload path — both
 
 ## API Reference
 
-### Agent-facing (Bearer token)
+### Agent-facing (signed by the host's key, or its token)
 
 | Method | Endpoint | Description |
 |---|---|---|

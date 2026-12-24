@@ -1,9 +1,8 @@
 """This agent's own Ed25519 signing key (issue #66).
 
-Every agent action beyond check-in and self-update is signed by a per-agent
-keypair that lives on this machine. Relays can forward a signature but cannot
-create one, so the private half never leaves here: only the public key and its
-short id go to the server.
+Every request is signed by a per-agent keypair that lives on this machine.
+Relays can forward a signature but cannot create one, so the private half never
+leaves here: only the public key and its short id go to the server.
 
 The seed is written mode 0600 at creation, before anything else in config.py
 writes — the same rule the bearer token follows, because this key is a
@@ -12,21 +11,27 @@ credential too.
 
 import base64
 import hashlib
+import json
 import logging
 import os
 import secrets
 import stat
+import threading
 import time
 from pathlib import Path
 
 from nacl.signing import SigningKey
 
 logger = logging.getLogger("vigil.agentkey")
+#: The id an agent names its key by: first 16 hex of the public key's SHA-256.
+KEY_ID_LENGTH = 16
 
 #: The file's name inside data_dir. Raw 32-byte seed, mode 0600.
 AGENT_KEY_FILENAME = "agent_key.ed25519"
-#: The id an agent names its key by: first 16 hex of the public key's SHA-256.
-KEY_ID_LENGTH = 16
+#: A new key the server asked for, until the server says it holds it.
+NEXT_KEY_FILENAME = "agent_key.next"
+#: The id of the key the server confirmed, and when it said so.
+STATE_FILENAME = "agent_key.json"
 
 
 def key_path(data_dir: Path) -> Path:
@@ -111,6 +116,161 @@ def _tighten(path: Path) -> None:
         logger.warning("Could not confirm 0600 on %s — check it by hand", path)
 
 
+class Identity:
+    """Which key this agent signs with, and whether its token still has to go
+    along.
+
+    Every relay on the path can read the token, so it is left out once the
+    server confirms, in a statement signed for this agent, that it holds this
+    agent's key. A new key is written beside the old one and takes its place
+    only when the server confirms that one: whatever is lost on the way, the
+    agent still has the key the server knows.
+    """
+
+    def __init__(self, data_dir: Path):
+        self._dir = Path(data_dir)
+        self._lock = threading.RLock()
+        state = self._read_state()
+        self._confirmed = state["confirmed"]
+        self._issued = state["issued"]
+
+    # ── what a request needs ─────────────────────────────────────────────
+
+    def signing_key(self) -> SigningKey:
+        with self._lock:
+            return load_or_create(self._dir)
+
+    def is_confirmed(self, key: SigningKey) -> bool:
+        """Whether the server holds *key*, so that a signature is enough."""
+        with self._lock:
+            return bool(self._confirmed) and self._confirmed == key_id(bytes(key.verify_key))
+
+    def next_key_offer(self, agent_token: str) -> dict | None:
+        """The new key for a check-in body, with the proof that this agent
+        holds its private half; None when the server asked for none."""
+        with self._lock:
+            new = self._next_key()
+        if new is None:
+            return None
+        public = public_b64(new)
+        fingerprint = hashlib.sha256(agent_token.encode()).hexdigest()
+        proof = new.sign(proof_bytes(fingerprint, public)).signature
+        return {"public_key": public, "proof": base64.b64encode(proof).decode("ascii")}
+
+    # ── what the server says ─────────────────────────────────────────────
+
+    def learn(self, response, agent_token: str, verify_key, pq_key=None) -> None:
+        """Act on the ``agent_key`` statement of a check-in response, or of a
+        refusal. One that does not verify, or is older than one already taken,
+        changes nothing.
+
+        A refusal without one is never a reason to send the token again: any
+        relay can answer 401, and would then be shown the token."""
+        from . import verify
+
+        statement = response.get("agent_key") if isinstance(response, dict) else None
+        if verify_key is None or not isinstance(statement, dict):
+            return
+        kid, renew, issued = (statement.get("key_id"), statement.get("renew"),
+                              statement.get("issued"))
+        if not isinstance(kid, str) or not isinstance(renew, bool) \
+                or not isinstance(issued, int) or isinstance(issued, bool):
+            return
+        canonical = json.dumps({
+            "v": 1, "type": "agent-key",
+            "agent": hashlib.sha256(agent_token.encode()).hexdigest(),
+            "issued": issued, "key_id": kid, "renew": renew}, sort_keys=True).encode()
+        if reason := verify.learn_signed_payload(
+                verify_key, canonical, statement.get("sig"), pq_key,
+                verify.PQ_CTX_AGENT_KEY, statement.get("sig_pq")):
+            logger.warning("ignored a signing-key statement that %s", reason)
+            return
+        with self._lock:
+            if issued >= self._issued:
+                self._apply(kid, renew, issued)
+
+    def _apply(self, kid: str, renew: bool, issued: int) -> None:
+        new = self._next_key()
+        if new is not None and kid == key_id(bytes(new.verify_key)):
+            os.replace(self._dir / NEXT_KEY_FILENAME, key_path(self._dir))
+            logger.info("The server holds this agent's new signing key; the old one is gone")
+            new = None
+        elif new is not None and not renew:
+            # The request was withdrawn, or the server took another key.
+            (self._dir / NEXT_KEY_FILENAME).unlink(missing_ok=True)
+            new = None
+        elif renew and new is None:
+            _write_seed(self._dir / NEXT_KEY_FILENAME)
+            logger.info("Made a new signing key at the server's request")
+        current = key_id(bytes(load_or_create(self._dir).verify_key))
+        confirmed = kid if kid == current else ""
+        if (confirmed, issued) != (self._confirmed, self._issued):
+            if self._confirmed and not confirmed:
+                logger.warning("The server does not hold this agent's signing key; "
+                               "sending its token again")
+            self._confirmed, self._issued = confirmed, issued
+            self._save_state()
+
+    def forget_confirmation(self) -> None:
+        """Send the token along again. For an agent that no longer has the
+        server key it could check the server's word against."""
+        with self._lock:
+            if self._confirmed:
+                self._confirmed, self._issued = "", 0
+                self._save_state()
+
+    # ── files ────────────────────────────────────────────────────────────
+
+    def _next_key(self) -> SigningKey | None:
+        path = self._dir / NEXT_KEY_FILENAME
+        try:
+            return SigningKey(_read_seed(path)) if path.exists() else None
+        except RuntimeError as exc:
+            # Never confirmed, so nothing depends on it: make another when asked.
+            logger.warning("Dropping an unusable new signing key: %s", exc)
+            path.unlink(missing_ok=True)
+            return None
+
+    def _read_state(self) -> dict:
+        try:
+            raw = json.loads((self._dir / STATE_FILENAME).read_text())
+            confirmed, issued = raw["confirmed"], raw["issued"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return {"confirmed": "", "issued": 0}
+        if not isinstance(confirmed, str) or type(issued) is not int:
+            return {"confirmed": "", "issued": 0}
+        return {"confirmed": confirmed, "issued": issued}
+
+    def _save_state(self) -> None:
+        path = self._dir / STATE_FILENAME
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps({"confirmed": self._confirmed, "issued": self._issued}))
+            os.replace(tmp, path)
+        except OSError:
+            logger.warning("Could not save %s", path)
+
+
+_identities: dict[str, Identity] = {}
+_identities_lock = threading.Lock()
+
+
+def identity(data_dir: Path) -> Identity:
+    """The one Identity for *data_dir*: every thread that talks to the server
+    must agree on which key is in use."""
+    with _identities_lock:
+        name = str(data_dir)
+        if name not in _identities:
+            _identities[name] = Identity(data_dir)
+        return _identities[name]
+
+
+def proof_bytes(token_fingerprint: str, public_key: str) -> bytes:
+    """What a new key signs to prove its holder offers it. A copy of the
+    server's ``apps/hosts/agent_keys.py:proof_bytes``."""
+    return "\n".join(("VIGIL-AGENT-KEY-v1", token_fingerprint, public_key)).encode()
+
+
 def key_id(public_key_bytes: bytes) -> str:
     """The key's short id: first 16 hex of its SHA-256.
 
@@ -133,6 +293,8 @@ def public_b64(key: SigningKey) -> str:
 #: The header an agent's signed requests carry. Deliberately not `X-Vigil-*`:
 #: relays and the server's link drop that prefix off forwarded requests.
 SIGNATURE_HEADER = "Vigil-Agent-Signature"
+#: Names this agent to the server when the token is left out: its SHA-256.
+AGENT_ID_HEADER = "Vigil-Agent-Id"
 
 
 def canonical_bytes(method: str, path_with_query: str, body: bytes,

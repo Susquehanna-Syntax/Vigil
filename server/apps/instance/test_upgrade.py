@@ -19,7 +19,6 @@ import stat
 import tempfile
 from unittest import mock
 
-from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TestCase
@@ -28,6 +27,7 @@ from rest_framework.test import APIClient
 from apps.accounts.models import Role, UserProfile
 from apps.instance import upgrade
 from apps.instance.models import InstanceSetting
+from vigil import tls
 
 GET_URL = "/api/v1/instance/upgrade/"
 POST_URL = "/api/v1/instance/upgrade/fix/"
@@ -48,17 +48,6 @@ def _viewer(username="up-viewer"):
 def _check(check_id: str, area: str, status: str, title: str = "A check") -> upgrade.Check:
     return upgrade.Check(id=check_id, area=area, title=title, status=status,
                          detail="detail text")
-
-
-def _cleared_tls_env(**overrides: str) -> dict[str, str]:
-    """Every old HTTPS variable empty, then the caller's values on top.
-
-    ``upgrade`` reads these straight out of ``os.environ``, so a test that says
-    "nothing is set" has to clear them rather than rely on the ambient shell.
-    """
-    env = {name: "" for name in upgrade.TLS_OLD_VARS}
-    env.update(overrides)
-    return env
 
 
 class CheckEngineTests(TestCase):
@@ -87,10 +76,6 @@ class CheckEngineTests(TestCase):
 class FeatureDetectionTests(TestCase):
     """Every check answers n/a when its milestone is not on this base."""
 
-    def test_tls_mode_is_n_a_when_the_setting_does_not_exist(self):
-        self.assertFalse(hasattr(django_settings, "VIGIL_TLS_MODE"))
-        self.assertEqual(upgrade.tls_mode("tls_mode").status, upgrade.NA)
-
     def test_schedule_timezone_is_n_a_when_the_base_has_no_local_schedules(self):
         # A non-UTC zone alone must not raise an alarm on a build that still
         # evaluates every schedule in UTC (#118 not merged): detection target
@@ -102,28 +87,31 @@ class FeatureDetectionTests(TestCase):
                              upgrade.NA)
 
 
-class TlsMappingTests(TestCase):
-    """The six HTTPS settings collapse into one VIGIL_TLS_MODE (#70)."""
+class TlsModeCheckTests(TestCase):
+    """The six HTTPS settings became one VIGIL_TLS_MODE (#70)."""
 
-    def test_proxy_style_old_vars_map_to_proxy(self):
-        env = _cleared_tls_env(VIGIL_SECURE_COOKIES="true", VIGIL_TRUST_PROXY="true")
-        with self.settings(VIGIL_TLS_MODE=""), mock.patch.dict(os.environ, env):
-            result = upgrade.tls_mode("tls_mode")
+    def _check(self, public_url="", **env):
+        with self.settings(VIGIL_HTTPS=tls.read(env, public_url)):
+            return upgrade.tls_mode("tls_mode")
+
+    def test_variables_one_mode_covers_can_go(self):
+        result = self._check("https://v.example", VIGIL_SECURE_COOKIES="true",
+                             VIGIL_TRUST_PROXY="true")
         self.assertEqual(result.status, upgrade.ACTION)
-        self.assertIn("VIGIL_TLS_MODE=proxy", result.fix_text)
+        self.assertEqual(result.fix_text.splitlines(), [
+            "VIGIL_TLS_MODE=proxy", "# remove VIGIL_TRUST_PROXY",
+            "# remove VIGIL_SECURE_COOKIES"])
 
-    def test_direct_mode_is_a_blocker_naming_its_replacement(self):
-        with self.settings(VIGIL_TLS_MODE="direct"), \
-                mock.patch.dict(os.environ, _cleared_tls_env()):
-            result = upgrade.tls_mode("tls_mode")
-        self.assertEqual(result.status, upgrade.BLOCKER)
-        self.assertIn("host", result.detail)
+    def test_a_deliberate_difference_is_left_alone(self):
+        result = self._check("https://v.example", VIGIL_HSTS_SECONDS="0")
+        self.assertEqual(result.status, upgrade.OK)
+        self.assertIn("VIGIL_HSTS_SECONDS", result.detail)
+
+    def test_a_contradiction_needs_action(self):
+        self.assertEqual(self._check(VIGIL_SSL_REDIRECT="true").status, upgrade.ACTION)
 
     def test_nothing_set_is_ok(self):
-        with self.settings(VIGIL_TLS_MODE=""), \
-                mock.patch.dict(os.environ, _cleared_tls_env()):
-            result = upgrade.tls_mode("tls_mode")
-        self.assertEqual(result.status, upgrade.OK)
+        self.assertEqual(self._check().status, upgrade.OK)
 
 
 class VolumeReadonlyDetectionTests(TestCase):

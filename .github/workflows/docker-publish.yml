@@ -813,6 +813,9 @@ jobs:
           --hidden-import win32serviceutil --hidden-import win32service
           --hidden-import win32event --hidden-import servicemanager
           --hidden-import win32timezone
+          --hidden-import win32ts --hidden-import win32profile
+          --hidden-import win32process --hidden-import win32pipe
+          --hidden-import win32security --hidden-import win32job
           vigil_agent_main.py
       # Authenticode signing, when a certificate is configured. Skipped
       # cleanly when it is not, so the build works in a fork or before a

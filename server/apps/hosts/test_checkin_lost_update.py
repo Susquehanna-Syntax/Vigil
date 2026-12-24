@@ -6,6 +6,8 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from apps.hosts import agent_keys
+from apps.hosts.agent_harness import HarnessAgent
 from apps.hosts.models import Host, hash_agent_token
 from apps.hosts.views import agent as agent_views
 
@@ -80,10 +82,19 @@ class CheckinKeepsConcurrentChangesTests(TestCase):
         self.assertEqual(self.host.agent_pubkey, first)
         self.assertFalse(self.host.agent_key_enrol_open)
 
-    def test_a_first_key_is_still_enrolled(self):
-        key = base64.b64encode(bytes([3]) * 32).decode()
-        self._checkin(lambda: None, public_key=key)
-        self.host.refresh_from_db()
-        self.assertEqual(self.host.agent_pubkey, key)
-        self.assertTrue(self.host.agent_key_id)
-        self.assertFalse(self.host.agent_key_enrol_open)
+    def test_a_key_revoked_during_a_checkin_stays_revoked(self):
+        agent = HarnessAgent(self, token="tok-" + "k" * 32, machine_id="")
+        agent.register()
+        host = Host.objects.by_token(agent.token).get()
+        Host.objects.filter(pk=host.pk).update(status=Host.Status.ONLINE)
+        real = agent_views.is_valid_hostname
+
+        def read_then(*args, **kwargs):
+            agent_keys.revoke(host.pk)
+            return real(*args, **kwargs)
+
+        with patch.object(agent_views, "is_valid_hostname", side_effect=read_then):
+            answer = agent.checkin().json()
+        host.refresh_from_db()
+        self.assertEqual((answer["status"], host.status), ("pending", Host.Status.PENDING))
+        self.assertEqual((host.agent_pubkey, host.agent_key_enrol_open), ("", False))

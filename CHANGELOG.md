@@ -55,6 +55,40 @@ patch release fixes things. Business-only items say so; everything else is in ev
   TimescaleDB's own caches to the memory it is given. The one-shot services (`volume-init`, `secrets`) are left unlimited on purpose: an OOM there would fail the
   upgrade itself.
 
+**Agents sign their requests with a key of their own** (issue #66)
+- An agent used to prove who it was with a token that never changed and that every relay on the way could read and use.
+  From 2027.1 each agent makes its own key, which never leaves the host, and signs every request with it. Once the server
+  confirms the key, the agent stops sending its token. Nothing to do: it happens at the first check-ins after the upgrade.
+- **Older agents keep working.** `VIGIL_AGENT_LEGACY_BEARER` decides what a token without a signature may do. It is `all` in
+  2027.1. Set it to `unkeyed` when your agents are upgraded, so a copied token is worthless for a host that signs. `checkin`
+  gives older agents only their upgrade, and `off` refuses them. A later release tightens the default.
+- The host drawer shows the key. An admin can replace it, revoke it (the host's sessions close and it waits for approval) or
+  allow a new one, each with a 2FA code.
+- **Changed: a host that reports a different machine ID waits for approval again**, with an alert. Before, its record moved to the
+  other machine without a word. Expect this after you reinstall a system and keep its `agent.yml`, and for a machine that makes
+  a new `/etc/machine-id` at each boot: give that one a fixed ID.
+- Update your relays too. An older relay passes signed requests on, but while its link to Vigil is down it does not keep the
+  check-ins of agents that no longer send a token.
+- A host rebuilt by Vigil enrols its new key by itself.
+
+**Remote control with RustDesk** (issue #97, off by default)
+- See and use the screen of the person at a Windows, Linux or macOS computer, through a RustDesk relay you run
+  yourself. That person is asked every time, sees a notice for as long as the session lasts, and can end it.
+- A host offers it only when its own `agent.yml` says so (`remote_rustdesk`). RustDesk runs for the length of a session
+  and is never installed as a service. The one-time password is encrypted to the host's own key.
+- Starting a session takes a 2FA code, and every step is in the audit log. Setup: `docs/rustdesk.md`.
+
+**HTTPS in one setting** (issue #70)
+- `VIGIL_TLS_MODE` is `off` or `proxy`, and gives the six HTTPS variables their values. Unset, it follows `VIGIL_PUBLIC_URL`. A
+  variable you set yourself still wins, and `docker-compose.yml` now passes all six to the container.
+- **Changed for an `https://` public URL**: Vigil now trusts the proxy's forwarded headers, marks its cookies Secure, redirects
+  plain HTTP that came through the proxy and sends one day of HSTS, without being told to. **Sign in at the public address from
+  now on**: a sign-in at `http://<LAN address>:9200` no longer sticks. `VIGIL_SECURE_COOKIES=false` or `VIGIL_TLS_MODE=off` keeps it.
+- Agents, relays and the health check are never redirected by the mode, so agents on a LAN address keep checking in.
+
+**Fixed: getting a file back from a host through a relay**
+- The agent sent the file in a way relays refuse. Hosts behind a relay need the 2027.1 agent for this.
+
 **Breaking: file tasks stay out of folders other users can change**
 - `write_file`, `create_directory`, `delete_path`, `copy_file`, `move_file` and `set_permissions` refuse a path inside
   a folder someone other than root can write (home folders, `/tmp`, group-writable shares) and a path through a symbolic

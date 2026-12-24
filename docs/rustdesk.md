@@ -11,11 +11,10 @@ ID and relay server (`hbbs` + `hbbr`) as a container next to Vigil, behind a
 compose profile. A default install starts nothing new and tells agents
 nothing about RustDesk.
 
-> **Status.** Today there is the relay service, its settings and the
-> server's session API: a one-time id and password, the end user's consent
-> and an audit row for every step, behind a 2FA code. The agent-side client
-> with its consent prompt and the technician UI arrive in follow-up work, and
-> until then no agent offers RustDesk, so the API refuses every host.
+> **Status.** The relay, the server's session API and the agent's side are
+> here: a one-time id and password, the question to the person at the screen, and
+> an audit row for every step, behind a 2FA code. The technician's screen in the
+> dashboard follows; until then sessions are started through the API.
 
 ## Enable it
 
@@ -97,3 +96,58 @@ Nothing. The service sits behind `profiles: ["rustdesk"]`, publishes no
 ports, and `RUSTDESK_ENABLED` is false — so `docker compose up -d` starts no
 relay, and agents are told no RustDesk exists. RustDesk binaries are not
 shipped inside any Vigil image.
+
+## Allow it on a host
+
+The server cannot turn this on for a host. Each host's own `agent.yml` does:
+
+```yaml
+remote_rustdesk:
+  enabled: true     # offer remote control of this screen
+  install: true     # let the agent download the RustDesk client itself
+```
+
+Restart the agent afterwards. Both must be a real `true`. A host in monitor mode
+never offers it, and neither does an agent that has no signing key on file, because
+the one-time password is encrypted to that key.
+
+The agent downloads RustDesk 1.5.5 from the project's GitHub releases on the first
+session and compares it with a checksum built into the agent. For hosts without
+internet access, name your own copy, or leave `install` off and put the file there
+yourself (the agent names it after the first 16 characters of the checksum):
+
+```yaml
+remote_rustdesk:
+  enabled: true
+  install: true
+  client_url: https://files.example.com/rustdesk-1.5.5-x86_64.AppImage
+  client_sha256: <its SHA-256>
+```
+
+| System | Where the client is kept | What it needs |
+|---|---|---|
+| Linux | `/opt/vigil-rustdesk` | systemd, a desktop session, and `zenity` or `kdialog` for the question |
+| Windows | `C:\Program Files\VigilRustDesk` | nothing more |
+| macOS | `/Library/Application Support/VigilRustDesk` | *Screen Recording* and *Accessibility* allowed for RustDesk in System Settings, by hand or by MDM |
+
+## What happens in a session
+
+1. The technician asks for a session with a 2FA code, and gets the id and password.
+2. The agent asks the person at the screen, naming the technician. The answer is no
+   unless they press **Allow** within 60 seconds. If nobody is signed in, or the
+   screen is locked, the session fails or is refused.
+3. Only then does RustDesk start, as that person and without the agent's rights. The
+   technician connects with the id and password.
+4. A notice stays on the screen. Closing it ends the session.
+5. The session also ends when the technician has been gone for a minute, when either
+   side ends it in Vigil, when the host is revoked, when agent and server cannot
+   reach each other for a minute, and after 8 hours. RustDesk is stopped and its
+   settings, password included, are deleted.
+
+RustDesk is never installed as a service, so there is nothing to connect to between
+sessions. A computer that already runs RustDesk of its own is left alone: the session
+fails and says why.
+
+The technician can see and use the screen. File transfer, tunnels, the terminal, the
+camera and remote restart are switched off; use Vigil's own for those, which are
+audited.

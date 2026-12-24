@@ -2,7 +2,9 @@ import logging
 import os
 from pathlib import Path
 
-from vigil import bootsecrets
+from django.core.exceptions import ImproperlyConfigured
+
+from vigil import bootsecrets, tls
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -58,19 +60,19 @@ if _public_url:
         if _origin not in CSRF_TRUSTED_ORIGINS:
             CSRF_TRUSTED_ORIGINS.append(_origin)
 
-# When Vigil sits behind a proxy that terminates TLS (Cloudflare Tunnel, a
-# Tailscale HTTPS front, nginx/Caddy), the proxy forwards plain HTTP to Django
-# and sets X-Forwarded-Proto/Host. Set VIGIL_TRUST_PROXY=true so Django honors
-# those headers — request.is_secure() then returns True, secure cookies work,
-# and get_host() reflects the public hostname (needed for the login redirect
-# allow-list and absolute URLs).
+#: VIGIL_TLS_MODE and the six variables it gives a default (vigil/tls.py). Unset,
+#: the mode follows the scheme of VIGIL_PUBLIC_URL.
+VIGIL_HTTPS = tls.read(os.environ, _public_url)
+VIGIL_TLS_MODE = VIGIL_HTTPS.mode
+
+# A proxy that ends TLS (Cloudflare Tunnel, Tailscale, nginx, Caddy) forwards plain
+# HTTP with X-Forwarded-Proto/Host. Trusting them makes request.is_secure() and
+# get_host() describe what the browser used.
 #
-# SECURITY: only enable this when the proxy is the ONLY route to Vigil and always
-# rewrites these headers. If the container's port is also reachable directly, a
-# client could spoof X-Forwarded-Proto. In the shipped compose the web port is
-# published for LAN use, so this stays opt-in, not automatic.
-_trust_proxy = os.environ.get("VIGIL_TRUST_PROXY", "false").lower() in ("true", "1", "yes")
-if _trust_proxy:
+# SECURITY: a client that can reach the published port directly can write these
+# headers itself. It then only misdescribes its own request (get_host() still has to
+# be in ALLOWED_HOSTS), but the proxy should be the only route in.
+if VIGIL_HTTPS.trust_proxy:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     USE_X_FORWARDED_HOST = True
 
@@ -203,7 +205,7 @@ INSTALLED_APPS += VIGIL_EXTRA_APPS
 
 MIDDLEWARE = [
     "vigil.requestid.RequestIdMiddleware",
-    "django.middleware.security.SecurityMiddleware",
+    "vigil.https_redirect.HttpsRedirectMiddleware",   # is SecurityMiddleware
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "apps.relays.middleware.RelayGateMiddleware",
@@ -423,33 +425,20 @@ LOGIN_URL = "/login/"
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SAMESITE = "Lax"
-# Self-hosted Vigil frequently runs plain HTTP on a trusted LAN, so Secure
-# flags are opt-in. Set VIGIL_SECURE_COOKIES=true when serving over HTTPS
-# (directly or behind a TLS-terminating proxy).
-_secure_cookies = os.environ.get("VIGIL_SECURE_COOKIES", "false").lower() in ("true", "1", "yes")
-SESSION_COOKIE_SECURE = _secure_cookies
-CSRF_COOKIE_SECURE = _secure_cookies
+# Plain HTTP on a trusted LAN is an ordinary Vigil install, and Secure cookies or an
+# HTTPS redirect make that one unreachable: all of these come from VIGIL_TLS_MODE,
+# or their own variable.
+SESSION_COOKIE_SECURE = VIGIL_HTTPS.secure_cookies
+CSRF_COOKIE_SECURE = VIGIL_HTTPS.secure_cookies
 
-# `manage.py check --deploy` flagged SECURE_HSTS_SECONDS and SECURE_SSL_REDIRECT
-# and neither appeared anywhere in this file, so an operator who wanted to fix
-# the warning had nothing to set. They are knobs now, and both stay off by
-# default because Vigil's ordinary deployment is a LAN address with no
-# certificate — turning on an HTTPS redirect there makes the product
-# unreachable, and HSTS makes that state sticky in every browser that saw it.
-#
-# VIGIL_SECURE_COOKIES=true is the signal that this instance is served over
-# HTTPS, so it is the sensible thing to turn these on beside.
-SECURE_SSL_REDIRECT = os.environ.get(
-    "VIGIL_SSL_REDIRECT", "false").lower() in ("true", "1", "yes")
+#: Which requests are redirected: vigil/https_redirect.py.
+SECURE_SSL_REDIRECT = VIGIL_HTTPS.redirect
 
-#: Seconds. 0 disables HSTS. Start small (a day) and raise it once you are sure
-#: the certificate renews — a browser that has seen a long max-age will refuse
-#: plain HTTP to this host for that long, whatever you do to the server.
-SECURE_HSTS_SECONDS = int(os.environ.get("VIGIL_HSTS_SECONDS", "0"))
-SECURE_HSTS_INCLUDE_SUBDOMAINS = os.environ.get(
-    "VIGIL_HSTS_INCLUDE_SUBDOMAINS", "false").lower() in ("true", "1", "yes")
-SECURE_HSTS_PRELOAD = os.environ.get(
-    "VIGIL_HSTS_PRELOAD", "false").lower() in ("true", "1", "yes")
+#: Seconds; 0 turns HSTS off. Raise it only once the certificate is known to renew: a
+#: browser that saw a long one refuses plain HTTP to this host for that long.
+SECURE_HSTS_SECONDS = VIGIL_HTTPS.hsts_seconds
+SECURE_HSTS_INCLUDE_SUBDOMAINS = VIGIL_HTTPS.hsts_include_subdomains
+SECURE_HSTS_PRELOAD = VIGIL_HTTPS.hsts_preload
 
 # ---------------------------------------------------------------------------
 # Task signing — Ed25519
@@ -1025,6 +1014,18 @@ VIGIL_AGENT_MIN_SUPPORTED = _env_agent_min_supported("2026.15.0")
 #: fleet to a version that shipped months ago — but silently ignoring a
 #: variable someone set on purpose is its own trap, so startup says so once.
 VIGIL_AGENT_VERSION_ENV_IGNORED = bool(os.environ.get("VIGIL_AGENT_VERSION"))
+
+#: What an agent's bearer token may do without a signature (issue #66):
+#: "all", "unkeyed", "checkin" or "off"; apps/hosts/authentication.py says what
+#: each means. "all" keeps every older agent working. A later release tightens
+#: the default, so an install can move ahead of it here.
+VIGIL_AGENT_LEGACY_BEARER = (os.environ.get("VIGIL_AGENT_LEGACY_BEARER", "").strip().lower()
+                             or "all")
+if VIGIL_AGENT_LEGACY_BEARER not in ("all", "unkeyed", "checkin", "off"):
+    # A typo must not quietly leave tokens accepted.
+    raise ImproperlyConfigured(
+        "VIGIL_AGENT_LEGACY_BEARER must be all, unkeyed, checkin or off, "
+        f"not {VIGIL_AGENT_LEGACY_BEARER!r}.")
 
 # ---------------------------------------------------------------------------
 # Display / locale

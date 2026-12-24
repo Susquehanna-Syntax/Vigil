@@ -176,6 +176,7 @@ def enroll(request):
     if not token or not agent_token:
         return Response({"error": "enroll_token and agent_token are required"},
                         status=400)
+    from apps.hosts.agent_keys import KEY_FIELDS, forget_key
     from apps.hosts.models import TOKEN_RE
     if not TOKEN_RE.match(agent_token):
         return Response({"error": "agent_token must be 16-128 letters, digits, '-' or '_'"}, status=400)
@@ -203,8 +204,13 @@ def enroll(request):
         host.os = ""
         host.kernel = ""
         host.agent_version = ""
+        # The new system has its own machine ID and its agent its own signing
+        # key: held to the old ones it would be refused, or sent back for
+        # approval, and the rebuild would never finish.
+        host.machine_id = ""
+        forget_key(host, enrol_open=True)
         host.save(update_fields=["agent_token", "status", "os", "kernel",
-                                 "agent_version"])
+                                 "agent_version", "machine_id", *KEY_FIELDS])
         _clear_stale_os_state(host)
         if job.state == RebuildJob.State.INSTALLING:
             jobs.advance(job, RebuildJob.State.ENROLLING)

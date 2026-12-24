@@ -420,23 +420,27 @@ async def _replay(app: web.Application, uplink: Uplink) -> None:
             queue.drop(path)
 
 
-_AGENT_TOKEN = re.compile(r"^Bearer [A-Za-z0-9_-]{16,128}$")
+_AGENT_TOKEN = re.compile(r"Bearer [A-Za-z0-9_-]{16,128}")
+_AGENT_ID = re.compile(r"[0-9a-f]{64}")
+_AGENT_SIGNATURE = re.compile(r'v1( [a-z]+="[A-Za-z0-9+/=]{1,100}"){4}')
 
 
-def _has_agent_token(headers: dict) -> bool:
-    """A check-in worth queueing carries a well-formed agent token. The relay
-    cannot check it is a real one; the dashboard does that on replay."""
-    for name, value in headers.items():
-        if name.lower() == "authorization":
-            return bool(_AGENT_TOKEN.match(value))
-    return False
+def _names_an_agent(headers: dict) -> bool:
+    """A check-in worth queueing carries a well-formed agent token, or an agent
+    id with a signature. The relay cannot check either is a real one; the
+    dashboard does that on replay."""
+    sent = {name.lower(): value for name, value in headers.items()}
+    if "authorization" in sent:
+        return bool(_AGENT_TOKEN.fullmatch(sent["authorization"]))
+    return bool(_AGENT_ID.fullmatch(sent.get("vigil-agent-id", ""))
+                and _AGENT_SIGNATURE.fullmatch(sent.get("vigil-agent-signature", "")))
 
 
 def _unreachable(app: web.Application, tenant: str, frame: dict, path: str) -> web.Response:
     """An agent's checkin is the one request worth buffering: it carries no answer the
     agent needs right now, and replaying it is what makes an offline host show up."""
     buffered = (frame["method"] == "POST" and path == "/api/v1/checkin"
-                and _has_agent_token(frame["headers"]))
+                and _names_an_agent(frame["headers"]))
     # Each sender gets a share of the queue, so one address cannot push every
     # other agent's check-ins out of it.
     if buffered and app[QUEUES][tenant].put(frame, owner=frame.get("ip", "")):

@@ -52,6 +52,7 @@ def adopt_enrolment(pending, existing):
     # app registry order assumptions.
     from apps.metrics.models import MetricPoint
 
+    from .agent_keys import MAX_REVOKED, forget_key
     from .models import HostInventory
 
     # The approving view has already decided this approval is allowed. What
@@ -82,6 +83,7 @@ def adopt_enrolment(pending, existing):
             "agent_key_id": pending.agent_key_id,
             "agent_key_registered_at": pending.agent_key_registered_at,
             "agent_key_enrol_open": pending.agent_key_enrol_open,
+            "agent_keys_revoked": pending.agent_keys_revoked or [],
         }
 
         # Reassign history onto the surviving record before the pending row
@@ -109,6 +111,14 @@ def adopt_enrolment(pending, existing):
         existing.agent_key_id = incoming["agent_key_id"]
         existing.agent_key_registered_at = incoming["agent_key_registered_at"]
         existing.agent_key_enrol_open = incoming["agent_key_enrol_open"]
+        existing.agent_key_rotation_due = False
+        # What was revoked for this machine stays revoked, or registering again
+        # with a new token would bring a revoked key back.
+        revoked = list(existing.agent_keys_revoked or [])
+        revoked += [k for k in incoming["agent_keys_revoked"] if k not in revoked]
+        existing.agent_keys_revoked = revoked[-MAX_REVOKED:]
+        if existing.agent_key_id in existing.agent_keys_revoked:
+            forget_key(existing, enrol_open=True)
         existing.status = Host.Status.ONLINE
         existing.save()
 

@@ -268,13 +268,11 @@ def _update_agent(params: dict, config: AgentConfig) -> str:
         )
 
     url = f"{config.server_url}/agent/download/{platform}/"
-    token = config.agent_token
 
     current_exe = Path(sys.executable if getattr(sys, "frozen", False) else sys.argv[0]).resolve()
 
     resp = _requests.get(
         url,
-        headers={"Authorization": f"Bearer {token}"},
         timeout=(10, 120),
         stream=True,
     )

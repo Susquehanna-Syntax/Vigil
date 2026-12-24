@@ -142,6 +142,18 @@ dashboard as it is written. It reads the same files and channels under the same
 rules and the same `log_ship` switch, but is not limited to what a ship rule
 selects. Nothing is stored, and it ends after 30 minutes.
 
+## Remote control with RustDesk (2027.1)
+
+Off unless `agent.yml` has `remote_rustdesk: {enabled: true}`, and never in monitor
+mode. The agent downloads a pinned RustDesk client into a folder only administrators
+can write, and only when `install: true` is set as well.
+
+The agent does not look at the screen itself. It starts a small program as the person
+signed in at the screen, with that person's rights: through `systemd-run` on Linux,
+their own logon token on Windows, and `launchctl asuser` on macOS. That program asks
+for their consent and runs RustDesk only after a yes. Nothing keeps running after the
+session. See [rustdesk.md](rustdesk.md).
+
 ## Switching modes
 
 Edit `mode:` in `agent.yml`, then **re-run the installer**:

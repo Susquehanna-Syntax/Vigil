@@ -16,6 +16,7 @@ from . import agentkey
 from .__version__ import __version__
 from .config import AgentConfig
 from .features import advertised
+from .verify import agent_fingerprint
 
 logger = logging.getLogger("vigil.client")
 
@@ -32,19 +33,20 @@ def _agent_key(config: AgentConfig):
     request would be noise.
     """
     try:
-        return agentkey.load_or_create(Path(config.data_dir))
+        return agentkey.identity(Path(config.data_dir)).signing_key()
     except Exception:  # noqa: BLE001 — any key-file failure means an unsigned request
         return None
 
 
 def _auth_headers(config: AgentConfig, method: str, path_with_query: str,
                   body_bytes: bytes = b"") -> dict:
-    """The headers every request but registration carries (issue #66).
+    """The headers every request carries (issue #66).
 
     A bearer token alone is what a relay holds and what anyone who read one
     could replay as this host, so a request also signs its method, wire path and
     body bytes with the agent's Ed25519 key — which a relay can forward but
-    cannot make. The server accepts either until 66.4 turns the gate on.
+    cannot make. Once the server has confirmed it holds that key, the token
+    stays home and its SHA-256 names this agent instead.
 
     *path_with_query* and *body_bytes* must be the wire forms: the server
     verifies over `request.get_full_path()` and the raw body, and `requests`
@@ -55,6 +57,8 @@ def _auth_headers(config: AgentConfig, method: str, path_with_query: str,
     headers = {"Authorization": f"Bearer {config.agent_token}"}
     key = _agent_key(config)
     if key is not None:
+        if agentkey.identity(Path(config.data_dir)).is_confirmed(key):
+            headers = {agentkey.AGENT_ID_HEADER: agent_fingerprint(config.agent_token)}
         headers[agentkey.SIGNATURE_HEADER] = agentkey.sign_request(
             key, method, path_with_query, body_bytes)
     return headers
@@ -140,15 +144,48 @@ def _checkin_agent_fields(config: AgentConfig) -> dict:
     unreadable key file costs one warning per request instead of taking
     monitoring down, since with no key the server simply keeps what it has.
     """
-    from . import agentkey
-
     try:
-        key = agentkey.load_or_create(Path(config.data_dir))
+        own = agentkey.identity(Path(config.data_dir))
+        key = own.signing_key()
+        offer = own.next_key_offer(config.agent_token)
     except Exception as exc:  # noqa: BLE001 — a missing/unreadable key is not fatal
         logger.warning("No agent signing key available, sending none: %s", exc)
         return {}
     return {"public_key": agentkey.public_b64(key),
-            "key_id": agentkey.key_id(bytes(key.verify_key))}
+            "key_id": agentkey.key_id(bytes(key.verify_key)),
+            **({"next_key": offer} if offer else {})}
+
+
+def server_holds_our_key(config: AgentConfig) -> bool:
+    """Whether this agent is known to the server by its key. It then has nothing
+    to register, and registering would show its token to every relay."""
+    key = _agent_key(config)
+    return key is not None and agentkey.identity(Path(config.data_dir)).is_confirmed(key)
+
+
+def learn_agent_key(config: AgentConfig, response, verify_key, pq_key=None) -> None:
+    """Take in what a check-in response says about this agent's signing key. A
+    disk problem here must not cost the tasks that came with it."""
+    try:
+        agentkey.identity(Path(config.data_dir)).learn(
+            response, config.agent_token, verify_key, pq_key)
+    except Exception:  # noqa: BLE001 — see above
+        logger.exception("Could not store the server's word on this agent's key")
+
+
+def _learn_from_refusal(config: AgentConfig, resp, verify_key, pq_key) -> None:
+    """A refusal can say which key the server holds instead of ours."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return
+    learn_agent_key(config, body, verify_key, pq_key)
+
+
+def forget_confirmation(config: AgentConfig) -> None:
+    """For an agent with no pinned server key: it cannot check the server's word
+    on its own key, so it introduces itself with its token."""
+    agentkey.identity(Path(config.data_dir)).forget_confirmation()
 
 
 def register(config: AgentConfig) -> dict:
@@ -165,7 +202,8 @@ def register(config: AgentConfig) -> dict:
     if config.enroll_key:
         payload["enroll_key"] = config.enroll_key
     url = f"{config.server_url}/api/v1/register"
-    resp = requests.post(url, json=payload, timeout=_TIMEOUT)
+    # Signed, because the server stores only a key whose holder proves it.
+    resp = _post(config, url, payload)
     resp.raise_for_status()
     result = resp.json()
     logger.info("Registered with server: id=%s status=%s", result.get("id"), result.get("status"))
@@ -203,6 +241,8 @@ def checkin(
     check_results: list[dict] | None = None,
     scan_result: dict | None = None,
     security_posture: dict | None = None,
+    verify_key=None,
+    pq_key=None,
 ) -> dict:
     """Send metrics and receive tasks. Returns the full server response."""
     payload = {
@@ -305,7 +345,12 @@ def checkin(
         payload["security_posture"] = security_posture
     url = f"{config.server_url}/api/v1/checkin"
     resp = _post(config, url, payload)
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except requests.HTTPError:
+        if resp.status_code == 401:
+            _learn_from_refusal(config, resp, verify_key, pq_key)
+        raise
     return resp.json()
 
 
@@ -457,18 +502,19 @@ def fetch_file_chunk(config: AgentConfig, ticket: str, start: int, end: int) -> 
 
 def upload_file_chunk(config: AgentConfig, ticket: str, start: int, end: int,
                       total: int, data: bytes, sha256: str | None = None) -> dict:
-    """One piece of a pulled file (issue #98 phase 2): a Content-Range PUT
-    against a one-time pull ticket. The server appends in order, and only the
+    """One piece of a pulled file (issue #98 phase 2): a Content-Range POST
+    against a one-time pull ticket. (Relays forward no PUT.) The server appends in order, and only the
     piece that carries the last byte — the one bearing the whole file's
     sha256 — becomes the upload."""
     url = f"{config.server_url}/api/v1/agent/file-upload/{ticket}/"
-    path, body = _wire(config, requests.Request("PUT", url, data=data))
-    headers = {**_auth_headers(config, "PUT", path, body),
+    path, body = _wire(config, requests.Request("POST", url, data=data))
+    headers = {**_auth_headers(config, "POST", path, body),
                "Content-Range": f"bytes {start}-{end}/{total}",
                "Content-Type": "application/octet-stream"}
     if sha256:
-        headers["X-Vigil-Sha256"] = sha256
-    resp = requests.put(url, data=data, headers=headers, timeout=_TIMEOUT)
+        # Not X-Vigil-*: relays drop every header with that prefix.
+        headers["Vigil-File-Sha256"] = sha256
+    resp = requests.post(url, data=data, headers=headers, timeout=_TIMEOUT)
     if resp.status_code not in (200, 201, 202):
         raise RuntimeError(f"the server refused this upload chunk "
                            f"({resp.status_code}) — the ticket is used or expired, "
