@@ -121,6 +121,8 @@ This brings up Django, PostgreSQL + TimescaleDB, Redis, Celery worker, and Celer
 
 ## Upgrading
 
+Coming from 2026.16 or 2026.17? Read [Upgrading to 2027.1](upgrading-to-2027.1.md) first.
+
 ```bash
 ./scripts/vigil-backup.sh          # takes a dump first — see Backups below
 docker compose pull

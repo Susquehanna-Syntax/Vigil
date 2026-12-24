@@ -703,6 +703,7 @@ td.agent-hostname { font-weight: 600; }
 .uw-check-head { display: flex; align-items: center; gap: 10px; }
 .uw-check-title { font-weight: 600; font-size: 13px; }
 .uw-check-detail { margin: 8px 0 0; font-size: 12.5px; color: var(--text-2); }
+.uw-check-machines { margin-bottom: 8px; color: var(--text-1); overflow-wrap: anywhere; }
 .uw-check--blocker { border-color: var(--chip-rose-bg); }
 
 .uw-chip { display: inline-flex; align-items: center; font-size: 11px; font-weight: 600;

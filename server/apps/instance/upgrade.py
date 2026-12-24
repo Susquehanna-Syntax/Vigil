@@ -54,6 +54,9 @@ ITEM_CAP = 200
 #: cost milliseconds, not the boot.
 WALK_CAP = 20_000
 
+#: Not an automatic fix: the wizard opens the agent upgrade dialog for it.
+UPGRADE_AGENTS = "upgrade_agents"
+
 #: Marker row in apps.instance.models.InstanceSetting: which automatic fixes have
 #: run, so a fix is reported as done and does not offer itself again.
 FIXED_PREFIX = "upgrade.fixed."
@@ -71,7 +74,8 @@ class Check:
     #: The exact command or .env line that clears it. Empty when there is nothing
     #: to run — an ``action`` someone cannot act on is only a warning.
     fix_text: str = ""
-    #: An automatic fix's id, offered as a button by the wizard (mig.3).
+    #: What the wizard's button does (mig.3): an id from FIXES to apply, or
+    #: UPGRADE_AGENTS to open the upgrade dialog for the hosts in ``items``.
     fix_id: str = ""
     #: How many things are wrong, even when items is capped.
     count: int = 0
@@ -870,7 +874,7 @@ def agent_keys(check_id: str) -> Check:
         id=check_id, area="agents", title=title, status=ACTION,
         detail="These agents still work in 2027.1 with their token alone. A later "
                "release refuses them, so upgrade them first.",
-        fix_id="upgrade_agents", count=len(hosts), items=_host_items(hosts))
+        fix_id=UPGRADE_AGENTS, count=len(hosts), items=_host_items(hosts))
 
 
 @check("agent_window", "agents")
@@ -894,7 +898,7 @@ def agent_window(check_id: str) -> Check:
         id=check_id, area="agents", title=title, status=ACTION,
         detail=f"{len(hosts)} agent(s) run below {minimum}, the oldest version "
                f"2027.1 supports. Upgrade them first.",
-        fix_id="upgrade_agents", count=len(hosts), items=_host_items(hosts))
+        fix_id=UPGRADE_AGENTS, count=len(hosts), items=_host_items(hosts))
 
 
 def _agent_data_dir() -> str:

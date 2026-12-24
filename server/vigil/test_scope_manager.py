@@ -79,6 +79,11 @@ class ScopedManagerTests(_FromNoScope, _TwoSites):
         alert = scoping.scope_alert()
         self.assertEqual(alert["model"], "Host")
         self.assertIn("test_scope_manager.py", alert["where"])
+        # After an upgrade the record is about code that is gone.
+        with override_settings(VIGIL_VERSION="2099.1.0"):
+            self.assertIsNone(scoping.scope_alert())
+        cache.set(scoping.SCOPE_ALERT_KEY, {"model": "Host", "where": "x", "at": ""})
+        self.assertIsNone(scoping.scope_alert())  # written by 2026.17, which named no version
 
     def test_user_scope_filters(self):
         with scoping.as_user(self.dana):

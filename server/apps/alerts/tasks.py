@@ -20,6 +20,7 @@ FLAP_WINDOW_SECONDS = 900
 
 #: Every offline alert's message starts with this; check-in matches on it.
 OFFLINE_PREFIX = "Host offline:"
+AGENT_OUTDATED_ALERT_PREFIX = "Agent outdated:"
 
 #: This many hosts of one site going offline (or coming back) in the same pass
 #: of the stale-host job send one notice instead of one each.
@@ -1268,6 +1269,58 @@ def _prerelease(version: str) -> tuple[str, int] | None:
     return (match.group(1), int(match.group(2))) if match else None
 
 
+def _open_version_alert(host, prefix: str):
+    """The host's open alert whose message starts with *prefix*, or None. An
+    acknowledged one is open too: an ack is "I see this", not "leave it open"."""
+    return Alert.objects.filter(
+        host=host, rule=None, message__startswith=prefix,
+        state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED]).first()
+
+
+def _fire_version_alert(host, message: str) -> str:
+    alert = Alert.objects.create(
+        host=host, rule=None, state=Alert.State.FIRING, severity="warning",
+        message=message, metric_value=None,
+        fix_context={"host_id": str(host.id), "hostname": host.hostname})
+    logger.info("Alert fired: %s", message)
+    dispatch_alert_notification(alert, event="firing")
+    return "fired"
+
+
+def _resolve_version_alert(alert) -> str:
+    # Claimed in one statement: the hourly job and a recheck may both get here,
+    # and only one of them may send the notice.
+    claimed = Alert.objects.filter(
+        pk=alert.pk, state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
+    ).update(state=Alert.State.RESOLVED, resolved_at=now())
+    if not claimed:
+        return ""
+    alert.refresh_from_db()
+    logger.info("Alert resolved: %s", alert.message)
+    dispatch_alert_notification(alert, event="resolved")
+    return "resolved"
+
+
+def _sync_outdated_alert(host, current_version: str) -> str:
+    """Open, reword or close one host's "Agent outdated" alert. Answers "fired",
+    "resolved" or ""."""
+    if not host.agent_version:
+        return ""
+    existing = _open_version_alert(host, AGENT_OUTDATED_ALERT_PREFIX)
+    if not _is_older(host.agent_version, current_version):
+        return _resolve_version_alert(existing) if existing else ""
+    message = (f"{AGENT_OUTDATED_ALERT_PREFIX} {host.hostname} is running "
+               f"v{host.agent_version} (current: v{current_version})")
+    if existing is None:
+        return _fire_version_alert(host, message)
+    if existing.message != message:
+        # The server or the agent changed version, and the agent is still
+        # behind: the same alert, so nobody is notified a second time.
+        existing.message = message
+        existing.save(update_fields=["message"])
+    return ""
+
+
 @shared_task(name="alerts.check_outdated_agents")
 @scoping.system_job(reason="background job: agent versions are checked for every site's hosts")
 def check_outdated_agents():
@@ -1284,51 +1337,9 @@ def _check_outdated_agents():
     if not current_version:
         return "VIGIL_AGENT_VERSION not set, skipping"
 
-    online_hosts = Host.objects.filter(status=Host.Status.ONLINE)
-    fired = resolved = 0
-
-    for host in online_hosts:
-        if not host.agent_version:
-            continue
-
-        is_outdated = _is_older(host.agent_version, current_version)
-
-        existing = Alert.objects.filter(
-            host=host,
-            rule=None,
-            state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
-            message__startswith="Agent outdated:",
-        ).first()
-
-        if is_outdated and not existing:
-            alert = Alert.objects.create(
-                host=host,
-                rule=None,
-                state=Alert.State.FIRING,
-                severity="warning",
-                message=f"Agent outdated: {host.hostname} is running v{host.agent_version} (current: v{current_version})",
-                metric_value=None,
-                fix_context={"host_id": str(host.id), "hostname": host.hostname},
-            )
-            fired += 1
-            logger.info("Agent outdated alert fired: %s (v%s → v%s)", host.hostname, host.agent_version, current_version)
-            # Every other alert here reaches the notification channels; this
-            # one used to stop at the alerts page, so nobody heard about it.
-            dispatch_alert_notification(alert, event="firing")
-
-        elif not is_outdated and existing and existing.state in (
-            Alert.State.FIRING, Alert.State.ACKNOWLEDGED,
-        ):
-            # Resolve both FIRING and ACKNOWLEDGED alerts — same reasoning
-            # as check_docker_image_updates: an ack is "I see this," not
-            # "leave it open forever."
-            existing.state = Alert.State.RESOLVED
-            existing.resolved_at = now()
-            existing.save(update_fields=["state", "resolved_at"])
-            resolved += 1
-            logger.info("Agent outdated alert resolved: %s", host.hostname)
-            dispatch_alert_notification(existing, event="resolved")
-
+    outcomes = [_sync_outdated_alert(host, current_version)
+                for host in Host.objects.filter(status=Host.Status.ONLINE)]
+    fired, resolved = outcomes.count("fired"), outcomes.count("resolved")
     return f"Agent version check: {fired} fired, {resolved} resolved"
 
 
@@ -1347,6 +1358,51 @@ def check_agent_window():
         return _check_agent_window()
 
 
+def _sync_window_alert(host, minimum: str) -> str:
+    """Open or close one host's below-window alert. Answers "fired", "resolved" or ""."""
+    from apps.hosts.versions import agent_supported
+
+    # `_version_key` is what the neighbouring rule uses and what its tests
+    # call a hostile string "unknown": int() refuses "2026.²" even though
+    # str.isdigit() accepts it. An unreadable version is not a *below-window*
+    # one — there is no build to name as the upgrade — so it alerts nobody and
+    # must not stop the sweep for the hosts behind it in the loop.
+    if _version_key(host.agent_version) is None:
+        return ""
+    existing = _open_version_alert(host, AGENT_WINDOW_ALERT_PREFIX)
+    if agent_supported(host.agent_version, minimum):
+        return _resolve_version_alert(existing) if existing else ""
+    if existing:
+        return ""
+    return _fire_version_alert(host, f"{AGENT_WINDOW_ALERT_PREFIX} {host.hostname} is running "
+                                     f"v{host.agent_version}; this server supports v{minimum} "
+                                     f"and newer")
+
+
+@shared_task(name="alerts.recheck_agent_version")
+@scoping.system_job(reason="background job: one host's version alerts after its agent changed version")
+def recheck_agent_version(host_id):
+    """Close one host's version alerts if its new agent version ends them: an
+    upgraded machine must not look outdated until the next hourly check.
+
+    It never opens one. The agent says which version it runs, so one that
+    changed its story at every check-in could page somebody each time."""
+    from apps.hosts.versions import agent_supported
+
+    host = Host.objects.filter(pk=host_id, status=Host.Status.ONLINE).first()
+    if host is None or _version_key(host.agent_version) is None:
+        return "nothing to check"
+    current = getattr(settings, "VIGIL_AGENT_VERSION", "")
+    minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "")
+    over = []
+    if current and not _is_older(host.agent_version, current):
+        over.append(AGENT_OUTDATED_ALERT_PREFIX)
+    if minimum and agent_supported(host.agent_version, minimum):
+        over.append(AGENT_WINDOW_ALERT_PREFIX)
+    alerts = [alert for prefix in over if (alert := _open_version_alert(host, prefix))]
+    return f"{sum(_resolve_version_alert(a) == 'resolved' for a in alerts)} resolved"
+
+
 def _check_agent_window():
     """One open alert per below-window host, resolved when it is inside again.
 
@@ -1358,59 +1414,14 @@ def _check_agent_window():
     build to upgrade to is one nobody can act on, so the UI carries that case as
     "version unknown" instead.
     """
-    from apps.hosts.versions import agent_supported
-
     minimum = getattr(settings, "VIGIL_AGENT_MIN_SUPPORTED", "") or ""
     if not minimum:
         return "VIGIL_AGENT_MIN_SUPPORTED not set, skipping"
 
-    fired = resolved = 0
     # Approved hosts only: a pending or rejected enrolment is not in the fleet.
-    for host in Host.objects.filter(status__in=[Host.Status.ONLINE, Host.Status.OFFLINE]):
-        # `_version_key` is what the neighbouring rule uses and what its tests
-        # call a hostile string "unknown": int() refuses "2026.²" even though
-        # str.isdigit() accepts it. An unreadable version is not a *below-window*
-        # one — there is no build to name as the upgrade — so it alerts nobody and
-        # must not stop the sweep for the hosts behind it in the loop.
-        reported = _version_key(host.agent_version)
-        if reported is None:
-            continue
-        below_window = not agent_supported(host.agent_version, minimum)
-        existing = Alert.objects.filter(
-            host=host,
-            rule=None,
-            state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED],
-            message__startswith=AGENT_WINDOW_ALERT_PREFIX,
-        ).first()
-
-        if below_window and not existing:
-            alert = Alert.objects.create(
-                host=host,
-                rule=None,
-                state=Alert.State.FIRING,
-                severity="warning",
-                message=f"{AGENT_WINDOW_ALERT_PREFIX} {host.hostname} is running "
-                        f"v{host.agent_version}; this server supports v{minimum} "
-                        f"and newer",
-                metric_value=None,
-                fix_context={"host_id": str(host.id), "hostname": host.hostname},
-            )
-            fired += 1
-            logger.info("Agent window alert fired: %s (v%s < v%s)",
-                        host.hostname, host.agent_version, minimum)
-            # Same as every other rule here: the channels hear about it too.
-            dispatch_alert_notification(alert, event="firing")
-
-        elif not below_window and existing:
-            # Resolve both FIRING and ACKNOWLEDGED alerts — an ack is "I see
-            # this," not "leave it open forever."
-            existing.state = Alert.State.RESOLVED
-            existing.resolved_at = now()
-            existing.save(update_fields=["state", "resolved_at"])
-            resolved += 1
-            logger.info("Agent window alert resolved: %s", host.hostname)
-            dispatch_alert_notification(existing, event="resolved")
-
+    outcomes = [_sync_window_alert(host, minimum)
+                for host in Host.objects.filter(status__in=[Host.Status.ONLINE, Host.Status.OFFLINE])]
+    fired, resolved = outcomes.count("fired"), outcomes.count("resolved")
     return f"Agent support window check: {fired} fired, {resolved} resolved"
 
 

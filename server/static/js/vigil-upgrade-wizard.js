@@ -238,9 +238,29 @@ function _uwCheckCard(c) {
     detail.textContent = c.detail;
     card.appendChild(detail);
   }
+  const machines = _uwMachinesText(c);
+  if (machines) {
+    const line = document.createElement('p');
+    line.className = 'uw-check-detail uw-check-machines';
+    line.textContent = machines;
+    card.appendChild(line);
+  }
   if (c.fix_text) card.appendChild(_uwFixBlock(c));
-  if (c.fix_id) card.appendChild(_uwApplyButton(c));
+  if (c.fix_id) card.appendChild(c.fix_id === 'upgrade_agents' ? _uwUpgradeButton(c) : _uwApplyButton(c));
   return card;
+}
+
+const UW_MACHINES_SHOWN = 10;
+
+/** Which machines a check is about, with their agent version: "" when it is
+ *  not about machines. A long list is cut; the table below the checks has all. */
+function _uwMachinesText(c) {
+  const hosts = (c.items || []).filter((/** @type {any} */ item) => item.host_id && item.name);
+  if (!hosts.length) return '';
+  const names = hosts.slice(0, UW_MACHINES_SHOWN)
+    .map((/** @type {any} */ h) => (h.agent_version ? `${h.name} (${h.agent_version})` : h.name)).join(', ');
+  const more = Math.max(c.count || 0, hosts.length) - UW_MACHINES_SHOWN;
+  return more > 0 ? t('{names} and {n} more', { names, n: more }) : names;
 }
 
 /** The exact command, as a block you can read off the screen or copy. */
@@ -268,6 +288,17 @@ function _uwApplyButton(c) {
   btn.className = 'btn btn-mint btn-sm';
   btn.textContent = t('Apply');
   btn.addEventListener('click', () => _uwApplyFix(c));
+  return btn;
+}
+
+/** Upgrading agents is a wave with its own dialog, not a setting to apply. */
+function _uwUpgradeButton(c) {
+  const hostIds = (c.items || []).map((/** @type {any} */ item) => item.host_id);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn btn-mint btn-sm';
+  btn.textContent = t('Upgrade {n} agents', { n: hostIds.length });
+  btn.addEventListener('click', () => _uwOpenWaveDialog(hostIds));
   return btn;
 }
 
@@ -595,11 +626,14 @@ async function dismissUpgradeBanner() {
 
 /* ── open on load: /settings/upgrade/ ─────────────────────────────────── */
 
-document.addEventListener('DOMContentLoaded', () => {
+function _uwOpenFromAddress() {
   // The page's data-open-pane says which Settings pane to land on
   // (vigil/urls.py); clicking its nav item reuses the pane switcher's rules.
   const wanted = (document.body && document.body.dataset ? document.body.dataset.openPane : '') || '';
   if (wanted !== 'upgrade') return;
   const item = document.querySelector('#settings-nav .settings-nav-item[data-pane="upgrade"]');
-  if (item) /** @type {HTMLElement} */ (item).click();
-});
+  if (!item) return;
+  navigateTo('settings');  // the pane sits on the Settings page; its nav item alone leaves the Dashboard showing
+  /** @type {HTMLElement} */ (item).click();
+}
+document.addEventListener('DOMContentLoaded', _uwOpenFromAddress);

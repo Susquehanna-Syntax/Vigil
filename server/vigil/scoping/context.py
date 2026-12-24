@@ -100,17 +100,23 @@ def _no_scope(qs):
         from django.core.cache import cache
         from django.utils.timezone import now
         cache.set(SCOPE_ALERT_KEY, {"model": qs.model.__name__, "where": where,
-                                    "at": now().isoformat()}, 24 * 3600)
+                                    "at": now().isoformat(),
+                                    "version": settings.VIGIL_VERSION}, 24 * 3600)
     except Exception:  # noqa: BLE001,S110 — the alert must never break the caller
         pass
     return qs.none()
 
 
 def scope_alert():
-    """The last unscoped-query record, or None."""
+    """The last unscoped-query record this version made, or None.
+
+    The record outlives an upgrade by up to a day. One from another version
+    names a line that may be fixed already, so it is not shown."""
     try:
+        from django.conf import settings
         from django.core.cache import cache
-        return cache.get(SCOPE_ALERT_KEY)
+        alert = cache.get(SCOPE_ALERT_KEY)
+        return alert if alert and alert.get("version") == settings.VIGIL_VERSION else None
     except Exception:  # noqa: BLE001
         return None
 

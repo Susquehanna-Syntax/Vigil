@@ -151,3 +151,38 @@ test('the download is a markdown report grouped by area', () => {
   assert.ok(md.includes('```docker\n'), 'fix text is fenced, and only when there is one');
   assert.ok(md.includes('docker pull x'));
 });
+
+/* ── what a check's button does ───────────────────────────────────────── */
+
+test('an agent check opens the upgrade dialog for its hosts; other fixes are applied', () => {
+  const opened = [];
+  const applied = [];
+  w._uwOpenWaveDialog = (/** @type {string[]} */ ids) => opened.push([...ids]);
+  w._uwApplyFix = (/** @type {any} */ c) => applied.push(c.fix_id);
+  const click = (/** @type {any} */ check) =>
+    w._uwCheckCard({ status: 'action', title: 'x', ...check }).querySelector('button').click();
+  click({ fix_id: 'upgrade_agents', items: [{ host_id: 'a' }, { host_id: 'b' }] });
+  click({ fix_id: 'keep_utc_times', items: [{ schedule: 's' }] });
+  assert.deepEqual(opened, [['a', 'b']]);
+  assert.deepEqual(applied, ['keep_utc_times']);
+});
+
+test('/settings/upgrade/ shows the Settings page, not only its pane', () => {
+  const page = load('vigil-utils.js', 'vigil-stepper.js', 'vigil-upgrade-wizard.js');
+  const seen = [];
+  page.navigateTo = (/** @type {string} */ name) => seen.push(name);
+  page.document.querySelector = () => ({ click: () => seen.push('pane') });
+  page._uwOpenFromAddress();
+  assert.deepEqual(seen, [], 'any other page stays where it is');
+  page.document.body.dataset.openPane = 'upgrade';
+  page._uwOpenFromAddress();
+  assert.deepEqual(seen, ['settings', 'pane']);
+});
+
+test('a check about machines names them, and a long list is cut', () => {
+  const host = (/** @type {number} */ n) => ({ host_id: `id-${n}`, name: `pc-${n}`, agent_version: '2026.17.0' });
+  assert.equal(w._uwMachinesText({ items: [host(1), { host_id: 'x', name: 'old', agent_version: '' }] }), 'pc-1 (2026.17.0), old');
+  assert.equal(w._uwMachinesText({ items: [{ path: '/app/media' }] }), '');
+  const many = Array.from({ length: 12 }, (_, i) => host(i));
+  assert.match(w._uwMachinesText({ items: many, count: 300 }), /pc-9 \(2026\.17\.0\) and 290 more$/);
+});

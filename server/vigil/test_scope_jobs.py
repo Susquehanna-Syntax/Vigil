@@ -5,6 +5,7 @@ runner and returns nothing in production. So each Celery task, management
 command and thread target must say which scope it runs in, and these tests
 fail for any that does not.
 """
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.management.base import BaseCommand
@@ -73,7 +74,8 @@ class ScopeBannerTests(TestCase):
         self.dana = User.objects.create_user("dana", password="x")
         UserSiteRole.objects.create(user=self.dana, site=self.west, role=Role.ADMIN)
         cache.set(scoping.SCOPE_ALERT_KEY, {"model": "Host", "where": "apps/x.py:1 in job",
-                                            "at": "2026-11-03T20:00:00"}, 60)
+                                            "at": "2026-11-03T20:00:00",
+                                            "version": settings.VIGIL_VERSION}, 60)
         self.addCleanup(cache.delete, scoping.SCOPE_ALERT_KEY)
 
     def _banners(self, user):

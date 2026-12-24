@@ -123,6 +123,22 @@ class CheckOutdatedAgentsTests(TestCase):
         stale.refresh_from_db()
         self.assertEqual(stale.state, Alert.State.RESOLVED)
 
+    def test_an_open_alert_names_the_versions_of_today(self):
+        from unittest import mock
+
+        host = self._host("behind3", "2026.5.0")
+        check_outdated_agents()
+        alert = self._outdated_alerts(host).get()
+        self.assertIn("(current: v2026.6.2)", alert.message)
+        with override_settings(VIGIL_AGENT_VERSION="2027.1.0"), \
+                mock.patch("apps.alerts.tasks.dispatch_alert_notification") as sent:
+            check_outdated_agents()
+        # Still the one alert, and nobody is told about it a second time.
+        self.assertEqual(self._outdated_alerts(host).get().pk, alert.pk)
+        alert.refresh_from_db()
+        self.assertIn("is running v2026.5.0 (current: v2027.1.0)", alert.message)
+        sent.assert_not_called()
+
     def test_a_new_outdated_alert_is_sent_to_the_channels_and_so_is_its_resolution(self):
         from unittest import mock
 
@@ -179,3 +195,76 @@ class HostileVersionStringTests(TestCase):
         resp = client.get("/api/v1/hosts/agent-versions/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["outdated_hosts"], 1)
+
+
+@override_settings(VIGIL_AGENT_VERSION="2027.1.0-rc1", VIGIL_AGENT_MIN_SUPPORTED="2026.16.0")
+class RecheckAfterUpgradeTests(TestCase):
+    """An upgraded agent stops looking outdated at its first check-in, not at
+    the next hourly check."""
+
+    def setUp(self):
+        self.host = Host.objects.create(
+            hostname="web-01", agent_token="r" * 32, status=Host.Status.ONLINE,
+            mode=Host.Mode.MONITOR, agent_version="2026.15.0")
+
+    def _open(self):
+        return sorted(a.message.split(":")[0] for a in Alert.objects.filter(
+            host=self.host, state__in=[Alert.State.FIRING, Alert.State.ACKNOWLEDGED]))
+
+    def _checkin(self, version):
+        from unittest import mock
+
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION="Bearer " + "r" * 32)
+        with mock.patch("apps.alerts.tasks.recheck_agent_version.delay") as queued, \
+                self.captureOnCommitCallbacks(execute=True):
+            answer = client.post("/api/v1/checkin", {"vigil_version": version}, format="json")
+        self.assertEqual(answer.status_code, 200, answer.content)
+        return [call.args[0] for call in queued.call_args_list]
+
+    def test_both_alerts_clear_after_the_check_in_that_brings_the_new_version(self):
+        from .tasks import check_agent_window, recheck_agent_version
+
+        check_outdated_agents()
+        check_agent_window()
+        self.assertEqual(self._open(), ["Agent below supported window", "Agent outdated"])
+        self.assertEqual(self._checkin("2027.1.0-rc1"), [str(self.host.pk)])
+        recheck_agent_version(str(self.host.pk))
+        self.assertEqual(self._open(), [])
+
+    def test_a_check_in_on_the_same_version_queues_nothing(self):
+        self.assertEqual(self._checkin("2026.15.0"), [])
+
+    def test_an_upgrade_that_is_still_behind_keeps_its_alert(self):
+        from .tasks import recheck_agent_version
+
+        check_outdated_agents()
+        self._checkin("2026.17.0")
+        recheck_agent_version(str(self.host.pk))
+        self.assertEqual(self._open(), ["Agent outdated"])
+
+    def test_an_agent_that_keeps_changing_its_version_pages_nobody(self):
+        from unittest import mock
+
+        from .tasks import recheck_agent_version
+
+        check_outdated_agents()
+        with mock.patch("apps.alerts.tasks.dispatch_alert_notification") as sent:
+            for version in ("2027.1.0-rc1", "2026.15.0") * 3:
+                self._checkin(version)
+                recheck_agent_version(str(self.host.pk))
+        self.assertEqual([call.kwargs["event"] for call in sent.call_args_list], ["resolved"])
+        self.assertEqual(self._open(), [])
+
+    def test_a_host_that_is_gone_or_waiting_for_approval_is_left_alone(self):
+        from .tasks import recheck_agent_version
+
+        check_outdated_agents()
+        Host.objects.filter(pk=self.host.pk).update(
+            status=Host.Status.PENDING, agent_version="2027.1.0-rc1")
+        recheck_agent_version(str(self.host.pk))
+        self.assertEqual(self._open(), ["Agent outdated"])
+        self.assertEqual(recheck_agent_version("00000000-0000-0000-0000-000000000000"),
+                         "nothing to check")

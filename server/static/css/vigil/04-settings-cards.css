@@ -12,6 +12,7 @@
 .totp-status.pending { color: var(--lemon-ink); }
 .totp-status.disabled { color: var(--text-2); }
 .totp-sub { font-size: 12px; color: var(--text-3); margin-top: 4px; line-height: 1.5; }
+.totp-sub a { color: var(--sky-ink); }
 /* The dialog bodies' own bottom margins, moved out of base.html (08f). The
    fine-print one repeats `.totp-sub`'s own font-size and colour so it beats it
    as the inline used to. */
