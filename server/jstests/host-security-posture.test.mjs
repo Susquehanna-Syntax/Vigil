@@ -187,3 +187,46 @@ test('switching to a posture-less host clears the previous one', () => {
   assert.match(texts, /not reported/);
   assert.doesNotMatch(texts, /protected|XTS|svc-backup/);
 });
+
+/* ── Disk health (102.1) ── */
+
+function disks(storage_health) {
+  const ctx = sandbox();
+  const el = new Elem('div');
+  Object.defineProperty(Elem.prototype, 'lastElementChild', {
+    configurable: true, get() { return this.children.at(-1); } });
+  ctx.document.getElementById = (id) => (id === 'detail-storage-body' ? el : null);
+  vm.runInContext('_renderDetailStorage', ctx)({ storage_health });
+  return el.children.map((row) => [...row.children.map((c) => c.textContent), row.children[1].style.color || '']);
+}
+
+const DISK = { device: '/dev/sda', model: '', passed: true, reallocated: 0, pending: 0, uncorrectable: 0, temperature: null };
+
+test('each disk and array says how it is, and unknown is not healthy', () => {
+  assert.deepEqual(disks({
+    devices: [
+      { ...DISK, model: '<b>WD', temperature: 38 },
+      { ...DISK, pending: 3 },
+      { ...DISK, passed: false, reallocated: 1 },
+      { ...DISK, passed: null, reallocated: null, pending: null, uncorrectable: null },
+    ],
+    arrays: ['active', 'recovering', 'degraded', 'inactive'].map((state) => ({ name: 'md0', level: 'raid1', state })),
+  }), [
+    ['/dev/sda (<b>WD): ', 'healthy · 38 °C', 'var(--mint-ink)'],
+    ['/dev/sda: ', '3 sectors unreadable', 'var(--lemon-ink)'],
+    ['/dev/sda: ', 'failing, 1 sector replaced', 'var(--rose-ink)'],
+    ['/dev/sda: ', 'unknown', ''],
+    ['md0 (raid1): ', 'running', 'var(--mint-ink)'],
+    ['md0 (raid1): ', 'rebuilding', 'var(--lemon-ink)'],
+    ['md0 (raid1): ', 'degraded', 'var(--rose-ink)'],
+    ['md0 (raid1): ', 'not running', 'var(--lemon-ink)'],
+  ]);
+});
+
+test('why there is no disk to show', () => {
+  const none = { devices: [], arrays: [] };
+  assert.deepEqual(disks(null).map((row) => row[1]), ['not reported']);
+  assert.deepEqual(disks(none).map((row) => row[1]), ['none found']);
+  assert.match(disks({ ...none, smartctl_missing: true })[0][1], /install smartmontools/);
+  assert.match(disks({ ...none, scan_failed: true })[0][1], /failed/);
+});

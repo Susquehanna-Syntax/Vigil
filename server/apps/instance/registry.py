@@ -237,6 +237,8 @@ KEYS: tuple[Key, ...] = (
         "From TechDirect (Services > APIs), approved for the Warranty API. "
         "Lookups for a vendor stay off until its keys are set here.", "client_id"),
     Key("DELL_CLIENT_SECRET", "warranty", SECRET, "Dell client secret"),
+    Key("VIGIL_WARRANTY_ALERT_DAYS", "warranty", INT, "Days before a warranty ends",
+        "Raises an info alert this many days ahead. 0 turns it off.", "60"),
     Key("LENOVO_WARRANTY_API_KEY", "warranty", SECRET, "Lenovo ClientID",
         "Lenovo's warranty API ClientID, from your Lenovo account "
         "representative or the Lenovo Partner Program."),

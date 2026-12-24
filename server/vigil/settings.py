@@ -791,6 +791,14 @@ CELERY_BEAT_SCHEDULE = {
         # pages within a quarter-hour of appearing and a fix clears soon after.
         "schedule": 900.0,
     },
+    "evaluate-storage-health": {
+        "task": "alerts.evaluate_storage_health",
+        "schedule": 300.0,
+    },
+    "evaluate-warranty-expiry": {
+        "task": "alerts.evaluate_warranty_expiry",
+        "schedule": 6 * 3600.0,
+    },
     "expire-stale-tasks": {
         "task": "tasks.expire_stale_tasks",
         "schedule": 600.0,  # every 10 minutes — sweep wedged DISPATCHED tasks
@@ -844,6 +852,9 @@ VIGIL_METRIC_RETENTION_DAYS = int(os.environ.get("VIGIL_METRIC_RETENTION_DAYS", 
 #: state and are never pruned. 0 disables pruning entirely, for an operator who
 #: wants the whole history and has the disk for it.
 VIGIL_ALERT_RETENTION_DAYS = int(os.environ.get("VIGIL_ALERT_RETENTION_DAYS", "90"))
+
+#: How many days before a host's warranty ends to raise an alert. 0 turns it off.
+VIGIL_WARRANTY_ALERT_DAYS = int(os.environ.get("VIGIL_WARRANTY_ALERT_DAYS", "60"))
 
 #: Nightly backup schedule. The phase 04b task reads these; Settings →
 #: Retention & Limits writes them. Off until an operator turns it on.

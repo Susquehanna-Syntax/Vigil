@@ -221,6 +221,14 @@ class StubElement {
   // The DOM methods Vigil's renderers use on a host, in terms of the one child
   // store. clear() only empties: children and text are separate stores here, so
   // dropping text as a side effect would wipe what an earlier test put there.
+  insertBefore(node, before) {
+    node.remove();
+    const at = before ? this.children.indexOf(before) : this.children.length;
+    this.children.splice(at, 0, node);
+    node._parent = this;
+    node.ownerDocument = this.ownerDocument;
+    return node;
+  }
   replaceChildren(...nodes) {
     // A browser's drops the elements it removes, and the parent link has to go
     // the same way: a node left pointing at a container that no longer holds it

@@ -276,6 +276,8 @@ ACTION_PARAM_NOTES: dict[tuple[str, str], str] = {
     ("edge_apply", "socket"): "The Caddy admin socket, a unix:// path on the host. /var/lib/vigil-edge/admin.sock; the agent refuses anything but a unix socket.",
     ("edge_apply", "dns_ticket"): "One-time ticket the agent redeems over its own connection for the DNS-01 provider tokens, then writes them to a 0600 env file the edge container reads. The tokens never sit in the task. Only agents advertising edge_dns accept it.",
     ("edge_apply", "edge"): "JSON string naming the edge stack's working_dir and compose_file, so the agent can re-create the container after the env file changes. vigil-edge's own values; leave empty on agents without edge_dns.",
+    ("remove_container", "volumes"): "true also deletes the unnamed volumes only this container used. A named volume is never deleted.",
+    ("remove_container", "forget"): "true also drops Vigil's update history, rollback point and past images for this container, once it is gone.",
     ("image_remove", "image"): "A tag (nginx:1.25) or an image id. The engine refuses an image a container still uses.",
     ("image_prune", "all"): "false (the default) removes dangling images only; true removes every image no container uses.",
     ("volume_prune", "all"): "true also removes named volumes no container uses; without it newer engines remove anonymous ones only.",

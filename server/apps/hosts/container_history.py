@@ -32,3 +32,21 @@ def record_container_task(task) -> None:
             ContainerRollback.objects.update_or_create(
                 host=task.host, container_name=name,
                 defaults={"image": str(result.get("image") or params.get("image") or "")[:300]})
+        elif (step.get("action") == "remove_container" and result.get("removed")
+              and str(params.get("forget")).lower() == "true"):
+            forget_container(task.host, name)
+
+
+def forget_container(host, name) -> int:
+    """Drop what Vigil recorded about a container that is gone: past images, the
+    rollback point and finished update runs. The tasks that ran stay, as the
+    account of who did what. Returns how many records went."""
+    from apps.stacks.models import ContainerUpdateRun
+
+    from .models import ContainerImageHistory, ContainerRollback
+
+    finished = ContainerUpdateRun.objects.filter(host=host, container=name).exclude(
+        state__in=(ContainerUpdateRun.State.QUEUED, ContainerUpdateRun.State.RUNNING))
+    records = (ContainerImageHistory.objects.filter(host=host, container_name=name),
+               ContainerRollback.objects.filter(host=host, container_name=name), finished)
+    return sum(rows.delete()[0] for rows in records)

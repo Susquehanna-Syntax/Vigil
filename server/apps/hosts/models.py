@@ -220,6 +220,11 @@ class Host(models.Model):
     security_posture = models.JSONField(null=True, blank=True)
     security_posture_at = models.DateTimeField(null=True, blank=True)
 
+    #: Disk health and RAID state as the agent last read them (102.1); the shape
+    #: is apps.hosts.storage_health's. Null = never reported, which is not healthy.
+    storage_health = models.JSONField(null=True, blank=True)
+    storage_health_at = models.DateTimeField(null=True, blank=True)
+
     #: When the agent last sent a docker_containers payload — including an
     #: empty one. Distinguishes "this host currently runs no containers" from
     #: "this agent does not report docker", which look identical in the

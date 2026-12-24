@@ -33,6 +33,8 @@ class HostSerializer(serializers.ModelSerializer):
             "windows_updates_at",
             "security_posture",
             "security_posture_at",
+            "storage_health",
+            "storage_health_at",
             "container_engines",
             "id",
             "hostname",

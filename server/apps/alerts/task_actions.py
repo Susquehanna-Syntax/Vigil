@@ -39,7 +39,7 @@ KEY_CAP = 80
 #: an alert or stop it from opening. ``service:nginx`` is still a task's to use.
 _UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _OWN_KEYS = re.compile(
-    rf"service:{_UUID}:|security:(?:av|encryption|admins):{_UUID}$|logreview(?:-fail)?:[0-9a-f-]+$|volume-backup:{_UUID}$",
+    rf"(?:service|storage):{_UUID}:|security:(?:av|encryption|admins):{_UUID}$|logreview(?:-fail)?:[0-9a-f-]+$|(?:volume-backup|warranty):{_UUID}$",
     re.IGNORECASE)
 
 ACTIONS = ("raise_alert", "resolve_alert", "send_notification")

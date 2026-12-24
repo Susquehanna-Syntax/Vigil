@@ -28,6 +28,11 @@ class HostsHostSerializer(serializers.Serializer):
     security_posture_at = serializers.DateTimeField(
         allow_null=True,
         help_text="When the last usable posture section arrived.")
+    storage_health = serializers.DictField(
+        allow_null=True,
+        help_text="SMART state per disk (devices) and RAID state per array (arrays). A "
+                  "disk's passed is null when nobody could ask it. Null means never reported.")
+    storage_health_at = serializers.DateTimeField(allow_null=True)
     container_engines = serializers.ListField(
         child=serializers.DictField(), allow_null=True,
         help_text="Engines the agent found; null until an agent reports.")
@@ -564,6 +569,9 @@ class HostsCheckinBodySerializer(serializers.Serializer):
     inventory = serializers.DictField(required=False)
     software = serializers.DictField(required=False)
     windows_updates = serializers.DictField(required=False)
+    storage_health = serializers.DictField(
+        required=False,
+        help_text="Disk health snapshot, sent about hourly. Leaving it out keeps the last one.")
     security_posture = serializers.DictField(
         required=False,
         help_text="Hourly posture snapshot; sections an agent omits keep the "
@@ -1194,10 +1202,15 @@ class HostsWipeRequestedSerializer(serializers.Serializer):
 
 
 
+class HostsContainerHistoryDeletedSerializer(serializers.Serializer):
+    deleted = serializers.IntegerField(help_text="How many records were deleted.")
+
+
 class HostsDockerLiveSerializer(serializers.Serializer):
     """Whether a host's Containers page can use the live socket (dx.2)."""
     live = serializers.BooleanField()
     reason = serializers.ChoiceField(choices=["", "offline", "agent_unsupported"])
+    can_change = serializers.BooleanField(help_text="Whether you may run tasks on this host.")
 
 
 class SecurityRequirementSerializer(serializers.Serializer):

@@ -87,6 +87,13 @@ class _DockerSocketCase(TransactionTestCase):
             await _sleep(0.05)
         self.fail("the docker socket never created a session")
 
+    async def unlock(self, browser):
+        """Unlocked for changes, at no cost to the mutation budget."""
+        with patch("apps.accounts.totp.require_totp_confirmation", return_value=None):
+            await browser.send_json({"id": 0, "op": "unlock", "totp": "123456"})
+            self.assertEqual((await browser.receive_json())["ok"], True)
+        docker_ws._STATE.rate.clear()
+
     async def pair(self, user):
         """A browser socket and its agent, joined on the server's own row."""
         browser = await self.browser(user)
@@ -253,6 +260,7 @@ class PermissionTests(_DockerSocketCase):
     async def test_an_operators_restart_reaches_the_agent_server_signed(self):
         operator = await _get(lambda: _user("op", Role.OPERATOR))
         browser, agent, session = await self.pair(operator)
+        await self.unlock(browser)
         forged = {"ts": 1, "nonce": "notrandom", "sig": "AAAA"}
         await browser.send_json({"id": 5, "op": "restart",
                                  "args": {"container_name": "web"}, "auth": forged})
@@ -264,6 +272,87 @@ class PermissionTests(_DockerSocketCase):
                          {"container_name": "web"})
         await browser.close()
         await agent.close()
+
+
+class UnlockTests(_DockerSocketCase):
+    """A task costs a second-factor code, so a sign-in alone changes nothing."""
+
+    STOP = {"op": "stop", "args": {"container_name": "web"}}
+
+    async def refused(self, browser, frame, error):
+        await browser.send_json({"id": 9, **frame})
+        self.assertEqual(await browser.receive_json(), {"id": 9, "ok": False, "error": error})
+
+    async def test_one_code_unlocks_one_socket_for_a_while(self):
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        secret = await _get(lambda: _enroll_totp(operator))
+        browser, agent, _ = await self.pair(operator)
+        other = await self.browser(operator)
+        self.assertTrue(await other.answered())
+        await self.refused(browser, self.STOP, "locked")
+        await self.refused(browser, {"op": "unlock"}, "TOTP code required")
+        await self.refused(browser, {"op": "unlock", "totp": 12}, "Invalid TOTP code")
+        await self.refused(browser, self.STOP, "locked")
+        code = generate_totp(secret)
+        await browser.send_json({"id": 1, "op": "unlock", "totp": code})
+        self.assertEqual(await browser.receive_json(), {"id": 1, "ok": True, "data": {"seconds": 900}})
+        self.assertIsNone(await agent.receive_json(timeout=0.3), "the host hears of no code")
+        await browser.send_json({"id": 2, **self.STOP})
+        self.assertEqual((await agent.receive_json())["op"], "stop")
+        await self.refused(other, self.STOP, "locked")
+        await self.refused(other, {"op": "unlock", "totp": code},
+                           "TOTP code already used — wait for the next code")
+        later = docker_ws.time.monotonic() + docker_ws.UNLOCK_SECONDS + 1
+        with patch.object(docker_ws.time, "monotonic", return_value=later):
+            await self.refused(browser, self.STOP, "locked")
+        for socket in (browser, other, agent):
+            await socket.close()
+
+    async def test_a_viewer_cannot_unlock_and_spends_no_code(self):
+        viewer = await _get(lambda: _user("val", Role.VIEWER))
+        secret = await _get(lambda: _enroll_totp(viewer))
+        browser, agent, _ = await self.pair(viewer)
+        await self.refused(browser, {"op": "unlock", "totp": generate_totp(secret)}, "forbidden")
+        await _get(viewer.profile.refresh_from_db)
+        self.assertFalse(viewer.profile.last_totp_code)
+        await browser.close()
+        await agent.close()
+
+    async def test_a_high_risk_change_stays_a_task(self):
+        operator = await _get(lambda: _user("op", Role.OPERATOR))
+        browser, agent, _ = await self.pair(operator)
+        await self.unlock(browser)
+        for op, args in (("remove", {"container_name": "web"}), ("remove_volume", {"name": "data"}),
+                         ("prune", {"kind": "volumes"})):
+            await self.refused(browser, {"op": op, "args": args}, "needs a task")
+        self.assertIsNone(await agent.receive_json(timeout=0.3))
+        await browser.send_json({"id": 1, "op": "prune", "args": {"kind": "images"}})
+        self.assertEqual((await agent.receive_json())["op"], "prune")
+        await browser.close()
+        await agent.close()
+
+
+class HeldOpsTests(SimpleTestCase):
+    def test_every_high_risk_action_is_held(self):
+        """Against the agent's own op -> action table, read as text: the server
+        does not import the agent."""
+        import ast
+        from pathlib import Path
+
+        from apps.tasks.registry import ACTION_REGISTRY
+
+        source = Path(settings.BASE_DIR).parent / "agent/vigil_agent/docker_live.py"
+        if not source.exists():
+            self.skipTest("no agent source beside the server")
+        tables = {node.targets[0].id: ast.literal_eval(node.value)
+                  for node in ast.parse(source.read_text()).body
+                  if isinstance(node, ast.Assign) and node.targets[0].id in ("MUTATIONS", "_PRUNE_ACTION")}
+        self.assertEqual(set(tables["MUTATIONS"]), docker_ws.MUTATIONS)
+        ops = [(op, {}, action) for op, action in tables["MUTATIONS"].items() if op != "prune"]
+        ops += [("prune", {"kind": kind}, action) for kind, action in tables["_PRUNE_ACTION"].items()]
+        for op, args, action in ops:
+            with self.subTest(op=op, args=args):
+                self.assertEqual(docker_ws._is_held(op, args), ACTION_REGISTRY[action]["risk"] == "high")
 
 
 class RevealEnvTests(_DockerSocketCase):
@@ -515,6 +604,7 @@ class RateLimitTests(_DockerSocketCase):
     async def test_the_twenty_first_mutation_within_ten_seconds_is_rate_limited(self):
         operator = await _get(lambda: _user("op", Role.OPERATOR))
         browser, agent, _ = await self.pair(operator)
+        await self.unlock(browser)
         for n in range(1, 21):
             await browser.send_json({"id": n, "op": "restart",
                                      "args": {"container_name": "web"}})
@@ -536,8 +626,10 @@ class RateLimitTests(_DockerSocketCase):
     async def test_the_budget_is_shared_across_one_users_sockets(self):
         operator = await _get(lambda: _user("op", Role.OPERATOR))
         a, agent, _ = await self.pair(operator)
+        await self.unlock(a)
         b = await self.browser(operator)
         self.assertTrue(await b.answered())
+        await self.unlock(b)
         for n in range(1, 20):
             await a.send_json({"id": n, "op": "stop", "args": {"container_name": "web"}})
         await b.send_json({"id": 1, "op": "stop", "args": {"container_name": "web"}})
@@ -558,8 +650,9 @@ class DockerAuditTests(_DockerSocketCase):
     async def _events(self, action):
         from apps_business.audits.models import AuditEvent
 
-        return await _get(lambda: list(
-            AuditEvent.objects.filter(action=action).order_by("created_at")))
+        return await _get(lambda: [
+            event for event in AuditEvent.objects.filter(action=action).order_by("created_at")
+            if event.detail["op"] != "unlock"])
 
     async def _docker_detail_blob(self) -> str:
         from apps_business.audits.models import AuditEvent
@@ -571,6 +664,7 @@ class DockerAuditTests(_DockerSocketCase):
     async def test_a_mutation_writes_an_op_row_then_a_result_row(self):
         operator = await _get(lambda: _user("op", Role.OPERATOR))
         browser, agent, session = await self.pair(operator)
+        await self.unlock(browser)
         await browser.send_json({"id": 1, "op": "restart",
                                  "args": {"container_name": "web"}})
         self.assertEqual((await agent.receive_json())["id"], 1)
@@ -625,6 +719,7 @@ class DockerAuditTests(_DockerSocketCase):
     async def test_a_rate_limited_mutation_is_audited_as_refused(self):
         operator = await _get(lambda: _user("op", Role.OPERATOR))
         browser, agent, _ = await self.pair(operator)
+        await self.unlock(browser)
         with patch.object(docker_ws, "RATE_LIMIT_MUTATIONS", 1):
             await browser.send_json({"id": 1, "op": "restart",
                                      "args": {"container_name": "web"}})
@@ -643,6 +738,7 @@ class DockerAuditTests(_DockerSocketCase):
     async def test_audit_detail_never_carries_the_totp_the_auth_or_env_values(self):
         operator = await _get(lambda: _user("op", Role.OPERATOR))
         browser, agent, _ = await self.pair(operator)
+        await self.unlock(browser)
         await browser.send_json({"id": 1, "op": "recreate",
                                  "args": {"container_name": "web",
                                           "env": {"TOP_SECRET": "hunter2"},
@@ -738,6 +834,7 @@ class AbandonedAuditTests(_DockerSocketCase):
         operator = await _get(lambda: _user("op", Role.OPERATOR))
         other = await _get(lambda: _user("kim", Role.VIEWER))
         a, agent, _ = await self.pair(operator)
+        await self.unlock(a)
         b = await self.browser(other)
         self.assertTrue(await b.answered())
 
@@ -807,6 +904,7 @@ class AccessTests(_DockerSocketCase):
     async def test_a_privileged_frame_is_judged_by_who_the_user_is_now(self):
         restart = {"op": "restart", "args": {"container_name": "web"}}
         browser, agent = await self._open()
+        await self.unlock(browser)
         await browser.send_json({"id": 1, **restart})
         self.assertEqual((await agent.receive_json())["id"], 1)
         await _get(lambda: type(self.user.profile).objects.filter(

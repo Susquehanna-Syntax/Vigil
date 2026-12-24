@@ -132,7 +132,7 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
         "label": "Remove container",
         "risk": "high",
         "required": ["container_name"],
-        "optional": [],
+        "optional": ["volumes", "forget"],
         "outputs": {"removed": "bool"},
     },
     "docker_compose_up": {

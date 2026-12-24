@@ -11,3 +11,4 @@ from .tags import tag_collection, tag_detail  # noqa: F401
 from .discovery import discovery_pollers, discovery_scans, discovery_scan, discovery_adopt  # noqa: F401
 from .lockdown import host_lock, host_unlock, host_wipe_request, host_wipe_approve  # noqa: F401
 from .security import security_requirement_index, security_requirement_detail, security_posture_csv  # noqa: F401
+from .lifecycle import lifecycle_csv  # noqa: F401

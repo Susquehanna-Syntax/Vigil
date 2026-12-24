@@ -850,6 +850,10 @@ def checkin(request):
     if "security_posture" in data:
         from apps.hosts.security_posture import ingest_security_posture
         ingest_security_posture(host, data.get("security_posture"))
+    # Disk health (102.1), on the agent's own slow clock: absent keeps the last.
+    if "storage_health" in data:
+        from apps.hosts.storage_health import ingest_storage_health
+        ingest_storage_health(host, data["storage_health"])
     engines = data.get("container_engines")
     if isinstance(engines, list):
         clean = []

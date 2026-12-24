@@ -92,6 +92,27 @@ function managedStackEditButton(name) {
   return s ? `<button class="btn btn-xs btn-outline" type="button" data-stack-edit="${escAttr(s.id)}" title="${escAttr(t('Edit its compose file and .env (revision {revision})', { revision: s.revision }))}">${escHtml(t('Edit'))}</button>` : '';
 }
 
+/** The Delete button of a stack that is down, or '' when Vigil does not manage it. */
+function managedStackDeleteButton(name) {
+  const s = (stackEd.stacks || []).find(m => m.name === name);
+  return s ? `<span class="docker-stack-acts"><button class="btn btn-xs btn-outline" type="button" data-stack-delete="${escAttr(s.id)}">${escHtml(t('Delete permanently'))}</button></span>` : '';
+}
+
+delegateClick('[data-stack-delete]', async (btn) => {
+  const stack = (stackEd.stacks || []).find(s => s.id === btn.dataset.stackDelete);
+  if (!stack) return;
+  const sure = await confirmModal(
+    t('Delete {name} from Vigil, with its compose file, .env, domains and every revision? Its volumes and files on {hostname} stay. This cannot be undone.',
+      { name: stack.name, hostname: stack.hostname }),
+    { title: t('Delete this stack for good?'), danger: true, confirmText: t('Delete') });
+  if (!sure) return;
+  try {
+    await apiJson(`/api/v1/stacks/${stack.id}/`, { method: 'DELETE' });
+    showToast(t('Deleted {name}', { name: stack.name }), 'success');
+    refreshContainers();
+  } catch (e) { showToast(e.message, 'error'); }
+});
+
 function _renderStackEnv() {
   const wrap = /** @type {HTMLElement} */ (document.getElementById('stack-env'));
   // Values go in as .value after the markup is built: never interpolate one

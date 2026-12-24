@@ -839,6 +839,7 @@ function _scoreColor(score) {
 async function _loadDetailSecurity(hostId) {
   // The drawer is reused: until this host answers, it must not show the last one's.
   _securityMessage('—');
+  _storageMessage('—');
   let host = null;
   try {
     const resp = await fetch(`/api/v1/hosts/${hostId}/`, { credentials: 'same-origin' });
@@ -846,8 +847,13 @@ async function _loadDetailSecurity(hostId) {
   } catch { /* state-ok: said below */ }
   // Guard against a drawer switch while this was in flight.
   if (panel.dataset.hostId !== String(hostId)) return;
-  if (host) _renderDetailSecurity(host);
-  else _securityMessage(t('Could not load'));
+  if (host) {
+    _renderDetailSecurity(host);
+    _renderDetailStorage(host);
+  } else {
+    _securityMessage(t('Could not load'));
+    _storageMessage(t('Could not load'));
+  }
 }
 
 function _securityMessage(text) {
@@ -931,6 +937,65 @@ function _renderDetailSecurity(host) {
     body.appendChild(_secLine(t('Probed'),
       Number.isNaN(at.getTime()) ? t('unknown') : at.toLocaleString()));
   }
+}
+
+/* ── Disk health (102.1) ─────────────────────────────────────────────────
+   Unknown is never shown as healthy: a disk nobody could ask says so. */
+function _storageMessage(text) {
+  const body = document.getElementById('detail-storage-body');
+  if (body) body.replaceChildren(_secLine(t('Disks'), text));
+}
+
+function _renderDetailStorage(host) {
+  const body = document.getElementById('detail-storage-body');
+  if (!body) return;
+  const health = host.storage_health;
+  if (!health) { _storageMessage(t('not reported')); return; }
+  const lines = [];
+  for (const disk of health.devices) {
+    lines.push(_storageLine(disk.model ? `${disk.device} (${disk.model})` : disk.device, ..._diskState(disk)));
+  }
+  for (const array of health.arrays) {
+    lines.push(_storageLine(array.level ? `${array.name} (${array.level})` : array.name, ..._arrayState(array)));
+  }
+  if (health.smartctl_missing) {
+    lines.push(_secLine(t('Disks'), t('unknown: install smartmontools on this host to read them')));
+  } else if (health.scan_failed) {
+    lines.push(_secLine(t('Disks'), t('unknown: the last reading failed')));
+  } else if (!lines.length) {
+    lines.push(_secLine(t('Disks'), t('none found')));
+  }
+  if (host.storage_health_at) {
+    lines.push(_secLine(t('Read'), new Date(host.storage_health_at).toLocaleString()));
+  }
+  body.replaceChildren(...lines);
+}
+
+/** @returns {[string, string]} the words and their colour */
+function _diskState(disk) {
+  const lost = [
+    disk.reallocated ? tn('{n} sector replaced', '{n} sectors replaced', disk.reallocated) : '',
+    disk.pending ? tn('{n} sector unreadable', '{n} sectors unreadable', disk.pending) : '',
+    disk.uncorrectable ? tn('{n} sector lost', '{n} sectors lost', disk.uncorrectable) : '',
+  ].filter(Boolean).join(', ');
+  const heat = disk.temperature ? ` · ${disk.temperature} °C` : '';
+  if (disk.passed === false) return [[t('failing'), lost].filter(Boolean).join(', ') + heat, 'rose'];
+  if (lost) return [lost + heat, 'lemon'];
+  return disk.passed ? [t('healthy') + heat, 'mint'] : [t('unknown'), ''];
+}
+
+/** @returns {[string, string]} the words and their colour */
+function _arrayState(array) {
+  if (array.state === 'active') return [t('running'), 'mint'];
+  if (array.state === 'recovering') return [t('rebuilding'), 'lemon'];
+  if (array.state === 'inactive') return [t('not running'), 'lemon'];
+  return [t('degraded'), 'rose'];
+}
+
+function _storageLine(name, text, color) {
+  const line = _secLine(name, text);
+  if (color) /** @type {HTMLElement} */ (line.lastElementChild).style.color = `var(--${color}-ink)`;
+  return line;
 }
 
 function _secLine(label, value) {

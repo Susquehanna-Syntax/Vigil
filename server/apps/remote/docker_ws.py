@@ -4,7 +4,8 @@
 same origin and cookie rules (imported from ``ws``, not copied), the same
 bus keys, the same agent attach path. What is specific to docker is decided
 per frame: a read goes through on visibility alone, a mutation needs the
-task-run permission and carries a fresh server signature, and an environment
+task-run permission and a socket its user has unlocked with a second factor,
+and carries a fresh server signature, and an environment
 reveal needs an admin with a TOTP confirmation that never leaves the server.
 The agent verifies every privileged frame itself, so a forged or replayed one
 fails at the far end even if this file had a bug.
@@ -64,6 +65,15 @@ MUTATIONS = frozenset({
     "compose_up", "compose_down", "kill", "pause", "unpause",
 })
 FORWARDED_OPS = READS | STREAMS | MUTATIONS | {"cancel"}
+
+#: Mutations that are high-risk actions (apps/tasks/registry.py). As a task one
+#: is held for a minute before a host may collect it, which nothing here can
+#: do, so they stay tasks. Pruning volumes is one too: see _is_held.
+HELD_OPS = frozenset({"remove", "remove_volume"})
+
+#: How long one second-factor code lets this socket make changes. A task asks
+#: for a code each time; here one covers a spell of work on one host.
+UNLOCK_SECONDS = 15 * 60
 
 #: How long the session waits for another viewer after the last browser
 #: leaves: long enough that a page reload does not re-wake the agent, short
@@ -274,6 +284,7 @@ class _Browser:
         self.user = user
         self.cookie = cookie
         self.over_rate = False
+        self.unlocked_until = 0.0   # time.monotonic(); see _process_unlock
         self.out: asyncio.Queue = asyncio.Queue()
         self.unread_bytes = 0
         self.stuck = asyncio.Event()
@@ -591,7 +602,7 @@ async def _browser_reader(hub, browser, receive):
                                             "error": "bad frame"})
             continue
         op = frame.get("op")
-        if not isinstance(op, str) or op not in FORWARDED_OPS:
+        if not isinstance(op, str) or (op not in FORWARDED_OPS and op != "unlock"):
             await _send_json(browser.send, {"id": frame_id, "ok": False,
                                             "error": "unknown op"})
             continue
@@ -612,7 +623,10 @@ async def _browser_reader(hub, browser, receive):
         # The browser can never supply authority: a reveal is decided while its
         # TOTP is still in the frame, and neither that nor a forged auth goes on.
         frame.pop("auth", None)
-        totp = frame.pop("totp", None)
+        totp = str(frame.pop("totp", None) or "")
+        if op == "unlock":
+            await _process_unlock(hub, browser, frame, frame_id, totp)
+            continue
         if op != "cancel" and (busy := hub.busy(browser, frame)):
             await _send_json(browser.send, {"id": frame_id, "ok": False, "error": busy})
             continue
@@ -656,6 +670,12 @@ async def _process_mutation(hub, browser, frame, frame_id) -> None:
         await _refuse(hub, browser, frame, frame_id, "forbidden")
         return
     args = frame.get("args") or {}
+    if _is_held(frame["op"], args):
+        await _refuse(hub, browser, frame, frame_id, "needs a task")
+        return
+    if time.monotonic() >= browser.unlocked_until:
+        await _refuse(hub, browser, frame, frame_id, "locked")
+        return
     frame["args"] = args
     # TODO(sec-pq): sig_pq arrives with the post-quantum batch
     #   (context ``vigil-docker-op-v1``); sign_docker_op is the one signer.
@@ -663,6 +683,32 @@ async def _process_mutation(hub, browser, frame, frame_id) -> None:
         hub.session, frame["op"], args)
     await hub.audit_op(browser.user, frame["op"], args)
     await hub.forward(browser, frame, privileged=(browser.user, frame["op"]))
+
+
+def _is_held(op, args) -> bool:
+    return op in HELD_OPS or (op == "prune" and args.get("kind") == "volumes")
+
+
+async def _process_unlock(hub, browser, frame, frame_id, totp) -> None:
+    """Let this socket make changes for a while, for one second-factor code: a
+    sign-in alone is not enough to run a task, so it is not enough here."""
+    if not await _within_rate(hub, browser, frame, frame_id):
+        return
+    error = await sync_to_async(_unlock_refusal, thread_sensitive=True)(browser, hub.host, totp)
+    if error is not None:
+        await _refuse(hub, browser, frame, frame_id, error)
+        return
+    browser.unlocked_until = time.monotonic() + UNLOCK_SECONDS
+    await hub.audit_op(browser.user, "unlock", {})
+    await _send_json(browser.send, {"id": frame_id, "ok": True, "data": {"seconds": UNLOCK_SECONDS}})
+
+
+def _unlock_refusal(browser, host, totp) -> str | None:
+    from apps.accounts.totp import require_totp_confirmation
+
+    if not _may_mutate(browser, host):
+        return "forbidden"
+    return require_totp_confirmation(browser.user, {"totp": totp})
 
 
 async def _within_rate(hub, browser, frame, frame_id) -> bool:
@@ -683,7 +729,7 @@ async def _process_reveal(hub, browser, frame, frame_id, totp) -> None:
     if not await _within_rate(hub, browser, frame, frame_id):
         return
     if not await sync_to_async(_may_reveal, thread_sensitive=True)(
-            browser, hub.host, {"totp": totp} if totp is not None else {}):
+            browser, hub.host, {"totp": totp}):
         await _refuse(hub, browser, frame, frame_id, "forbidden")
         return
     op, args = _audited_op(frame)

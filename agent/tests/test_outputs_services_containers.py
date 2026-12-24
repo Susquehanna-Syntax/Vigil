@@ -107,6 +107,12 @@ class ContainerOutputTests(unittest.TestCase):
         self.assertIn(("DELETE", "/v1.47/containers/web?force=true", None),
                       self.fake.requests)
 
+    def test_remove_takes_unnamed_volumes_only_when_asked(self):
+        for volumes, query in (("true", "force=true&v=true"), ("false", "force=true")):
+            executor._remove_container(
+                {"container_name": "web", "volumes": volumes, "forget": "true"}, _config())
+            self.assertEqual(self.fake.requests[-1], ("DELETE", f"/v1.47/containers/web?{query}", None))
+
     def test_compose_reports_file(self):
         import tempfile
         with tempfile.NamedTemporaryFile(suffix=".yml") as f:

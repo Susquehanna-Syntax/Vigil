@@ -2,14 +2,15 @@
 Images / Volumes / Networks tabs. Which containers use each object comes
 from the containers' own edges (DockerContainer.networks / .mounts /
 .image_id), so "unused" is computed, not guessed."""
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from vigil import scoping
+from vigil import hooks, scoping
 
 from .api_schema import (
+    HostsContainerHistoryDeletedSerializer,
     HostsDockerHostSummarySerializer,
     HostsDockerLiveSerializer,
     HostsDockerSnapshotSerializer,
@@ -96,11 +97,42 @@ def docker_live_state(host) -> dict:
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def host_docker_live(request, host_id):
-    """`{"live": bool, "reason": "" | "offline" | "agent_unsupported"}`."""
+    """`{"live": bool, "reason": "" | "offline" | "agent_unsupported", "can_change": bool}`."""
+    from apps.tasks.authz import _can_run
+
     host, denied = scoping.host_or_404(request, host_id)
     if denied:
         return denied
-    return Response(docker_live_state(host))
+    return Response({**docker_live_state(host), "can_change": _can_run(request.user, host)})
+
+
+@extend_schema(
+    parameters=[OpenApiParameter("name", str, required=True, description="The container's name.")],
+    request=None,
+    responses={200: HostsContainerHistoryDeletedSerializer, 400: HostsErrorSerializer,
+               404: HostsErrorSerializer, 409: HostsErrorSerializer})
+@api_view(["DELETE"])
+@permission_classes([IsAuthenticated])
+def host_container_history(request, host_id):
+    """Forget a container the host no longer has: its update runs, past images
+    and rollback point. For one that is still there, run "Remove container"."""
+    from apps.tasks.authz import run_denied
+
+    from .container_history import forget_container
+
+    host, denied = scoping.host_or_404(request, host_id)
+    if denied:
+        return denied
+    if denied := run_denied(request.user, [host]):
+        return denied
+    name = request.query_params.get("name", "")
+    if not name:
+        return Response({"error": "name is required"}, status=400)
+    if host.docker_containers.filter(name=name).exists():
+        return Response({"error": f"{name} is still on this host: remove it first"}, status=409)
+    deleted = forget_container(host, name)
+    hooks.emit("container_history_forgotten", host=host, user=request.user, container=name)
+    return Response({"deleted": deleted})
 
 
 @extend_schema(responses={200: HostsDockerHostSummarySerializer(many=True)})

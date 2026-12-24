@@ -7,7 +7,7 @@ from uuid import UUID
 
 from celery import shared_task
 from django.conf import settings
-from django.utils.timezone import now
+from django.utils.timezone import localdate, now
 
 from vigil import hooks, scoping
 from vigil.locks import advisory_lock
@@ -1445,7 +1445,7 @@ def prune_old_alerts() -> str:
 
 # ── security requirements (103.2) ────────────────────────────────────────────
 
-_SECURITY_OPEN = (Alert.State.FIRING, Alert.State.ACKNOWLEDGED)
+_OPEN = (Alert.State.FIRING, Alert.State.ACKNOWLEDGED)
 
 #: The requirement fields that make each check demanded of a host.
 _SECURITY_REQUIRED_BY = {
@@ -1487,7 +1487,7 @@ def _evaluate_security_requirements():
 
     open_by_host = {}
     for alert in Alert.objects.filter(source_key__startswith="security:",
-                                      rule__isnull=True, state__in=_SECURITY_OPEN).select_related("host"):
+                                      rule__isnull=True, state__in=_OPEN).select_related("host"):
         # A task writes its own keys, so one is ours only on the host it names.
         for check in posture.SECURITY_CHECKS:
             if alert.source_key == posture.source_key(check, alert.host_id):
@@ -1510,7 +1510,7 @@ def _evaluate_security_requirements():
             alert = open_alerts.get(check)
             if not required:
                 # Not demanded (no row, check off): the host cannot violate it.
-                if alert is not None and _resolve_security(alert):
+                if alert is not None and _resolve_own(alert):
                     resolved += 1
                 continue
             if fresh is None:
@@ -1527,7 +1527,7 @@ def _evaluate_security_requirements():
                 if alert is None:
                     _raise_security(host, check, fresh, req)
                     fired += 1
-            elif alert is not None and _resolve_security(alert):
+            elif alert is not None and _resolve_own(alert):
                 resolved += 1
 
     return f"Security requirements: {fired} fired, {resolved} resolved"
@@ -1567,13 +1567,131 @@ def _raise_security(host, check, fresh, req) -> None:
     dispatch_alert_notification(alert, event="firing")
 
 
-def _resolve_security(alert) -> bool:
-    """Close one open security-requirement alert and send its resolution."""
+def _resolve_own(alert) -> bool:
+    """Close an alert Vigil opened without a rule, and send its resolution."""
     alert.state = Alert.State.RESOLVED
     alert.resolved_at = now()
     alert.acknowledged_until = None
     alert.save(update_fields=["state", "resolved_at", "acknowledged_until"])
-    logger.info("Security requirement alert resolved: %s (%s)",
+    logger.info("Alert resolved: %s (%s)",
                 alert.host.hostname, alert.source_key)
     dispatch_alert_notification(alert, event="resolved")
     return True
+
+
+# ── disk health (102.1) ──────────────────────────────────────────────────────
+
+
+@shared_task(name="alerts.evaluate_storage_health")
+@scoping.system_job(reason="background job: disk health is checked for every site's hosts")
+def evaluate_storage_health():
+    """One alert per failing disk or array; closed once the agent reads it as fine."""
+    with advisory_lock("alerts.evaluate_storage_health") as acquired:
+        if not acquired:
+            return "alerts.evaluate_storage_health already running — skipped"
+        return _evaluate_storage_health()
+
+
+def _evaluate_storage_health():
+    from apps.hosts import storage_health
+
+    from .maintenance import hosts_in_maintenance
+
+    hosts = (Host.objects.filter(status__in=[Host.Status.ONLINE, Host.Status.OFFLINE],
+                                 storage_health__isnull=False)
+             .filter(_not_in_maintenance()))
+    fired = resolved = 0
+    for host in hosts.exclude(pk__in=hosts_in_maintenance(hosts)):
+        if not storage_health.is_fresh(host):
+            continue  # nobody has looked lately: no evidence either way
+        prefix = storage_health.source_key(host.pk)
+        open_alerts = {alert.source_key: alert for alert in Alert.objects.filter(
+            host=host, rule__isnull=True, source_key__startswith=prefix, state__in=_OPEN)}
+        for name, (severity, message) in storage_health.problems(host.storage_health).items():
+            key = storage_health.source_key(host.pk, name)
+            fired += _raise_storage(host, open_alerts.pop(key, None), key, severity,
+                                    f"{message} on {host.hostname}")
+        for key, alert in open_alerts.items():
+            if storage_health.is_known(host.storage_health, key.removeprefix(prefix)):
+                _resolve_own(alert)
+                resolved += 1
+    return f"Disk health: {fired} fired, {resolved} resolved"
+
+
+def _raise_storage(host, alert, key, severity, message) -> bool:
+    """Open the alert, or bring the open one up to date. True when channels hear of it."""
+    if alert is None:
+        alert = Alert.objects.create(
+            host=host, rule=None, state=Alert.State.FIRING, severity=severity,
+            message=message, source_key=key,
+            fix_context={"host_id": str(host.id), "hostname": host.hostname})
+    elif (alert.severity, alert.message) == (severity, message):
+        return False
+    else:
+        worse = severity == "critical" and alert.severity != "critical"
+        alert.severity, alert.message = severity, message
+        if worse:  # acknowledged as a warning, not as this
+            alert.state, alert.acknowledged_until = Alert.State.FIRING, None
+        alert.save(update_fields=["severity", "message", "state", "acknowledged_until"])
+        if not worse:
+            return False
+    logger.info("Disk health alert fired: %s (%s)", host.hostname, key)
+    dispatch_alert_notification(alert, event="firing")
+    return True
+
+
+# ── warranty expiry (107.3) ──────────────────────────────────────────────────
+
+
+@shared_task(name="alerts.evaluate_warranty_expiry")
+@scoping.system_job(reason="background job: warranty dates are checked for every site's hosts")
+def evaluate_warranty_expiry():
+    """One info alert per host whose warranty ends soon."""
+    with advisory_lock("alerts.evaluate_warranty_expiry") as acquired:
+        if not acquired:
+            return "alerts.evaluate_warranty_expiry already running — skipped"
+        return _evaluate_warranty_expiry()
+
+
+def _evaluate_warranty_expiry():
+    from apps.hosts.models import HostLifecycle
+    from vigil.licensing import has_feature
+
+    # Turned off or unlicensed, nothing is due, which closes what was open.
+    days = int(setting("VIGIL_WARRANTY_ALERT_DAYS") or 0) if has_feature("warranty_lookup") else 0
+    today = localdate()
+    due = {}
+    if days > 0:
+        rows = (HostLifecycle.objects.filter(warranty_end__lte=today + timedelta(days=days),
+                                             host__status__in=[Host.Status.ONLINE, Host.Status.OFFLINE])
+                .exclude(state=HostLifecycle.State.RETIRED).select_related("host"))
+        due = {f"warranty:{row.host_id}": row for row in rows}
+    fired = resolved = 0
+    # A task writes its own keys, so one is ours only on the host it names.
+    for alert in Alert.objects.filter(source_key__startswith="warranty:", rule__isnull=True,
+                                      state__in=_OPEN).select_related("host"):
+        if alert.source_key != f"warranty:{alert.host_id}":
+            continue
+        row = due.pop(alert.source_key, None)
+        if row is None:
+            _resolve_own(alert)
+            resolved += 1
+        elif alert.message != _warranty_message(row):
+            alert.message = _warranty_message(row)
+            alert.save(update_fields=["message"])
+    for key, row in due.items():
+        # An alert outlives the last day, since passing it renews nothing. But a
+        # warranty that had already ended is old news and opens none.
+        if row.warranty_end < today:
+            continue
+        alert = Alert.objects.create(
+            host=row.host, rule=None, state=Alert.State.FIRING, severity=AlertRule.Severity.INFO,
+            message=_warranty_message(row), source_key=key,
+            fix_context={"host_id": str(row.host_id), "hostname": row.host.hostname})
+        dispatch_alert_notification(alert, event="firing")
+        fired += 1
+    return f"Warranty expiry: {fired} fired, {resolved} resolved"
+
+
+def _warranty_message(row) -> str:
+    return f"The warranty of {row.host.hostname} ends on {row.warranty_end.isoformat()}"

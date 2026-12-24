@@ -31,6 +31,8 @@ arm64) and are added here as each release is cut.
   flag, network map), the median of five. The network round trip is not in it.
 - **Software scan**: the installed-software inventory, which runs every 6 hours by default
   (`software_interval`). Its memory is mostly the package managers it asks; the peak counts them.
+- **Disk health** has no column: it runs every hour by default (`storage_health_interval`, 300 to 86400 seconds), asks
+  each disk once through `smartctl`, and gives up after about a minute. A sleeping disk is not woken.
 - **Agent peak / Children peak**: the scan peak split between the agent process alone and its descendants, each
   the highest sample during the scan (`software_scan.self_peak_rss_bytes` and `.children_peak_rss_bytes`). The
   split came with 72.1, so older rows show "-" and their peaks are the tree total, as before.

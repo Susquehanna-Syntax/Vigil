@@ -28,6 +28,12 @@ class ContainersLayoutTests(SimpleTestCase):
         self.assertIn("openBuiltinTask(el.dataset.ctrTask, containersHostId, inputs)", self.js)
         self.assertNotIn("/images/prune", self.js, "the page never calls the engine itself")
 
+    def test_live_pill_and_view_controls(self):
+        self.assertRegex(self.page, r'id="ctr-live-pill" role="status" hidden')
+        for value in ("name", "state", "cpu", "mem"):
+            self.assertIn(f'<option value="{value}">', self.page)
+        self.assertIn('id="ctr-group-btn"', self.page)
+
     def test_the_page_opens_on_the_busiest_host(self):
         self.assertIn("const busiest = hosts.length && hosts[0].containers ? hosts[0].id : null;", self.js)
         self.assertIn("/api/v1/hosts/docker-summary/", self.js)

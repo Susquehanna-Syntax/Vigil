@@ -160,6 +160,24 @@ patch release fixes things. Business-only items say so; everything else is in ev
   events to count (log, levels, event ids, provider, window), and each count comes back as an `eventlog / count` metric
   labelled with the rule's name. An alert rule's new `labels` field picks one series. The Security log is read only where
   the host's own `agent.yml` sets `allow_security_log: true`. Needs agent 2027.1 (`event_watch`).
+- **Live Containers page:** on a host whose agent offers it, containers appear, stop and change on the page as they do on
+  the host, with CPU and memory every two seconds. Other hosts show the last check-in, and the page says which one it is
+  showing and why. The list can be sorted, shown without its stacks, and filtered by state.
+  - **Instant actions:** there, start, stop, restart, update, pause and kill happen at once instead of at the next check-in,
+    for one container or for every one you tick. One authenticator code unlocks changes on that host for 15 minutes.
+    High-risk changes, such as removing a container or a volume, are still tasks, with their code and one-minute hold.
+  - **Tidy rows:** a container's buttons stay on one line; those that do not fit are under a three-dot menu.
+  - **Remove permanently:** deletes a container and its unnamed volumes from the host and, once it is gone, its update
+    history, rollback point and past images from Vigil. **Forget**, on the Updates tab, clears up after a container that
+    went some other way, and a stack that is down can be deleted with its compose file, `.env` and every revision. Named
+    volumes are never touched.
+- **Disk health** (issue #102): agents read SMART state (through `smartctl`, if smartmontools is installed), Linux
+  software RAID and Windows disks and storage pools about once an hour. The host drawer shows each disk, and Vigil raises
+  a critical alert for a failing disk or a degraded array and a warning for lost sectors. A disk that can't be read says
+  "unknown", never "healthy"; asking disks needs root, so on monitor-mode hosts they stay unknown. Sleeping disks are not
+  woken. Needs agent 2027.1 (`storage_health`).
+- **Warranty alerts and export** (issue #107, Business): an info alert 60 days before a host's warranty ends
+  (`VIGIL_WARRANTY_ALERT_DAYS`), and every host's warranty as CSV, for admins, under Settings.
 - **Warranty lookup from the vendor** (issue #107, Business): a host's warranty end date is filled weekly, or on demand
   from its lifecycle record, from Dell (TechDirect) or Lenovo once their keys are set in Settings. With no keys nothing is
   sent to any vendor. HP, Apple, Microsoft and Framework offer no API Vigil can use, so those hosts show `unsupported`;

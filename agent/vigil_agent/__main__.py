@@ -1008,6 +1008,9 @@ def run_agent() -> None:
     software_refresh_after = 0.0  # monotonic deadline; 0 → collect now
     network_refresh_after = 0.0   # monotonic deadline; 0 → collect now
     posture_refresh_after = 0.0   # monotonic deadline; 0 → probe now
+    storage_refresh_after = 0.0   # monotonic deadline; 0 → read the disks now
+    storage_health: dict | None = None     # the last reading
+    storage_unsent = False                 # the server does not have it yet
     server_software_digest: str | None = None  # the digest the server holds
     server_service_watch = None  # last check-in's pushed service names (#101)
     last_software_sent = 0.0      # monotonic; underpins the resend-every-24h rule
@@ -1048,6 +1051,13 @@ def run_agent() -> None:
                     posture = None
                 posture_refresh_after = time.monotonic() + 3600
                 security_posture_payload = posture or None
+            if time.monotonic() >= storage_refresh_after:
+                try:
+                    storage_health = collector.collect_storage_health(storage_health)
+                    storage_unsent = storage_health is not None
+                except Exception:
+                    logger.exception("Disk health collection failed")
+                storage_refresh_after = time.monotonic() + config.storage_health_interval
             if collector.consume_docker_recheck():
                 docker_refresh_after = 0.0
             if time.monotonic() >= docker_refresh_after:
@@ -1121,7 +1131,10 @@ def run_agent() -> None:
                            network=network_payload, agent_update=update_report,
                            check_results=check_results,
                            scan_result=scan_result,
-                           posture=security_posture_payload: client.checkin(
+                           posture=security_posture_payload,
+                           storage=({**storage_health,
+                                     "refresh_interval": config.storage_health_interval}
+                                    if storage_unsent else None): client.checkin(
                         config, metrics,
                         inventory=inventory,
                         docker_containers=containers,
@@ -1136,6 +1149,7 @@ def run_agent() -> None:
                         check_results=check_results,
                         scan_result=scan_result,
                         security_posture=posture,
+                        storage_health=storage,
                         verify_key=verify_key,
                         pq_key=verify.get_pq_key(config.data_dir, config.server_public_key),
                     ),
@@ -1155,6 +1169,7 @@ def run_agent() -> None:
             consecutive_failures = 0
             probation.checkin_succeeded(reported=update_report is not None)
             docker_payload_pending = False
+            storage_unsent = False
             server_software_digest = response.get("software_digest")
             # Names for next loop's service points; validated when used, never
             # persisted, so a host that drops the list stops reporting them.
