@@ -1292,6 +1292,8 @@ def _check_outdated_agents():
             continue
 
         is_outdated = _is_older(host.agent_version, current_version)
+        message = (f"Agent outdated: {host.hostname} is running v{host.agent_version} "
+                   f"(current: v{current_version})")
 
         existing = Alert.objects.filter(
             host=host,
@@ -1306,7 +1308,7 @@ def _check_outdated_agents():
                 rule=None,
                 state=Alert.State.FIRING,
                 severity="warning",
-                message=f"Agent outdated: {host.hostname} is running v{host.agent_version} (current: v{current_version})",
+                message=message,
                 metric_value=None,
                 fix_context={"host_id": str(host.id), "hostname": host.hostname},
             )
@@ -1315,6 +1317,12 @@ def _check_outdated_agents():
             # Every other alert here reaches the notification channels; this
             # one used to stop at the alerts page, so nobody heard about it.
             dispatch_alert_notification(alert, event="firing")
+
+        elif is_outdated and existing.message != message:
+            # The server or the agent changed version, and the agent is still
+            # behind: the same alert, so nobody is notified a second time.
+            existing.message = message
+            existing.save(update_fields=["message"])
 
         elif not is_outdated and existing and existing.state in (
             Alert.State.FIRING, Alert.State.ACKNOWLEDGED,

@@ -123,6 +123,22 @@ class CheckOutdatedAgentsTests(TestCase):
         stale.refresh_from_db()
         self.assertEqual(stale.state, Alert.State.RESOLVED)
 
+    def test_an_open_alert_names_the_versions_of_today(self):
+        from unittest import mock
+
+        host = self._host("behind3", "2026.5.0")
+        check_outdated_agents()
+        alert = self._outdated_alerts(host).get()
+        self.assertIn("(current: v2026.6.2)", alert.message)
+        with override_settings(VIGIL_AGENT_VERSION="2027.1.0"), \
+                mock.patch("apps.alerts.tasks.dispatch_alert_notification") as sent:
+            check_outdated_agents()
+        # Still the one alert, and nobody is told about it a second time.
+        self.assertEqual(self._outdated_alerts(host).get().pk, alert.pk)
+        alert.refresh_from_db()
+        self.assertIn("is running v2026.5.0 (current: v2027.1.0)", alert.message)
+        sent.assert_not_called()
+
     def test_a_new_outdated_alert_is_sent_to_the_channels_and_so_is_its_resolution(self):
         from unittest import mock
 
