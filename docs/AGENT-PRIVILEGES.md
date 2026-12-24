@@ -154,6 +154,18 @@ their own logon token on Windows, and `launchctl asuser` on macOS. That program 
 for their consent and runs RustDesk only after a yes. Nothing keeps running after the
 session. See [rustdesk.md](rustdesk.md).
 
+## Backing up and restoring stack volumes (2027.1)
+
+Off unless `agent.yml` says `allow_volume_backup: true`, and separately
+`allow_volume_restore: true`. Neither comes with `full_control` or the allowlist, and
+neither works in monitor mode.
+
+A backup reads all of a stack's data and sends it off this host, encrypted. The agent
+reads and writes volumes through a small container that has no network, only the rights
+`tar` needs, and an image pinned by digest. A policy can stop the stack while its files
+are read, and can run one command inside one of the stack's own services before and
+after. See [volume-backups.md](volume-backups.md).
+
 ## Switching modes
 
 Edit `mode:` in `agent.yml`, then **re-run the installer**:

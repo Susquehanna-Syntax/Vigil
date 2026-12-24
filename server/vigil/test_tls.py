@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
-from django.test import Client, RequestFactory, SimpleTestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 
 from apps.relays.trust import link_token
 from vigil import tls
@@ -67,7 +67,7 @@ def _posture(**env):
         SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https"), USE_X_FORWARDED_HOST=True)
 
 
-class RedirectTests(SimpleTestCase):
+class RedirectTests(TestCase):
     PAGE = "/no-such-page/"
     AGENT = "/api/v1/register"
 

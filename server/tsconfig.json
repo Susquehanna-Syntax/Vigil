@@ -86,6 +86,7 @@
     "static/js/vigil-automations.js",
     "static/js/vigil-escalations.js",
     "static/js/vigil-stacks.js",
+    "static/js/vigil-stack-backups.js",
     "static/js/vigil-reprovision.js"
   ]
 }

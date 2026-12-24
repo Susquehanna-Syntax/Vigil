@@ -39,6 +39,12 @@ from apps.remote.rustdesk import agent_rustdesk_state
 from apps.remote.views import agent_wake
 from apps.reprovision.installer_views import enroll as reprovision_enroll
 from apps.logs.views import agent_logs
+from apps.stacks.backup_views import (
+    agent_volume_backup_finish,
+    agent_volume_backup_parts,
+    agent_volume_restore_finish,
+    agent_volume_restore_source,
+)
 from apps.stacks.git_views import agent_stack_source
 from apps.stacks.registries import agent_registry_auth
 from apps.stacks.views import agent_stack_adopt, agent_stack_env
@@ -247,6 +253,14 @@ urlpatterns = [
     path("api/v1/checkin", checkin, name="checkin"),
     path("api/v1/agent/log-tail/<uuid:session_id>/", agent_log_lines, name="agent-log-tail"),
     path("api/v1/agent/stack-env/<uuid:ticket_id>/", agent_stack_env, name="agent-stack-env"),
+    path("api/v1/agent/volume-backups/<uuid:backup_id>/parts/", agent_volume_backup_parts,
+         name="agent-volume-backup-parts"),
+    path("api/v1/agent/volume-backups/<uuid:backup_id>/finish/", agent_volume_backup_finish,
+         name="agent-volume-backup-finish"),
+    path("api/v1/agent/volume-restores/<uuid:restore_id>/source/", agent_volume_restore_source,
+         name="agent-volume-restore-source"),
+    path("api/v1/agent/volume-restores/<uuid:restore_id>/finish/", agent_volume_restore_finish,
+         name="agent-volume-restore-finish"),
     path("api/v1/agent/edge-dns/<uuid:ticket_id>/", agent_edge_dns, name="agent-edge-dns"),
     path("api/v1/agent/stack-source/<uuid:ticket_id>/", agent_stack_source, name="agent-stack-source"),
     path("api/v1/agent/stack-adopt/<uuid:ticket_id>/", agent_stack_adopt, name="agent-stack-adopt"),

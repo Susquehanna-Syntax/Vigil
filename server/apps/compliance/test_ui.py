@@ -29,7 +29,7 @@ from apps.hosts.models import Host
 USER = get_user_model()
 
 REPORT_URLS = ("/api/v1/compliance/export.csv", "/api/v1/compliance/export.json",
-               "/api/v1/compliance/exceptions.csv", "/api/v1/compliance/report.html")
+               "/api/v1/compliance/exceptions.csv", "/api/v1/compliance/benchmarks.html")
 
 
 def _host(name="web-01", os="Linux 6.9.0", **over):
@@ -248,7 +248,7 @@ class PrintableSummaryTests(TestCase):
         self.client.force_login(_user("boss", Role.ADMIN))
 
     def _html(self):
-        resp = self.client.get("/api/v1/compliance/report.html")
+        resp = self.client.get("/api/v1/compliance/benchmarks.html")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp["Content-Type"], "text/html; charset=utf-8")
         return resp.content.decode()

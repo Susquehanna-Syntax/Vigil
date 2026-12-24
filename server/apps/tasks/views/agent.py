@@ -126,6 +126,9 @@ def task_result(request):
             from apps.stacks.container_updates import record_update_result
 
             record_update_result(task)
+            from apps.stacks.backups import task_ended
+
+            task_ended(task)
         if new_state in (Task.State.COMPLETED, Task.State.NOT_APPLICABLE):
             # A chain that stops as not applicable is finished on this host
             # too, so the completion tag must land here as well — otherwise

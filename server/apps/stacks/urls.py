@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import dns_views, git_views, registries, views, views_edge
+from . import backup_views, dns_views, git_views, registries, views, views_edge
 
 urlpatterns = [
     path("", views.stack_index, name="stack-index"),
@@ -36,4 +36,13 @@ urlpatterns = [
          name="stack-domain-auth"),
     path("<uuid:stack_id>/domains/<uuid:domain_id>/auth/<str:username>/",
          views_edge.domain_auth_user, name="stack-domain-auth-user"),
+    path("<uuid:stack_id>/backups/", backup_views.stack_backups, name="stack-backups"),
+    path("<uuid:stack_id>/backups/<uuid:policy_id>/", backup_views.stack_backup_policy,
+         name="stack-backup-policy"),
+    path("<uuid:stack_id>/backups/<uuid:policy_id>/run/", backup_views.stack_backup_run,
+         name="stack-backup-run"),
+    path("<uuid:stack_id>/backups/files/<uuid:backup_id>/restore/",
+         backup_views.stack_backup_restore, name="stack-backup-restore"),
+    path("<uuid:stack_id>/backups/files/<uuid:backup_id>/download/",
+         backup_views.stack_backup_download, name="stack-backup-download"),
 ]

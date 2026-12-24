@@ -159,6 +159,23 @@ All from `agent/vigil_agent/client.py`; `<base>` is the configured server URL.
 | `POST /api/v1/agent/stack-adopt/<ticket>/` | `post_stack_read` | Hand an adopted stack's files back to the server over the agent's own connection. |
 | `GET /api/v1/agent/registry-auth/?registry=<host>` | `fetch_registry_auth` | The private-registry login the server holds for this host; anything but a 200 with a `username` means "pull anonymously". |
 
+### Volume backups and restores
+
+The tasks `volume_backup` and `volume_restore` only start the work. The agent does it on
+a thread of its own and reports here. Each address belongs to one backup or restore, and
+answers only the host whose stack it is of. All of them are `POST`.
+
+| Path | Purpose |
+|---|---|
+| `/api/v1/agent/volume-backups/<id>/parts/` | `{"from_part": n, "count": n}` → `{"parts": [{"part": n, "url": "..."}]}`: signed addresses to `PUT` 32 MiB parts to, good for an hour. |
+| `/api/v1/agent/volume-backups/<id>/finish/` | `{"size", "sha256", "etags": [...]}` or `{"error"}`, either with a `warning`. |
+| `/api/v1/agent/volume-restores/<id>/source/` | → `{"url": "..."}`: a signed address to read the backup from, good for an hour. |
+| `/api/v1/agent/volume-restores/<id>/finish/` | `{"volume"}` or `{"error"}`, either with a `warning`. |
+
+A 503 means try again: the storage did not answer. A 404 or 409 means the server does not
+want it any more. `finish` may be sent twice. The key of a backup is in the task,
+encrypted to the agent's own key, because relays can read a task.
+
 ## 2. Check-in
 
 `POST /api/v1/checkin`, authenticated as above, both bodies below are JSON objects.

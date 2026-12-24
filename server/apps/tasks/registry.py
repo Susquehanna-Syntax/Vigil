@@ -878,11 +878,12 @@ ACTION_REGISTRY: dict[str, dict[str, Any]] = {
 }
 
 
-#: Actions only Vigil itself queues (see apps.escrow.tasks.queue_recovery_keys).
+#: Actions only Vigil itself queues (see apps.escrow.tasks.queue_recovery_keys and
+#: apps.stacks.backups).
 #: They stay out of ACTION_REGISTRY, and the spec parser and the step signer
 #: refuse them by name, so no task, playbook, automation, policy or rollout an
 #: operator builds can carry one.
-SERVER_ONLY_ACTIONS = frozenset({"recovery_keys_collect"})
+SERVER_ONLY_ACTIONS = frozenset({"recovery_keys_collect", "volume_backup", "volume_restore"})
 
 
 def action_outputs(action_type: str) -> dict[str, str]:

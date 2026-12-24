@@ -27,6 +27,7 @@ import time
 from django.db import transaction
 from django.utils.timezone import now
 from nacl.exceptions import BadSignatureError
+from nacl.public import SealedBox
 from nacl.signing import VerifyKey
 
 from vigil import pqsign
@@ -49,6 +50,13 @@ IDENTITY_ALERT = "Approval needed:"
 #: by a check-in, which may race an admin revoking the key.
 KEY_FIELDS = ("agent_pubkey", "agent_key_id", "agent_key_registered_at",
               "agent_key_enrol_open", "agent_key_rotation_due", "agent_keys_revoked")
+
+
+def seal_for(host, secret: str) -> str:
+    """*secret* so that only this host's agent can read it. Tasks and tickets are
+    signed, not secret: every relay on the way sees them."""
+    key = VerifyKey(base64.b64decode(host.agent_pubkey)).to_curve25519_public_key()
+    return base64.b64encode(SealedBox(key).encrypt(secret.encode())).decode()
 
 
 def proof_bytes(token_fingerprint: str, public_key: str) -> bytes:

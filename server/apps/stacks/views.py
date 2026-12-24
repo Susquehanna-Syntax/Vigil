@@ -304,6 +304,13 @@ def stack_detail(request, stack_id):
     if request.method == "DELETE":
         # The stack keeps running on the host; removing it there is a
         # stack_remove task (phase 09). This only forgets Vigil's copy.
+        from .backups import kept_backups
+
+        if kept := kept_backups(policy__stack=stack):
+            return Response(
+                {"detail": f"{kept} volume backup(s) of this stack could not be opened any more: "
+                 "delete its backup policies first"},
+                status=status.HTTP_409_CONFLICT)
         stack.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
     if "git" in request.data:

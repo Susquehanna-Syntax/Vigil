@@ -1196,10 +1196,11 @@ function _sdomReset(editing) {
   _sdomError('');
   _sdomResetAddForm();
   /** @type {HTMLElement} */ (_stedEl('sted-domains-tab')).hidden = !editing;
-  const domainsPane = _stedEl('sted-pane-domains');
-  if (!editing && domainsPane.classList.contains('active')) {
+  // The other tabs load when they are clicked, and still hold the last stack.
+  if (!_stedEl('sted-pane-compose').classList.contains('active')) {
     /** @type {HTMLElement} */ (document.querySelector('.sted [data-tab="sted-pane-compose"]')).click();
   }
+  sbakReset(editing);
 }
 
 /* ── Wiring ──────────────────────────────────────────────────────────── */

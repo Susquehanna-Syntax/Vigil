@@ -574,3 +574,108 @@ class ContainerUpdateRun(models.Model):
 
     def __str__(self) -> str:
         return f"{self.container}:{self.state}"
+
+
+class VolumeBackupPolicy(models.Model):
+    """When and where the Docker volumes of one stack are backed up (vbk.1)."""
+
+    objects = SiteScopedManager(path="stack__host__")
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    stack = models.ForeignKey(ManagedStack, on_delete=models.CASCADE,
+                              related_name="backup_policies")
+    #: Names from the compose file's ``volumes:``. Empty: all the stack's own.
+    volumes = models.JSONField(default=list, blank=True)
+    cron = models.CharField(max_length=120, default="0 3 * * *")
+    #: How many good backups to keep of each volume.
+    retention = models.PositiveIntegerField(default=14)
+    #: The storage Vigil's own backups go to, or the policy's own (``s3_*``).
+    use_instance_target = models.BooleanField(default=True)
+    s3_url = models.CharField(max_length=300, blank=True)
+    s3_bucket = models.CharField(max_length=120, blank=True)
+    s3_region = models.CharField(max_length=60, blank=True)
+    s3_access_key = models.CharField(max_length=200, blank=True)
+    s3_secret_encrypted = models.BinaryField(blank=True, default=b"")
+    #: One command inside one service, before and after:
+    #: {"service": "db", "argv": ["pg_dump", "-f", "/data/dump"]}.
+    pre_hook = models.JSONField(null=True, blank=True)
+    post_hook = models.JSONField(null=True, blank=True)
+    #: Stop the stack while its files are read, so that they belong together.
+    stop_services = models.BooleanField(default=False)
+    enabled = models.BooleanField(default=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True,
+                                   on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"volume backups of {self.stack.name}"
+
+
+class VolumeJob(models.Model):
+    """What a backup and a restore have in common: the agent's work on one volume,
+    which the agent reports itself and not through the task that started it."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Pending"
+        RUNNING = "running", "Running"
+        SUCCESS = "success", "Success"
+        FAILED = "failed", "Failed"
+        PRUNED = "pruned", "Pruned"
+
+    OPEN = (State.PENDING, State.RUNNING)
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    task = models.ForeignKey("tasks.Task", null=True, on_delete=models.SET_NULL,
+                             related_name="+")
+    state = models.CharField(max_length=12, choices=State.choices, default=State.PENDING,
+                             db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    #: When the agent was last heard from about it.
+    active_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(blank=True)
+    #: It worked, but something needs a look: a container that did not start again.
+    warning = models.TextField(blank=True)
+
+    class Meta:
+        abstract = True
+        ordering = ["-created_at", "-id"]
+
+
+class VolumeBackup(VolumeJob):
+    """One volume, one attempt, and what is needed to open the file again."""
+
+    objects = SiteScopedManager(path="policy__stack__host__")
+
+    policy = models.ForeignKey(VolumeBackupPolicy, on_delete=models.CASCADE,
+                               related_name="backups")
+    volume = models.CharField(max_length=255)
+    #: Where the file is. Kept here because the settings may point elsewhere later.
+    s3_url = models.CharField(max_length=300)
+    s3_bucket = models.CharField(max_length=120)
+    s3_region = models.CharField(max_length=60, blank=True)
+    object_key = models.CharField(max_length=500)
+    upload_id = models.CharField(max_length=1100, blank=True)
+    #: The size and checksum of the encrypted file.
+    size = models.BigIntegerField(null=True, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
+    #: The file's own AES key, sealed. Without it the file cannot be opened.
+    key_encrypted = models.BinaryField()
+
+
+class VolumeRestore(VolumeJob):
+    """One backup written back, in place or to a new volume (vbk.2)."""
+
+    objects = SiteScopedManager(path="backup__policy__stack__host__")
+
+    backup = models.ForeignKey(VolumeBackup, on_delete=models.CASCADE, related_name="restores")
+    in_place = models.BooleanField(default=False)
+    #: The volume it went to, as the host names it.
+    target = models.CharField(max_length=255, blank=True)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True,
+                                     on_delete=models.SET_NULL, related_name="+")

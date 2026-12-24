@@ -52,12 +52,17 @@ RECOVERY_ACTIONS = frozenset({
     "recovery_keys_collect",
 })
 
+#: Volume backups read all of a stack's data and send it off this host; a restore
+#: replaces it. Each has its own flag in agent.yml, and nothing else grants them.
+VOLUME_ACTIONS = {"volume_backup": "allow_volume_backup",
+                  "volume_restore": "allow_volume_restore"}
+
 #: Real actions that are never allowlistable, and why they are refused.
 #: run_command is arbitrary command execution — full_control only, enforced
 #: again in the executor as defence in depth. The three destructive
 #: reprovision actions are granted by allow_reprovision instead, and the
 #: lost-device actions by allow_device_lock / allow_device_wipe, and
-#: recovery_keys_collect by allow_recovery_escrow.
+#: recovery_keys_collect by allow_recovery_escrow, and the volume actions by theirs.
 _NEVER_ALLOWLISTABLE = {
     "run_command",
     "reprovision_stage",
@@ -69,6 +74,7 @@ _NEVER_ALLOWLISTABLE = {
     # esc.1a: same carve-out as the destructive reprovision trio — never
     # allowlistable, and refused unless this host's agent.yml grants it.
     "recovery_keys_collect",
+    *VOLUME_ACTIONS,
 }
 
 _ALL_ACTIONS = {
@@ -252,6 +258,10 @@ class AgentConfig:
     # Its own flag because wiping a disk and releasing the key that unlocks it
     # are different risks an operator may accept on different hosts.
     allow_recovery_escrow: bool = False
+    # Back up this host's stack volumes to storage the server names, and restore
+    # them. See VOLUME_ACTIONS.
+    allow_volume_backup: bool = False
+    allow_volume_restore: bool = False
     # Let the file actions (write_file, create_directory, delete_path,
     # copy_file, move_file, set_permissions) act on a path inside a directory
     # a non-root user can change — a home directory, /tmp, a group-writable
@@ -357,7 +367,8 @@ class AgentConfig:
                 "actions need allow_reprovision: true; the lost-device "
                 "actions need allow_device_lock: true or "
                 "allow_device_wipe: true; recovery_keys_collect needs "
-                "allow_recovery_escrow: true.",
+                "allow_recovery_escrow: true; volume_backup and volume_restore "
+                "need allow_volume_backup: true or allow_volume_restore: true.",
                 sorted(not_allowlistable))
         if unknown:
             logger.warning(
@@ -445,6 +456,8 @@ class AgentConfig:
             # turned into a key exfiltration by a server that stopped being
             # trusted.
             return self.allow_recovery_escrow and self.mode != "monitor"
+        if action in VOLUME_ACTIONS:
+            return getattr(self, VOLUME_ACTIONS[action]) and self.mode != "monitor"
         if self.mode == "monitor":
             return False
         if self.mode == "full_control":
@@ -629,6 +642,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
     # A quoted "false" is a string, and a
     # truthy string must not release this machine's recovery keys.
     allow_recovery_escrow = raw.get("allow_recovery_escrow") is True
+    allow_volume_backup = raw.get("allow_volume_backup") is True
+    allow_volume_restore = raw.get("allow_volume_restore") is True
     # The same rule for the file-action path opt-out: these write as root.
     allow_user_dirs = raw.get("file_actions_allow_user_dirs") is True
     if "file_actions_allow_user_dirs" in raw and not isinstance(
@@ -706,6 +721,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
         allow_device_lock=allow_device_lock,
         allow_device_wipe=allow_device_wipe,
         allow_recovery_escrow=allow_recovery_escrow,
+        allow_volume_backup=allow_volume_backup,
+        allow_volume_restore=allow_volume_restore,
         file_actions_allow_user_dirs=allow_user_dirs,
         allow_remote_shell=allow_remote_shell,
         allow_remote_desktop=allow_remote_desktop,

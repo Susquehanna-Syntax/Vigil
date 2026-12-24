@@ -67,7 +67,7 @@ class SiteGroupedReportTests(TestCase):
 
     def _html(self, user=None):
         self.client.force_login(user or self.dana)
-        resp = self.client.get("/api/v1/compliance/report.html")
+        resp = self.client.get("/api/v1/compliance/benchmarks.html")
         self.assertEqual(resp.status_code, 200)
         return resp.content.decode()
 

@@ -158,7 +158,8 @@ def agent_versions(request):
 @extend_schema(methods=["GET"], responses=HostsHostSerializer)
 @extend_schema(methods=["DELETE"], responses={200: HostsDeletedSerializer,
                                               403: HostsErrorSerializer,
-                                              404: HostsErrorSerializer})
+                                              404: HostsErrorSerializer,
+                                              409: HostsErrorSerializer})
 @api_view(["GET", "DELETE"])
 @permission_classes([IsAuthenticated])
 def host_detail(request, host_id):
@@ -174,6 +175,13 @@ def host_detail(request, host_id):
         # viewing stays open to any authenticated session.
         if not IsAdmin().has_permission(request, None):
             return Response({"error": "Administrator access required"}, status=status.HTTP_403_FORBIDDEN)
+        from apps.stacks.backups import kept_backups
+
+        if kept := kept_backups(policy__stack__host=host):
+            return Response(
+                {"error": f"{kept} volume backup(s) of this host's stacks could not be opened any "
+                 "more. Download what you need, then delete the stacks' backup policies first"},
+                status=status.HTTP_409_CONFLICT)
         hostname = host.hostname
         host.delete()
         return Response({"deleted": hostname}, status=status.HTTP_200_OK)
