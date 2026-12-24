@@ -38,6 +38,14 @@ class AgentSupportedTests(TestCase):
         # A server rollback must not brand a fleet ahead of itself unsupported.
         self.assertTrue(agent_supported("2027.1.0", "2026.9.0"))
 
+    def test_a_release_candidate_is_read_like_the_release_it_leads_to(self):
+        # On 2027.1.0-rc1 every upgraded agent was called too old.
+        self.assertTrue(agent_supported("2027.1.0-rc1", "2026.16.0"))
+        self.assertTrue(agent_supported("2026.17.0-ex2", "2026.16.0"))
+        self.assertFalse(agent_supported("2026.15.0-rc3", "2026.16.0"))
+        self.assertFalse(agent_supported("2026.16.0-rc3", "2026.16.0"))
+        self.assertFalse(agent_supported("2027.1.0-beta", "2026.16.0"))
+
     def test_no_version_reported_is_not_supported(self):
         self.assertFalse(agent_supported("", "2026.9.0"))
 

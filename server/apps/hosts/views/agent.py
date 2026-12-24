@@ -627,6 +627,14 @@ def _take_agent_settings(host, data):
             setattr(host, field, data[reported])
 
 
+def _recheck_version_alerts(host):
+    """The agent runs another version than at its last check-in: look at its
+    "outdated" alerts now, in the background, not at the next hourly check."""
+    from apps.alerts.tasks import recheck_agent_version
+
+    transaction.on_commit(lambda: recheck_agent_version.delay(str(host.pk)), robust=True)
+
+
 def _take_update_outcome(host, data):
     """How the agent's last update of itself went, if it says."""
     if (outcome := _agent_update_outcome(data.get("agent_update"))) is not None:
@@ -1042,6 +1050,8 @@ def checkin(request):
     _take_features(host, data)
     if (refusal := _save_host(request, host, data, stored, machine_changed)) is not None:
         return refusal
+    if host.agent_version != stored["agent_version"]:
+        _recheck_version_alerts(host)
 
     _store_polled(host, data)
 

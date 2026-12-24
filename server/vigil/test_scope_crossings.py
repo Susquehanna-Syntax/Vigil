@@ -29,6 +29,7 @@ CROSSINGS: dict[str, list[str]] = {
                              'background job: escalation steps run for every site\'s alerts',
                              "background job: every site's silent hosts are marked offline",
                              "background job: image updates are checked for every site's hosts",
+                              "background job: one host's version alerts after its agent changed version",
                               "background job: retention prunes every site's alerts",
                               "background job: retention prunes every site's metrics",
                               "background job: security requirements are checked for every site's hosts",
